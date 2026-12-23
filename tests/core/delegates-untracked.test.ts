@@ -670,8 +670,8 @@ function anonymous(value: unknown, ids: Map<string, string>): string {
   return text;
 }
 
-// Fields Kata sends that the fake leaves out. The core reads three of them, none for what these tests check: `web_url` (an issue's link), `reply` (an inbox notice's
-// quote) and `hlc_physical_ms` (the time of a reply from another issue). A test of those needs them in the fake first.
+// Fields Kata sends that the fake leaves out. The core reads some of them, none for what these tests check; a test that depends on one
+// needs it in the fake, and out of this list, first.
 const LEFT_OUT = new Set(["agent_format", "alias", "arch", "auth", "backlinks", "built", "child_counts", "close_event_uid", "close_evidence", "commit", "content_hash", "content_revision", "created", "distribution", "event_uid", "go", "hints", "hlc_counter", "hlc_physical_ms", "hold", "idempotency_fingerprint", "instance", "label", "links", "origin_instance_uid", "os", "recipients", "reply", "source_actor", "updated_at", "verification", "web_url"]);
 // The events whose payload the core or these tests read.
 const READ = new Set(["issue.closed", "issue.commented", "issue.metadata_updated"]);
@@ -850,7 +850,7 @@ async function lifecycle(f: Fixture) {
     ids.set(view.issue.uid, `<uid ${view.issue.title}>`).set(view.issue.short_id, `<${view.issue.title}>`);
     for (const [index, comment] of (view.comments ?? []).entries()) ids.set(comment.uid, `<comment ${view.issue.title} ${index}>`).set(comment.handle.slice(2), `<handle ${view.issue.title} ${index}>`);
     const { title, status, closed_reason, owner, revision, metadata } = view.issue;
-    issues.push({ title, status, closed_reason, owner, revision, metadata: Object.fromEntries(Object.entries(metadata).sort()), labels: f.labels(view).sort(), comments: (view.comments ?? []).map((c: any) => [c.teammate, c.body, c.reply_to_uid]) });
+    issues.push({ title, status, closed_reason, owner, revision, metadata: Object.fromEntries(Object.entries(metadata).sort(([x], [y]) => x < y ? -1 : 1)), labels: f.labels(view).sort(), comments: (view.comments ?? []).map((c: any) => [c.teammate, c.body, c.reply_to_uid]) });
   }
   const inbox = [];
   for (const to of ["lead-actor/lead-mate", "lead-actor/mate-omicron", "lead-actor/mate-contract-scout"]) inbox.push((await f.kata(["inbox", "--for", to, "--json"])).requests.filter((r: any) => shorts.includes(r.ref)).map((r: any) => [r.ref, r.from, r.message]));

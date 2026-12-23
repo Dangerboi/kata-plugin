@@ -81,7 +81,7 @@ export function fakeKata() {
   }
 
   // Kata refuses other values of this key.
-  const storable = (key: string, value: unknown) => key !== "work.attention" || value === undefined || ["ok", "needs-human", "stuck"].includes(String(value));
+  const storable = (key: string, value: unknown) => key !== "work.attention" || value === undefined || (typeof value === "string" && ["ok", "needs-human", "stuck"].includes(value));
 
   /** One metadata write; without a value the key goes. */
   function setMeta(issue: FakeIssue, key: string, value: unknown, actor: string, by?: string) {
@@ -312,7 +312,8 @@ export function fakeKata() {
         if (op !== "add" && op !== "rm") break;
         const issue = find(ref!);
         if (issue.labels.has(label!) === (op === "add")) return written(issue, null);
-        op === "add" ? issue.labels.add(label!) : issue.labels.delete(label!);
+        if (op === "add") issue.labels.add(label!);
+        else issue.labels.delete(label!);
         return written(issue, wrote(issue, op === "add" ? "issue.labeled" : "issue.unlabeled", actor, { label }));
       }
       case "notify": {
