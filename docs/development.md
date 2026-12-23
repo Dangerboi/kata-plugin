@@ -2,7 +2,7 @@
 type: Guide
 title: Developing kata-plugin
 description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes, dsh, Antigravity and Claude Code, docs frontmatter, the changelog and releases.
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T20:01:01Z" }
+generated: { by: codex/gpt-6, at: "2026-12-23T05:32:23Z" }
 ---
 
 # Development
@@ -331,7 +331,7 @@ Each plugin keeps a `CHANGELOG.md` in its folder (`plugins/pi`, `plugins/oh-my-p
 - **Credit:** an entry for a change someone other than the maintainer contributed ends its top-level bullet with `Thanks to @<user> ([#<pr>](<pull request URL>)).`, the one place a changelog entry links a pull request. A change made for someone else's issue credits that issue the same way: `Thanks to @<user> ([#<issue>](<issue URL>)).` When one contributor made every change in a release, say so once on the line under the version heading instead.
 - **Superseded:** when later work replaces something already under Unreleased, rewrite that entry in its final form.
 
-`bun run check:changelog` checks that the `####` headings under each plugin changelog's `## [Unreleased]` types are on the Area list above, once each and in its order, and that every plugin of `scripts/plugins.ts` has a changelog with that section (released sections are not checked; it fails when the Area bullet no longer parses). The `typecheck and vendored copies` job runs it on every pull request.
+`bun run check:changelog` checks that the `####` headings under each plugin changelog's `## [Unreleased]` types are on the Area list above, once each and in its order, and that each plugin in `scripts/plugins.ts` and `plugins/infinitary` has a changelog with that section (released sections are not checked; it fails when the Area bullet no longer parses). The `typecheck and vendored copies` job runs it on every pull request.
 
 ## Releases
 
