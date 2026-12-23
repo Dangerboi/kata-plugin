@@ -83,7 +83,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 					for (const [id, session] of rt.left) if ([...session.records.values()].every(record => describe(record).settled)) rt.left.delete(id);
 					const unfinished = [...before.records.values()].some(record => !describe(record).settled);
 					if (unfinished) rt.left.set(before.id, before);
-					void before.writer.end(owed || unfinished).catch(rt.debug);
+					rt.ending = Promise.all([rt.ending, before.writer.end(owed || unfinished).catch(rt.debug)]);
 				},
 				// Before the core's first switch the records are those of the session the events belong to.
 				delegateStore: recordStore(
@@ -193,6 +193,8 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	// not switched away from yet (its switch is still queued behind a slow Kata).
 	const kept = rt.left.get(id) ?? (rt.bound?.id === id ? rt.bound : undefined);
 	await kept?.writer.settled();
+	// A left session comes back with a writer of its own: the end of its old one must not land on what this one saves.
+	if (!kept) await rt.ending;
 	const own = kept ? undefined : await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot through the header). In a running process the source is the session the process held;
 	// a new process (`--fork-session`) finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.

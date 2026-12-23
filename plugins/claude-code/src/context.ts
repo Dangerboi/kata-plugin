@@ -24,6 +24,8 @@ export interface Runtime {
 	bound?: Session;
 	// Sessions /clear, /resume or /branch left while agents of theirs ran, by id: those agents' reports and exits go to them.
 	left: Map<string, Session>;
+	// The record writes of the sessions that were left, until they have landed.
+	ending?: Promise<unknown>;
 	// The session a /branch's `session.load` is leaving: the next other id a hook finds binds as its fork. Set only while that
 	// load runs.
 	branching?: string;

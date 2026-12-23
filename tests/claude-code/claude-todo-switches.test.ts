@@ -216,3 +216,29 @@ for (const reason of ["clear", "resume"]) {
 		expect((await show(busyParent.short_id)).issue.status).toBe("open");
 	});
 }
+
+test("coming back to a session while the end of its record is still being written keeps what it saves then", async () => {
+	const store = new Map<string, unknown>();
+	const h = host({ store });
+	await h.start();
+	const first = h.state.session;
+	await h.todo({ op: "view" });
+	await eventually(async () => savedSessions(store).has(first), true);
+	const removing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+	const remove = h.$.store.delete;
+	h.$.store.delete = async (key: string) => {
+		if (key === savedSessions(store).key(first)) { removing.resolve(); await release.promise; }
+		return remove(key);
+	};
+	h.state.session = crypto.randomUUID();
+	await h.todo({ op: "view" });
+	await removing.promise;
+	h.state.session = first;
+	const back = h.todo({ op: "init", items: ["Planned after coming back"] });
+	// Long enough for the plan to be saved, were it not to wait for the record's end.
+	await Bun.sleep(1500);
+	release.resolve();
+	await back;
+	await h.idle();
+	expect(savedSessions(store).hasText(first, "Planned after coming back")).toBe(true);
+}, 20_000);
