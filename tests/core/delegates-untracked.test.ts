@@ -691,6 +691,8 @@ async function calls(store: Store) {
     const out = await store.run([args[0]!, "--json", ...args.slice(1)], store.cwd);
     if (out.code) {
       const { message: _message, hint: _hint, ...error } = JSON.parse(out.stderr.trim().split("\n").pop()!).error;
+      // A look-alike's state came with Kata 0.28.0, and nothing reads it.
+      for (const twin of error.data?.candidates ?? []) for (const key of ["exact_title", "labels", "metadata", "status"]) delete twin[key];
       seen.push([args, out.code, comparable(error)]);
       return undefined;
     }

@@ -7,7 +7,7 @@ import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
 import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
-import { shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
+import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
 import { sameRef } from "./refs";
 import { isRecord, OPEN } from "./status";
@@ -48,7 +48,7 @@ function mcpDoneClose(tool: string, input: unknown): DoneClose | undefined {
 
 // The `kata close <ref> --done` (or `--audit-no-change`, or `--reason` of either) that is the whole of `written`, as the agent wrote it: every option it gave, with its value (`--docbank`, `--test`, `--commit`,
 // `--comment`, …), but not Kata's global ones, nor the revision guard and idempotency key a retry sets itself. Nothing for a command with anything else in it (what ran before or after a close in a chain
-// says nothing of whether the close ran; a message written with a `$(…)` substitution or a heredoc is no lone command either, and a close written so is not held) and nothing for a `--dry` close, which changes nothing.
+// says nothing of whether the close ran; a message written with a `$(…)` substitution or a heredoc is no lone command either, and a close written so is not held) and nothing for a dry run, which changes nothing.
 function shellDoneCloses(shell: Pick<KataShell, "commands">, written: string, cwd: string): DoneClose[] {
 	// A trailing `2>&1` only sends the close's errors where its output goes: the close ran as written either way. It is the one redirection a held close allows.
 	const command = written.replace(/\s+2>&1\s*$/, "");
@@ -57,7 +57,7 @@ function shellDoneCloses(shell: Pick<KataShell, "commands">, written: string, cw
 		const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
 		const on = (flag: string) => parsed.options.has(flag) && parsed.value(flag) !== "false";
 		const done = on("--done") || on("--audit-no-change") || ["done", "audit-no-change"].includes(parsed.value("--reason") ?? "");
-		if (kind !== "close" || !ref || !done || on("--dry")) return [];
+		if (kind !== "close" || !ref || !done || isDryRun(parsed)) return [];
 		const accepted = CLOSE_EVIDENCE[on("--audit-no-change") || parsed.value("--reason") === "audit-no-change" ? "audit-no-change" : "done"];
 		const args = ["close", ref];
 		let positional = 0;
@@ -68,7 +68,8 @@ function shellDoneCloses(shell: Pick<KataShell, "commands">, written: string, cw
 			// Kata refuses evidence its reason does not take, so a close citing it is no close the plugin can repeat.
 			const cited = flag === "--evidence" ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : invocation.words[i + 1]?.value ?? "").split(":")[0] : EVIDENCE_BY_FLAG[flag];
 			if (cited && !accepted.has(cited)) return [];
-			if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
+			// A false dry-run flag is left out: a throttled retry adds `--dry`, and Kata refuses the two when they disagree.
+			if (!UNHELD_OPTIONS.has(flag) && !DRY_FLAGS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
 			if (pair) i++;
 		}
 		return [{ ref, args }];

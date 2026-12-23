@@ -116,7 +116,8 @@ async function withSwitch<T>(ref: string, run: () => Promise<T>): Promise<T> {
 }
 const statusOf = (contract: boolean, attention: boolean) => JSON.stringify({ harnesses: [{ harness: "antigravity", configured: { contract, attention_start: attention, attention_end: false } }] });
 const attentionCalls = (wrapper: ReturnType<typeof kataWrapper>) => wrapper.kataCalls().filter(call => call.startsWith("agent-hook attention-native antigravity"));
-const CONTRACT = "Use kata for requested changes";
+// A phrase the contract holds once in every supported Kata.
+const CONTRACT = "distinctive words";
 
 test("with KATA_ANTIGRAVITY_CONTRACT on and no Kata hook, the lead's SessionStart carries the contract once and starts KATA_REF's attention, and a child gets neither", async () => {
   const ref = await ticketRef("Plugin-attended agy lead", { body: "Attended by the plugin." });

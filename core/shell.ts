@@ -11,7 +11,7 @@ type Edit = { start: number; end: number; value: string };
 export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined; workspaceProject?: string; resolve: (folder: string[]) => string; within: (dir: string, base: string) => boolean };
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
 
-export const VALUE_OPTIONS = new Set(["--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
+export const VALUE_OPTIONS = new Set(["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server", "--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
 export function shellOptions(words: ShellWord[]) {
 	const options = new Map<string, ShellWord[]>(), occurrences = new Map<string, ShellWord[][]>(), args: string[] = [];
 	for (let i = 0; i < words.length; i++) {
@@ -28,9 +28,13 @@ export function shellOptions(words: ShellWord[]) {
 	return { options, occurrences, args, value };
 }
 
+// `--dry-run`, or its hidden alias `--dry`: the call changes nothing. Off for every value Go's `strconv.ParseBool` reads as false.
+export const DRY_FLAGS = new Set(["--dry-run", "--dry"]);
+export const isDryRun = ({ options, value }: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!));
+
 // Ref-bearing operands and options, as named by Kata's command forms.
 export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntries([
-	..."assign unassign claim close comment delete edit notify deadline schedule purge restore reopen status show".split(" ").map(key => [key, "one"]),
+	..."assign unassign brief claim close comment delete edit notify deadline schedule purge restore reopen status show".split(" ").map(key => [key, "one"]),
 	["wait", "all"], ["move", "move"], ["comment edit", "one"],
 	..."add rm".split(" ").map(op => [`label ${op}`, "one"]),
 	..."get set unset".split(" ").map(op => [`meta ${op}`, "one"]),
@@ -55,7 +59,7 @@ export function callRefs(words: ShellWord[]): string[] {
 
 // A Kata call's facts. `folder`: the parts the folder the call runs in resolves from (the call's cwd, the directories its prefix
 // commands set, and `--workspace`), or undefined when a `cd` left it unknown. `project`: an explicit `--project`. `target`: the issue
-// a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` names. `as`: the call passes `--as`.
+// a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` other than a dry run names. `as`: the call passes `--as`.
 export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
@@ -157,7 +161,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
 			return {
 				kind, refs: callRefs(invocation.words), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
-				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
+				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
 			};
 		});

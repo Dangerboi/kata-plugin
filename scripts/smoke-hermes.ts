@@ -18,7 +18,8 @@ import { flag, kataProject, lastLines, out, report, reportChecks, runSmoke, runT
 
 const root = path.resolve(import.meta.dirname, "..");
 const ITEMS = ["Write alpha.txt", "Write beta.txt"];
-const CONTRACT = "Use kata for requested changes";
+// A phrase the contract holds once in every supported Kata.
+const CONTRACT = "distinctive words";
 const MESSAGE = (file: string) => `Wrote ${file} with the requested content and checked that it exists.`;
 
 // A child gets its issue ref from the assignment in the sidecar's prompt context.

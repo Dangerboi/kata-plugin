@@ -301,7 +301,8 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const kept = unboundFolders.get(folder);
 		if (kept !== undefined) return kept;
 		await probe(job, folder);
-		if (state.scope === "down") return undefined;
+		// `unknown`: the probe answered for a state a bind has since replaced.
+		if (state.scope === "down" || state.scope === "unknown") return undefined;
 		let unbound = state.refusal !== undefined;
 		if (!unbound && state.scope === "bound") {
 			const asked = await e.askKata(job, folder);
