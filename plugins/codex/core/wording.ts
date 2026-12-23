@@ -283,7 +283,7 @@ export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, word
 
 // The line for a successful claim of `claimed` that the plan does not move to: `kept` what keeps it under `parent`, and the way on.
 export const keptClaimLine = (claimed: string, parent: string, w: ToolWording, kept: Kept = {}) =>
-	`Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again and the plan moves there.`;
+	`Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again: ${w.tool} then adds new ${w.advice.tasks} there.`;
 
 // The line for a claim the plan moved to, from `from`.
 export const movedClaimLine = (claimed: string, from: string | undefined, w: ToolWording) =>

@@ -83,7 +83,7 @@ test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, 
 async function finishStep(s: Awaited<ReturnType<typeof claimedTwice>>, step: string) {
   const shown = JSON.parse((await real.run(["show", s.first, "--json"], s.root, undefined, s.env)).stdout);
   const id = shown.children.find((child: any) => child.title === step).short_id;
-  expect((await real.run(["close", `codextest#${id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open."], s.root, undefined, s.env)).code).toBe(0);
+  expect((await real.run(["close", `codextest#${id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed."], s.root, undefined, s.env)).code).toBe(0);
 }
 
 test("Codex moves a finished plan to the claimed issue and says so with the claim's own result", { timeout: 90000 }, async () => {
@@ -93,8 +93,9 @@ test("Codex moves a finished plan to the claimed issue and says so with the clai
   await finishStep(s, "Step under first");
   expect(await s.claim(s.second)).toContain(`go under ${s.second}`);
   s.plan("Step under second");
-  expect(await s.children(s.second)).toContain("Step under second");
-  expect(await s.children(s.first)).not.toContain("Step under second");
+  const titles = async (ref: string) => JSON.parse((await real.run(["show", ref, "--json"], s.root, undefined, s.env)).stdout).children.map((child: any) => child.title);
+  expect(await titles(s.second)).toEqual(["Step under second"]);
+  expect(await titles(s.first)).toEqual(["Step under first"]);
 });
 
 test("Codex tells the model when a closed parent refuses a step", { timeout: 90000 }, async () => {
@@ -102,6 +103,6 @@ test("Codex tells the model when a closed parent refuses a step", { timeout: 900
   await s.claim(s.first);
   s.plan("Step under first");
   await finishStep(s, "Step under first");
-  expect((await real.run(["close", s.first, "--wontfix", "--message", "Closed by the test so that new steps are refused under it."], s.root, undefined, s.env)).code).toBe(0);
+  expect((await real.run(["close", s.first, "--wontfix", "--message", "Closed by the test so that every new step is refused under this closed parent."], s.root, undefined, s.env)).code).toBe(0);
   expect(s.plan("Step after close")).toContain("Kata refused the latest change");
 });

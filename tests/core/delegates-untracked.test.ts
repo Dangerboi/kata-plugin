@@ -452,7 +452,7 @@ test("a delegate with a finding gets the finding line before the untracked lines
   const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" })).text as string;
   const lines = text.split("\n").filter(line => line.includes("its finding is") || line.includes("ran untracked"));
   expect(lines).toHaveLength(3);
-  expect(lines[0]).toContain("om1 finished");
+  expect(lines[0]).toContain("om1 reported on");
   expect(lines[1]).toContain("om1 ran untracked");
   expectGeneric(lines[1]);
   expect(lines[2]).toContain("om2 ran untracked");

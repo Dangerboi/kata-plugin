@@ -2880,6 +2880,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const stepOf = async (job: Job): Promise<void> => {
 				if (queuedFor !== currentId) return;
 				let target = ref;
+				// Whether this claim may move a plan that has had work: decided from the plan as Kata has it now.
+				const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
+				// Read beside the pin: the move check below shares the answer (see `Job.reads`), so a slow Kata is waited for once.
+				if (pinning && mayMove && state.plan.parent) void showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
 				if (pinning) {
 					let pinError: unknown;
 					const pinned = await kata.pin(job, ref, workspace!).catch(error => { debug(error); pinError = error; return undefined; });
@@ -2908,8 +2912,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A claim of the lead's own moves a plan that is finished, as Kata has it, the way a session's first claim binds it.
 				let moves = false, kept: Kept | undefined;
 				const from = state.plan.parent;
-				if (claiming && main(ctx) && hasPlanned() && !configuredRef() && !hintedRef(target) && !inPlan(target) && !state.plan.local && !namesPlanParent(from, state.aliases, target)) {
-					try { await load(kata.fresh(job), state.plan.workspace); kept = planKeeps(); moves = !kept; }
+				if (mayMove && !hintedRef(target) && !inPlan(target) && !namesPlanParent(from, state.aliases, target)) {
+					try { await load(job, state.plan.workspace); kept = planKeeps(); moves = !kept; }
 					catch (error) { debug(error); }
 					if (moves && note) note.hadPlan = false;
 					else if (kept && await closedExplicitParent(job).catch(debug)) kept.closed = true;
@@ -2939,7 +2943,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
 			};
 			// A claim that adopts waits as it always did; the ones that only need their ref qualified are waited for together, once, after the loop.
-			if (adopts && note) { note.deciding = true; void step.catch(() => undefined).finally(() => { delete note.deciding; }); }
+			if (adopts && note?.hadPlan) { note.deciding = true; void step.catch(() => undefined).finally(() => { delete note.deciding; }); }
 			if (adopts) await bounded(step, within(LIMITS.boundMs)); else pendingPins.push(step.catch(debug));
 		}
 		// One wait for every pin of the result, within what the host has left: a quick pin tells its claim's warning with the claim's own result.
@@ -3289,9 +3293,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async keptClaim(ctx, deadline) {
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || (!state.plan.parent && !mem.unqualified.size)) return undefined;
 				const session = currentId;
-				// A bare id is qualified by the pin queued behind the claim: the told mark is keyed by the qualified ref, so another project's same short id is its own claim.
+				// Whether the plan moved is the queued step's to find. A bare id is qualified by the pin queued behind the claim: the told mark is keyed by the qualified ref, so another project's same short id is its own claim.
 				// A later process also waits for its own bind to restore the plan parent a saved claim is judged against.
-				if (mem.unqualified.size || [...mem.claimNotes.values()].some(n => n.qualifying)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
+				if (mem.unqualified.size || [...mem.claimNotes.values()].some(n => n.qualifying || n.deciding)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
 				if (currentId !== session) return undefined;
 				const moved = mem.moved;
 				if (moved) { mem.moved = undefined; return moved; }

@@ -323,7 +323,7 @@ export function createSidecar(init: Init) {
 			const notice = [inbox, claim].filter(Boolean).join("\n\n");
 			// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
 			if (inbox) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
-			return notice ?? null;
+			return notice || null;
 		});
 	}
 

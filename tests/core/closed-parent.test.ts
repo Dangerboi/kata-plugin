@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A plan whose parent was named explicitly (KATA_REF) is never reopened for new work: when that parent is closed, a new plain task is refused before any child is written.
-const { kata, show, reopenings, ticketRef, lead } = delegatesFixture();
+const { kata, show, reopenings, ticketRef, lead, LEAD } = delegatesFixture();
 const closeWith = (ref: string) => kata(["close", ref, "--done", "--message", "Finished and verified in this session, nothing left to do.", "--evidence", "external:checked", "--json"]);
 
 async function finishedPlan() {
@@ -53,7 +53,8 @@ test("a claim on a finished plan under a closed explicit parent moves the plan t
   expect(first.failed, first.text).toBeUndefined();
   for (const child of (await show(parent)).children) await closeWith(child.qualified_id);
   await closeWith(parent);
-  await kata(["claim", next, "--json"]);
+  // As the shell route sends the lead's own claim: under its teammate.
+  await kata(["claim", next, "--teammate", LEAD, "--json"]);
   await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${next}` }, content: "", details: { exitCode: 0 } });
   expect(await a.core.tools.keptClaim(a.ctx)).toContain(`go under ${next}`);
   const appended = await a.core.todo.apply(a.ctx, "append", { items: ["Follow-up"] });

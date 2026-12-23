@@ -259,24 +259,32 @@ test("a native start preserves a changed decision before the conditional attenti
   expect(final.metadata["work.attention_msg"]).toBe("new task blocker before conditional write");
   expect(final.metadata["todo.status"]).toBe("pending");
 });
-test("a native init's auto-start cannot claim another teammate's task", async () => {
+test("another teammate's task is refused to a native start and left alone by omp's own auto-start, and other tasks go on", async () => {
   const parent = await issue();
   const app = host(parent);
   await app.begin();
-  const title = "A stable initialized task", other = "A second initialized task";
-  expect((await app.call({ op: "init", items: [title, other] })).isError).toBeUndefined();
-  const ref = (await show(parent)).children.find((c: { title: string }) => c.title === title).short_id;
+  const title = "A stable initialized task", other = "A second initialized task", third = "A third initialized task";
+  expect((await app.call({ op: "init", items: [title, other, third] })).isError).toBeUndefined();
+  const refOf = async (content: string) => (await show(parent)).children.find((c: { title: string }) => c.title === content).short_id as string;
+  const ref = await refOf(title);
   await set(ref, "todo.status", "pending");
   await set(ref, "teammate", "worker-b");
   await set(ref, "work.attention", "needs-human");
-  // Starting the other task moves the first back to pending in omp's list; starting the first again is then a real change the mirror applies.
+  const untouched = await issueOf(ref);
+  // Starting the other task moves the first back to pending in omp's list; starting the first again is then a real change.
   expect((await app.call({ op: "start", task: other })).isError).toBeUndefined();
+  const start = await app.call({ op: "start", task: title });
+  expect(start.isError).toBe(true);
+  expect(start.content[0].text).toContain("worker-b");
   expect(refused(app)).toBe(false);
-  expect((await app.call({ op: "start", task: title })).isError).toBeUndefined();
+  // omp starts the first pending task by itself after a done: that is the teammate's, which Kata refuses without refusing the done.
+  expect((await app.done(other)).isError).toBeUndefined();
   expect(app.mirrorFailures().length).toBe(1);
-  const after = await issueOf(ref);
-  expect(after.metadata["work.attention"]).toBe("needs-human");
-  expect(after.metadata["todo.status"]).toBe("pending");
+  expect((await app.call({ op: "start", task: third })).isError).toBeUndefined();
+  expect((await issueOf(await refOf(third))).metadata["todo.status"]).toBe("in_progress");
+  expect((await app.done(third)).isError).toBeUndefined();
+  expect((await issueOf(await refOf(third))).status).toBe("closed");
+  expect(await issueOf(ref)).toEqual(untouched);
 });
 test("a successful native done does not overwrite the next foreign task", async () => {
   const parent = await issue();

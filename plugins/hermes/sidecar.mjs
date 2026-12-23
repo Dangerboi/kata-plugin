@@ -744,7 +744,7 @@ function unboundClaimLine(n, wording) {
   const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} before the first plan write, if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
-var keptClaimLine = (claimed, parent, w, kept = {}) => `Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again and the plan moves there.`;
+var keptClaimLine = (claimed, parent, w, kept = {}) => `Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again: ${w.tool} then adds new ${w.advice.tasks} there.`;
 var movedClaimLine = (claimed, from, w) => `Kata: claimed ${claimed}. ${from ? `The plan under ${from}` : "The plan"} had nothing open, so it moved: new ${w.advice.tasks} go under ${claimed}.`;
 var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it and claim ${claimed}) in a new session before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
@@ -9483,7 +9483,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, newPl
       if (newPlan && !task.ticket)
         adds.push({ step: "append", phase: task.phase, content, start: wanted === "in_progress" });
       else if (wanted === "pending")
-        adds.push({ step: "append", phase: task.phase, content, ...task.ticket ? {} : { reopen: last } });
+        adds.push({ step: "append", phase: task.phase, content, ...!task.ticket && last.status === "completed" ? { reopen: last } : {} });
       else
         starts.push({ step: "start", task: last });
     } else if (wanted === "in_progress") {
@@ -14482,6 +14482,9 @@ ${planText}` : planText;
         if (queuedFor !== currentId)
           return;
         let target = ref;
+        const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
+        if (pinning && mayMove && state.plan.parent)
+          showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
         if (pinning) {
           let pinError;
           const pinned = await kata.pin(job, ref, workspace).catch((error) => {
@@ -14519,9 +14522,9 @@ ${planText}` : planText;
           return;
         let moves = false, kept;
         const from = state.plan.parent;
-        if (claiming && main(ctx) && hasPlanned() && !configuredRef() && !hintedRef(target) && !inPlan(target) && !state.plan.local && !namesPlanParent(from, state.aliases, target)) {
+        if (mayMove && !hintedRef(target) && !inPlan(target) && !namesPlanParent(from, state.aliases, target)) {
           try {
-            await load(kata.fresh(job), state.plan.workspace);
+            await load(job, state.plan.workspace);
             kept = planKeeps();
             moves = !kept;
           } catch (error) {
@@ -14574,7 +14577,7 @@ ${planText}` : planText;
         if (claiming && !applied && state.plan.parent)
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
       };
-      if (adopts && note) {
+      if (adopts && note?.hadPlan) {
         note.deciding = true;
         step.catch(() => {
           return;
@@ -15072,7 +15075,7 @@ ${planText}` : planText;
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent && !mem.unqualified.size)
           return;
         const session = currentId;
-        if (mem.unqualified.size || [...mem.claimNotes.values()].some((n) => n.qualifying))
+        if (mem.unqualified.size || [...mem.claimNotes.values()].some((n) => n.qualifying || n.deciding))
           await bounded(serial(async () => {
             return;
           }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
@@ -16340,7 +16343,7 @@ ${JSON.stringify(changed)}`);
 `);
       if (inbox)
         core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
-      return notice ?? null;
+      return notice || null;
     });
   }
   async function todoResult(root, data, extra, deadline, child) {

@@ -35,7 +35,7 @@ export type NativeStep =
 	| { step: "flag"; task: Task; lastOfTicket: boolean; superseded?: boolean }
 	// A task omp's list has and the plan lacks, or a closed one omp's list wants open again (named by the plan's phase).
 	// `start`: omp's list has it in progress, so it is started once appended.
-	// `reopen`: the closed task the list moved back to open inside a running plan: its own issue is reopened.
+	// `reopen`: the finished task the list moved back to open inside a running plan: its own issue is reopened.
 	| { step: "append"; phase: string; content: string; start?: boolean; reopen?: Task };
 
 const nativeOpen = (status: NativeStatus | undefined) => status === "pending" || status === "in_progress";
@@ -100,7 +100,7 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 			const last = task.ticket ? task : group!.at(-1)!;
 			// The append makes a finished step's new issue, and restores a dropped one.
 			if (newPlan && !task.ticket) adds.push({ step: "append", phase: task.phase, content, start: wanted === "in_progress" });
-			else if (wanted === "pending") adds.push({ step: "append", phase: task.phase, content, ...(task.ticket ? {} : { reopen: last }) });
+			else if (wanted === "pending") adds.push({ step: "append", phase: task.phase, content, ...(!task.ticket && last.status === "completed" ? { reopen: last } : {}) });
 			else starts.push({ step: "start", task: last });
 		}
 		// A task Kata has in progress that omp's list just started: its session released it (or never held it), so the start marks it for this one.
