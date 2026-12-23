@@ -20,7 +20,7 @@ import { hostSettings } from "../core/settings";
 import { PLUGIN_SETS } from "../core/wording";
 import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shellOutcome, type KataMessage } from "./host";
-import { createLead, type Lead } from "./lead";
+import { createLead, LEAD_LIMITS, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
 import { owes, savedSnapshot } from "../core/saved-state";
 import { checkList, firstLine, gate, listOfCall, storedButNotApplied } from "./todo";
@@ -78,13 +78,16 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const ending = new Set<Promise<unknown>>();
 	const endingBy = new Map<string, Promise<void>>();
 	const endingLeads = new Set<Lead>();
+	// Ends of subagents that cannot be recorded yet, with their lead: an earlier exit is being taken back, or the lead's records are not back yet.
+	const unrecorded = new Map<Promise<void>, Lead>();
+	const endsRecorded = (lead: Lead) => waitAtMost(Promise.all([...unrecorded].filter(([, of]) => of === lead).map(([end]) => end)), LEAD_LIMITS.endsRecordedMs, debug, nodePlatform);
 	let closed = false;
 	const track = <T>(work: Promise<T>): Promise<T> => { ending.add(work); void work.finally(() => ending.delete(work)); return work; };
 	// Ends the lead's session (`end`), or only lets go of it while dsh keeps it running (`suspend`).
 	const leave = (lead: Lead, how: "end" | "suspend") => {
 		if (endingLeads.has(lead)) return;
 		endingLeads.add(lead);
-		const left = track(lead[how]().catch(report.step("end")));
+		const left = track(lead[how](() => endsRecorded(lead)).catch(report.step("end")));
 		endingBy.set(lead.id, left);
 		void left.finally(() => { endingLeads.delete(lead); if (endingBy.get(lead.id) === left) endingBy.delete(lead.id); });
 	};
@@ -463,12 +466,15 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!child) return;
 		children.delete(info.id);
 		child.bind();
-		// A child registered when the plugin loaded again has its record only once the lead's start has put the saved ones back.
-		if (child.adopted) await loaded(child.lead);
-		if (closed) return;
-		// The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
-		await child.woken;
+		// A child registered when the plugin loaded again has its record once the lead's start has put the saved ones back; one that has it does not wait for the lead's
+		// other work. The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
+		const recordable = (async () => { if (child.adopted && !child.lead.child(info.id).tracked) await loaded(child.lead); await child.woken; })();
+		unrecorded.set(recordable, child.lead);
+		await recordable;
+		unrecorded.delete(recordable);
 		const { lead } = child;
+		// The teardown stopped waiting and let go of the lead: its state is no longer saved, so this end is dropped.
+		if (closed && leads.get(lead.id) !== lead) return;
 		if (!lead.child(info.id).tracked) return;
 		// The child's own hand-back to the lead is its report; else its last assistant text.
 		const report = child.sent ?? blocksText(info.lastAssistantMessage);
