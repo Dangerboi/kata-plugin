@@ -117,12 +117,10 @@ async function create($: EngineInterface): Promise<Runtime> {
 const running = (record: StoredDelegate) => { const { ended, settled } = describe(record); return !ended && !settled; };
 
 // An agent's record by its id: the live session's, else that of a session left while the agent ran.
-export function homeRecord(rt: Runtime, id: string): StoredDelegate | undefined {
-	for (const session of [rt.bound ?? rt.latest?.held, ...rt.left.values()]) {
-		const record = session?.records.get(id);
-		if (record) return record;
-	}
+export function homeSession(rt: Runtime, id: string): Session | undefined {
+	for (const session of [rt.bound ?? rt.latest?.held, ...rt.left.values()]) if (session?.records.has(id)) return session;
 }
+export const homeRecord = (rt: Runtime, id: string): StoredDelegate | undefined => homeSession(rt, id)?.records.get(id);
 
 // With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead; a read that fails or finds no hook keeps the option's answer.
 // The same read decides session attention, one writer per ref: without Kata's attention hook the plugin writes it (harness `claude`); with it, the hook writes it for KATA_REF and

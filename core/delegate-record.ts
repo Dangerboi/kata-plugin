@@ -119,6 +119,8 @@ export interface DelegateRecord {
 	blockedOn?: { ref: string; workspace: string };
 	// A follow-up to an item that waits (blocked, or on a PR) writes nothing on it: that run is untracked and its report is a comment there.
 	waitsOn?: { ref: string; workspace: string };
+	// The flag and message an idle turn left on the item, which the next turn's first tool use takes off.
+	asked?: Record<string, unknown>;
 	// A pi child whose spawn the rules refused: untracked, and its run is not recorded on the plan parent. Its report goes on the targets it named,
 	// or nowhere for a conflict.
 	refused?: Refused;

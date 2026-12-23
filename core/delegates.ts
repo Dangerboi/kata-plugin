@@ -1032,12 +1032,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A later run that works takes off what was there when it began: the review label, the flag and its message, and the lead's notify
 	// slot of a hand back. A flag the run has set itself since stays.
 	async function clearHandBack(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
-		const meta = issue.metadata ?? {}, before = r.restore?.meta;
+		const meta = issue.metadata ?? {}, before = r.asked ?? r.restore?.meta;
 		const flag = meta[META.attention], message = meta[META.attentionMsg];
 		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
 		const flagged = earlier && (flag === "needs-human" || flag === "stuck");
 		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
-		if (!flagged && !marked && !notices.length) return;
+		if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW)) return;
 		// Kata after 0.24 bumps the revision on a label write, so the flag writes below are guarded by the revision the label write shows.
 		let current = issue;
 		if (hasLabel(issue, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
@@ -1052,15 +1052,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try {
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
 			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
+			r.asked = undefined;
 		} catch (error) { env.debug(error); }
 	}
 
-	// An item that waits: blocked, or left open for a PR that is not merged (done but for the merge, or handed back). A follow-up
-	// writes nothing on it. A block the plugin left on a run that failed or stopped is no wait: that agent takes its item up again.
+	// An item that waits: blocked, or done but for the merge of its PR. A follow-up writes nothing on it. A block the plugin left on a run that failed or stopped is no wait: that agent takes its item up again.
 	function waits({ metadata }: KataIssue, r: DelegateRecord): boolean {
 		const status = metadata?.[META.status];
 		if (status === "blocked") return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-		return !!metadata?.[META.prUrl] && (status === "completed" || status === "pending");
+		return status === "completed" && !!metadata?.[META.prUrl];
 	}
 
 	// A flag someone asked for a person with: not one the plugin wrote, the wait for a PR or the claim-expiry sweep's mark.
@@ -1147,11 +1147,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// fingerprints the whole comment, reply target included, so the key covers the note and the target (a follow-up may repeat an
 	// earlier report word for word, and then replies to a newer finding). A retry of a report that landed keeps the key and the
 	// target the landed one used, not the comment it made.
-	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false): Promise<Posted> {
+	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false, repeats = false): Promise<Posted> {
 		const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
-		const landed = replying && r.finding?.key?.startsWith(keyPrefix);
-		const target = !replying ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
-		const key = landed ? r.finding!.key! : `${keyPrefix}${target ?? ""}`;
+		// `repeats`: not a reply, but keyed by the finding before it like one, so the same words said again are a comment of their own.
+		const keyed = replying || repeats;
+		const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
+		const after = !keyed ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
+		const target = replying ? after : undefined;
+		const key = landed ? r.finding!.key! : `${keyPrefix}${after ?? ""}`;
 		const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`;
 		const long = body.length > ARGV_REPORT_MAX;
 		let posted: { out: string; replied?: string };
@@ -1161,8 +1164,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Kata already holds a comment under this key with another body: a first post cut short by a host that exited mid-write. It
 		// stays what was posted; refusing every retry would leave the record owed for good.
 		} catch (error) { if (isKataCode(error, "idempotency_mismatch")) return { uid: undefined, key, after: undefined }; throw error; }
-		const { out, replied } = posted;
-		try { return { uid: JSON.parse(out).comment?.uid, key, after: replied }; } catch { return { uid: undefined, key, after: replied }; }
+		const { out } = posted, answered = replying ? posted.replied : after;
+		try { return { uid: JSON.parse(out).comment?.uid, key, after: answered }; } catch { return { uid: undefined, key, after: answered }; }
 	}
 
 	// Keeps the comment that now holds the delegate's finding. A handle needs a read of the issue; one that fails, is cut short or lacks the comment
@@ -1193,9 +1196,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if ((!r.followUp || commented) && !shown.comments_truncated) noteFinding(job, r, ref, outcome, mine.at(-1));
 	}
 
-	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome, replying = false) {
+	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome, replying = false, repeats = false) {
 		let posted: Posted | undefined;
-		try { posted = await commentReport(job, r, ref, cwd, note, replying); }
+		try { posted = await commentReport(job, r, ref, cwd, note, replying, repeats); }
 		catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; }
 		if (finding) await readFinding(job, r, ref, cwd, finding, posted);
 	}
@@ -1211,7 +1214,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// vouch for makes no issue and no close. The record keeps where it went from the first post on, so a later run's report goes on the
 	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
-		if (r.waitsOn) return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited); // no reply: the item may have closed meanwhile, which refuses one
+		if (r.waitsOn) return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, false, true); // no reply: the item may have closed meanwhile, which refuses one
 		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
 		const where = await reportPlace(job, r);
 		if (!where) throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
@@ -1303,6 +1306,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await postReport(job, r, ref, cwd, shown, exited);
 			r.followUp = true;
 			r.idled = true;
+			const { metadata } = shown.issue, flag = metadata?.[META.attention];
+			r.asked = flag === "needs-human" || flag === "stuck" ? { [META.attention]: flag, [META.attentionMsg]: metadata?.[META.attentionMsg] } : undefined;
 			const next = r.queuedExit, unchanged = r.report === posted;
 			r.queuedExit = undefined;
 			if (unchanged) r.report = undefined;
@@ -1453,7 +1458,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		else {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, asked: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
 					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
 					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
 					: { state: "started", restore: undefined, error: undefined });
@@ -1540,7 +1545,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const woken = known && waking.get(known);
 		if (woken) return woken.then(() => apply(event, job));
 		if (event.type === "started") { const { record: _held, ...start } = event; return open(job, start, held); }
-		const firstTool = event.type === "ranTool" && !known?.ranTool;
+		const firstTool = event.type === "ranTool" && (!known?.ranTool || !!known.asked);
 		const r = note(job, event, known);
 		if (r && firstTool && r.followUp) return env.serial(queued => unmark(queued, r), job).catch(env.debug);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
@@ -1570,10 +1575,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	function used(delegate: string | StoredDelegate, within = NO_JOB): Promise<void> {
 		const r = resolve(delegate);
-		if (!r || r.ranTool) return Promise.resolve();
+		if (!r || (r.ranTool && !r.asked)) return Promise.resolve();
 		const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
-		// A follow-up's first tool use waits for the marks to come off, ahead of what that tool writes; a slow Kata holds the tool only so
-		// long, and the marks still come off after it (only those the run began with, see `clearHandBack`).
+		// A follow-up's first tool use waits for the marks to come off, so they are off before that tool writes. A slow Kata holds the tool
+		// only so long, and then, as for a second call beside the first, the clear runs alongside it: it leaves a flag whose value or message
+		// differs from what the run began with, but cannot tell one the run is setting again with the same words.
 		return r.followUp ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => undefined) : Promise.resolve();
 	}
 
@@ -1850,7 +1856,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const plan = env.plan.current();
 			if (!env.store.left || !plan.parent || plan.local) return;
 			for (const r of unfinished()) {
-				if (r.reportedOn || r.blockedOn || (r.parent && r.workspace) || (r.state !== "untracked" && refOf(r))) continue;
+				if (r.reportedOn || r.blockedOn || r.waitsOn || (r.parent && r.workspace) || (r.state !== "untracked" && refOf(r))) continue;
 				r.reportedOn = { ref: plan.parent, workspace: plan.workspace };
 				save(job, r);
 			}

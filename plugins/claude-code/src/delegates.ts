@@ -5,7 +5,7 @@ import { LIMITS } from "../core/limits";
 import { PLUGIN_SETS, PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
-import { enter, homeRecord, runtime } from "./lead";
+import { enter, homeRecord, homeSession, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
 
 // A record is made before the agent exists, because its assignment goes in the prompt; its `sessionId` becomes the engine's agent id once the spawn returns it.
@@ -204,7 +204,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	};
 	// `id` is the call's, not the agent's session: the archive id comes with the second start, which has the agent's own session id.
 	await waitFor($, rt, rt.core.delegates.start({ ...host, archiveId: undefined }), await within(spend, ENGINE_MS));
-	if (e.permissionMode === "auto") ctx.held.autoMode.add(id);
+	if (e.permissionMode === "auto") (homeSession(rt, id) ?? ctx.held).autoMode.add(id);
 	let note: string | undefined;
 	try {
 		note = await assignmentNote($, rt, ctx.held, id, await within(spend, ENGINE_MS));

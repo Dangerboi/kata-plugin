@@ -6972,12 +6972,12 @@ function createDelegates(env) {
     });
   }
   async function clearHandBack(job, r, ref, cwd, issue) {
-    const meta = issue.metadata ?? {}, before = r.restore?.meta;
+    const meta = issue.metadata ?? {}, before = r.asked ?? r.restore?.meta;
     const flag = meta[META.attention], message = meta[META.attentionMsg];
     const earlier = !before || before[META.attention] === flag && before[META.attentionMsg] === message;
     const flagged = earlier && (flag === "needs-human" || flag === "stuck");
     const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
-    if (!flagged && !marked && !notices.length)
+    if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW))
       return;
     let current = issue;
     if (hasLabel(issue, NEEDS_REVIEW))
@@ -6996,6 +6996,7 @@ function createDelegates(env) {
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
+      r.asked = undefined;
     } catch (error) {
       env.debug(error);
     }
@@ -7004,7 +7005,7 @@ function createDelegates(env) {
     const status = metadata?.[META.status];
     if (status === "blocked")
       return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-    return !!metadata?.[META.prUrl] && (status === "completed" || status === "pending");
+    return status === "completed" && !!metadata?.[META.prUrl];
   }
   function ownFlag({ metadata }, r) {
     const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
@@ -7090,11 +7091,13 @@ function createDelegates(env) {
     return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input }) };
   }
   const replyTarget = (r, ref) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
-  async function commentReport(job, r, ref, cwd, note, replying = false) {
+  async function commentReport(job, r, ref, cwd, note, replying = false, repeats = false) {
     const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report)}:`;
-    const landed = replying && r.finding?.key?.startsWith(keyPrefix);
-    const target = !replying ? undefined : landed ? r.finding.after : replyTarget(r, ref);
-    const key = landed ? r.finding.key : `${keyPrefix}${target ?? ""}`;
+    const keyed = replying || repeats;
+    const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
+    const after = !keyed ? undefined : landed ? r.finding.after : replyTarget(r, ref);
+    const target = replying ? after : undefined;
+    const key = landed ? r.finding.key : `${keyPrefix}${after ?? ""}`;
     const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
 
 ${r.report}`;
@@ -7107,11 +7110,11 @@ ${r.report}`;
         return { uid: undefined, key, after: undefined };
       throw error;
     }
-    const { out, replied } = posted;
+    const { out } = posted, answered = replying ? posted.replied : after;
     try {
-      return { uid: JSON.parse(out).comment?.uid, key, after: replied };
+      return { uid: JSON.parse(out).comment?.uid, key, after: answered };
     } catch {
-      return { uid: undefined, key, after: replied };
+      return { uid: undefined, key, after: answered };
     }
   }
   function noteFinding(job, r, ref, outcome, comment, posted) {
@@ -7143,10 +7146,10 @@ ${r.report}`;
     if ((!r.followUp || commented) && !shown.comments_truncated)
       noteFinding(job, r, ref, outcome, mine.at(-1));
   }
-  async function reportOn(job, r, ref, cwd, note, finding, replying = false) {
+  async function reportOn(job, r, ref, cwd, note, finding, replying = false, repeats = false) {
     let posted;
     try {
-      posted = await commentReport(job, r, ref, cwd, note, replying);
+      posted = await commentReport(job, r, ref, cwd, note, replying, repeats);
     } catch (error) {
       if (!isKataCode(error, "issue_not_found"))
         throw error;
@@ -7159,7 +7162,7 @@ ${r.report}`;
   }
   async function recordRun(job, r, exited) {
     if (r.waitsOn)
-      return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited);
+      return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, false, true);
     if (r.reportedOn && r.followUp)
       return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
     const where = await reportPlace(job, r);
@@ -7254,6 +7257,8 @@ ${newer}` : cut(r.held);
       await postReport(job, r, ref, cwd, shown, exited);
       r.followUp = true;
       r.idled = true;
+      const { metadata } = shown.issue, flag = metadata?.[META.attention];
+      r.asked = flag === "needs-human" || flag === "stuck" ? { [META.attention]: flag, [META.attentionMsg]: metadata?.[META.attentionMsg] } : undefined;
       const next = r.queuedExit, unchanged = r.report === posted;
       r.queuedExit = undefined;
       if (unchanged)
@@ -7434,7 +7439,7 @@ ${newer}` : cut(r.held);
     else {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, asked: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -7556,7 +7561,7 @@ ${newer}` : cut(r.held);
       const { record: _held, ...start } = event;
       return open(job, start, held);
     }
-    const firstTool = event.type === "ranTool" && !known?.ranTool;
+    const firstTool = event.type === "ranTool" && (!known?.ranTool || !!known.asked);
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
       return env.serial((queued) => unmark(queued, r), job).catch(env.debug);
@@ -7591,7 +7596,7 @@ ${newer}` : cut(r.held);
   }
   function used(delegate, within = NO_JOB) {
     const r = resolve(delegate);
-    if (!r || r.ranTool)
+    if (!r || r.ranTool && !r.asked)
       return Promise.resolve();
     const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
     return r.followUp ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {
@@ -7985,7 +7990,7 @@ ${newer}` : cut(r.held);
       if (!env.store.left || !plan.parent || plan.local)
         return;
       for (const r of unfinished()) {
-        if (r.reportedOn || r.blockedOn || r.parent && r.workspace || r.state !== "untracked" && refOf(r))
+        if (r.reportedOn || r.blockedOn || r.waitsOn || r.parent && r.workspace || r.state !== "untracked" && refOf(r))
           continue;
         r.reportedOn = { ref: plan.parent, workspace: plan.workspace };
         save(job, r);
