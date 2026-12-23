@@ -69,7 +69,7 @@ A call is refused, with nothing changed, when any item disagrees with Kata. The 
 
 - A new item that is `cancelled`, a duplicate or blank `content`, a `completed` item without enough message or evidence, a `cancelled` item without a reason.
 - A started item sent back as `pending`. To pause it, keep it `in_progress` and set `blocker`.
-- An open item missing from the list. If it was in the session's last accepted list, the model dropped it: keep it, or cancel it with a reason. If it was not, it was added outside the session (by the user or a teammate, in Kata) and counts as requested work: the refusal asks for it back unchanged and does not offer cancelling.
+- An open item missing from the list, unless [somebody else holds it](closing-rules.md), which may be left out. If it was in the session's last accepted list, the model dropped it: keep it, or cancel it with a reason. If it was not, it was added outside the session (by the user or a teammate, in Kata) and counts as requested work: the refusal asks for it back unchanged and does not offer cancelling.
 - An item Kata already closed, sent with a different status. Closed items stay as Kata has them (`completed` or `cancelled`); any `message`, `evidence` or `reason` resent with them is ignored and never written.
 
 If Kata fails part-way through the ops of one accepted call, the error says earlier changes may have been applied and ends with the current list in the same shape. A refused call's list never reaches Kata. The last accepted list's contents are saved per session; they tell a dropped item from one added outside.

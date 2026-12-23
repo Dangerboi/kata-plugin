@@ -17,7 +17,7 @@ import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs"
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
-import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, stayedOpenLine, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
+import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, stayedOpenLine, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, heldLeftOutLine, somebodyElseLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
 export type NativePhase = { name: string; tasks: { content: string; status: NativeStatus }[] };
@@ -70,6 +70,11 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 		// refused (or removed from the plan) at that mirror, and is not asked again on every unrelated change.
 		if (!task) { if (nativeOpen(wanted) && prev.get(content) !== wanted) adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" }); continue; }
 		const before = prev.get(content) ?? tried.get(content);
+		// Of an item somebody else holds only a new start is tried, so that Kata's refusal is shown; nothing else the list says of it is written.
+		if (task.owner && OPEN.has(task.status)) {
+			if (wanted === "in_progress" && before !== wanted && task.status === "pending") starts.push({ step: "start", task });
+			continue;
+		}
 		// Steps on an open task reach every open copy of the content (one title in several phases) that this session leads.
 		const mine = (group ?? []).filter(c => OPEN.has(c.status) && led(c));
 		if (before === wanted || (!mine.length && !led(task))) continue;
@@ -914,8 +919,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const open = state.plan.tasks.filter(t => OPEN.has(t.status));
 		if ("init" in aim) {
 			const { kept, was } = aim.init;
-			const left = open.filter(t => !t.ticket && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t));
-			const lines = left.filter(t => t.holder).map(held);
+			// Somebody else's item may be left out: nothing is written to it.
+			const left = open.filter(t => !t.ticket && !t.owner && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t));
+			const lines = left.filter(t => t.holder).map(t => heldLeftOutLine(t, wording));
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.
 			const listed = (tasks: Task[]) => tasks.map(t => `- "${t.content}" (${t.ref})`).join("\n");
@@ -928,8 +934,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if (op === "start" && aim.contents.length !== 1) return undefined;
 		const targets = open.filter(t => aim.contents.includes(t.content));
 		const lines = targets.filter(t => t.holder).map(held);
+		// An rm only takes the item out of the host's list. A done of a ticket item is refused by the check on the ticket below, whose words may carry the way to claim it.
+		if (op !== "rm") lines.push(...targets.filter(t => t.owner && (op !== "done" || !t.ticket)).map(t => somebodyElseLine(t.content, t.ticket ?? t.ref, t.owner!)));
 		if (op === "done") {
-			const own = targets.filter(t => !t.holder);
+			for (const t of targets) if (t.owner && t.ticket) await ticketRefused(job, t, lines);
+			const own = targets.filter(t => !t.holder && !t.owner);
 			const closes: string[] = [];
 			for (const t of own.filter(t => !t.ticket)) {
 				if (delegatedTask(t)) lines.push(delegatedDoneLine(t.content, t.ref));
@@ -952,15 +961,20 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 					continue;
 				}
 				// The item is done with its ticket left open, but only on a ticket it may write to: one another actor or teammate claimed, or a delegate holds, is refused.
-				try { await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
-				catch (error) {
-					if (outageOf(error)) { debug(error); continue; }
-					lines.push(ticketNotWritableLine(item.content, error instanceof OwnershipRefused ? `${error.why}${error.advice ? `. ${error.advice.replace(/\.+$/, "")}` : ""}` : messageOf(error), error instanceof OwnershipRefused && !!error.advice));
-				}
+				await ticketRefused(job, item, lines);
 			}
 			if (closes.length) lines.push(...closes, advice.doneAgain);
 		}
 		return lines.join("\n") || undefined;
+	}
+
+	// The line that refuses a done of a ticket item whose ticket this session may not write to; an outage says nothing of the owner.
+	async function ticketRefused(job: Job, item: Task, lines: string[]): Promise<void> {
+		try { await owned(kata.fresh(job), item.ticket!, state.plan.workspace, { mayClaim: "check", who: TICKET }); }
+		catch (error) {
+			if (outageOf(error)) { debug(error); return; }
+			lines.push(ticketNotWritableLine(item.content, error instanceof OwnershipRefused ? `${error.why}${error.advice ? `. ${error.advice.replace(/\.+$/, "")}` : ""}` : messageOf(error), error instanceof OwnershipRefused && !!error.advice));
+		}
 	}
 
 	// What a whole list's change is, in the ops Kata's rules know: every write of a whole list is an `init` (it leaves out whatever Kata holds open that it does
