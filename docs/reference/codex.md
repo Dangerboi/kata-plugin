@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: codex/gpt-6.2-sol, at: "2026-12-04T23:50:24Z" }
+generated: { by: codex/gpt-6.2-sol, at: "2026-12-23T23:39:38Z" }
 ---
 
 # Codex reference
@@ -30,7 +30,7 @@ The plugin has no settings file. Its variables must be in the environment Codex 
 |  | shared | none | `KATA_AUTHOR` | — | Existing actor. |
 |  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
-|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off` (also `0`, `false`, `no`) stops the labels the plugin puts on AgentsView sessions. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on Codex: the plugin puts no labels on its AgentsView sessions. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |

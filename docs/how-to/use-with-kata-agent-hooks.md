@@ -2,7 +2,7 @@
 type: Guide
 title: Use the plugins with Kata agent hooks
 description: Which hosts need Kata's agent hooks alongside the plugin, the command for each, and how inbox delivery is shared between the hook and the plugin.
-generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
+generated: { by: codex/gpt-6, at: "2026-12-23T23:39:38Z" }
 ---
 
 # Use with Kata agent hooks
@@ -51,11 +51,11 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode, unless its `contract` option is on and no loaded Kata adapter supplies the contract; pi under the native adapter | Codex; oh-my-pi; pi without the native adapter; OpenCode with its `contract` option on and no loaded Kata adapter supplying the contract; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); Antigravity; Hermes |
+| Who writes the inbox section | OpenCode, unless its `contract` option is on and no loaded Kata adapter supplies the contract; pi under the native adapter | Codex; oh-my-pi; pi without the native adapter; OpenCode with its `contract` option on and no loaded Kata adapter supplying the contract; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); dsh; Antigravity; Hermes |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
-A delegate reads an inbox only when the lead has a session address: `KATA_INBOX_USER=<actor>/<name>`, or, with `KATA_INBOX_USER` unset and the host's session-inbox switch on, `<actor>/<prefix>-<folder>-<id6>` (or `<actor>/<KATA_TEAMMATE>`) for a main session whose actor Kata's daemon names: see [give delegates an inbox](give-delegates-an-inbox.md). `/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
+A delegate reads an inbox only when the lead has a session address: `KATA_INBOX_USER=<actor>/<name>`, or, with `KATA_INBOX_USER` unset, the address the plugin derives on every host but OpenCode and Antigravity, `<actor>/<prefix>-<folder>-<id6>` (or `<actor>/<KATA_TEAMMATE>`), for a main session whose actor Kata's daemon names. OpenCode and dsh delegates read none: see [give delegates an inbox](give-delegates-an-inbox.md). `/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
 
 ## Codex
 

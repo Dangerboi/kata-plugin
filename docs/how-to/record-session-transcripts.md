@@ -2,7 +2,7 @@
 type: Guide
 title: Record the agent session on each Kata close
 description: How to have Kata record which agent session closed an issue and link it in AgentsView, including per-host overrides, session_id_env and how to check it.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-12T08:42:59Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:39:38Z" }
 ---
 
 # Record agent sessions on closes
@@ -81,6 +81,6 @@ A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` en
 
 Going from an issue to its sessions, or from a session to its issues, you have these lookups:
 
-- `agentsview session list --label kata=<project>#<id>` lists the sessions the plugin labelled with the issue: a delegate's own session and, for the lead, the plan parent and the issues it closed itself. It needs [AgentsView](https://github.com/kenn-io/agentsview) installed. The plugin sets the labels in the background when `agentsview` is on `PATH` and stops when `KATA_AGENTSVIEW_LABELS` is `off`; see your host's reference (for example [oh-my-pi](../reference/oh-my-pi.md#agentsview-labels)).
-- `kata list --meta <host>.delegate_session_id=<id>` (`omp`, `pi`, `opencode` or `claude`) finds the issue a delegate's session worked, from the id AgentsView lists the session under.
+- `agentsview session list --label kata=<project>#<id>` lists the sessions the plugin labelled with the issue: a delegate's own session and, for the lead, the plan parent and the issues it closed itself. It needs [AgentsView](https://github.com/kenn-io/agentsview) installed. The oh-my-pi, pi, OpenCode and Claude Code plugins set the labels in the background when `agentsview` is on `PATH` and stop when `KATA_AGENTSVIEW_LABELS` is `off`; the other hosts' plugins set none. See your host's reference (for example [oh-my-pi](../reference/oh-my-pi.md#agentsview-labels)).
+- `kata list --status all --meta <host>.delegate_session_id=<id>` (`omp`, `pi`, `opencode` or `claude`) finds the issue a delegate's session worked, from the id AgentsView lists the session under. Keep `--status all`: `kata list` shows open issues only by default, and a delegate usually closes its issue.
 - `kata audit closes` exists from Kata 0.24.0, but it has no `--issue` or `--session` filter and its rows carry no `transcript` field until kenn-io/kata#1399, so use the two lookups above.

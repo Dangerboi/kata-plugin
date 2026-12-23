@@ -2,7 +2,7 @@
 type: Reference
 title: Pi extension settings and behavior
 description: Reference for the pi Kata extension, covering its package and entry point, what it does on each pi event, the /todo and /kata commands, the guard on Kata refs in repository content and AgentsView labels.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:39:38Z" }
 ---
 
 # Pi reference
@@ -106,7 +106,7 @@ Limits: pi-subagents allows one registration per parent session, so when another
 
 ## AgentsView labels
 
-With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta pi.delegate_session_id=<id>` the issues a delegate's session worked.
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --status all --meta pi.delegate_session_id=<id>` the issues a delegate's session worked.
 
 - A pi child's own session is labelled with its issue at its first tool use, under `pi:<its session id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
 - The lead's session (`pi:<session id>`) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: `todo done` of a ticket item, and a `kata close` in its `bash` tool. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled.

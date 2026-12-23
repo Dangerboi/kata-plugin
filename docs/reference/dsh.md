@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T12:00:00Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-23T23:39:38Z" }
 ---
 
 # dsh reference
@@ -27,7 +27,7 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `defaultProject` | shared | none | `KATA_DEFAULT_PROJECT` | option | Existing Kata project that collects the plans of folders without a project. |
 |  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract. |
 | `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false` or `no` (or the JSON `false`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); either source turning it off wins. `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
-|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on dsh: the plugin puts no labels on its AgentsView sessions. No option. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
@@ -41,7 +41,7 @@ The plugin names what it cannot do on stderr, the channel dsh shows for plugins,
 
 dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). On a Kata that requires a token, the model’s shell has none, so the gate’s `kata close` and a subagent’s retry fail authentication; the upstream asks are for dsh to pass `KATA_*` to the shell or for Kata to provide a token source outside the scrubbed names. Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
 
-When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's daemon identifies its actor; set `KATA_INBOX_USER` for a fixed address instead. Delegates use the lead's session address for hand-back. Replies to comments use the session teammate, so they reach a derived address only when that teammate matches its name.
+When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's daemon identifies its actor; set `KATA_INBOX_USER` for a fixed address instead. A subagent has no inbox of its own; the lead's session address is where its hand-back goes. Replies to comments use the session teammate, so they reach a derived address only when that teammate matches its name.
 
 ## The `todo_write` tool
 

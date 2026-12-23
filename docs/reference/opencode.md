@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-18T19:00:46Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:39:38Z" }
 ---
 
 # OpenCode reference
@@ -173,7 +173,7 @@ See [limits](../explanation/limits.md).
 
 ## AgentsView labels
 
-With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta opencode.delegate_session_id=<id>` the issues a delegate's session worked.
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --status all --meta opencode.delegate_session_id=<id>` the issues a delegate's session worked.
 
 - An OpenCode subagent's own session is labelled with its issue at its first tool use, under `opencode:<its session id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
 - The lead's session (`opencode:<session id>`) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: `todowrite` marking a ticket item `completed`. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled. OpenCode runs no result observer, so a `kata close` in the lead's shell is not labelled.

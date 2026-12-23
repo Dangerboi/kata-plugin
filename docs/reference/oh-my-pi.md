@@ -2,7 +2,7 @@
 type: Reference
 title: Oh-my-pi plugin settings and behavior
 description: Reference for the oh-my-pi Kata plugin, covering settings, the Kata todo backend, delegates, ticket items, claim detection, behavior when Kata is unreachable, hooks, the inbox and AgentsView labels.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-06T23:24:58Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:39:38Z" }
 ---
 
 # Oh-my-pi reference
@@ -203,7 +203,7 @@ In an interactive session, typing `#` and part of a ticket id or title word offe
 
 ## AgentsView labels
 
-With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta omp.delegate_session_id=<id>` the issues a delegate's session worked.
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --status all --meta omp.delegate_session_id=<id>` the issues a delegate's session worked.
 
 - An omp delegate's own session is labelled with its issue at its first tool use, under `omp:<its session id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
 - The lead's session (`omp:<session id>`) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: `todo` closing a ticket item, and a `kata close` in its `bash` tool. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled.

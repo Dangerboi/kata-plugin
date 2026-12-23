@@ -2,7 +2,7 @@
 type: Reference
 title: Claude Code plugin settings and behavior
 description: Reference for the kata-cc Claude Code mod, covering settings, the todo tool, delegates, shell handling, Kata refs in repository content, session settling, display, the live inbox and AgentsView labels.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:39:38Z" }
 ---
 
 # Claude Code reference
@@ -144,7 +144,7 @@ See [limits](../explanation/limits.md#claude-code).
 
 ## AgentsView labels
 
-With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta claude.delegate_session_id=<id>` the issues a delegate's session worked.
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --status all --meta claude.delegate_session_id=<id>` the issues a delegate's session worked.
 
 - A subagent's own session is labelled with its issue at its first tool use, under `agent-<agent id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
 - The lead's session (its own session id, bare) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: a ticket item marked completed, and a `kata close` in its `Bash` tool. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled. A teammate has no known AgentsView id and is not labelled.
