@@ -131,6 +131,8 @@ test("a resume spawn while the settle's list read is pending also cancels it", a
 	release();
 	await Promise.all([deciding, resumed]);
 	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	// A resume may only ask a question: what the turn end marked goes at the run's first tool use.
+	await h.agentCall("agent-resume-race", "Read");
 	expect(await labelsOf(ref)).not.toContain("needs-review");
 });
 

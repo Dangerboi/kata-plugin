@@ -497,6 +497,9 @@ test("an agent still running when its session is resumed in the same process is 
 	expect((await show(first)).issue.metadata[KEYS.subagent]).toBeDefined();
 	await h.agentTurn("agent-first", "Parser written after the return.");
 	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
-	expect((await show(first)).issue.metadata[KEYS.status]).toBe("completed");
+	// It ended without closing: handed back as an agent that completed, not one the switch aborted.
+	const { issue } = await show(first);
+	expect(issue.metadata["todo.status"]).toBe("pending");
+	expect(issue.metadata["work.attention_msg"]).toContain("completed without closing");
 	expect((await fixture.reportsOn(first)).join("\n")).toContain("Parser written after the return.");
 }, 30_000);

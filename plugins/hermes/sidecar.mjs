@@ -259,6 +259,17 @@ var HAND_BACK_NOTICE = sentenceMatcher(handBackNotice);
 var isHandBackAttention = (text) => typeof text === "string" && HAND_BACK_ATTENTION.test(text);
 var handedBackBy = (text) => typeof text === "string" ? HAND_BACK_ATTENTION.exec(text)?.[1] : undefined;
 var isHandBackNotice = (text) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
+var STRANDED = "'s item has open child issues no agent of its run closes (";
+var failedRunAttention = (name, reason) => `${name} failed: ${reason}`;
+var endedRunAttention = (name) => `${name} ended with the session`;
+var stoppedRunAttention = (name, reason) => `${name} was stopped${reason ? `: ${reason}` : ""}`;
+function isPluginAttention(text, name) {
+  if (typeof text !== "string")
+    return false;
+  if (isHandBackAttention(text) || text.includes(STRANDED))
+    return true;
+  return !!name && (text === endedRunAttention(name) || text === stoppedRunAttention(name) || text.startsWith(`${stoppedRunAttention(name)}: `) || text.startsWith(failedRunAttention(name, "")));
+}
 var HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|attachment):)[0-9a-hjkmnp-tv-z]{4,}):[0-9a-hjkmnp-tv-z]{6,}(?![\w-])/;
 var namesHandle = (text) => !!text && HANDLE.test(text);
 var HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
@@ -6842,7 +6853,8 @@ function createDelegates(env) {
         await env.kata.run(job, ["meta", "unset", ref, key], cwd);
     }
     issue = await env.guard.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
-    issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
+    if (!r.followUp || sweepMarked(issue))
+      issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
     r.ref = ref;
     r.state = "assigned";
     await unmark(job, r);
@@ -7052,11 +7064,11 @@ function createDelegates(env) {
       return to && isHandBackNotice(held?.message) ? [{ to, from: held.from }] : [];
     });
   }
-  async function clearHandBack(job, ref, cwd, issue) {
+  async function clearHandBack(job, ref, cwd, issue, name) {
     const meta = issue.metadata ?? {};
-    const marked = isHandBackAttention(meta[META.attentionMsg]), notices = handBackNotices(meta);
+    const marked = isPluginAttention(meta[META.attentionMsg], name), notices = handBackNotices(meta);
     if (!marked && !notices.length)
-      return false;
+      return;
     let current = issue;
     if (hasLabel(issue, NEEDS_REVIEW))
       current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
@@ -7067,25 +7079,22 @@ function createDelegates(env) {
     }
     for (const { to, from } of notices)
       await clearSlot(job, ref, cwd, to, from);
-    return true;
   }
   async function unmark(job, r) {
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
-      if (issue.status === "open" && holding(r, issue) && await clearHandBack(job, r.ref, r.binding.workspace, issue)) {
-        r.unmarked = true;
-        save(job, r);
-      }
+      if (issue.status === "open" && holding(r, issue))
+        await clearHandBack(job, r.ref, r.binding.workspace, issue, nameOf(r));
     } catch (error) {
       env.debug(error);
     }
   }
   const waits = ({ metadata }) => metadata?.[META.status] === "blocked" || metadata?.[META.status] === "completed" && !!metadata[META.prUrl];
-  function ownFlag({ metadata }) {
+  function ownFlag({ metadata }, name) {
     const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
-    return (flag === "needs-human" || flag === "stuck") && !isHandBackAttention(message) && message !== CLAIM_EXPIRED && !(typeof message === "string" && message.startsWith(waitingOnReviewReason("")));
+    return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, name) && message !== CLAIM_EXPIRED && !(typeof message === "string" && (message.startsWith(waitingOnReviewReason("")) || message.startsWith(waitingOnMerge(""))));
   }
   async function clearMarks(job, ref, cwd, issue, { revision = issue.revision, outcome, release = false } = {}) {
     if (issue.status !== "closed")
@@ -7100,7 +7109,7 @@ function createDelegates(env) {
         writes.push(["meta", "unset", ref, key]);
     };
     const flagged = meta[META.attention] === "needs-human" || meta[META.attention] === "stuck";
-    if (isHandBackAttention(meta[META.attentionMsg])) {
+    if (isPluginAttention(meta[META.attentionMsg])) {
       if (flagged)
         set(META.attention, "ok");
       unset(META.attentionMsg);
@@ -7305,7 +7314,7 @@ ${newer}` : cut(r.held);
       env.plan.patchItem(ref, issue);
       env.workflow?.closed(r);
       const mine = (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate);
-      const unanswered = r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && mine.length > 0 && !mine.some((c) => ownComment(c, r.teammate));
+      const unanswered = !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && mine.length > 0 && !mine.some((c) => ownComment(c, r.teammate));
       if (unanswered)
         await reportOn(job, r, ref, cwd, "after a follow-up", exited);
       if (holding(r, issue))
@@ -7374,7 +7383,7 @@ ${newer}` : cut(r.held);
     const holds = env.held.heldBy(ref) === r.id;
     if (r.exited === "failed" && holds)
       env.held.cancel(ref);
-    const quiet = !!r.leaveOpen && !failedExit && !r.unmarked || holds && r.exited !== "failed";
+    const quiet = !!r.leaveOpen && !failedExit || holds && r.exited !== "failed";
     if (!quiet)
       await exitNote(job, r, ref, cwd);
     if (!quiet)
@@ -7394,7 +7403,7 @@ ${newer}` : cut(r.held);
     const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
     if (!decision)
       return false;
-    if (ownFlag(decision))
+    if (ownFlag(decision, nameOf(r)))
       return true;
     const written = await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, decision);
     await env.guard.work(job, ref, META.attention, value, cwd, written);
@@ -7509,7 +7518,7 @@ ${newer}` : cut(r.held);
     else {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, unmarked: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -8053,17 +8062,16 @@ ${newer}` : cut(r.held);
         }
     },
     settle,
-    leave() {
-      const plan = env.plan.current(), changed = [];
-      if (!plan.parent || plan.local)
-        return changed;
+    leave(job) {
+      const plan = env.plan.current();
+      if (!env.store.left || !plan.parent || plan.local)
+        return;
       for (const r of unfinished()) {
         if (r.reportedOn || r.blockedOn || r.parent && r.workspace || r.state !== "untracked" && refOf(r))
           continue;
         r.reportedOn = { ref: plan.parent, workspace: plan.workspace };
-        changed.push(r);
+        save(job, r);
       }
-      return changed;
     }
   };
 }
@@ -13572,6 +13580,8 @@ ${task.content}` : task.ref || task.content;
     if (switchedAway && endedSession !== currentId && !state.plan.local)
       await endLead(job).catch(debug);
     const ending = switchedAway ? leaving() : undefined;
+    if (switchedAway || switchedToFork)
+      delegates.leave(job);
     let source;
     if (switchedToFork)
       source = leaving();

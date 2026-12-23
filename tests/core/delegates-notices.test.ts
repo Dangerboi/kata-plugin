@@ -192,14 +192,11 @@ test("a follow-up that runs no tool keeps the hand back's marks; one that works 
   expect(await marks()).toEqual(marked);
   await a.delegates.apply({ type: "exited", id: "hb2", outcome: "completed" });
   expect(await marks()).toEqual(marked);
-  // Told to leave the issue open, a run that had taken the marks off still puts them back.
-  for (const prompt of [text, `${text}. Leave the Kata issue open.`]) {
-    await a.delegates.apply(a.started("hb2", prompt));
-    await a.delegates.apply({ type: "ranTool", id: "hb2" });
-    expect(await marks()).toEqual({ review: false, notices: 0, attention: "ok" });
-    await a.delegates.apply({ type: "exited", id: "hb2", outcome: "completed" });
-    expect(await marks()).toEqual(marked);
-  }
+  await a.delegates.apply(a.started("hb2", text));
+  await a.delegates.apply({ type: "ranTool", id: "hb2" });
+  expect(await marks()).toEqual({ review: false, notices: 0, attention: "ok" });
+  await a.delegates.apply({ type: "exited", id: "hb2", outcome: "completed" });
+  expect(await marks()).toEqual(marked);
 });
 
 // Hand-back clears pass `--if-from <the sender the slot was read with>`: a slot another sender filled since survives.

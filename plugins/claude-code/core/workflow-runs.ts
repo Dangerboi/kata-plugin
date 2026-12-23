@@ -1,6 +1,6 @@
 // Generated from core/workflow-runs.ts; edit there.
 import { FINAL, nameOf, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
-import { untrackedMarker } from "./delegate-text";
+import { untrackedMarker, failedRunAttention, endedRunAttention, stoppedRunAttention, strandedAttention } from "./delegate-text";
 import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
@@ -227,7 +227,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		} else if (stranded.length) {
 			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
 			const { issue } = view;
-			const flagged = await ports().flag(job, r, ref, cwd, issue, "stuck", `${nameOf(r)}'s item has open child issues no agent of its run closes (${stranded.join(", ")}), so the plugin did not close it.`);
+			const flagged = await ports().flag(job, r, ref, cwd, issue, "stuck", strandedAttention(nameOf(r), stranded));
 			ports().notices.tell(keys.closeStuck(ref, r.id), autoCloseStuckLine(nameOf(r), ref, stranded, flagged), r.leadSessionId);
 			await ports().handBack(job, r, ref, cwd, true, false);
 			return false;
@@ -259,7 +259,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			return;
 		}
 		const reason = r.failure?.reason;
-		const said = exited === "failed" ? `${name} failed: ${reason ?? "no reason given"}` : r.lostExit || exited === "ended" ? `${name} ended with the session` : `${name} was stopped${reason ? `: ${reason}` : ""}`;
+		const said = exited === "failed" ? failedRunAttention(name, reason ?? "no reason given") : r.lostExit || exited === "ended" ? endedRunAttention(name) : stoppedRunAttention(name, reason);
 		await ports().flag(job, r, ref, cwd, issue, "stuck", said);
 		await ports().handBack(job, r, ref, cwd, true, false, "blocked");
 		// An assignment that never landed leaves no delegate marks for the hand back to write over: the status is written directly.

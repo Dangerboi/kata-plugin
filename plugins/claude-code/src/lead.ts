@@ -75,12 +75,10 @@ async function create($: EngineInterface): Promise<Runtime> {
 					const back = rt.left.get(ctx.held.id);
 					rt.left.delete(ctx.held.id);
 					for (const [id, record] of back?.records ?? []) if (running(record)) ctx.held.records.set(id, record);
-					const changed = before ? rt.core.delegates.leave() : [];
 					rt.bound = ctx.held;
 					if (!before) return;
 					const unfinished = [...before.records.values()].some(record => !describe(record).settled);
 					if (unfinished) rt.left.set(before.id, before);
-					for (const record of changed) keep(record);
 					void before.writer.end(owed || unfinished).catch(rt.debug);
 				},
 				// Before the core's first switch the records are those of the session the events belong to.

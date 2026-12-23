@@ -3,6 +3,7 @@ import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "../suppo
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 import { settled } from "./delegates-findings-helpers";
+import { strandedAttention } from "../../core/delegate-text";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
@@ -404,4 +405,18 @@ test("a finished subagent that closes its item on a follow-up without a comment 
   expect(view.issue.status).toBe("closed");
   expect((await bodies(ref)).filter(body => body.includes("Counted the second folder"))).toHaveLength(1);
   expect(view.issue.metadata[DELEGATE.subagent]).toBeUndefined();
+});
+
+test("the plugin's stuck flag for open child issues is no question of the subagent's: a follow-up that works clears it", async () => {
+  const text = "Build the stranded widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "stranded", text, "First pass.");
+  await kata(["meta", "set", ref, "work.attention", "stuck", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", strandedAttention("stranded", ["delegates-test#ab12"]), "--json"]);
+  await a.delegates.apply(a.started("stranded", text));
+  await a.delegates.apply({ type: "ranTool", id: "stranded" });
+  const { metadata } = (await show(ref)).issue;
+  expect(metadata["work.attention"]).toBe("ok");
+  expect(metadata["work.attention_msg"]).toBeUndefined();
 });
