@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Status
+
+- The status warns about a teammate name Kata refuses and an inbox poll interval that is not a number. Thanks to @salmonumbrella ([#725](https://github.com/Dangerboi/kata-plugin/issues/725)).
+
 ### Changed
 
 #### Plans
@@ -16,6 +22,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - `/todo block <task>` blocks the task it names; a reason goes after `--`. Thanks to @salmonumbrella ([#718](https://github.com/Dangerboi/kata-plugin/issues/718)).
 
 ### Fixed
+
+#### Settings
+
+- A path setting that starts with `~/` (the Kata executable, the debug file, the contract source, the Node path) is read as a path in the home folder. Thanks to @salmonumbrella ([#724](https://github.com/Dangerboi/kata-plugin/issues/724)).
+- An error Kata gives over a configured ref, default project or teammate names the variable or option to check. Thanks to @salmonumbrella ([#725](https://github.com/Dangerboi/kata-plugin/issues/725)).
 
 #### Plans
 
@@ -33,6 +44,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A list that leaves out another session's item is told to keep it in the list, instead of only to take it over. Thanks to @salmonumbrella ([#752](https://github.com/Dangerboi/kata-plugin/issues/752)).
 - `init` on a parent no longer stops at another session's task that waits on a merge, and a refused takeover changes nothing. Thanks to @salmonumbrella ([#546](https://github.com/Dangerboi/kata-plugin/issues/546), [#573](https://github.com/Dangerboi/kata-plugin/issues/573)).
 - An automatic parent two sessions share is closed by the one that ends last. Thanks to @salmonumbrella ([#577](https://github.com/Dangerboi/kata-plugin/issues/577)).
+- A question that ends in a closing quote, bracket or Markdown mark, or in a question mark of another script, is not followed by a reminder to go on working. Thanks to @salmonumbrella ([#607](https://github.com/Dangerboi/kata-plugin/issues/607)).
+- A step that names a ticket of a project with a space or non-Latin letters in its name works that ticket. Thanks to @salmonumbrella ([#794](https://github.com/Dangerboi/kata-plugin/issues/794)).
+- A step that starts with `PR#1234:`, `issue#1234:` or `GH#1234:` is a plain step, unless a Kata project has that name. Thanks to @salmonumbrella ([#818](https://github.com/Dangerboi/kata-plugin/issues/818)).
+- The `kata` commands the plugin prints quote a ref whose project name has a space. Thanks to @salmonumbrella ([#796](https://github.com/Dangerboi/kata-plugin/issues/796)).
+- A block's `message` is kept as its reason. Thanks to @salmonumbrella ([#767](https://github.com/Dangerboi/kata-plugin/issues/767)).
+- `docbank:` evidence is described as a path inside Docbank, and an error for a path Docbank does not have says so. Thanks to @salmonumbrella ([#518](https://github.com/Dangerboi/kata-plugin/issues/518)).
+- Two slips in the texts the plugin writes: "a item", and a dropped item's reason that ended in two full stops. Thanks to @salmonumbrella ([#791](https://github.com/Dangerboi/kata-plugin/issues/791)).
 
 #### Delegates
 
@@ -49,6 +67,21 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - When a subagent's only report was a question and it then closes its item without a comment, its last report is added. Thanks to @salmonumbrella ([#737](https://github.com/Dangerboi/kata-plugin/issues/737)).
 - A background subagent that ends after `/clear` or `/resume` reports to the plan it was started from, and its item is settled there at once (a Workflow agent's when that session is resumed). Thanks to @salmonumbrella ([#787](https://github.com/Dangerboi/kata-plugin/issues/787)).
 - Returning to a session right after leaving it no longer loses what is saved then.
+
+#### Repository content
+
+- A known issue written as `#id` is kept out of commits and files too. Thanks to @salmonumbrella ([#750](https://github.com/Dangerboi/kata-plugin/issues/750)).
+
+#### Display
+
+- The `#` menu keeps matching while a word with a hyphen or a dot is typed. Thanks to @salmonumbrella ([#723](https://github.com/Dangerboi/kata-plugin/issues/723)).
+- The plan band goes away once every item is done or dropped. Thanks to @salmonumbrella ([#574](https://github.com/Dangerboi/kata-plugin/issues/574)).
+
+#### Status
+
+- The status gives the whole reason why Kata or its hook settings could not be read. Thanks to @salmonumbrella ([#748](https://github.com/Dangerboi/kata-plugin/issues/748)).
+- The status says that Kata's built-in contract is in use when the configured contract file does not exist. Thanks to @salmonumbrella ([#779](https://github.com/Dangerboi/kata-plugin/issues/779)).
+- `/kata inbox` says why the session has no inbox address of its own. Thanks to @salmonumbrella ([#778](https://github.com/Dangerboi/kata-plugin/issues/778)).
 
 ## [3.12.0] - 2026-12-20
 
