@@ -562,13 +562,14 @@ test("coming back to a /branch whose agent still runs is a return, not a second 
 		return { id: fork };
 	});
 	expect(runtime()!.latest!.held.header).toEqual({ parentSession: source });
+	expect((await h.todo({ op: "view" })).result).toContain("Document the parser output");
 	await spawnTwo(h);
 	await resume(h, source);
 	await resume(h, fork);
 	await h.idle();
 	expect(runtime()!.left.has(fork)).toBe(false);
 	expect(runtime()!.latest!.held.records.size).toBe(2);
-	expect(runtime()!.latest!.held.header).toBeUndefined();
+	expect(runtime()!.latest!.sessionManager!.getHeader!()).toBeFalsy();
 }, 30_000);
 
 test("reports that arrived during an outage, of an agent with an item and of one without, are settled when the same process resumes their session", async () => {

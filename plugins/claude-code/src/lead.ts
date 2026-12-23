@@ -4,7 +4,7 @@ import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import { describe, savedForm, type DelegateRecord, type StoredDelegate } from "../core/delegate-record";
-import { encodeFinished, finishedEntry, savedSnapshot } from "../core/saved-state";
+import { encodeFinished, finishedEntry } from "../core/saved-state";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
 import { canonicalPath } from "../core/canonical-path";
@@ -214,8 +214,7 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	}
 	const session: Session = {
 		id,
-		// A fork reads its source only until it has a snapshot of its own: after that a return to it is no new fork.
-		header: kept ? (savedSnapshot(kept.writer.entries, NAMESPACE) ? undefined : kept.header) : source && { parentSession: source.id },
+		header: kept ? kept.header : source && { parentSession: source.id },
 		writer: kept?.writer ?? sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
 		records: new Map(),
 		workflowNames: kept?.workflowNames ?? new Map(),
