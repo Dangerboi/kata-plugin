@@ -69,13 +69,15 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 			continue;
 		}
 		const task = representative(group);
+		// Somebody else's item: the shared refusal and diff say what may be done with it.
+		if (task.owner) continue;
 		if (item.status === "pending" && (task.status === "in_progress" || task.status === "blocked")) problems.push(`"${item.content}" is already started in Kata: keep it in_progress and record the wait with kata comment ${task.ref ?? "<ref>"}`);
 		else if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
 		else if (item.status === "completed" && OPEN.has(task.status) && itemTicket(item.content)) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
 	}
 	const told = new Set<string>();
 	if (!refusedByCore) for (const task of plan) {
-		if (listed.has(task.content) || told.has(task.content) || !OPEN.has(task.status)) continue;
+		if (listed.has(task.content) || told.has(task.content) || !OPEN.has(task.status) || task.owner) continue;
 		told.add(task.content);
 		problems.push(accepted.has(task.content)
 			? `"${task.content}" is missing from the list: keep it, or drop it in your shell first: ${wontfixCommand(task.ref ?? "<ref>")}`

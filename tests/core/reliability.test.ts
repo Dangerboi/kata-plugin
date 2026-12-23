@@ -480,8 +480,11 @@ test("a drop whose wontfix close Kata deferred points at the other close reasons
   expect(text).not.toContain("Kata: closed as wontfix");
 });
 test("a phase drop that closed one task as wontfix and was then refused on the next still points at the other close reasons", async () => {
-  const a = app(); const p = await init(a, ["First", "Second"]);
-  await kata(["meta", "set", await child(p, "Second"), "teammate", "someone-else", "--json"]);
+  let second = "";
+  // The task changes hands once the first close is on its way, after the plan was read.
+  const a = app({ before: async (args: string[]) => { if (args[0] === "close" && second) { const ref = second; second = ""; await kata(["meta", "set", ref, "teammate", "someone-else", "--json"]); } } });
+  const p = await init(a, ["First", "Second"]);
+  second = await child(p, "Second");
   const result = await a.call({ op: "drop", phase: "Tasks", message: "Dropping the phase." });
   expect(result.failed).toBeDefined();
   expect((await issueOf(await child(p, "First"))).closed_reason).toBe("wontfix");
@@ -572,14 +575,14 @@ test("refused replacement leaves every previous task unchanged", async () => {
   expect(await issueOf(first)).toEqual(before);
   expect(await issueOf(second)).toEqual(foreign);
 });
-test("refused replacement retains a previously promised completion", async () => {
+test("a list that leaves out another actor's task retains a previously promised completion", async () => {
   const closes = throttled(promisedDone);
   const a = app({ before: closes.before });
   const p = await init(a); const first = await child(p, "First"), second = await child(p, "Second");
   expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
   await kata(["claim", second, "--as", "actor-b", "--force", "--json"]);
   const foreign = await issueOf(second);
-  expect((await a.call({ op: "init", items: ["First"] })).failed).toBeDefined();
+  expect((await a.call({ op: "init", items: ["First"] })).failed).toBeUndefined();
   closes.release();
   await resumeAfterRetry(a);
   expect((await issueOf(first)).status).toBe("closed");

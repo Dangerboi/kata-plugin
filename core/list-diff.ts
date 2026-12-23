@@ -2,7 +2,7 @@
 import { itemTicket, proofProblem } from "./model";
 import { QUALIFIED_REF_ONLY } from "./refs";
 import { OPEN, type Status } from "./status";
-import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording } from "./wording";
+import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -81,6 +81,12 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		// The item is compared with the copy that stands for it (see representative); its ops reach every open copy, except
 		// copies that share a ref, which todowrite cannot name (see names).
 		const current = representative(all);
+		// An item somebody else holds is theirs: closing, dropping or blocking it is refused, a new start gets the ownership check's refusal, and anything else leaves it as it is.
+		if (OPEN.has(current.status) && current.owner) {
+			if (item.status === "completed" || item.status === "cancelled" || (blocker && current.status !== "blocked")) problems.push(somebodyElseLine(item.content, current.ref, current.owner));
+			else if (item.status === "in_progress" && current.status === "pending") starts.push({ op: "start", task: item.content });
+			continue;
+		}
 		if (!OPEN.has(current.status)) {
 			// Copies closed both ways read back as completed, but dropping an item with a completed copy leaves exactly that mix,
 			// so either closed status is the same item.
@@ -93,7 +99,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			}
 			continue;
 		}
-		const copies = all.filter(t => OPEN.has(t.status));
+		const copies = all.filter(t => OPEN.has(t.status) && !t.owner);
 		if (item.status === "completed") {
 			// The proof resent with a reopened task is the one its earlier close already took.
 			if (copies.some(t => t.reopened)) problems.push(listItemReopened(item.content));
@@ -124,7 +130,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 
 	const reported = new Set<string>();
 	for (const t of plan) {
-		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status)) continue;
+		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner) continue;
 		reported.add(t.content);
 		problems.push(listItemMissing(t.content, accepted.has(t.content)));
 	}

@@ -488,7 +488,7 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -526,9 +526,9 @@ export const ownership = {
 	changed: (ref: string) => `Kata issue ${ref} changed since the task was selected`,
 	delegated: (ref: string) => `Kata issue ${ref} belongs to a delegate`,
 	closed: (ref: string) => `Kata issue ${ref} is closed or unavailable`,
-	teammate: (ref: string, assigned: string | undefined, own: string | undefined) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}`,
+	teammate: (ref: string, assigned: string | undefined, own: string | undefined, owner?: string) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}${owner ? `, and ${owner} owns it` : ""}`,
 	lost: (ref: string, actor: string) => `Kata issue ${ref} is no longer owned by ${actor}`,
-	notOwned: (ref: string, actor: string, teammate: string | undefined) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
+	notOwned: (ref: string, actor: string, teammate: string | undefined, owner?: string) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}${owner ? `: ${owner} owns it` : ""}`,
 	// Kata's claim writes no teammate, so a session that has one also sets it, as the plugin's own claim does.
 	claimHint: (ref: string, owner: string, teammate?: { key: string; value: string }) => `It is owned by ${owner}. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}${teammate ? ` && kata meta set ${ref} ${teammate.key} ${teammate.value}` : ""}\` first.`,
 	noRevision: (ref: string) => `Kata issue ${ref} has no valid metadata revision`,
@@ -571,14 +571,14 @@ export const explicitParentKeepsLine = (parent: string, project: string) => `The
 export const keptQualifiedParentLine = (parent: string, workspace: string) => `This session now runs outside ${workspace}, but KATA_REF is the short id ${shortIdOf(parent)}, which could name another project's issue there. The plan stays on ${parent}. Set KATA_REF=${parent} to keep it there.`;
 export const closeDroppedLine = (ref: string, reason: string) => `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`;
 export const initDelegatedLine = (refs: string[]) => `init refused: ${refs.length} ${refs.length === 1 ? "task is" : "tasks are"} delegated (${refs.join(", ")}). Wait for ${refs.length === 1 ? "it" : "them"}, or append instead.`;
-export const leavesOutHeldLine = (held: { status: Status; content: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nIf that session crashed or was killed, take them over first (${wording.takeOverFirst}), or keep them in the list.`;
+export const leavesOutHeldLine = (held: { status: Status; content: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nKeep them in the list. Only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
 export const leavesOutOpenLine = (open: { status: Status; content: string }[], wording: ToolWording) => `The new list leaves out open tasks, so nothing changed:\n${open.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\n${wording.leftOut}`;
 export const BODY_NO_AUTO_PARENT = "body is for the automatic parent init creates, and this init creates none (the plan already has a parent, or every item is a ticket item), so nothing changed. Drop body.";
 export const BODY_WITH_REF = "body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.";
 export const BODY_SEVERAL_ITEMS = "body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.";
 export const BODY_TICKET_ITEM = "body is for a task the plugin creates, and a ticket item uses its ticket's issue, so nothing changed. Drop body.";
 export const replayFailedLine = (why: string) => `Kata is reachable again, but the local plan could not be replayed into it: ${why}`;
-export const initTakeoverLine = (wording: ToolWording) => `init does not take tasks over, so nothing changed. Take them over first (${wording.takeOverFirst}), then init.`;
+export const initTakeoverLine = (wording: ToolWording) => `init does not take tasks over, so nothing changed. Run it again without takeover, keeping the tasks another session started in the list; only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
 export const BLANK_NAMES = "Task and phase names must not be blank.";
 export const WORKSPACE_TICKETS_ONLY = "workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.";
 export const workspaceLeavesOpenLine = (project: string, parent: string, left: { status: Status; content: string }[]) => `init with workspace makes a new plan in ${project}, and the open tasks of ${parent} would stay in ${projectOf(parent)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`;
@@ -618,6 +618,10 @@ export const gaveUpLine = (ref: string, attempts: number, code: string | undefin
 export const dropRefusedLine = (content: string, ref: string, open: string[], held: boolean) => `"${content}" cannot be dropped yet: Kata closes ${ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held ? " Its held done stays; block the item to cancel it." : ""}`;
 export const doneHeldLine = (content: string, ref: string, open: string[]) => `Done for "${content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`;
 export const heldRefusalLine = (t: { content: string; ref: string; holder?: string }, wording: ToolWording) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
+// The same for a list that left the held task out: keeping it listed is the way on, whatever that session does.
+export const heldLeftOutLine = (t: { content: string; ref: string; holder?: string }, wording: ToolWording) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Keep it in your list, under the same title. ${RULES.takeover(wording.takeOverFirst, "")}`;
+// A todo call that would close, drop or start an item somebody else holds.
+export const somebodyElseLine = (content: string, ref: string | undefined, owner: string) => `"${content}"${ref ? ` (${ref})` : ""} is owned by ${owner}, so it is not yours to finish or change. Leave it open in your list, as it was.`;
 export const listLeavesOutLine = (listed: string, advice: string) => `The new list leaves out tasks that are still open in Kata:\n${listed}\n${advice}`;
 export const listLeavesOutUnlistedLine = (listed: string, advice: string) => `The new list leaves out tasks that are open in Kata but were never in your list:\n${listed}\n${advice}`;
 export const delegatedDoneLine = (content: string, ref: string) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;

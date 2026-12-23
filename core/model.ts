@@ -11,8 +11,8 @@ export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplic
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
-// `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+// `holder`: another lead session that started this plan task and has not released it (see heldBySession). `owner`: who else holds the open item, another actor or a teammate this session may not take over from (see IssueGuard.elsewhere); it has no `holder` then, as no takeover gets past them.
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
@@ -135,7 +135,7 @@ export const waitsOnPr = (t: Pick<Task, "waiting" | "status" | "pr">): boolean =
 
 // Which children are plan tasks is the caller's choice (a lead's plan holds those with a phase; a pi child may also name any other
 // open child). What only the asker knows is its own: whether a delegate of another teammate holds a task, and which session started it.
-export function tasksOf(children: readonly KataIssue[], parent: string, rule: { delegated(issue: KataIssue): boolean; holder(issue: KataIssue): string | undefined }): Task[] {
+export function tasksOf(children: readonly KataIssue[], parent: string, rule: { delegated(issue: KataIssue): boolean; holder(issue: KataIssue): string | undefined; owner?(issue: KataIssue, ref: string): string | undefined }): Task[] {
 	return [...children]
 		.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
 		.map(c => {
@@ -145,15 +145,17 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 			else status = openTaskStatus(meta[META.status]);
 			// The park's `needs-human` too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
 			const waiting = c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true as const : undefined;
+			const ref = qualifiedRef(c, parent), owner = rule.owner?.(c, ref);
 			return {
-				ref: qualifiedRef(c, parent),
+				ref,
 				url: webUrl(c.web_url),
 				content: c.title,
 				phase: typeof phase === "string" ? phase : "",
 				revision: c.revision,
 				at: Date.parse(c.created_at),
 				delegated: rule.delegated(c),
-				holder: rule.holder(c),
+				holder: owner ? undefined : rule.holder(c),
+				owner,
 				marked: typeof meta[SESSION_KEY] === "string" && meta[SESSION_KEY] !== "",
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
 				review: hasLabel(c, NEEDS_REVIEW),
@@ -171,8 +173,8 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 }
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
-// keys (the flag, the session that owns it, the workspace it was made from, the parent a plan moved to from it) and its label.
-export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, moved: `${namespace}.moved_to`, label: `${namespace}-session`, ended: `${namespace}.ended_by`, endedMarks: `${namespace}.ended_marks` });
+// keys (the flag, the session that owns it, the sessions it was taken over from, which may still close it, the workspace it was made from, the parent a plan moved to from it) and its label.
+export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, shared: `${namespace}.shared_sessions`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, moved: `${namespace}.moved_to`, label: `${namespace}-session`, ended: `${namespace}.ended_by`, endedMarks: `${namespace}.ended_marks` });
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
@@ -232,7 +234,8 @@ export const hasAutoParentMark = (issue: Pick<KataIssue, "metadata">): boolean =
 
 export function isAutomaticParent(namespace: string, issue: Pick<KataIssue, "metadata">, owner: string | undefined, saved?: boolean): boolean {
 	const keys = sessionParentKeys(namespace), marker = issue.metadata?.[keys.auto];
-	return saved !== false && (marker === true || (marker === undefined && saved === true)) && issue.metadata?.[keys.session] === owner;
+	const shared = issue.metadata?.[keys.shared];
+	return saved !== false && (marker === true || (marker === undefined && saved === true)) && (issue.metadata?.[keys.session] === owner || (!!owner && typeof shared === "string" && shared.split(",").includes(owner)));
 }
 
 export function textOf(content: unknown): string {
