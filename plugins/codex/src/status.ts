@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { hookText, readAgentHooks, supplierText, type AgentHook } from "../core/agent-hook";
 import { createOwed, type Owed } from "../core/file-session";
-import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
+import { envelopeOf, MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
 import { savedSnapshot } from "../core/saved-state";
 import { fixFor } from "../core/session-status";
 import { executableSettingOf } from "../core/settings";
@@ -14,7 +14,10 @@ import { dataRoot, lastHook, sessionStore, settings } from "./codex-runtime";
 
 const read = async (args: string[]) => {
   const result = spawnSync(settings.executable, args, { cwd: process.cwd(), encoding: "utf8", timeout: 5_000, env: process.env });
-  if (result.status !== 0) throw new Error(result.stderr || `kata exited with status ${result.status}`);
+  if (result.error) throw new Error((result.error as NodeJS.ErrnoException).code === "ENOENT"
+    ? `${settings.executable} was not found. ${fixFor("notRun", executableSettingOf(settings.host))}`
+    : `kata could not run: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(envelopeOf(result)?.message || result.stderr.trim() || `kata exited with status ${result.status}`);
   return result.stdout || "";
 };
 

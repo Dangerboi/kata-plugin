@@ -2,6 +2,7 @@ import { kataWait, LIMITS } from "./limits";
 import { type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf, learnProjects, needsProjectNames } from "./refs";
+import { TEAMMATE_NAME } from "./settings";
 
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
 // hint,message,exit_code,data}}) and its documented exit code are kept so callers
@@ -26,6 +27,23 @@ class KataAbandoned extends KataError {
 export class KataFrozen extends KataAbandoned {
 	constructor() { super("kata write not started: the host has saved its state and is ending"); }
 }
+// Kata's error envelope of a failed call. Kata may print warning lines (e.g. a skipped transcript) before it: it is always the last line.
+export const envelopeOf = (result: { stdout?: string; stderr?: string }): { code?: string; message?: string; data?: unknown } | undefined =>
+	[result.stdout, result.stderr].map(text => { try { return JSON.parse((text ?? "").trim().split("\n").pop() ?? "").error; } catch { return undefined; } }).find(e => e && typeof e === "object");
+
+// A value the user set that Kata is given: the name they set it under, and the value.
+type Configured = { name: string; value: string };
+export type ConfiguredValues = { ref?: Configured; project?: Configured; teammate?: Configured };
+
+// Which configured value a refused call was refused for, read from the call and Kata's error code, never from its wording.
+function blamed({ ref, project, teammate }: ConfiguredValues, args: string[], exit: number, code: string | undefined, data: Record<string, unknown> | undefined): Configured | undefined {
+	const flag = args.indexOf("--teammate");
+	// Exit 3 is Kata's validation error.
+	if (exit === 3 && teammate && !TEAMMATE_NAME.test(teammate.value) && (flag < 0 || args[flag + 1] === teammate.value)) return teammate;
+	if (ref && args.includes(ref.value) && (code === "issue_not_found" || code === "project_not_initialized" || (exit === 3 && args[0] === "show"))) return ref;
+	return project && code === "project_not_initialized" && data?.project === project.value ? project : undefined;
+}
+
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
@@ -138,6 +156,8 @@ export function createKata(env: {
 	// The session the registered-project list was read for: a new one reads it again.
 	session(): string | undefined;
 	debug(error: unknown): void;
+	// Asked when a call fails, so the error can name the setting behind it.
+	configured?(): ConfiguredValues;
 	// Asked before every call starts; true refuses it with KataAbandoned. A call already running is not interrupted.
 	abandoned?(): boolean;
 }): Kata {
@@ -189,15 +209,16 @@ export function createKata(env: {
 			throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
 		}
 		if (result.code !== 0 || result.killed) {
-			// Kata may print warning lines (e.g. a skipped transcript) before the envelope, which is always the last line.
-			const envelope = [result.stdout, result.stderr].map(text => { try { return JSON.parse((text ?? "").trim().split("\n").pop() ?? "").error; } catch { return undefined; } }).find(e => e && typeof e === "object");
+			const envelope = envelopeOf(result);
+			const data = envelope?.data && typeof envelope.data === "object" ? envelope.data as Record<string, unknown> : undefined;
 			const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" ");
 			// A host that fails to spawn reports a bare failure with no output at all; Kata always says something.
 			// Some hosts (pi's exec) report a spawn failure as exit 1 with the error text on stderr; Kata itself never prints a bare errno name.
 			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
 			if (envelope?.code === "project_not_initialized") registered = undefined;
-			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
+			const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
+			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : ""}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined });
 		}
 		return result.stdout;
 	}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createKata, MINIMUM_VERSION, NO_JOB } from "../../core/kata-cli";
+import { createKata, MINIMUM_VERSION, NO_JOB, type ConfiguredValues } from "../../core/kata-cli";
 import { closeEnv, type Exec } from "../../core/platform";
 import { nodePlatform } from "../../core/node-host";
 
@@ -83,3 +83,19 @@ test("only a close carries the transcript environment: the switch is passed only
   expect(closeEnv(env, ["close", "ab12"], "omp", undefined)).toEqual({ KATA_CLOSE_TRANSCRIPT_ENABLED: "false" });
 });
 
+
+test("a call Kata refuses over a configured ref, project or teammate names the variable or option behind it", async () => {
+  const refusal = (exit: number, error: Record<string, unknown>): Exec => async (_file, args) => args[0] === "version"
+    ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) }
+    : { code: exit, stdout: "", stderr: JSON.stringify({ error }) };
+  const failure = (exit: number, error: Record<string, unknown>, configured: ConfiguredValues, args: string[]) =>
+    createKata({ path: nodePlatform.path, exec: refusal(exit, error), executable: "kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {}, configured: () => configured })
+      .run(NO_JOB, args, "/w").then(() => "", (thrown: Error) => thrown.message);
+  const ref = { name: "KATA_REF", value: "zzzz" }, project = { name: "the defaultProject option", value: "nope" }, teammate = { name: "KATA_TEAMMATE", value: "a b" };
+  const missing = { code: "issue_not_found", message: "issue not found" };
+  expect(await failure(4, missing, { ref }, ["show", "zzzz"])).toContain('(check KATA_REF="zzzz")');
+  expect(await failure(4, { code: "project_not_initialized", message: "project nope is not registered", data: { project: "nope" } }, { ref, project }, ["create", "x", "--project", "nope"]))
+    .toContain('(check the defaultProject option="nope")');
+  expect(await failure(3, { message: "teammate must be 1-64 ASCII letters" }, { teammate }, ["list"])).toContain('(check KATA_TEAMMATE="a b")');
+  expect(await failure(4, missing, { ref, project, teammate: { name: "KATA_TEAMMATE", value: "ok" } }, ["show", "other"])).not.toContain("check");
+});

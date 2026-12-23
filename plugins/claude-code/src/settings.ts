@@ -35,6 +35,7 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 		else note(name, core[name]);
 	}
 	note("HOME", await $.env.get("HOME"));
+	note("USERPROFILE", await $.env.get("USERPROFILE"));
 	note("KATA_CLAUDE_EXECUTABLE", await $.env.get("KATA_CLAUDE_EXECUTABLE"));
 	note("KATA_CLAUDE_DEBUG", await $.env.get("KATA_CLAUDE_DEBUG"));
 	note("KATA_CLAUDE_LIVE_INBOX", await $.env.get("KATA_CLAUDE_LIVE_INBOX"));

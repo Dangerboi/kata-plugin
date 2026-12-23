@@ -251,3 +251,13 @@ test("the lead is told once that update_plan is off, and a delegate or a second 
     expect(hook(f.root, env, { ...E.subStart({ agent_id: "notice-child2", transcript_path: "/nope" }), ...lead }).stdout).not.toContain("update_plan is not enabled");
   } finally { f.close(); }
 });
+
+test("status says Kata is not on PATH, with the variable that names it, instead of an exit status", () => {
+  const f = statusFixture();
+  try {
+    const out = f.status([], { KATA_CODEX_EXECUTABLE: path.join(f.root, "absent") });
+    expect(out).toMatch(/^kata +unknown — .*absent was not found\. Install Kata .*KATA_CODEX_EXECUTABLE/m);
+    expect(out).toMatch(/^contract hook +unknown — .*was not found/m);
+    expect(out).not.toContain("status null");
+  } finally { f.close(); }
+});

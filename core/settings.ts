@@ -1,5 +1,7 @@
+import { expandHome } from "./kata-toml";
 import { LIMITS } from "./limits";
 import { trimmed, switchValue } from "./platform";
+import { posixPath } from "./posix-path";
 
 // The settings registry: every setting a host reads, from which sources, in which order, with which default. `readSetting` is
 // the one reader, so a host's resolver is a thin wrapper, `/kata status` can say where each value came from and warn about a
@@ -32,6 +34,10 @@ export interface Setting {
 	scope: "shared" | "host";
 	// "" is none.
 	default: boolean | string;
+	// A file or folder: a leading `~/` is the home folder, which no shell expands in an option or a stored variable.
+	path?: true;
+	// What is wrong with a text value, as the rest of a warning; the value is used as it is.
+	check?(value: string): string | undefined;
 	// Extra on-words of a switch.
 	accepts?: readonly string[];
 	// Kata reads the variable too: a host that keeps it in an option also exports it to Kata.
@@ -43,6 +49,14 @@ export const INTERNAL_ENV = ["KATA_PI_PARENT", "KATA_CODEX_HOOK_BUDGET_MS"] as c
 
 const everyHost = (extra: Partial<Record<HostId, HostSetting>> = {}): Partial<Record<HostId, HostSetting>> =>
 	Object.fromEntries(HOSTS.map(host => [host, extra[host] ?? {}]));
+// The names Kata accepts for a teammate.
+export const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const teammateProblem = (value: string) => TEAMMATE_NAME.test(value) ? undefined : "is not a teammate name Kata accepts (1-64 letters, digits, dots, underscores or hyphens, starting with a letter or digit)";
+const pollProblem = (value: string) => readSeconds(value) === undefined ? `is not a number of seconds; ${LIMITS.inboxPollMs / 1000} is used` : undefined;
+const readSeconds = (raw: string | undefined): number | undefined => {
+	const seconds = raw?.trim() ? Number(raw) : NaN;
+	return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+};
 const EITHER_OFF = "the option's default says nothing, so either source turning it off wins";
 const STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 const JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
@@ -52,10 +66,10 @@ const hermesSwitch = (name: string, variable: string): Setting => ({ name, kind:
 
 export const SETTINGS: readonly Setting[] = [
 	{ name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
-	{ name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
+	{ name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, check: teammateProblem, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
 	{ name: "author", env: "KATA_AUTHOR", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "author" }, dsh: { option: "author" } }) },
 	{ name: "defaultProject", env: "KATA_DEFAULT_PROJECT", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "defaultProject" }, dsh: { option: "defaultProject" }, omp: { option: "defaultProject", order: "variable", reason: STORED_ONLY } }) },
-	{ name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {}, hermes: {} } },
+	{ name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", path: true, scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {}, hermes: {} } },
 	{ name: "refGuard", env: "KATA_REF_GUARD", kind: "switch", scope: "shared", default: true, accepts: ["block"], hosts: everyHost({
 		claude: { option: "refGuard", order: "either-off", reason: "plugin.json gives the boolean a default of true, which cannot be told from a choice, so either source turning it off wins" },
 		omp: { option: "refGuard", order: "variable", reason: STORED_ONLY },
@@ -63,10 +77,10 @@ export const SETTINGS: readonly Setting[] = [
 		dsh: { option: "refGuard", order: "either-off", reason: JSON_TRUE } }) },
 	{ name: "agentsviewLabels", env: "KATA_AGENTSVIEW_LABELS", kind: "switch", scope: "shared", default: true, hosts: everyHost() },
 	{ name: "inboxUser", env: "KATA_INBOX_USER", kind: "text", scope: "shared", default: "", hosts: everyHost() },
-	{ name: "inboxPollSeconds", env: "KATA_INBOX_POLL_SECONDS", kind: "text", scope: "shared", default: String(LIMITS.inboxPollMs / 1000), hosts: everyHost() },
+	{ name: "inboxPollSeconds", env: "KATA_INBOX_POLL_SECONDS", kind: "text", scope: "shared", default: String(LIMITS.inboxPollMs / 1000), check: pollProblem, hosts: everyHost() },
 	{ name: "closeTranscript", env: "KATA_CLOSE_TRANSCRIPT_ENABLED", kind: "text", scope: "shared", default: "", hosts: everyHost() },
 	{ name: "httpTimeout", env: "KATA_HTTP_TIMEOUT", kind: "text", scope: "shared", default: "", hosts: everyHost() },
-	{ name: "executable", kind: "text", scope: "host", default: "kata", hosts: {
+	{ name: "executable", kind: "text", path: true, scope: "host", default: "kata", hosts: {
 		claude: { option: "kataExecutable", vars: ["KATA_CLAUDE_EXECUTABLE"] },
 		omp: { vars: ["KATA_OMP_EXECUTABLE"] },
 		opencode: { option: "executable", vars: ["KATA_OPENCODE_EXECUTABLE"] },
@@ -75,7 +89,7 @@ export const SETTINGS: readonly Setting[] = [
 		codex: { vars: ["KATA_CODEX_EXECUTABLE"] },
 		antigravity: { vars: ["KATA_EXECUTABLE"] },
 		hermes: { option: "executable", vars: ["KATA_HERMES_EXECUTABLE"], order: "variable", reason: HERMES_VARIABLE } } },
-	{ name: "debugFile", kind: "text", scope: "host", default: "", hosts: {
+	{ name: "debugFile", kind: "text", path: true, scope: "host", default: "", hosts: {
 		codex: { vars: ["KATA_CODEX_DEBUG"] },
 		antigravity: { vars: ["KATA_ANTIGRAVITY_DEBUG"] },
 		claude: { option: "debugFile", vars: ["KATA_CLAUDE_DEBUG"], reason: "`$.fs` has no append, so each line rewrites the file; the 1,000,000-character cap bounds that" },
@@ -107,7 +121,7 @@ export const SETTINGS: readonly Setting[] = [
 	{ name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
 	// Hermes: the profile's whole tracking, read by the Python shim before any sidecar starts, and the Node that runs the sidecar.
 	hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
-	{ name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
+	{ name: "node", kind: "text", path: true, scope: "host", default: "", hosts: { hermes: { option: "node" } } },
 	// Where a Hermes session runs: a cron job, a messaging gateway, a kanban worker. Each surface can be left untracked.
 	hermesSwitch("cron", "KATA_HERMES_CRON"),
 	hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
@@ -143,6 +157,7 @@ export function readSetting(setting: Setting, host: HostId, from: { options?: Re
 	const variables = varsOf(setting, host).map(name => { const raw = from.variable(name); return { source: `env:${name}` as Source, raw, name, of: `${name}=${shown(raw)}`, label: name }; });
 	sources.push(...order === "variable" ? [...variables, ...option] : [...option, ...variables]);
 	const candidates: Candidate[] = [];
+	const expanded = (text: string) => setting.path ? expandHome({ path: posixPath, home: trimmed(from.variable("HOME")) ?? trimmed(from.variable("USERPROFILE")) }, text) : text;
 	const unreadable: string[] = [];
 	for (const entry of sources) {
 		if (setting.kind === "switch") {
@@ -154,11 +169,11 @@ export function readSetting(setting: Setting, host: HostId, from: { options?: Re
 			if (entry.raw === undefined || entry.raw === null) continue;
 			if (typeof entry.raw !== "string") { warnings.push(`${entry.name} must be text, not ${shown(entry.raw)}; it is ignored`); continue; }
 			const text = trimmed(entry.raw);
-			if (text !== undefined) candidates.push({ source: entry.source, value: text, name: entry.name, of: entry.of });
+			if (text !== undefined) candidates.push({ source: entry.source, value: expanded(text), name: entry.name, of: entry.of });
 		} else if (typeof entry.raw === "string") {
 			// Under `variable`, a variable that is set decides even when blank: that is how a launch clears a stored value.
 			const text = entry.raw.trim();
-			if (text || order === "variable") candidates.push({ source: entry.source, value: text, name: entry.name, of: entry.of });
+			if (text || order === "variable") candidates.push({ source: entry.source, value: expanded(text), name: entry.name, of: entry.of });
 		}
 	}
 	const winner = order === "either-off" ? candidates.find(c => c.value === false) ?? candidates[0] : candidates[0];
@@ -167,6 +182,8 @@ export function readSetting(setting: Setting, host: HostId, from: { options?: Re
 		const loser = candidates.find(c => c !== winner && c.value !== winner.value && c.value !== fallback && (c.source === "option" || winner.source === "option"));
 		if (loser) warnings.push(`${winner.of} wins over ${loser.source === "option" ? `the ${loser.of}` : loser.of}`);
 	}
+	const problem = winner?.value ? setting.check?.(String(winner.value)) : undefined;
+	if (problem) warnings.push(`${winner!.of} ${problem}`);
 	const word = (on: boolean) => on ? "on" : "off";
 	return {
 		value,
@@ -234,8 +251,8 @@ export const archiveId = (namespace: string, sessionId: string): string | undefi
 export const leadArchiveId = (namespace: string, sessionId: string): string | undefined => { const archive = factsOf(namespace)?.archive; return archive ? `${archive.lead}${sessionId}` : undefined; };
 
 export function inboxPollMs(raw: string | undefined): number {
-	const seconds = raw?.trim() ? Number(raw) : NaN;
-	return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : LIMITS.inboxPollMs;
+	const seconds = readSeconds(raw);
+	return seconds === undefined ? LIMITS.inboxPollMs : seconds * 1000;
 }
 
 type SettingsFrom = { options?: Record<string, unknown>; variable(name: string): unknown };

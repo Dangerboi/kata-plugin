@@ -7,6 +7,7 @@ import { createKataCore } from "../../core/kata-core";
 import { nodePlatform } from "../../core/node-host";
 import { memoryDelegateStore } from "../support/kata-fixture";
 import { LIMITS } from "../../core/limits";
+import { statusText } from "../../core/session-status";
 import type { ExecResult } from "../../core/platform";
 import { testSettings } from "../support/core-settings";
 
@@ -267,5 +268,25 @@ test("a contract source with a leading ~/ is read from the home folder, checked 
     const relative = fixture(() => success("x"), { source: "docs/mine.md", home });
     await relative.core.session.beforePrompt(relative.context());
     expect(relative.sources).toEqual(["docs/mine.md"]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("/kata status says the built-in contract is in use when the configured source does not exist", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "contract-status-"));
+  try {
+    writeFileSync(path.join(home, "mine.md"), "my contract");
+    const rowsOf = async (source: string, fetched: boolean) => {
+      const at = fixture(() => success("built-in text"), { source, home });
+      if (fetched) await at.core.session.beforePrompt(at.context());
+      const view = await at.core.session.view(at.context());
+      return { missing: view.contractMissing, row: statusText(view).split("\n").find(line => line.startsWith("contract "))! };
+    };
+    for (const fetched of [true, false]) {
+      const gone = await rowsOf("~/absent.md", fetched);
+      expect(gone.missing, `fetched=${fetched}`).toBe(true);
+      expect(gone.row).toContain("built");
+      expect(gone.row).toContain(`${path.join(home, "absent.md")} does not exist`);
+      expect((await rowsOf("~/mine.md", fetched)).missing).toBeUndefined();
+    }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

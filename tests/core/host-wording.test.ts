@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { webUrl } from "../../core/model";
 import { closeCommand, leftPlan, listRules, reminderText, render, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
-import { WORDING as codex } from "../../plugins/codex/src/host-wording";
+import { WORDING as codex, wordingFor as codexWording } from "../../plugins/codex/src/host-wording";
 import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
 import { WORDING as hermes } from "../../plugins/hermes/src/host-wording";
 import { WORDING as opencode } from "../../plugins/opencode/src/host-wording";
@@ -108,4 +108,11 @@ test("texts the plugin writes take the right article and end a reason once", () 
     expect(comment).toContain("Nothing to port. ");
     expect(comment).not.toContain("..");
   }
+});
+
+test("Codex with its own items for spawns off tells the lead that an unmatched spawn name makes none", () => {
+  expect(codex.todoRules(true)).toContain("becomes a new plan item");
+  const off = codexWording(() => false).todoRules(true);
+  expect(off).not.toContain("new plan item");
+  expect(off).toContain("has no issue");
 });

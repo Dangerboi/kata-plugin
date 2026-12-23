@@ -298,7 +298,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
-	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
+	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata,
+		configured: () => {
+			const { sources = {} } = options.settingsReport?.() ?? {};
+			const set = (option: string, variable: CoreEnvName) => { const value = setting(variable); return value?.trim() ? { name: sources[option] === "option" ? `the ${option} option` : variable, value } : undefined; };
+			const project = set("defaultProject", "KATA_DEFAULT_PROJECT");
+			return { ref: set("ref", "KATA_REF"), teammate: set("teammate", "KATA_TEAMMATE"), project: project && { ...project, value: project.value.trim() } };
+		} });
 	const folders = localProjects({ kata, platform });
 	// What the engine's helper modules ask of the delegates before they exist.
 	const late: Pick<Delegates, "assignment" | "agentOf" | "refs" | "roster" | "finding"> = {
@@ -3221,7 +3227,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (opts.live && !opts.live()) return undefined;
 				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (["none", "attention", "outdated"].includes(hooks.contract.kind)) ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
 				if (!found) return undefined;
-				const text = opts.status ? `${startupProblemText(found, options.executableSetting)} For more, run ${opts.status}` : startupText(found, options.executableSetting);
+				const text = opts.status === undefined ? startupText(found, options.executableSetting)
+					: `${startupProblemText(found, options.executableSetting)}${opts.status ? ` For more, run ${opts.status}` : ""}`;
 				const outage = found.kind === "notRun" || found.kind === "unreachable";
 				// The session changed while Kata was asked. An outage is told per session, and the new session meets it itself; a release or hook problem
 				// holds for the whole process, so the session now in front is told.

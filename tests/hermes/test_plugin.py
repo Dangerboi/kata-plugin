@@ -76,6 +76,11 @@ class PluginTest(unittest.TestCase):
         self.assertIsNone(ctx.hooks["pre_llm_call"](session_id="c1", task_id="sa-0-ab", parent_session_id="s1"))
         self.assertIn("Node.js was not found", ctx.commands["kata"]("status"))
 
+    def test_a_configured_node_under_the_home_folder_is_expanded(self):
+        os.environ["HOME"] = self.folder
+        ctx = FakeCtx(os.path.join(self.folder, "data"), {"node": "~/bin/node"})
+        self.assertEqual(kata.find_node(ctx), os.path.join(self.folder, "bin", "node"))
+
     def test_tracking_off_starts_nothing(self):
         for config, env in (({"tracking": False}, None), ({}, "off")):
             if env:

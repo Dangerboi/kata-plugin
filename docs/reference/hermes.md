@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:39:38Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:41:03Z" }
 ---
 
 # Hermes Agent
@@ -79,6 +79,8 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 | `cron` | host | on | `KATA_HERMES_CRON` | variable | Off leaves cron runs and their subagents untracked. |
 | `gateway` | host | on | `KATA_HERMES_GATEWAY` | variable | Off leaves messaging gateway sessions and their subagents untracked. |
 | `kanban` | host | on | `KATA_HERMES_KANBAN` | variable | Off leaves kanban worker sessions and their subagents untracked. |
+
+A leading `~/` in a path setting (the executable, the debug file, the contract source, `node`) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value; `/kata status` warns about a `KATA_TEAMMATE` Kata would refuse and a `KATA_INBOX_POLL_SECONDS` that is no number.
 
 ## Sessions
 

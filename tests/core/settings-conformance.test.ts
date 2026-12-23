@@ -275,3 +275,23 @@ test("Claude Code's readEnv asks for every variable the registry gives Claude", 
 	expect(wanted.length).toBeGreaterThan(8);
 	for (const name of wanted) expect(asked, name).toContain(name);
 });
+
+test("a leading ~/ of every path setting is the home folder, from any source on any host; other values are left as written", () => {
+	const paths = SETTINGS.filter(setting => setting.path);
+	expect(paths.map(setting => setting.name).sort()).toEqual(["contractSource", "debugFile", "executable", "node"]);
+	for (const setting of paths) for (const host of Object.keys(setting.hosts) as HostId[]) {
+		const option = setting.hosts[host]!.option;
+		for (const name of varsOf(setting, host)) expect(read(setting.name, host, undefined, { [name]: "~/x/y", HOME: "/home/u" }).value, `${setting.name} ${host} ${name}`).toBe("/home/u/x/y");
+		if (option) expect(read(setting.name, host, { [option]: "~/x/y" }, { HOME: "/home/u" }).value, `${setting.name} ${host} option`).toBe("/home/u/x/y");
+	}
+	expect(read("executable", "claude", { kataExecutable: "~/bin/kata" }, { USERPROFILE: "/users/u" }).value).toBe("/users/u/bin/kata");
+	for (const written of ["kata", "bin/~/kata", "~other/kata", "/opt/kata"]) expect(read("executable", "pi", undefined, { KATA_PI_EXECUTABLE: written, HOME: "/home/u" }).value).toBe(written);
+	expect(read("teammate", "pi", undefined, { KATA_TEAMMATE: "~/x", HOME: "/home/u" }).value).toBe("~/x");
+});
+
+test("a teammate name Kata refuses and a poll interval that is no number are warned about by variable", () => {
+	const warnings = (vars: Vars) => settingsReport("pi", { variable: name => vars[name] }).warnings.join("\n");
+	expect(warnings({ KATA_TEAMMATE: "a b" })).toContain('KATA_TEAMMATE="a b" is not a teammate name');
+	expect(warnings({ KATA_INBOX_POLL_SECONDS: "soon" })).toContain('KATA_INBOX_POLL_SECONDS="soon" is not a number of seconds');
+	expect(warnings({ KATA_TEAMMATE: "a.b-1", KATA_INBOX_POLL_SECONDS: "0" })).toBe("");
+});

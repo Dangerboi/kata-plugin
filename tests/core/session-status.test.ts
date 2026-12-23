@@ -269,3 +269,11 @@ test("/kata status does not blame a KATA_TEAMMATE nobody set when the default te
 	expect(inbox).toContain("replies to this session's own comments go to fleet/omp, not here");
 	expect(text.split("\n").find(l => l.startsWith("teammate"))).toContain("omp (default)");
 });
+
+test("/kata inbox gives the reason no session address was derived, as status does, and not that the variable is unset", () => {
+	const text = inboxText({ none: "unset", unconfirmed: "env" });
+	expect(text).toContain("Kata names the actor from env");
+	expect(text).not.toContain("is unset");
+	expect(inboxText({ none: "unset", unconfirmed: "" })).toContain("did not say where the actor comes from");
+	expect(rowsOf(view({ inbox: { none: "unset", unconfirmed: "env" } })).inbox).toContain("Kata names the actor from env");
+});

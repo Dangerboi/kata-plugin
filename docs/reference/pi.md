@@ -2,7 +2,7 @@
 type: Reference
 title: Pi extension settings and behavior
 description: Reference for the pi Kata extension, covering its package and entry point, what it does on each pi event, the /todo and /kata commands, the guard on Kata refs in repository content and AgentsView labels.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:40:40Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:41:03Z" }
 ---
 
 # Pi reference
@@ -32,7 +32,7 @@ No settings file: variables only, read from the environment pi runs in: the exec
 |  | shared | none | `KATA_TEAMMATE` | — | The main session's teammate. Unset: fixed when the session binds, before any Kata write of the session and with no wait for Kata's daemon: `pi-<folder>-<six hex digits>` (the name its derived inbox address has) with `sessionInbox` on, `pi` with it off or `KATA_INBOX_USER` set. Saved with the session: a resume in another folder keeps it, a fork inherits its source's. The plugin's own Kata writes carry it as `--teammate`, except its creation and claim of the plan parent (made and checked without a teammate, so sessions can share a `KATA_REF`; the parent's later marks and comments carry it); a bare `kata comment` run from the session's shell carries none unless `KATA_TEAMMATE` is exported. A claim of the same actor with no teammate, or one another session of the actor released under its default teammate (this session then takes its teammate over; one that session still holds, started or not, stays refused), still counts as the session's own; an explicit `KATA_TEAMMATE` keeps the strict check. Kata reads the variable too. |
 |  | shared | none | `KATA_AUTHOR` | — | Existing actor. Kata reads it too. |
 |  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. Issues carry a label naming the repo. |
-|  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract. |
+|  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract, which is also used, and reported by `/kata status`, when the file does not exist. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
@@ -44,6 +44,8 @@ No settings file: variables only, read from the environment pi runs in: the exec
 |  | host | on | `KATA_PI_LIVE_INBOX` | — | `0`, `false`, `off` or `no` turns live inbox delivery off and keeps the per-prompt read; `1`, `true`, `on` or `yes` turns it on (case and surrounding spaces ignored; a value it cannot read leaves it on, and `/kata status` warns). Like `KATA_OMP_LIVE_INBOX` on omp, with no omp fallback. |
 |  | host | off | `KATA_PI_ATTENTION` | — | `1`, `true`, `on` or `yes`: the plugin writes session attention where no loaded Kata adapter does ([below](#behavior)). Off, attention is left to Kata's adapter. |
 |  | host | on | `KATA_PI_SESSION_INBOX` | — | With `KATA_INBOX_USER` unset, gives a main session its own inbox address, `<actor>/pi-<folder>-<six hex digits of a hash of the session id>`, once Kata's daemon has named the actor; children get it as their hand-back address. The session's teammate is the derived name (see `KATA_TEAMMATE`), so Kata's replies to the plugin's own comments reach the derived address; `/kata status` says when an explicit `KATA_TEAMMATE` differs from it. Off at `0`, `false`, `off` or `no`. |
+
+A leading `~/` in a path setting (the executable, the debug file, the contract source) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value; `/kata status` warns about a `KATA_TEAMMATE` Kata would refuse and a `KATA_INBOX_POLL_SECONDS` that is no number.
 
 Existing actor identity is preserved. A child pi process takes its parent and teammate from the `KATA_PI_PARENT` marker, which the extension sets for it, not from these variables.
 

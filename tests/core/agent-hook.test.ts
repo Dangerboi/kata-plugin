@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { KataError } from "../../core/kata-cli";
 import { hookText, readAgentHook, readAgentHooks, supplierOf } from "../../core/agent-hook";
 import { realKata } from "../support/kata-fixture";
 
@@ -240,4 +241,10 @@ test("a Codex hook with attention entries and no contract entry still reads as a
 	const hooks = await readAgentHooks(async () => userStatus([staleEntries[0], entry("attention", "SessionStart", "startup|resume|clear|fork")], { contract: false, attention_start: true, attention_end: true }), "codex");
 	expect(hooks.contract).toEqual({ kind: "attention", scope: "user" });
 	expect(hooks.attention).toEqual({ kind: "hook", scope: "user" });
+});
+
+test("an unknown hook gives Kata's own reason, not the plugin's words around it", async () => {
+	const detail = "database /home/someone/.kata/kata.db is locked by another process (run kata daemon stop)";
+	const read = async () => { throw new KataError(`kata agent-hook failed: ${detail}`, { exit: 1, detail }); };
+	expect(await readAgentHook(read, "claude")).toEqual({ kind: "unknown", reason: detail });
 });

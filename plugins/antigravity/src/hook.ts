@@ -198,7 +198,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
 			state.hookTried = now;
 			// With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report; a payload without rootConversationId gets nothing supplied, so it is told as with the switch off.
-			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE }).catch(file.debug)]);
+			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE, status: "" }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
 		try { return await fn({ core, root, ctx, state, files: file, rootId, claim, child }); }

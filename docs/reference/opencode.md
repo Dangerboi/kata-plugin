@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:39:38Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:41:03Z" }
 ---
 
 # OpenCode reference
@@ -44,6 +44,8 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 | `executable` | host | `kata` | `KATA_OPENCODE_EXECUTABLE` | option | The Kata executable the plugin itself runs; defaults to `kata`. The `shell` tool is not rewritten to use it. |
 | `debugFile` | host | none | `KATA_OPENCODE_DEBUG` | option | Optional append-only diagnostic log. |
 | `contract` | host | off | `KATA_OPENCODE_CONTRACT` | option | On (the JSON `true`, or `1`, `true`, `on` or `yes`), the plugin supplies the contract, the lead's inbox and the start of session attention where no loaded Kata adapter does ([above](#opencode-reference)). Off, all three are left to Kata's adapter. |
+
+A leading `~/` in a path setting (the executable, the debug file) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value; `/kata status` warns about a `KATA_TEAMMATE` Kata would refuse and a `KATA_INBOX_POLL_SECONDS` that is no number.
 
 Variables come from the OpenCode server process, not from the shell that starts a client. The default background service does not see variables set in the launching shell; only `opencode run --standalone` does. Use plugin options, or the service's own environment. `KATA_CLOSE_TRANSCRIPT_ENABLED` is read from the same server environment at each close (see below).
 

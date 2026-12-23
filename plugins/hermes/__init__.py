@@ -59,7 +59,7 @@ def profile_settings():
 def find_node(ctx):
     configured = ctx.get_config("node")
     if configured:
-        return configured
+        return os.path.expanduser(str(configured))
     try:
         from hermes_constants import find_node_executable
         found = find_node_executable("node")
