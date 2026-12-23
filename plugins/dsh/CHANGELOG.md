@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent with an assigned issue that ends just before the plugin reloads (a config edit) no longer loses its report when an earlier reload had taken it up, or when the lead had just continued it: for the second the plugin waits up to 2 s before it unloads. The first also holds when dsh exits.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added

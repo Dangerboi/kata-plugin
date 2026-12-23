@@ -8,6 +8,7 @@ import { quote } from "../../core/shell-lex";
 import * as dsh from "../../plugins/dsh/src/kata";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { LIMITS } from "../../plugins/dsh/core/limits";
+import { LEAD_LIMITS } from "../../plugins/dsh/src/lead";
 import { dshFixture, PROJECT, AUTHOR, todos } from "./dsh-fixture";
 
 // A lead that ends, resumes or survives a plugin reload, and what its storage keeps.
@@ -368,6 +369,94 @@ test("a plugin that loads again takes up the running subagents of a live lead", 
 	await second.endSubagent(first.id, childId!, "completed", "SURVIVOR-REPORT");
 	await second.turnStopping(first.id);
 	expect((await commentsOf(qref(task))).join("\n")).toContain("SURVIVOR-REPORT");
+}, 60_000);
+
+// A lead with one running subagent that has acted, on a plan item of its own.
+async function startChild(title: string) {
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos([title, "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: `Work "${title}".`, description: title, name: "worker" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	const load = async (children: string[] = [], prepare = (_next: DshHost) => {}) => {
+		const next = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+		hosts.push(next);
+		next.live(id);
+		for (const child of children) next.live(child, id);
+		prepare(next);
+		await next.start(dsh);
+		return next;
+	};
+	// dsh does not wait for the plugin to record an end, so it unloads the plugin while it still does.
+	const endsAt = async (unload: "reload" | "shutdown", on: DshHost, report: string, waitMs: number, unloading = async () => {}) => {
+		const limit = LEAD_LIMITS.endsRecordedMs;
+		LEAD_LIMITS.endsRecordedMs = waitMs;
+		const ended = on.endSubagent(id, childId!, "completed", report);
+		try { await Promise.all([on[unload](), unloading()]); }
+		finally { LEAD_LIMITS.endsRecordedMs = limit; }
+		await ended;
+		await load();
+		expect(await poll(async () => (await commentsOf(qref(task))).join("\n"), text => text.includes(report), 15_000)).toContain(report);
+	};
+	return { storage, host, id, task, childId: childId!, load, endsAt };
+}
+
+test.each(["reload", "shutdown"] as const)("a subagent taken up at a reload keeps its report when it ends just before a %s", async unload => {
+	const { host, childId, load, endsAt } = await startChild("Ends between two reloads");
+	await host.reload();
+	// The take-up puts its record back before it reads anything from Kata, so its end is recorded at once: no wait is needed.
+	await endsAt(unload, await load([childId]), "TAKEN-UP-REPORT", 0);
+}, 60_000);
+
+test.each(["reload", "shutdown"] as const)("a continued subagent keeps its report when it ends just before a %s, while its earlier exit is taken back", async unload => {
+	const { storage, host, id, childId, endsAt } = await startChild("Continued before a reload");
+	await host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	kataBehind.holdCalls();
+	await host.continueChild(id, childId);
+	await endsAt(unload, host, "FOLLOW-UP-REPORT", 30_000, async () => {
+		// A process that dies while the lead waits leaves a record marked for the next start.
+		const marked = await until(() => (savedLeads(storage).get(id) as { ending?: true } | undefined)?.ending === true);
+		kataBehind.releaseCalls();
+		expect(marked).toBe(true);
+	});
+}, 60_000);
+
+test("an end that outlasts the wait writes nothing once its lead is let go of", async () => {
+	const { host: first, id, childId, task, load } = await startChild("Take-back outlasts the wait");
+	await first.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	await first.reload();
+	// Another lead still saves its state, so the teardown has not ended the plugin's Kata calls yet.
+	const other = `session-${unique()}`;
+	let control!: ReturnType<typeof controlStore>;
+	const host = await load([], next => { control = controlStore(next, other); });
+	await host.createLead(other);
+	await host.turnStopping(id);
+	let release!: () => void;
+	control.gate = new Promise<void>(resolve => { release = resolve; });
+	const limit = LEAD_LIMITS.endsRecordedMs;
+	LEAD_LIMITS.endsRecordedMs = 0;
+	let reloaded: Promise<void> | undefined;
+	try {
+		kataBehind.holdCalls();
+		kataBehind.forgetCalls();
+		await host.continueChild(id, childId);
+		// The take-back is under way: its first Kata call is held.
+		expect(await until(() => kataCalls().length > 0)).toBe(true);
+		const ended = host.endSubagent(id, childId, "completed", "LATE-REPORT");
+		reloaded = host.reload();
+		// A lead the plugin let go of has no system-prompt text any more.
+		const left = await until(() => host.system(id) === "");
+		kataBehind.releaseCalls();
+		expect(left).toBe(true);
+		await ended;
+		expect((await commentsOf(qref(task))).join("\n")).not.toContain("LATE-REPORT");
+	} finally {
+		LEAD_LIMITS.endsRecordedMs = limit;
+		release();
+		await reloaded;
+	}
 }, 60_000);
 
 test("at an exit dsh unloads the app's fiber, with its agents still listed: every lead ends, audit and parent close included", async () => {

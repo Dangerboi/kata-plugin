@@ -15,14 +15,18 @@ interface Accepting {
 }
 export type Planner = BasePlanner & Accepting;
 
+// How long a lead that ends waits for the ends of its subagents that cannot be recorded yet: dsh gives an exit 5 s in all.
+export const LEAD_LIMITS = { endsRecordedMs: 2000 };
+
 // dsh runs a lead and its subagents in one process, so each lead has its own core and saved record (see host.ts SavedLead).
 export interface Lead extends PlanLead<Accepting>, Accepting {
 	readonly directory: string;
 	// The session went away (`agent/disposed`): it ends as a session that may be resumed; what the core must keep stays saved, flagged as ended, else its record is removed.
-	end(): Promise<void>;
+	// `endsRecorded` waits for the ends of its subagents that are still to be recorded; it runs once the lead is marked as ending, so a process that dies meanwhile leaves a record the next start finishes.
+	end(endsRecorded: () => Promise<unknown>): Promise<void>;
 	// The plugin is going away while dsh keeps the session running (a config edit or reload): the session is not ended, so its delegates and plan carry on in the next instance, which takes it up as a resume.
 	// It is marked as ending, so a start that finds no taker (dsh exited too) ends it.
-	suspend(): Promise<void>;
+	suspend(endsRecorded: () => Promise<unknown>): Promise<void>;
 	// The session came back (`agent/created` with `source: resume`): it is no ended session any more.
 	revive(): Promise<void>;
 }
@@ -83,13 +87,14 @@ export function createLead(deps: LeadDeps): Lead {
 	return {
 		...plan,
 		directory,
-		async end() {
+		async end(endsRecorded) {
 			core.delegates.releaseAll();
 			await bound;
 			try {
 				// Marked as ending before the end runs: dsh exiting (or Kata going away) in the middle, the audit of a plan with every item
 				// closed included, leaves a record the next start's sweep finishes.
 				if (!saved.ending) { saved.ending = true; await persist().catch(report.step("store")); }
+				await endsRecorded();
 				const keep = await core.session.end(ctx, { resumable: true });
 				await log.settled();
 				if (keep) { saved.ended = true; delete saved.ending; await persist(); }
@@ -101,11 +106,12 @@ export function createLead(deps: LeadDeps): Lead {
 				deps.forget();
 			}
 		},
-		async suspend() {
+		async suspend(endsRecorded) {
 			core.delegates.releaseAll();
 			await bound;
 			try {
 				if (!saved.ending) { saved.ending = true; await persist().catch(report.step("store")); }
+				await endsRecorded();
 				await core.session.shutdown(ctx, { kind: "reload", quiet: true });
 				await log.settled();
 			} finally {
