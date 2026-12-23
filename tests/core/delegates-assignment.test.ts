@@ -5,7 +5,7 @@ import { describe } from "../../core/delegate-record";
 import { TEAMMATE, teammateFor } from "../../core/delegates";
 import { TODO_WORDING } from "../../core/wording";
 import { HANDLE_REPLY, namesHandle, taskMarker } from "../../core/delegate-text";
-import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "../support/kata-fixture";
+import { EVIDENCE, expectRejection, holdNext, MESSAGE, MISSING_ID, OTHER_MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "../support/rules";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
@@ -571,7 +571,7 @@ test("a spawn quoting a task of a session-local plan beside an outside ticket do
 
 test("check reads a missing cited ref as text, but refuses a missing ref marked as the task and still reserves a real ticket", async () => {
   const a = lead(); await a.plan(["Build the sigma widget"]);
-  const gone = `${PROJECT}#zzz9`, gone2 = `${PROJECT}#zzz8`;
+  const gone = `${PROJECT}#${MISSING_ID}`, gone2 = `${PROJECT}#${OTHER_MISSING_ID}`;
   expect(await a.delegates.check([`Summarise {"pr":"${gone}"}`], undefined, undefined)).toEqual([{}]);
   expect(await a.delegates.check([`Compare ${gone} with ${gone2}`], undefined, undefined)).toEqual([{}]);
   await expectRejection(a.delegates.check([`task: ${gone}`], undefined, undefined), /no such issue/);

@@ -26,7 +26,14 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
 export const EXEC_TIMEOUT = 5000;
 // A fresh home's daemon starts once per file, before any test's clock runs; under host load that takes far longer than a call in a running store.
 const DAEMON_START_TIMEOUT = 60_000;
-type KataResult = { stdout: string; stderr: string; code: any; killed: boolean };
+type KataResult = { stdout: string; stderr: string; code: any; killed: boolean; signal?: string };
+
+/** Short ids no issue can have: the longest short id is the whole ULID, which starts with 0-7, and Kata matches a short id exactly. */
+export const MISSING_ID = "z".repeat(26), OTHER_MISSING_ID = "y".repeat(26);
+
+// Why a call failed: a call Node killed (over its time or output limit) can end with empty stderr, so the signal and the kill are named too.
+const failure = (args: string[], out: KataResult) =>
+  new Error(`kata ${args.join(" ")}: ${out.signal ? `signal ${out.signal}` : `exit ${out.code}`}${out.killed ? " (killed over its time or output limit)" : ""}: ${out.stderr}`);
 /**
  * Runs `kata` calls against one store. `end()` finishes the store: it stops the store's daemon once no call made through
  * the returned `run` is running (a host's fire-and-forget call included, which would start a daemon again if it ran after
@@ -70,7 +77,7 @@ function launchKata(binary: string): KataLaunch {
   return (args, { env, cwd, timeout, input }) => new Promise<KataResult>(resolve => {
     const child = execFile(binary, args, { env, cwd, timeout }, (error: any, stdout, stderr) => {
       if (!error) return resolve({ stdout, stderr, code: 0, killed: false });
-      resolve({ stdout: error.stdout || stdout || "", stderr: error.stderr || stderr || error.message, code: error.code || 1, killed: !!error.killed });
+      resolve({ stdout: error.stdout || stdout || "", stderr: error.stderr || stderr || error.message, code: error.code || 1, killed: !!error.killed, signal: error.signal ?? undefined });
     });
     // Kata reads a body from stdin: close it, or the call waits for the timeout.
     child.stdin?.on("error", () => {});
@@ -103,7 +110,7 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   const run = isolatedKata(binary, env, cwd, launch);
   async function text(args: string[], workspace = cwd, extraEnv: NodeJS.ProcessEnv = {}): Promise<string> {
     const out = await run(args, workspace, undefined, extraEnv);
-    if (out.code) throw new Error(`kata ${args.join(" ")}: ${out.stderr}`);
+    if (out.code) throw failure(args, out);
     return out.stdout;
   }
   const kata = async (args: string[], workspace?: string, extraEnv?: NodeJS.ProcessEnv): Promise<any> => JSON.parse(await text(args, workspace, extraEnv));
@@ -212,7 +219,7 @@ interface RealKataOptions {
 export async function startDaemon(store: Pick<ReturnType<typeof kataStore>, "run" | "cwd">): Promise<void> {
   let started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
   if (started.code) started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
-  if (started.code) throw new Error(`kata daemon start: ${started.stderr}`);
+  if (started.code) throw failure(["daemon", "start"], started);
 }
 /** The hook budget for `startDaemon` and the `init` after it. */
 export const START_BUDGET = 2 * DAEMON_START_TIMEOUT + 10_000;

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
-import { shortened } from "../support/kata-fixture";
+import { MISSING_ID, shortened } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 
 // The Kata lines an omp todo result carries for the refs it created and for a ticket item Kata cannot track, and the refs the stop reminder gets.
@@ -13,7 +13,7 @@ const reminderBlock = (id: string, ...todos: [string, string][]) => ({ type: "ev
 test("an append whose ticket does not exist ends the result with one line naming the reason and the way out, and says it once", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one"]);
-  const ghost = "v2test#zzzzzz";
+  const ghost = `v2test#${MISSING_ID}`;
   const appended = textOf(await app.call({ op: "append", items: [`${ghost}: implement power`] }));
   expect(appended).toContain(`Kata: item "${ghost}: implement power"`);
   expect(appended).toContain(`${ghost} was not found`);
@@ -26,7 +26,7 @@ test("an append whose ticket does not exist ends the result with one line naming
 
 test("every unresolved item of one call is named, a ref of a project that does not exist counts as not found, and a list refused at the first plan is told once", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
-  const nowhere = "nosuchproject#abcd", ghost = "v2test#zzzzzz";
+  const nowhere = "nosuchproject#abcd", ghost = `v2test#${MISSING_ID}`;
   const first = textOf(await app.call({ op: "init", items: [`${nowhere}: first`, `${ghost}: second`, "Plain first"] }));
   expect(first).toContain(`Kata: item "${nowhere}: first"`);
   expect(first).toContain(`${nowhere} was not found`);
@@ -40,7 +40,7 @@ test("every unresolved item of one call is named, a ref of a project that does n
 
 test("a first list whose ticket items are all refused still starts the plan with its other items", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
-  const ghost = "v2test#zzzzzz";
+  const ghost = `v2test#${MISSING_ID}`;
   const first = textOf(await app.call({ op: "init", items: [`${ghost}: second`, "Plain first", "Plain second"] }));
   expect(first).toContain(`Kata: item "${ghost}: second" is not tracked`);
   const titles = (await kata(["list", "--project", "v2test", "--status", "all", "--limit", "200", "--json"])).issues.map((i: any) => i.title);
@@ -50,7 +50,7 @@ test("a first list whose ticket items are all refused still starts the plan with
 
 test("a first list of only ticket items starts the plan with the ones Kata can track and tells the one it cannot", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
-  const ghost = "v2test#zzzzzz", real = `v2test#${await issue("Real first ticket")}`;
+  const ghost = `v2test#${MISSING_ID}`, real = `v2test#${await issue("Real first ticket")}`;
   const first = textOf(await app.call({ op: "init", items: [`${ghost}: a`, `${real}: b`] }));
   expect(first).toContain(`Kata: item "${ghost}: a" is not tracked`);
   expect(first).toContain(`${real}: b`);
@@ -65,7 +65,7 @@ test("a first list of only ticket items starts the plan with the ones Kata can t
 test("a ticket item removed from the list and added again is told again", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one"]);
-  const nowhere = "v2test#zzzzzz";
+  const nowhere = `v2test#${MISSING_ID}`;
   const line = `Kata: item "${nowhere}: gone" is not tracked: ${nowhere} was not found (kata show).`;
   expect(textOf(await app.call({ op: "append", items: [`${nowhere}: gone`] }))).toContain(line);
   expect(textOf(await app.call({ op: "append", items: ["Another plain"] }))).not.toContain("is not tracked");

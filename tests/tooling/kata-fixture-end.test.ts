@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isolatedKata, type KataLaunch } from "../support/kata-fixture";
+import { isolatedKata, kataStore, type KataLaunch } from "../support/kata-fixture";
 
 const result = (stderr = "") => ({ stdout: "", stderr, code: 0, killed: false });
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 10));
@@ -12,6 +12,13 @@ function fakeLaunch() {
   return { launch, calls, named, stops: () => calls.filter(call => call.args[0] === "daemon") };
 }
 const store = (launch: KataLaunch) => isolatedKata("kata", process.env, process.cwd(), launch);
+
+test("a failed call throws Kata's stderr with the exit status, or the signal that ended it", async () => {
+  const shell = isolatedKata("sh", process.env, process.cwd());
+  const failing = (script: string) => kataStore("failed-call", "tester", {}, undefined, () => shell(["-c", script])).text(["init"]);
+  await expect(failing("echo refused >&2; exit 3")).rejects.toThrow(/kata init: exit 3: refused/);
+  await expect(failing("echo stopped >&2; kill -TERM $$")).rejects.toThrow(/kata init: signal SIGTERM: stopped/);
+});
 
 test("end waits for a call in flight before it stops the daemon", async () => {
   const fake = fakeLaunch(), run = store(fake.launch);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { runtime } from "../../plugins/claude-code/src/lead";
 import { entering, KEYS, pausedClock, PROJECT, savedSessions } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "../support/kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE, MISSING_ID } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import { slotAddress } from "../../core/inbox";
 import { delegatesKata, tagged, agentCall } from "./claude-delegates-host";
@@ -335,7 +335,7 @@ test("the plan marks a task a delegate handed back, and the hand-back notice goe
 
 test("a cited ref with no Kata issue is context: the spawn runs untracked, the lead is told once, and a Workflow spawn is not refused", async () => {
 	const h = await started();
-	const missing = `${PROJECT}#zzz9`;
+	const missing = `${PROJECT}#${MISSING_ID}`;
 	const spawned = await agentCall(h, { prompt: `Summarise {"pr":"${missing}"} for the changelog.`, description: "Summarise PR" }, "agent-missing");
 	expect(spawned.deny).toBeUndefined();
 	expect(String(spawned.context ?? "")).toContain("Summarise PR runs untracked");

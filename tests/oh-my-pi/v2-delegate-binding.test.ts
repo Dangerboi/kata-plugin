@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
-import { eventually, later } from "../support/kata-fixture";
+import { eventually, later, MISSING_ID } from "../support/kata-fixture";
 import { siblingThrottle } from "../support/kata-errors";
 import { v2Fixture } from "./v2-fixture";
 import { OMP_KEYS } from "../support/host-keys";
@@ -116,7 +116,7 @@ test("a task prompt working one quoted plan item and citing a ticket is allowed;
 test("a task prompt naming an unusable ticket is blocked", async () => {
   const app = host(); await app.event("session_start"); await app.init(["Implement widget"]);
   const blocked = async (text: string, id: string) => expect(await app.event("tool_call", { toolName: "task", toolCallId: id, input: { task: text } })).toMatchObject({ block: true });
-  await blocked("task: v2test#zzzz", "unresolvable");
+  await blocked(`task: v2test#${MISSING_ID}`, "unresolvable");
   const closed = await issue("Closed work"); await kata(["close", closed, "--done", "--message", message, "--test", "closed-fixture", "--json"]);
   await blocked(`Do v2test#${closed} now`, "closed");
   const foreign = await issue("Foreign work"); await kata(["claim", foreign, "--as", "someone-else", "--json"]);
@@ -137,8 +137,8 @@ test("a file anchor is plain text in a task prompt; a missing ref is context unl
   expect(await spawn("Fix the link in README.md#tasks", "one-anchor")).toBeUndefined();
   expect(await spawn("Fix README.md#tasks and CHANGELOG.md#added", "two-anchors")).toBeUndefined();
   expect(await spawn("See ghostproject#zzzz for background", "unregistered-project")).toBeUndefined();
-  expect(await spawn("Do v2test#zzzz and README.md#tasks", "registered-missing")).toBeUndefined();
-  expect(await spawn("task: v2test#zzzz\nFix README.md#tasks", "registered-missing-marked")).toMatchObject({ block: true });
+  expect(await spawn(`Do v2test#${MISSING_ID} and README.md#tasks`, "registered-missing")).toBeUndefined();
+  expect(await spawn(`task: v2test#${MISSING_ID}\nFix README.md#tasks`, "registered-missing-marked")).toMatchObject({ block: true });
 });
 
 test("a local plan survives extension recreation through session entries", async () => {

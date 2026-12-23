@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { eventually } from "../support/kata-fixture";
+import { eventually, MISSING_ID } from "../support/kata-fixture";
 import { execKata } from "../../core/node-host";
 import { federationOffline } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
@@ -202,9 +202,9 @@ test("completing the one item omp lists does not flag the ticket last while anot
 test("an unresolvable or closed ticket in the list is reported and creates nothing; a bare id names no ticket", async () => {
   const ghostApp = await begin();
   let before = await total();
-  const ghost = await ghostApp.call({ op: "init", items: ["Plain item first", "v2test#zzzz: ghost work"] });
+  const ghost = await ghostApp.call({ op: "init", items: ["Plain item first", `v2test#${MISSING_ID}: ghost work`] });
   expect(ghost.isError).toBeUndefined(); // omp's list takes it; the mirror into Kata fails
-  expect(notified(ghostApp, /v2test#zzzz/)).toBe(true);
+  expect(notified(ghostApp, new RegExp(`v2test#${MISSING_ID}`))).toBe(true);
   // The mirror creates what it can: the plain item under an automatic parent, never the ghost's ticket.
   expect(await total()).toBe(before + 2);
   const ghostParents = await sessionParents(ghostApp.sid);

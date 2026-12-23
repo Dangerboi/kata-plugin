@@ -6,7 +6,7 @@ import { sessionParentKeys } from "../../core/model";
 import { TAKEOVER_NEEDS_TASK } from "../../core/wording";
 import { parentEntry } from "../../core/saved-state";
 import { siblingThrottle } from "../support/kata-errors";
-import { EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
+import { EVIDENCE, later, MESSAGE, MISSING_ID } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { toolResultOf } from "../../core/pi-host";
 
@@ -250,7 +250,7 @@ test("a switch to a fork of the session hands it the tasks the source held, and 
 });
 
 test("a switch to a fork whose history predates the plan, or to a session whose plan parent no longer resolves, releases the previous session's tasks", async () => {
-  for (const [header, branch] of [[{ parentSession: "source" }, []], [{}, [{ type: "custom", customType: parentEntry("omp"), data: { parent: `${PROJECT}#zzzz` } }]]] as const) {
+  for (const [header, branch] of [[{ parentSession: "source" }, []], [{}, [{ type: "custom", customType: parentEntry("omp"), data: { parent: `${PROJECT}#${MISSING_ID}` } }]]] as const) {
     const a = lead();
     const parent = await a.plan(["Early fork task"]);
     await ok(a, "start", { task: "Early fork task" });

@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../plugins/pi/core/limits";
-import { holdKata, withBound } from "../support/kata-fixture";
+import { holdKata, MISSING_ID, withBound } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 import { OMP_KEYS } from "../support/host-keys";
 
@@ -73,7 +73,7 @@ test("a qualified parameter binding stays authoritative outside the project work
 
 test("an unavailable explicit hosted binding errors instead of creating a local plan", async () => {
   const app = await host({ cwd: outside });
-  const result = await app.call({ op: "init", ref: "pitest#zzzz", items: ["Never local"] });
+  const result = await app.call({ op: "init", ref: `pitest#${MISSING_ID}`, items: ["Never local"] });
   expect(result.isError).toBe(true);
   expect(result.content[0].text).not.toContain("Session-local");
   expect(result.details.kata.phases).toEqual([]);
