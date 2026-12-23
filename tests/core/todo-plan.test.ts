@@ -420,3 +420,22 @@ test("in a saved pair of a task and a ticket item for it, finishing one leaves t
   await ok(second.a, "done", { task: `${second.ticket}: the action`, ...proof });
   expect((await show(second.ticket)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "blocked" } });
 });
+
+test("a phase drop with takeover leaves a task waiting on a PR untouched", async () => {
+  const parent = await ticketRef("Shared waiting phase");
+  process.env.KATA_REF = parent;
+  try {
+    const a = lead();
+    await a.plan(["Parked step", "Other step"]);
+    await ok(a, "start", { task: "Parked step" });
+    await ok(a, "block", { task: "Parked step", reason: "In review.", evidence: ["pr:https://github.com/acme/repo/pull/7"] });
+    const parked = (await childOf(parent, "Parked step")).short_id;
+    const ref = `${parent.split("#")[0]}#${parked}`, before = await show(ref);
+    const b = lead();
+    await ok(b, "view");
+    await ok(b, "drop", { phase: "Tasks", takeover: true, message: "Dropped by the test: the phase is no longer wanted and nothing of it remains." });
+    const after = await show(ref);
+    expect(after.issue).toEqual(before.issue);
+    expect(after.comments ?? []).toEqual(before.comments ?? []);
+  } finally { delete process.env.KATA_REF; }
+});

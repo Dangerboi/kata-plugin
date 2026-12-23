@@ -124,11 +124,15 @@ test("a repeated step that Kata refused to create cannot be completed on its fin
   let failing = false;
   const s = session(args => failing && args[0] === "create" && args.includes(a) ? { code: 1, stdout: "", stderr: "create refused by the test" } : undefined);
   await s.core.todo.mirror(s.ctx, list({ [a]: "pending", [b]: "pending" }));
-  const task = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === a);
-  await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed."]);
+  // Both closed in Kata: an `init` that leaves out a task still open is refused.
+  for (const issue of (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === a || issue.title === b)) {
+    await text(["close", `${PROJECT}#${issue.short_id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the step is repeated."]);
+  }
   await s.core.todo.mirror(s.ctx, list({ [a]: "completed", [b]: "completed" }));
   failing = true;
   const repeated = list({ [a]: "pending" });
+  // omp says a plan is new by its `init` alone: without it the list only puts the dropped step back.
+  expect(await s.core.todo.listRefusal(s.ctx, list({ [a]: "completed", [b]: "completed" }), repeated, { op: "init" })).toBeUndefined();
   await s.core.todo.mirror(s.ctx, repeated);
   expect(await s.core.todo.listRefusal(s.ctx, repeated, list({ [a]: "completed" }))).toContain(`"${a}" has no Kata issue yet`);
 });
@@ -142,4 +146,73 @@ test("steps a refused read left without an issue cannot be completed, and the re
   const previous = list({ [a]: "pending", [b]: "pending" });
   await s.core.todo.mirror(s.ctx, previous);
   expect(await s.core.todo.listRefusal(s.ctx, previous, list({ [a]: "pending", [b]: "completed" }))).toContain("could not be set up");
+});
+
+// A plan whose own step is finished and beside it somebody else's open "Run tests", moved to a claimed issue.
+async function movedPastSomebodyElses() {
+  const s = session();
+  const mine = title("Mine"), shared = title("Run tests");
+  await s.core.todo.mirror(s.ctx, list({ [mine]: "pending" }));
+  const issues = async () => (await kata(["list", "--all", "--status", "all", "--json"])).issues;
+  const task = (await issues()).find((issue: any) => issue.title === mine);
+  const parent = task.parent.qualified_id;
+  await kata(["create", shared, "--parent", parent, "--owner", "bob", "--meta", "todo.phase=Tasks", "--force-new", "--json"]);
+  await s.core.todo.mirror(s.ctx, list({ [mine]: "pending", [shared]: "pending" }));
+  await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed."]);
+  const next = `${PROJECT}#${(await kata(["create", title("Next ticket"), "--force-new", "--json"])).issue.short_id}`;
+  await kata(["claim", next, "--json"]);
+  await s.core.tools.result(s.ctx, { shell: { command: `kata claim ${next}` }, content: "", details: { exitCode: 0 } });
+  expect(await s.core.tools.keptClaim(s.ctx)).toContain(`go under ${next}`);
+  const titled = async (name: string) => (await issues()).filter((issue: any) => issue.title === name).length;
+  return { ...s, mine, shared, titled };
+}
+
+test("after a move, a new plan that names a title left open at the old parent makes this session's own issue", async () => {
+  const { core, ctx, mine, shared, titled } = await movedPastSomebodyElses();
+  await core.todo.mirror(ctx, list({ [mine]: "completed", [shared]: "pending" }));
+  expect(await titled(shared)).toBe(1);
+  const plan = list({ [shared]: "pending" });
+  expect(await core.todo.listRefusal(ctx, list({ [mine]: "completed", [shared]: "pending" }), plan, { op: "init" })).toBeUndefined();
+  await core.todo.mirror(ctx, plan);
+  expect(await titled(shared)).toBe(2);
+});
+
+// A finished step somebody else owns, in a plan with another step open.
+async function ownedFinishedStep(fault: (args: string[]) => ReturnType<Fault>) {
+  const s = session(fault);
+  const a = title("Theirs"), b = title("Open");
+  await s.core.todo.mirror(s.ctx, list({ [a]: "pending", [b]: "pending" }));
+  const task = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === a);
+  await kata(["assign", `${PROJECT}#${task.short_id}`, "other-actor", "--json"]);
+  await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test, as the other actor's finished step that the list then reopens."]);
+  await s.core.todo.mirror(s.ctx, list({ [a]: "completed", [b]: "pending" }));
+  const count = async () => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === a).length;
+  return { ...s, a, b, count };
+}
+
+test("a refused reopen is no step without an issue: it can be put back to completed", async () => {
+  const { core, ctx, a, b, count } = await ownedFinishedStep(() => undefined);
+  const reopened = list({ [a]: "pending", [b]: "pending" }), done = list({ [a]: "completed", [b]: "pending" });
+  expect((await core.todo.result(ctx, reopened, { applies: true })).notice).toContain("other-actor");
+  expect(await core.todo.listRefusal(ctx, reopened, done)).toBeUndefined();
+  await core.todo.mirror(ctx, done);
+  expect(await count()).toBe(1);
+});
+
+test("a reopen an outage interrupted makes no second issue when the step is completed again", async () => {
+  let down = false;
+  const { core, ctx, a, b, count } = await ownedFinishedStep(() => down ? daemonUnavailable() : undefined);
+  down = true;
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "completed", [b]: "pending" }));
+  down = false;
+  await core.todo.mirror(ctx, list({ [a]: "completed", [b]: "pending" }));
+  expect(await count()).toBe(1);
+});
+
+test("after a move, a title left open at the old parent cannot be completed without an issue of its own", async () => {
+  const { core, ctx, mine, shared } = await movedPastSomebodyElses();
+  const previous = list({ [mine]: "completed", [shared]: "pending" });
+  await core.todo.mirror(ctx, previous);
+  expect(await core.todo.listRefusal(ctx, previous, list({ [mine]: "completed", [shared]: "completed" }))).toContain(`"${shared}" has no Kata issue here`);
 });

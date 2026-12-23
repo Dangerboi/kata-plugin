@@ -516,3 +516,22 @@ describe("diffTodoList with an item somebody else holds", () => {
 		expect(ops(plan, [{ content: "theirs", status: "in_progress" }, mine])).toEqual([{ op: "start", task: "theirs" }]);
 	});
 });
+
+describe("after the plan moved to another parent", () => {
+	const listed = (content: string, status: NativeStatus): NativeItem => ({ phase: "P", content, status });
+
+	test("a step a new plan repeats gets a step of its own, also when the list says of it what it said before", () => {
+		const append: NativeStep[] = [{ step: "append", phase: "P", content: "b", start: false }];
+		expect(diffNativeList([], new Map([["b", "pending"]]), [listed("b", "pending")], () => true, undefined, undefined, new Set(["b"]))).toEqual(append);
+		expect(diffNativeList([], new Map([["b", "pending"]]), [listed("b", "pending")], () => true)).toEqual([]);
+	});
+
+	test("a title left open at the old parent is ignored while repeated as pending, this session's own once started, and not completed without an issue", () => {
+		const past = new Map([["Run tests", true]]);
+		const sent = (status: ListStatus) => diffList([], none, [{ content: "Run tests", status, message: LONG, evidence: ["test:bun test"] }], { tool: "todowrite" }, undefined, past);
+		expect(sent("pending")).toEqual({ ops: [] });
+		expect(sent("in_progress")).toEqual({ ops: [{ op: "append", items: ["Run tests"] }, { op: "start", task: "Run tests" }] });
+		const completed = sent("completed");
+		expect("problems" in completed && completed.problems[0]).toContain("has no Kata issue here");
+	});
+});

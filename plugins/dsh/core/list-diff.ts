@@ -3,7 +3,7 @@
 import { itemTicket, proofProblem } from "./model";
 import { QUALIFIED_REF_ONLY } from "./refs";
 import { OPEN, type Status } from "./status";
-import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
+import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -70,9 +70,10 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		const all = known.get(item.content);
 
 		if (!all) {
-			// Items of the parent the plan moved from; `true`: left open there, somebody else's.
+			// Items of the parent the plan moved from; `true`: left open there, somebody else's. Repeated as pending it stays theirs; started, it is this session's own step.
 			const left = past.get(item.content);
-			if (left || (left === false && (item.status === "completed" || item.status === "cancelled"))) continue;
+			if (left === undefined ? false : item.status === "cancelled" || item.status === (left ? "pending" : "completed")) continue;
+			if (left && item.status === "completed") { problems.push(listItemUnissued(item.content)); continue; }
 			if (item.status === "cancelled") { problems.push(listNewItemCancelled(item.content)); continue; }
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];

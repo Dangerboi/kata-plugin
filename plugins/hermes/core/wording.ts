@@ -644,6 +644,9 @@ export const ticketNotWritableLine = (content: string, why: string, claimable = 
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 // A step marked done whose issue Kata refused to create.
 export const noIssueDoneLine = (content: string, setup = false) => `"${content}" has no Kata issue yet, so it cannot be completed: ${setup ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
+export const listItemUnissued = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: send it as in_progress first.`;
+// The same for a mirrored list, where only another title makes a step of one's own.
+export const leftItemDoneLine = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: it was left open under the old plan. Leave it as it was; a step of your own takes another title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 
 // A federated spoke's hub that does not answer while the local daemon does: the todo tool does not retry, so it says to call again. The mirror's own lines name the hub and keep their retry wording.
@@ -674,7 +677,7 @@ export const noPhaseLine = (phase: string, names: string[]) => `No phase "${phas
 // `tasks`: every item the name stands for when ambiguous, else the closest titles.
 export const noTaskLine = (ambiguous: boolean, target: string, tasks: Task[]) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}${ambiguous ? ` in phase ${t.phase}` : ""}`).join(", ") || "none"}. ${ambiguous ? "Name one by its ref, or add `phase`." : "Name a task by its whole title or its ref."} Nothing changed.`;
 export const otherPhaseLine = (target: string, phase: string, holding: string[]) => `Task "${target}" is not in phase "${phase}": it is in ${holding.map(name => `"${name}"`).join(", ")}. Nothing changed.`;
-export const misnamedTaskLine = (op: string, given: string) => `${op} names its item in \`task\`, not in ${given === "task" ? "a blank one" : `\`${given}\``}, so nothing changed. Name it there, or leave it out to mean the task in progress.`;
+export const misnamedTaskLine = (op: string, given: string, orActive: boolean) => `${op} names its item in \`task\`, not in ${given === "task" ? "a blank one" : `\`${given}\``}, so nothing changed. Name it there${orActive ? ", or leave it out to mean the task in progress" : ""}.`;
 export const planChildTicketLine = (content: string, ticket: string, child: string) => `"${content}" names ${ticket}, which is already the task "${child}" of this plan, so nothing changed. Work that task instead.`;
 export const WORKSPACE_NEEDS_FOLDER = "workspace needs the folder of the repo the work is in, so nothing changed.";
 export const workspaceFixedLine = (fixed: string) => `${fixed} fixes the plan parent, so workspace is not used and nothing changed.`;

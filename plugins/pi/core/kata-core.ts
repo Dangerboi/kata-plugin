@@ -2268,7 +2268,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// An op on a task that names one in another argument, or in a blank `task`, meant to name something: it never falls back to the task in progress.
 		if (params.op !== "init" && params.op !== "append" && params.op !== "view" && !params.task?.trim()) {
 			const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
-			if (misnamed) throw new Error(misnamedTaskLine(params.op, misnamed[0]));
+			if (misnamed) throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block"].includes(params.op) && !params.phase));
 		}
 		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, force);
 		if (state.plan.local) {
@@ -2306,6 +2306,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			};
 			// Before anything moves the plan: a new parent's tasks do not hold the ones it leaves.
 			state.plan.tasks.forEach(keepsOpen);
+			const from = state.plan.parent, waited = state.plan.tasks.filter(t => !t.ticket && waitsOnPr(t));
 			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
@@ -2361,6 +2362,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			for (const task of state.plan.tasks) {
 				if (!wanted.has(itemKey(task)) && !runMade(task)) { keepsOpen(task); await remove(job, task, { message: replacedByPlanMessage() }, cwd, true); }
 			}
+			// Under another parent the old one's waiting tasks stay behind, also one whose title the new plan repeats.
+			if (from && state.plan.parent && !namesPlanParent(state.plan.parent, state.aliases, from)) for (const t of waited) stayed.add(mergedName(t));
 			if (stayed.size) tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed], [...unwatched]), ctx, { repeat: true });
 			// A finished or dropped task is not this list's step: the create below makes a new issue, or restores the dropped one. A local plan has
 			// one row per title.
@@ -2388,11 +2391,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (waiting.length) throw new Error(bulkWaitingLine(waiting));
 		}
 		// A whole phase passes over what waits on a PR, and names it: naming the task acts on it.
+		const passedOver = (t: Task) => !params.task && !!params.phase && ["done", "drop", "rm"].includes(op) && OPEN.has(t.status) && waitsOnPr(t) && !t.owner;
 		const passOverWaiting = (tasks: Task[]): Task[] => {
-			if (params.task || !params.phase) return tasks;
-			const waiting = tasks.filter(t => OPEN.has(t.status) && waitsOnPr(t) && !t.owner);
+			const waiting = tasks.filter(passedOver);
 			if (waiting.length) tellLead(`left-waiting:${digest(...waiting.map(mergedName))}`, stayedOpenLine(waiting.map(mergedName)), ctx, { repeat: true });
-			return tasks.filter(t => !waiting.includes(t));
+			return tasks.filter(t => !passedOver(t));
 		};
 		let taken: Set<string> | undefined;
 		if (params.takeover === true) {
@@ -2402,11 +2405,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const named = await resolve(job, params.task, params.phase, { wholePhase: true, openCopy: op === "done" || op === "drop" || op === "block" });
 			if (op === "done" || op === "drop" || op === "rm") {
 				if (op === "done" && change.evidence?.some(value => docbankSelector(value) === "")) throw new Error(EMPTY_DOCBANK);
-				const acted = (op === "rm" ? named : named.filter(t => OPEN.has(t.status))).map(t => ({ ...t, holder: undefined }));
+				const acted = (op === "rm" ? named : named.filter(t => OPEN.has(t.status))).filter(t => !passedOver(t)).map(t => ({ ...t, holder: undefined }));
 				await refuseSomebodyElses(job, acted, op === "done", cwd);
 				refuseBeforeChanging(job, acted, op === "done" ? "completed" : "abandoned", change, op === "rm");
 			}
-			taken = await takeOver(job, named, cwd);
+			taken = await takeOver(job, named.filter(t => !passedOver(t)), cwd);
 			children = await load(job, cwd);
 		}
 		switch (op) {

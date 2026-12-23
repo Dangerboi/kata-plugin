@@ -1041,6 +1041,7 @@ var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open i
 var ticketNotWritableLine = (content, why, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
 var listedTwiceLine = (content, list) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 var noIssueDoneLine = (content, setup = false) => `"${content}" has no Kata issue yet, so it cannot be completed: ${setup ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
+var leftItemDoneLine = (content) => `"${content}" has no Kata issue here, so it cannot be completed: it was left open under the old plan. Leave it as it was; a step of your own takes another title.`;
 var newItemDoneLine = (content, list) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 var HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
 var heldHubOutageLine = (parent) => `plan parent${parent ? ` ${parent}` : ""} held; Kata's hub is unreachable, retrying`;
@@ -1062,7 +1063,7 @@ var wontfixMessage = (verb, parent, content, ref, change) => `${verb} from the t
 var noPhaseLine = (phase, names) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
 var noTaskLine = (ambiguous, target, tasks) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map((t) => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}${ambiguous ? ` in phase ${t.phase}` : ""}`).join(", ") || "none"}. ${ambiguous ? "Name one by its ref, or add `phase`." : "Name a task by its whole title or its ref."} Nothing changed.`;
 var otherPhaseLine = (target, phase, holding) => `Task "${target}" is not in phase "${phase}": it is in ${holding.map((name) => `"${name}"`).join(", ")}. Nothing changed.`;
-var misnamedTaskLine = (op, given) => `${op} names its item in \`task\`, not in ${given === "task" ? "a blank one" : `\`${given}\``}, so nothing changed. Name it there, or leave it out to mean the task in progress.`;
+var misnamedTaskLine = (op, given, orActive) => `${op} names its item in \`task\`, not in ${given === "task" ? "a blank one" : `\`${given}\``}, so nothing changed. Name it there${orActive ? ", or leave it out to mean the task in progress" : ""}.`;
 var planChildTicketLine = (content, ticket, child) => `"${content}" names ${ticket}, which is already the task "${child}" of this plan, so nothing changed. Work that task instead.`;
 var WORKSPACE_NEEDS_FOLDER = "workspace needs the folder of the repo the work is in, so nothing changed.";
 var workspaceFixedLine = (fixed) => `${fixed} fixes the plan parent, so workspace is not used and nothing changed.`;
@@ -9467,7 +9468,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
     const group = copies.get(content);
     const task = group && representative(group);
     if (!task) {
-      if (nativeOpen(wanted) ? prev.get(content) !== wanted : wanted === "completed" && owed.has(content))
+      if (nativeOpen(wanted) ? prev.get(content) !== wanted || fresh.has(content) && !itemTicket(content) : wanted === "completed" && owed.has(content))
         adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
       continue;
     }
@@ -9680,7 +9681,7 @@ function createNativeMirror(e) {
       const tasks = [...new Map(members.flatMap((f) => f.task ? [[f.task.content, f.task]] : [])).values()];
       const line = mirrorRefusedLine(message, mirrorStaysLine(listName, tasks, removed));
       uiOf(ctx)?.notify?.(line, "warning");
-      if (!removed && !members[0].task?.ref && !(error instanceof UnresolvedItem))
+      if (!removed && (!members[0].task?.ref || members[0].reopen) && !(error instanceof UnresolvedItem))
         pushNotice(ctx, { kind: "lead", line });
     }
   }
@@ -10033,7 +10034,7 @@ function createNativeMirror(e) {
     bindRecord();
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
       const open = items.filter((item) => nativeOpen(item.status) || item.status === "completed" && state.native.owed.has(item.content));
-      const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads, undefined, undefined, undefined, state.native.owed).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
+      const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads, undefined, undefined, state.native.fresh, state.native.owed).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
       let wanted = added ? open.filter((item) => added.has(item.content)) : open;
       if (!wanted.length) {
         remember(items);
@@ -10120,10 +10121,10 @@ function createNativeMirror(e) {
     for (const item of items)
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
-    if (e.wholeList && ![...state.native.prev.values()].some(nativeOpen) && ![...state.native.fresh].some((content) => nativeOpen(asked.get(content))))
-      startPlan(items);
+    planAfresh(items);
     for (const [content, left] of state.native.past) {
-      if (nativeOpen(asked.get(content)) && (hasIssue(content) || !left && (state.native.fresh.has(content) || !nativeOpen(state.native.prev.get(content)))))
+      const open = nativeOpen(asked.get(content));
+      if (hasIssue(content) ? left || open : open && (state.native.fresh.has(content) || !left && !nativeOpen(state.native.prev.get(content))))
         state.native.past.delete(content);
       else
         known.delete(content);
@@ -10226,13 +10227,16 @@ function createNativeMirror(e) {
         debug(error);
         if (error instanceof UnresolvedItem && step.step === "append")
           tellUnresolved(ctx, error);
-        const task = step.step === "append" ? { content: step.content } : { content: step.task.content, ref: step.task.ref };
+        const reopen = step.step === "append" ? closedIssueOf(step.content) : undefined;
+        const task = step.step === "append" ? { content: step.content, ...reopen ? { ref: reopen.ref } : {} } : { content: step.task.content, ref: step.task.ref };
         const next = failureOf(error, task, step.step === "rm" ? step.task.ticket ? "ticket" : "task" : undefined);
         if ((step.step === "rm" || step.step === "drop") && OPEN.has(step.task.status))
           await noteDropFailure(job, ctx, step.task, error, next.outage);
         if (next.outage || next.again)
           failed.add(task.content);
-        if (step.step === "append" && !(error instanceof UnresolvedItem) && !next.status && !next.landed) {
+        if (reopen)
+          next.reopen = true;
+        else if (step.step === "append" && !(error instanceof UnresolvedItem) && !next.status && !next.landed) {
           if (!next.outage) {
             unmade.add(step.content);
             next.unmade = true;
@@ -10331,6 +10335,11 @@ function createNativeMirror(e) {
     state.native.leaf = last.id;
     seenIds.add(last.id);
   }
+  function planAfresh(items) {
+    const listed = statusMap(items);
+    if (e.wholeList && ![...state.native.prev].some(([content, status]) => nativeOpen(status) && !state.native.past.get(content)) && ![...state.native.fresh].some((content) => nativeOpen(listed.get(content))))
+      startPlan(items);
+  }
   function startPlan(items) {
     for (const item of items)
       if (nativeOpen(item.status) && item.content.trim())
@@ -10338,8 +10347,11 @@ function createNativeMirror(e) {
   }
   function oweNew(items, why) {
     for (const item of items)
-      if (nativeOpen(item.status) && item.content.trim() && !nativeOpen(state.native.prev.get(item.content)) && !hasIssue(item.content))
+      if (nativeOpen(item.status) && item.content.trim() && (!state.native.prev.has(item.content) || state.native.fresh.has(item.content)) && !hasIssue(item.content) && !closedIssueOf(item.content))
         state.native.owed.set(item.content, why);
+  }
+  function closedIssueOf(content) {
+    return state.native.fresh.has(content) || state.native.owed.has(content) ? undefined : state.plan.tasks.filter((t) => t.content === content && !t.ticket && !OPEN.has(t.status)).at(-1);
   }
   function hasIssue(content) {
     return state.plan.tasks.some((t) => t.content === content && OPEN.has(t.status));
@@ -10353,6 +10365,7 @@ function createNativeMirror(e) {
       failures = await mirrorList(job, ctx, phases, renames);
     } catch (error) {
       failures = [failureOf(error)];
+      planAfresh(nativeItems(phases));
       oweNew(nativeItems(phases), failures[0].outage ? "outage" : "setup");
     } finally {
       if (renames.length)
@@ -10534,7 +10547,8 @@ function createNativeMirror(e) {
     return bounded(serial(async (job) => {
       await enterPlan(job, ctx, { replay: false });
       if (e.native) {
-        const made = (content) => state.native.owed.get(content) !== "create";
+        const theirs = new Set(state.plan.tasks.filter((t) => t.owner).map((t) => t.content));
+        const made = (content) => state.native.owed.get(content) !== "create" && !theirs.has(content);
         const listed = new Map([...statusMap(nativeItems(previous))].filter(([content]) => made(content)));
         const order = state.native.order.filter(made);
         if (listed.size !== [...state.native.prev.keys()].filter(made).length || [...listed].some(([content, status]) => state.native.prev.get(content) !== status) || [...listed.keys()].some((content, at) => order[at] !== content)) {
@@ -10547,6 +10561,8 @@ function createNativeMirror(e) {
         return false;
       }) ? await refusalOf(job, ops, previous, next) : undefined;
       const missing = !ops.includes("done") ? [] : targetsOf("done", previous, next).flatMap((content) => {
+        if (state.native.past.get(content) && !hasIssue(content))
+          return [leftItemDoneLine(content)];
         const why = state.native.owed.get(content);
         return why && why !== "outage" && !hasIssue(content) ? [noIssueDoneLine(content, why === "setup")] : [];
       });
@@ -13862,7 +13878,7 @@ ${task.content}` : task.ref || task.content;
     if (params.op !== "init" && params.op !== "append" && params.op !== "view" && !params.task?.trim()) {
       const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
       if (misnamed)
-        throw new Error(misnamedTaskLine(params.op, misnamed[0]));
+        throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block"].includes(params.op) && !params.phase));
     }
     await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, force);
     if (state.plan.local) {
@@ -13905,6 +13921,7 @@ ${task.content}` : task.ref || task.content;
           unwatched.add(t.ticket);
       };
       state.plan.tasks.forEach(keepsOpen);
+      const from = state.plan.parent, waited = state.plan.tasks.filter((t) => !t.ticket && waitsOnPr(t));
       const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
       if (moving?.moves) {
         if (!needsParent(desired.map((d) => d.content)))
@@ -13970,6 +13987,9 @@ ${task.content}` : task.ref || task.content;
           await remove(job, task, { message: replacedByPlanMessage() }, cwd, true);
         }
       }
+      if (from && state.plan.parent && !namesPlanParent(state.plan.parent, state.aliases, from))
+        for (const t of waited)
+          stayed.add(mergedName(t));
       if (stayed.size)
         tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed], [...unwatched]), ctx, { repeat: true });
       const have = new Set(state.plan.tasks.filter((t) => state.plan.local || t.ticket || OPEN.has(t.status)).map(itemKey));
@@ -14000,13 +14020,12 @@ ${task.content}` : task.ref || task.content;
       if (waiting.length)
         throw new Error(bulkWaitingLine(waiting));
     }
+    const passedOver = (t) => !params.task && !!params.phase && ["done", "drop", "rm"].includes(op) && OPEN.has(t.status) && waitsOnPr(t) && !t.owner;
     const passOverWaiting = (tasks) => {
-      if (params.task || !params.phase)
-        return tasks;
-      const waiting = tasks.filter((t) => OPEN.has(t.status) && waitsOnPr(t) && !t.owner);
+      const waiting = tasks.filter(passedOver);
       if (waiting.length)
         tellLead(`left-waiting:${digest(...waiting.map(mergedName))}`, stayedOpenLine(waiting.map(mergedName)), ctx, { repeat: true });
-      return tasks.filter((t) => !waiting.includes(t));
+      return tasks.filter((t) => !passedOver(t));
     };
     let taken;
     if (params.takeover === true) {
@@ -14018,11 +14037,11 @@ ${task.content}` : task.ref || task.content;
       if (op === "done" || op === "drop" || op === "rm") {
         if (op === "done" && change.evidence?.some((value) => docbankSelector(value) === ""))
           throw new Error(EMPTY_DOCBANK);
-        const acted = (op === "rm" ? named : named.filter((t) => OPEN.has(t.status))).map((t) => ({ ...t, holder: undefined }));
+        const acted = (op === "rm" ? named : named.filter((t) => OPEN.has(t.status))).filter((t) => !passedOver(t)).map((t) => ({ ...t, holder: undefined }));
         await refuseSomebodyElses(job, acted, op === "done", cwd);
         refuseBeforeChanging(job, acted, op === "done" ? "completed" : "abandoned", change, op === "rm");
       }
-      taken = await takeOver(job, named, cwd);
+      taken = await takeOver(job, named.filter((t) => !passedOver(t)), cwd);
       children = await load(job, cwd);
     }
     switch (op) {

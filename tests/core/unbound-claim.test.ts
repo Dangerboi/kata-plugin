@@ -378,3 +378,15 @@ test("the moved line outlives the process that made the move", async () => {
   const b = await resume(a);
   expect(await b.core.tools.keptClaim(b.ctx)).toContain(`go under ${next}`);
 });
+
+test("a new plan that leaves out a closed item whose delegate still runs is refused before anything is written", async () => {
+  const a = lead();
+  const parent = await a.plan(["Delegated step", "Lead step"]);
+  await a.delegates.apply(a.started("closer", "Delegated step"));
+  await a.delegates.apply({ type: "ranTool", id: "closer" });
+  const child = (await show(parent)).children.find((c: any) => c.title === "Delegated step");
+  await kata(["close", `${parent.split("#")[0]}#${child.short_id}`, "--wontfix", "--message", "Closed by the test as the delegate that still runs closes its own item.", "--teammate", "mate-closer", "--json"]);
+  const before = await childTitles(parent);
+  expect((await a.core.todo.apply(a.ctx, "init", { items: ["Next step"], replace: true })).failed).toBeDefined();
+  expect(await childTitles(parent)).toEqual(before);
+});
