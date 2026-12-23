@@ -31,7 +31,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - Asking a finished subagent something leaves its item alone when the item is blocked or is done but for its pull request: the answer is a comment, and the item keeps waiting. Thanks to @salmonumbrella ([#808](https://github.com/Dangerboi/kata-plugin/issues/808)).
 - A finished subagent's review mark goes only once the subagent works again (its first tool call), not when it is asked a question. Thanks to @salmonumbrella ([#717](https://github.com/Dangerboi/kata-plugin/issues/717)).
 - When a subagent's only report was a question and it then closes its item without a comment, its last report is added. Thanks to @salmonumbrella ([#737](https://github.com/Dangerboi/kata-plugin/issues/737)).
-- A background subagent that ends after `/clear` or `/resume` reports to the plan it was started from, and its item is settled there at once. Thanks to @salmonumbrella ([#787](https://github.com/Dangerboi/kata-plugin/issues/787)).
+- A background subagent that ends after `/clear` or `/resume` reports to the plan it was started from, and its item is settled there at once (a Workflow agent's when that session is resumed). Thanks to @salmonumbrella ([#787](https://github.com/Dangerboi/kata-plugin/issues/787)).
 
 ## [3.12.0] - 2026-12-20
 

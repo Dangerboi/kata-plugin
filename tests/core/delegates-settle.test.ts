@@ -543,3 +543,19 @@ test("the review label comes off at the first tool use also when the lead alread
   await a.delegates.apply({ type: "ranTool", id: "answered" });
   expect(labels(await show(ref))).not.toContain("needs-review");
 });
+
+test("a question an idle agent asked stays when its next turn works, since a wake does not say it was answered", async () => {
+  const text = "Build the idle-asker widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("idler", text));
+  await a.delegates.apply({ type: "ranTool", id: "idler" });
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
+  await a.delegates.apply({ type: "exited", id: "idler", outcome: "completed", waiting: true });
+  await a.delegates.woken("idler");
+  await a.delegates.used("idler");
+  const { metadata } = (await show(ref)).issue;
+  expect(metadata["work.attention"]).toBe("needs-human");
+  expect(metadata["work.attention_msg"]).toBe("Which API do I keep?");
+});
