@@ -4,6 +4,7 @@
 // conversation (Claude Code's `$.state`) saves `saved()` where it saves the rest and gives it back with `load`; the core never saves it
 // itself, because only the host knows what its saved copy lasts with.
 import { digest } from "./model";
+import { INBOX_EMPTY, INBOX_SECTION_CLEARED } from "./wording";
 
 // The recipient of the session's own prompts; a delegate's is its agent id.
 export const LEAD_RECIPIENT = "lead";
@@ -21,6 +22,10 @@ export const openingLine = (text: string | undefined): string | undefined => tex
 // `text` undefined: not known now, nothing is said. `""`: known empty, which clears what a recipient held of it when `cleared` says how.
 // A part with no `name` is a line owed rather than a section (a notice): it is always sent, and `mark` says it went.
 type Section = { name?: string; text: string | undefined; cleared?: string; mark?: () => void };
+// The inbox as a section, sent once per change and withdrawn once; an unread inbox says nothing. Requests the live inbox delivered as
+// messages are not in the section and still stand. `wrap`: the host's markup around the text.
+export const inboxSection = ({ inbox, inboxTold }: { inbox?: string; inboxTold?: true }, wrap = (text: string) => text): Section =>
+	({ name: "inbox", text: inbox && wrap(inbox), cleared: wrap(inboxTold ? INBOX_SECTION_CLEARED : INBOX_EMPTY) });
 // `text`: the parts joined; `mark`: said once the answer carrying them is set, after every wait, so a hook cut off before leaves them due.
 export type Unsent = { text: string; parts: string[]; mark: () => void };
 
@@ -95,7 +100,10 @@ export function createLedger(now: () => number): Ledger {
 		polled(recipient, delivered) {
 			const marks = inbox[recipient] ??= {};
 			marks.polledAt = now();
-			if (delivered !== undefined) marks.delivered = delivered;
+			if (delivered === undefined) return;
+			marks.delivered = delivered;
+			// What a poll delivered counts for the prompt's inbox section too.
+			heldOf(recipient).inbox = digest(delivered);
 		},
 		forgets: recipient => forgotAll + (forgot.get(recipient) ?? 0),
 		get reminders() { return reminders; },

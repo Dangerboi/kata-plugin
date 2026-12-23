@@ -1739,7 +1739,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				});
 				return true;
 			};
-			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...(r.reportedOn && sameRef(r.reportedOn.ref, r.finding.ref) ? { report: true as const } : {}) });
+			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...([r.reportedOn, r.waitsOn].some(at => at && sameRef(at.ref, r.finding!.ref)) ? { report: true as const } : {}) });
 			for (const r of mine) if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure)) out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
 			// The agents of a run are told by the host's run plug-in.
 			for (const r of mine) {
@@ -1759,9 +1759,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r) return undefined;
 			const assigned = assignment(ctx);
 			if (assigned) return delegateContext(executable, nameOf(r), assigned.ref, assigned.teammate, assigned.binding, { inbox, citesHandle: r.citesHandle, context: r.contextRefs });
-			if (r.waitsOn) return waitingDelegateContext(nameOf(r), r.waitsOn.ref, inbox);
+			if (r.waitsOn) return waitingDelegateContext(nameOf(r), r.waitsOn.ref, executable, r.teammate, inbox);
 			const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
-			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
+			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), executable, r.teammate, { inbox, parent: parent?.ref }) : undefined;
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
 			let r = resolve(delegate);

@@ -15,7 +15,7 @@ export function delegateContext(executable: string, name: string, ref: string, t
 
 const planParentLine = (ref: string) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 // `run` is what stands in front of `notify`: nothing under an assignment's "Run Kata as", else the Kata command with the teammate.
-const inboxLine = (address: string | undefined, run: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you. Clear a handled one: ${run}notify <issue> --to ${quoteIfNeeded(address, /^[\w.@\/:-]+$/)} --clear` : "";
+const inboxLine = (address: string | undefined, run = "") => address ? ` Your Kata inbox is ${address}; requests sent there reach you. Clear a handled one: ${run}notify <issue> --to ${quoteIfNeeded(address, /^[\w.@\/:-]+$/)} --clear` : "";
 
 export function waitingDelegateContext(name: string, ref: string, executable: string, teammate: string, inbox?: string): string {
 	return `You are subagent ${name}. Kata issue ${ref} is not this run's to change (it is blocked or waits on a PR, or the session that assigned it was left): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox, `${quote(executable)} --teammate ${quote(teammate)} `)}`;

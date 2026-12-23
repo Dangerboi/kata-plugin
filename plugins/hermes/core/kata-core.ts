@@ -15,6 +15,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
+import { citedEvidence } from "./cited-tests";
 import { localProjects, type LocalFolder, refName } from "./local-project";
 import { ChildrenHeld, ClosePending, ConfirmationRequired, type Kept, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata, type SavedClaim } from "./engine-state";
 import { savedClaimNext, settleSaved } from "./saved-claims";
@@ -2628,7 +2629,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const tasks = passOverWaiting((await resolve(job, named ?? params.task, params.phase, { wholePhase: true, active: true, openCopy: true })).filter(t => OPEN.has(t.status)));
 				await refuseSomebodyElses(job, tasks, op === "done", cwd);
 				refuseBeforeChanging(job, tasks, op === "done" ? "completed" : "abandoned", change);
-				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
+				// A done that cites a test is checked like a shell close: once it stands, or once it waits for Kata to allow it.
+				const cite = (task: Task, settled: boolean) => { if (op === "done" && !state.plan.local) adviseCall(ctx, { cited: citedEvidence(task.ticket ?? task.ref, change.evidence) }, settled); };
+				for (const task of tasks) {
+					try { await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call); }
+					catch (error) { if (error instanceof ClosePending) cite(task, false); throw error; }
+					// A ticket item's done that leaves its ticket open closes nothing.
+					if (!task.ticket || task.shut) cite(task, true);
+				}
 				break;
 			}
 			case "rm": {
@@ -2789,7 +2797,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				const { delegate, lead } = quiet ? { delegate: [], lead: [] } : await owedNotices(ctx);
-				const owed = delegate.map(noticeLine), queued = lead;
+				// A delegate's note on its own close rides the result of the call that made it, as it rides a shell close's.
+				const own = quiet ? undefined : takeAdvice(ctx);
+				const owed = delegate.map(noticeLine), queued = own ? [...lead, own] : lead;
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && call.wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), planText, [...option, ...owed, ...notices.map(noticeLine), ...queued]);
 			} catch (err) {
@@ -3079,6 +3089,21 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						if (!isPlanTask(resolved)) labelLead(resolved, ctx);
 						memory.ticketClosed.set(qualified, closed.status !== "open");
 						await tidy(job, qualified, workspace, closed);
+					}).catch(debug), within(LIMITS.boundMs));
+				}
+				continue;
+			}
+			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the issue's status says whether the lead labels it.
+			if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
+				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
+				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
+					const bound = currentId;
+					await bounded(serial(async job => {
+						if (bound !== currentId) return;
+						const shown = (await kata.show(job, ref, workspace)).issue;
+						if (shown.status === "open") return;
+						const resolved = await kata.qualify(job, shown, workspace, ref);
+						if (bound === currentId && !isPlanTask(resolved)) labelLead(resolved, ctx);
 					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;

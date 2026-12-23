@@ -861,30 +861,40 @@ function loneCommand(command) {
   const segments = commandSegments(command);
   return segments.filter((segment) => segment.words.length).length === 1 && segments.every((segment) => !segment.unsafe);
 }
-function provenSegments(command, callFolder) {
+function provenSegments(command, callFolder, subshells = false) {
   const segments = commandSegments(command);
   const places = segmentFolders(segments, callFolder);
   const suffix = [];
-  let next;
+  const next = [];
   for (let index = segments.length - 1;index >= 0; index--) {
-    const part = segments[index];
-    if (part.depth > 0)
+    const part = segments[index], { depth } = part;
+    if (depth > 0 && !subshells)
       continue;
-    if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", `
-`].includes(part.end))
+    if (next.length > depth + 1)
+      next.length = depth + 1;
+    const last = part.end === "" || part.end === ";" || part.end === `
+` || depth > 0 && part.end === ")";
+    if (next[depth] === undefined && !part.words.length && !part.holdsRedirection && last)
       continue;
-    next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", `
-`].includes(part.end) : part.end === "&&" && next;
-    suffix[index] = next;
+    next[depth] = part.end === "(" ? next[depth] ?? true : next[depth] === undefined ? last : part.end === "&&" && next[depth];
+    suffix[index] = next[depth];
   }
   const found = [];
+  const inside = [true];
   for (let index = 0;index < segments.length; index++) {
-    const { words, depth } = segments[index];
+    const { words, depth, end } = segments[index];
+    const { dir, before } = places[index];
+    const own = !["||", "|", "|&"].includes(before) && suffix[index];
+    if (subshells) {
+      if (inside.length > depth + 1)
+        inside.length = depth + 1;
+      if (end === "(")
+        inside[depth + 1] = !!(inside[depth] && own && before !== "(" && words.every((w) => w.value === "time" || w.value !== "!" && RESERVED.has(w.value)));
+    }
     const context = commandContext(words);
     if (!context)
       continue;
-    const { dir, before } = places[index];
-    const proven = !depth && !["||", "|", "|&"].includes(before) && !words.slice(0, context.index).some((w) => w.value === "!") && suffix[index];
+    const proven = (depth ? subshells && inside[depth] : true) && own && !words.slice(0, context.index).some((w) => w.value === "!");
     found.push({ words, context, proven: !!proven, dir });
   }
   return found;
@@ -1037,7 +1047,7 @@ var isReport = (body) => (body ?? "").startsWith(REPORT_HEADING);
 var exitNoteBody = (name, outcome) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
 var isExitNote = (body) => /^Subagent .+ without closing its Kata issue\. Review the work/.test(body);
 var LEAVE_OPEN = "leave the Kata issue open";
-var PHRASE = escapeRegExp(LEAVE_OPEN).replace("issue", "issues?").replace(/ /g, "\\s+");
+var PHRASE = escapeRegExp(LEAVE_OPEN).replace("the Kata issue", "(?:the|every|any|all(?: of)?(?: the)?) Kata issues?").replace(/ /g, "\\s+");
 var SOFT = "[ \\t*_~`\"'“”‘’«»(\\[{<]+";
 var HARD = "[ \\t*_~`\"'“”‘’«»(\\[{<,:\\-–—]+";
 var NEGATION = `(?:\\b\\w*n['’]t|\\bnot|\\bnever|\\bcannot)(?:(?:${HARD}ever[)\\]}>]*)?(?:${SOFT}to)?|${SOFT}to${SOFT}ever[)\\]}>]*)${SOFT}`;
@@ -1587,7 +1597,7 @@ function lookalikeLine(task, alike) {
   return `Kata: new task ${task.ref} (${quoted(task.content)}) looks like open issue${alike.length > 1 ? "s" : ""} ${named}; if it is the same work, name that issue as a ticket item (\`${alike[0].ref}: <action>\`) instead.`;
 }
 var REFS_PENDING = "Kata: refs not assigned yet; they come with the next prompt.";
-var PLUGIN_ADDS = "The plugin sets KATA_AUTHOR, the KATA_*TRANSCRIPT* variables, --teammate, --workspace and --project on your Kata commands as needed";
+var PLUGIN_ADDS = "The plugin sets KATA_AUTHOR, the KATA_*TRANSCRIPT* variables, --teammate, --workspace, --project and --for on your Kata commands as needed";
 var REWRITTEN_NOTE = `Kata: this command was rewritten before it ran. ${PLUGIN_ADDS}; you did not set those.`;
 var PLUGIN_SETS = `${PLUGIN_ADDS}.`;
 var workFolderLine = (project, folder, planProject, w) => `Kata: this work is in ${project} (${folder}); the plan is in ${planProject}. To plan there, ${w.planIn(folder)}.`;
@@ -1915,7 +1925,7 @@ var contractStubLine = (reason, how) => `Kata contract is unavailable (${escapeM
 var contractUnreadNotice = (reason, source) => source ? `Kata contract source \`${source}\` could not be read (${reason}).` : `Kata contract was unavailable (${reason}).`;
 var contractSourceMissingNotice = (source) => `Kata contract source \`${source}\` does not exist; Kata uses its built-in contract.`;
 var personalInboxNotice = (user) => `KATA_INBOX_USER=${user} is a personal inbox, so this session reads none. Use ${user}/<name> for a session inbox.`;
-var derivedInboxLine = (address) => `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`;
+var derivedInboxLine = (address) => `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${quoteIfNeeded(address, /^[\w.@\/:-]+$/)}\`) reaches it.`;
 var retryClause = (again) => again ? "the next change tries again" : "nothing tries again";
 var hubClause = (hub) => hub ? ": Kata's hub is unreachable" : "";
 var mirrorStatusFailedLine = (why, again, hub = false) => `Kata did not write the ticket's todo.status${hubClause(hub)} (${why}). The status was not written, and ${retryClause(again)}.`;
@@ -1963,6 +1973,7 @@ var replacedByPlanMessage = (moved) => moved ? `replaced by a new todo plan in $
 var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}.`;
 var refGuardRefusal = (kind, found) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 var INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
+var INBOX_SECTION_CLEARED = "The Kata inbox section no longer lists any request. Requests delivered to you as separate messages still stand.";
 var blockedInPlanReason = (tool) => `Blocked in the ${tool} plan.`;
 var BLOCKED_IN_LOCAL_PLAN = "Blocked in the local plan.";
 var taskDoneComment = (said, evidence) => `Done: ${said}
@@ -3365,26 +3376,54 @@ function exercisedByNoTest(place) {
   const dot = name.lastIndexOf(".");
   return dot > 0 && NO_TEST_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
-var normal = (text) => text.trim().replace(/\s+/g, " ");
+var shown2 = (text) => text.replace(/\\\n/g, "").trim().replace(/\s+/g, " ");
+function folderOf(dir) {
+  if (!dir)
+    return;
+  let text = dir.replace(/\\/g, "/");
+  if (text.startsWith("~")) {
+    if (!text.startsWith("~/"))
+      return;
+    text = text.slice(2);
+  }
+  const root = /^(?:[A-Za-z]:)?\//.exec(text)?.[0] ?? "", parts = [];
+  for (const part of text.slice(root.length).split("/")) {
+    if (!part || part === ".")
+      continue;
+    if (part !== "..")
+      parts.push(part);
+    else if (parts.length)
+      parts.pop();
+    else if (!root)
+      return;
+  }
+  return root + parts.join("/") || undefined;
+}
+var absolute = (dir) => /^(?:[A-Za-z]:)?\//.test(dir);
+var endsIn = (dir, tail) => dir === tail || dir.endsWith(`/${tail}`);
+var differ = (a, b) => !!a && !!b && (absolute(a) && absolute(b) ? a !== b : !endsIn(a, b) && !endsIn(b, a));
+function runOf(command, { words, context, dir }) {
+  const own = words.slice(context.index);
+  if (!own.length)
+    return;
+  const folder = folderOf(foldDirs(dir, context.directories));
+  return { text: shown2(command.slice(own[0].start, own[own.length - 1].end)), key: own.map((word) => word.value).join("\x00"), ...folder ? { dir: folder } : {} };
+}
 function provenRuns(shell, command, cwd) {
   const kata = shell.commands(command, cwd).map((invocation) => invocation.executable.start);
-  const found = new Set;
-  const add = (text) => {
-    const one = normal(text);
-    if (one && one.length <= LIMITS.ranTextMax)
-      found.add(one);
-  };
-  for (const { words, context, proven } of provenSegments(command, cwd)) {
+  const found = [];
+  for (const segment of provenSegments(command, cwd, true)) {
+    const { words, proven } = segment;
     if (!proven || !words.length)
       continue;
     const first = words[0].start, last = words[words.length - 1].end;
     if (kata.some((at) => at >= first && at < last))
       continue;
-    const own = words.slice(context.index);
-    if (own.length)
-      add(command.slice(own[0].start, own[own.length - 1].end));
+    const run = runOf(command, segment);
+    if (run)
+      found.push(run);
   }
-  return [...found];
+  return found;
 }
 var READ_ONLY = new Set(["ls", "cat", "pwd", "echo", "printf", "grep", "rg", "head", "tail", "wc", "stat", "file", "sort", "uniq", "diff", "cut", "tr", "which", "true", "false", "cd", "test", "[", "basename", "dirname", "realpath", "readlink", "date", "tree", "du", "nl", "jq", "kata", "export", "unset", "set", "sleep"]);
 var READ_ONLY_GIT = new Set(["status", "diff", "log", "show", "blame", "ls-files", "rev-parse", "describe", "grep"]);
@@ -3449,11 +3488,15 @@ function createActorRecord(enabled = true) {
       if (none || !runs.length)
         return;
       const mine = own(actor);
-      for (const text of runs) {
-        const at = mine.runs.indexOf(text);
+      for (const run of runs) {
+        if (run.text.length > LIMITS.ranTextMax) {
+          mine.trimmed = true;
+          continue;
+        }
+        const at = mine.runs.findIndex((old) => old.key === run.key && old.dir === run.dir);
         if (at >= 0)
           mine.runs.splice(at, 1);
-        mine.runs.push(text);
+        mine.runs.push(run);
       }
       if (mine.runs.length > LIMITS.ranMax) {
         mine.runs.splice(0, mine.runs.length - LIMITS.ranMax);
@@ -3485,18 +3528,11 @@ function createActorRecord(enabled = true) {
       return !none && !!mine?.runs.length && !mine.trimmed && !mine.unknownPast;
     },
     ran(actor, cited) {
-      const runs = actors.get(actor)?.runs ?? [], text = normal(cited);
-      if (!text || runs.includes(text))
-        return !!text;
-      const parts = [];
-      for (const { words, context } of provenSegments(cited)) {
-        const mine = words.slice(context.index);
-        if (mine.length && mine[0].value !== "cd")
-          parts.push(normal(cited.slice(mine[0].start, mine[mine.length - 1].end)));
-      }
-      return parts.length > 0 && parts.every((part) => runs.includes(part));
+      const runs = actors.get(actor)?.runs ?? [];
+      const parts = provenSegments(cited).flatMap((segment) => segment.words[segment.context.index]?.value === "cd" ? [] : runOf(cited, segment) ?? []);
+      return parts.length > 0 && parts.every((part) => runs.some((run) => run.key === part.key && !differ(run.dir, part.dir)));
     },
-    recent: (actor, count = LIMITS.seenShown) => [...actors.get(actor)?.runs ?? []].reverse().slice(0, count),
+    recent: (actor, count = LIMITS.seenShown) => [...new Set([...actors.get(actor)?.runs ?? []].reverse().map((run) => run.text))].slice(0, count),
     docsOnly(actor) {
       const mine = actors.get(actor);
       return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
@@ -3545,7 +3581,7 @@ function createActorRecord(enabled = true) {
 }
 
 // core/shell.ts
-var VALUE_OPTIONS = new Set(["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server", "--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
+var VALUE_OPTIONS = new Set(["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server", "--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--project-id", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
 function shellOptions(words) {
   const options = new Map, occurrences = new Map, args = [];
   for (let i = 0;i < words.length; i++) {
@@ -3571,7 +3607,9 @@ function shellOptions(words) {
   return { options, occurrences, args, value };
 }
 var DRY_FLAGS = new Set(["--dry-run", "--dry"]);
-var isDryRun = ({ options, value }) => [...DRY_FLAGS].some((flag) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)));
+var flagOn = ({ options, value }, flag) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag));
+var isDryRun = (parsed) => [...DRY_FLAGS].some((flag) => flagOn(parsed, flag));
+var spansProjects = (parsed) => parsed.options.has("--project-id") || parsed.args[0] !== "wait" && flagOn(parsed, "--all");
 var REF_AFTER = Object.fromEntries([
   ..."assign unassign brief claim close comment delete edit notify deadline schedule purge restore reopen status show".split(" ").map((key) => [key, "one"]),
   ["wait", "all"],
@@ -3952,7 +3990,7 @@ function kataShell({ basename, executable, vars, names }) {
     const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && where.resolve(folder);
     if (key && parsed.args[0] === "init")
       inited.add(key);
-    if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon"))
+    if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon") || spansProjects(parsed))
       return false;
     if (invocation.assignments.some((word) => OWN_STORE.has(assignedName(word.value))))
       return false;
@@ -3978,7 +4016,8 @@ function kataShell({ basename, executable, vars, names }) {
     }
     return { edits, flag: ` --teammate ${quote(teammate)}` };
   }
-  function delegateEdits(command, teammate, binding, transcript, extraEnv, where) {
+  const readsInbox = (parsed) => parsed.args[0] === "inbox" && !parsed.options.has("--for");
+  function delegateEdits(command, teammate, binding, transcript, extraEnv, where, inbox) {
     const assigned = identityAssignment(command, extraEnv);
     if (assigned)
       throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
@@ -3996,6 +4035,8 @@ function kataShell({ basename, executable, vars, names }) {
         if (!parsed.options.has("--project"))
           flags += ` --project ${quote(projectOf(binding.parent))}`;
       }
+      if (inbox && readsInbox(parsed))
+        flags += ` --for ${quote(inbox)}`;
       if (flags)
         edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
       const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some((word) => plainValue(word, name) === value)));
@@ -4011,12 +4052,18 @@ function kataShell({ basename, executable, vars, names }) {
     withTranscript,
     mcpCommands,
     mcpDelegate,
-    delegate: (command, teammate, binding, transcript, extraEnv = {}, where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where))
+    readsOwnInbox: (command) => commands(command).some((invocation) => readsInbox(shellOptions(invocation.words))),
+    delegate: (command, teammate, binding, transcript, extraEnv = {}, where, inbox) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where, inbox))
   };
 }
 
 // core/cited-tests.ts
 var written = (value) => !!value && !/[$`]/.test(value);
+var TEST = "test:";
+function citedEvidence(ref, evidence = []) {
+  const tests = evidence.map((value) => value.trim()).flatMap((value) => value.startsWith(TEST) && value.slice(TEST.length).trim() ? [value.slice(TEST.length).trim()] : []);
+  return tests.length ? [{ ref, tests }] : [];
+}
 function citedTests(shell, call, cwd) {
   if ("mcp" in call) {
     const { tool, input } = call.mcp;
@@ -4033,7 +4080,7 @@ function citedTests(shell, call, cwd) {
     if (kind !== "close" || !ref || isDryRun(parsed) || !(on("--done") || parsed.value("--reason") === "done"))
       return [];
     const valueOf = (flag) => (parsed.occurrences.get(flag) ?? []).map((pair) => pair[1]?.value ?? pair[0].value.slice(flag.length + 1));
-    const tests = [...valueOf("--test"), ...valueOf("--evidence").filter((value) => value.startsWith("test:")).map((value) => value.slice("test:".length))].filter(written);
+    const tests = [...valueOf("--test"), ...valueOf("--evidence").filter((value) => value.startsWith(TEST)).map((value) => value.slice(TEST.length))].filter(written);
     return tests.length ? [{ ref, tests }] : [];
   });
 }
@@ -4098,8 +4145,12 @@ function createRefLearning(e) {
     } else if (command !== undefined) {
       const text = textOf(event.content), used = new Set;
       const ran = mcpToolCommands(event.details);
+      const blocks = new Map;
       for (const named of ran ? ran.map((call) => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true })) : shell.mcpCommands(command)) {
-        const outcome = mcpBlocks(named.verb, text).find((block) => !used.has(block) && (!named.words.length || !block.issue || named.words.some((word) => sameRef(word, block.issue))));
+        let printed = blocks.get(named.verb);
+        if (!printed)
+          blocks.set(named.verb, printed = mcpBlocks(named.verb, text));
+        const outcome = printed.find((block) => !used.has(block) && (!named.words.length || !block.issue || named.words.some((word) => sameRef(word, block.issue))));
         if (outcome) {
           used.add(outcome);
           found.push({ outcome, proven: named.proven });
@@ -4140,7 +4191,8 @@ function createRefLearning(e) {
       const actor = actorOf(ctx);
       if (actor === undefined || !e.ran.known(actor))
         return;
-      for (const { ref, tests } of citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined)) {
+      const closes = "cited" in call ? call.cited : citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined);
+      for (const { ref, tests } of closes) {
         for (const test of tests) {
           if (e.ran.ran(actor, test))
             continue;
@@ -4157,7 +4209,7 @@ function createRefLearning(e) {
   }
   const takeAdvice = (ctx) => {
     const actor = actorOf(ctx);
-    return actor ? e.ran.take(actor) : undefined;
+    return actor === undefined ? undefined : e.ran.take(actor);
   };
   async function learnCall(ctx, call) {
     if (!("shell" in call) || !main(ctx))
@@ -4185,9 +4237,8 @@ function createRefLearning(e) {
       const actor = actorOf(ctx);
       if (actor !== undefined) {
         try {
-          const cwd = event.shell.cwd || ctx.cwd;
-          e.ran.record(actor, provenRuns(shell, event.shell.command, cwd));
-          adviseCall(ctx, { shell: { command: event.shell.command, cwd } }, true);
+          e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwd));
+          adviseCall(ctx, { shell: { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd } }, true);
         } catch (error) {
           debug(error);
         }
@@ -4744,7 +4795,7 @@ function trustedInbox(requests, mine, recipient, heading, replies) {
     const from = r.teammate ? `${r.from}/${r.teammate}` : r.from, re = typeof r.re === "string" ? r.re : "";
     const target = re && r.kind && !r.broadcast ? replies?.(r.ref, re) : undefined;
     const attention = r.broadcast ? `broadcast from ${from}${re ? ` re ${re}` : ""}: ${r.message}` : !re ? r.message : !r.kind ? `re ${re}: ${r.message}` : target ? [...r.message.trim() && !r.message.startsWith("latest: ") ? [r.message] : [], ...replyFactsLines({ replier: String(from), teammate: typeof r.teammate === "string" ? r.teammate : undefined, kind: String(r.kind), ...target }, (s) => s)].join(" ") : `${r.message.startsWith("latest: ") ? r.message : `latest: ${r.kind} c:${uidSuffix(re)} by ${from}: ${r.message}`} ${replyReadLine(r.ref, re, (s) => s)}`;
-    const text = `- issue=${cut(r.ref, INBOX_LIMITS.ref)}${r.teammate ? ` teammate=${cut(r.teammate, INBOX_LIMITS.teammate)}` : ""} title=${cut(r.title, INBOX_LIMITS.title)} from=${cut(r.from, INBOX_LIMITS.from)} message=${cut(attention, INBOX_LIMITS.message)}
+    const text = `- issue=${cut(r.ref, INBOX_LIMITS.ref)}${r.teammate ? ` teammate=${cut(r.teammate, INBOX_LIMITS.teammate)}` : ""}${typeof r.title === "string" && r.title ? ` title=${cut(r.title, INBOX_LIMITS.title)}` : ""} from=${cut(r.from, INBOX_LIMITS.from)} message=${cut(attention, INBOX_LIMITS.message)}
 `;
     return { text, truncated: cuts.some((c) => c.truncated) };
   });
@@ -4852,7 +4903,7 @@ function slotAddress(key) {
   }
   return new TextDecoder().decode(Uint8Array.from(bytes));
 }
-var identityOf = (slot) => JSON.stringify([slot.from, slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
+var identityOf = (slot) => JSON.stringify([slot.from, slot.teammate ?? "", slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
 function toSlot(value) {
   const r = asRecord(value);
   if (!r || typeof r.from !== "string" || typeof r.message !== "string")
@@ -5104,9 +5155,9 @@ function createInboxFollower(deps) {
       eventId: o.eventId ?? stored?.eventId,
       identity,
       slot: slot ?? undefined,
-      title: o.title ?? stored?.title ?? (o.read ? "" : undefined),
+      title: o.title || stored?.title,
       ref: stored?.ref ?? issue,
-      streamed: o.read ? stored?.streamed ?? 0 : ++streamed,
+      streamed: o.received ?? stored?.streamed ?? 0,
       seeded: same && !confirm ? stored?.seeded === true : slot !== null && !!o.read && o.quiet,
       told: same && identity !== null && stored?.told === identity ? identity : undefined,
       sending: send ? identity : same && stored?.sending === identity ? stored.sending : undefined
@@ -5122,10 +5173,15 @@ function createInboxFollower(deps) {
       requests = inboxRequests(await deps.read());
     } catch (error) {
       deps.debug(error);
-      return scheduleSeedRetry(gen);
+      return scheduleReadRetry(gen, quiet);
     }
     if (gen !== generation || !Array.isArray(requests))
-      return scheduleSeedRetry(gen);
+      return scheduleReadRetry(gen, quiet);
+    if (readTimer !== undefined)
+      deps.clearTimer(readTimer);
+    readTimer = undefined;
+    retryLoud = false;
+    readBackoff = LIMITS.streamBackoffMinMs;
     await pending;
     await refreshActor();
     if (gen !== generation)
@@ -5152,15 +5208,19 @@ function createInboxFollower(deps) {
         apply(issue, null, { quiet: true, read: true });
     publish();
   }
-  function scheduleSeedRetry(gen) {
-    if (seededOnce || gen !== generation || readTimer !== undefined)
+  let retryLoud = false;
+  function scheduleReadRetry(gen, quiet) {
+    if (gen !== generation)
+      return;
+    retryLoud ||= !quiet;
+    if (readTimer !== undefined)
       return;
     const delay = readBackoff;
     readBackoff = Math.min(readBackoff * 2, LIMITS.streamBackoffMaxMs);
     readTimer = deps.setTimer(() => {
       readTimer = undefined;
-      if (gen === generation && !seededOnce)
-        readInbox();
+      if (gen === generation)
+        readInbox(!retryLoud);
     }, delay);
   }
   let loudAgain = false;
@@ -5207,11 +5267,11 @@ function createInboxFollower(deps) {
       readInbox();
       return;
     }
-    const { to, eventId, ref } = event, gen = generation;
+    const { to, eventId, ref } = event, gen = generation, received = ++streamed;
     pending = pending.then(async () => {
       await refreshActor();
       if (gen === generation)
-        apply(ref, to, { eventId, quiet: false });
+        apply(ref, to, { eventId, received, quiet: false });
     }).catch(deps.debug);
   }
   let streamId = 0;
@@ -5298,6 +5358,7 @@ function createInboxFollower(deps) {
       running = true;
       generation++;
       backoff = readBackoff = LIMITS.streamBackoffMinMs;
+      retryLoud = false;
       boot(generation);
     },
     stop() {
@@ -5681,6 +5742,7 @@ var LEAD_RECIPIENT = "lead";
 var EMPTY = digest("");
 var PLAN_CLEARED = "The current Kata plan has been cleared; earlier plan messages no longer apply.";
 var openingLine = (text) => text?.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("/"));
+var inboxSection = ({ inbox, inboxTold }, wrap = (text) => text) => ({ name: "inbox", text: inbox && wrap(inbox), cleared: wrap(inboxTold ? INBOX_SECTION_CLEARED : INBOX_EMPTY) });
 function createLedger(now) {
   let reminders = 0, progressed = true, opening, forgotAll = 0, told = {}, inbox = {};
   const forgot = new Map;
@@ -5751,8 +5813,10 @@ function createLedger(now) {
     polled(recipient, delivered) {
       const marks = inbox[recipient] ??= {};
       marks.polledAt = now();
-      if (delivered !== undefined)
-        marks.delivered = delivered;
+      if (delivered === undefined)
+        return;
+      marks.delivered = delivered;
+      heldOf(recipient).inbox = digest(delivered);
     },
     forgets: (recipient) => forgotAll + (forgot.get(recipient) ?? 0),
     get reminders() {
@@ -5878,7 +5942,9 @@ function createSessionInbox(e) {
         deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" };
       return;
     }
-    const name = setting("KATA_TEAMMATE") || sessionName(prefix, platform.path, ctx.cwd, id);
+    const saved = state.leadTeammate;
+    const own = saved?.startsWith(`${prefix}-`) && saved.endsWith(`-${digest(id).slice(0, 6)}`) ? saved : undefined;
+    const name = setting("KATA_TEAMMATE") || own || sessionName(prefix, platform.path, ctx.cwd, id);
     const address = `${who}/${name}`;
     derived = { sid: id, address };
     signals.derived = address;
@@ -5987,10 +6053,11 @@ function createSessionInbox(e) {
     const done = Promise.all([entry.pending && bounded(entry.pending, LIMITS.contractReadMs), inboxRead]).then(() => {
       return;
     });
-    return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), done, address: () => entry.address };
+    const unresolved = mode.kind === "unset" && !!e.sessionInbox();
+    return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), unresolved, done, address: () => entry.address };
   }
   function sections(ctx, turn, { contract, inbox: wantsInbox }) {
-    const { entry, showsInbox, inboxEligible } = turn;
+    const { entry, showsInbox, inboxEligible, unresolved } = turn;
     const out = {};
     if (contract && main(ctx)) {
       if (entry.contract)
@@ -6004,7 +6071,7 @@ function createSessionInbox(e) {
       warnContract(ctx, entry);
     const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
     if (showsInbox && wantsInbox)
-      out.inbox = inboxEligible ? inbox : "";
+      out.inbox = inboxEligible ? inbox : unresolved ? undefined : "";
     if (main(ctx) && follower && liveRequests && liveRequests.told > 0)
       out.inboxTold = true;
     if (out.inbox)
@@ -6184,10 +6251,10 @@ function createSessionInbox(e) {
     if (!main(ctx) && !e.delegateAgent(ctx))
       return;
     const { entry, agent } = readsOf(ctx);
-    const inbox = entry.inbox ?? "";
+    const inbox = entry.inbox;
     let notice;
     const marks = e.ledger.inbox(entry.recipient);
-    if (inbox !== (marks.delivered ?? "")) {
+    if (inbox !== undefined && inbox !== (marks.delivered ?? "")) {
       marks.delivered = inbox;
       notice = tagged("inbox", inbox || INBOX_EMPTY);
     }
@@ -6319,20 +6386,20 @@ function describe(stored) {
 var delegateCommand = (executable, teammate, binding) => `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
 function delegateContext(executable, name, ref, teammate, binding, options = {}) {
   const command = delegateCommand(executable, teammate, binding);
-  return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>
+  return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>, written out each time, not from a variable.
 Before you finish, whatever the outcome, comment what changed, how verified, what remains: comment ${quote(ref)} --body-stdin <<'EOF'
 <report>
 EOF
 When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}". ${REMAINING_LEAVES_OPEN}${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
 }
 var planParentLine = (ref) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
-var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
-function waitingDelegateContext(name, ref, inbox) {
-  return `You are subagent ${name}. Kata issue ${ref} is not this run's to change (it is blocked or waits on a PR, or the session that assigned it was left): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox)}`;
+var inboxLine = (address, run = "") => address ? ` Your Kata inbox is ${address}; requests sent there reach you. Clear a handled one: ${run}notify <issue> --to ${quoteIfNeeded(address, /^[\w.@\/:-]+$/)} --clear` : "";
+function waitingDelegateContext(name, ref, executable, teammate, inbox) {
+  return `You are subagent ${name}. Kata issue ${ref} is not this run's to change (it is blocked or waits on a PR, or the session that assigned it was left): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox, `${quote(executable)} --teammate ${quote(teammate)} `)}`;
 }
-function untrackedDelegateContext(name, options = {}) {
+function untrackedDelegateContext(name, executable, teammate, options = {}) {
   const issue = options.parent ? planParentLine(options.parent) : "you have no Kata issue.";
-  return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
+  return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox, `${quote(executable)} --teammate ${quote(teammate)} `)}`;
 }
 
 // core/spawn-match.ts
@@ -8137,7 +8204,7 @@ ${newer}` : cut(r.held);
       };
       for (const r of mine)
         if (r.finding && once(r, r.finding))
-          out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...r.reportedOn && sameRef(r.reportedOn.ref, r.finding.ref) ? { report: true } : {} });
+          out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...[r.reportedOn, r.waitsOn].some((at) => at && sameRef(at.ref, r.finding.ref)) ? { report: true } : {} });
       for (const r of mine)
         if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure))
           out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
@@ -8170,9 +8237,9 @@ ${newer}` : cut(r.held);
       if (assigned)
         return delegateContext(executable, nameOf(r), assigned.ref, assigned.teammate, assigned.binding, { inbox, citesHandle: r.citesHandle, context: r.contextRefs });
       if (r.waitsOn)
-        return waitingDelegateContext(nameOf(r), r.waitsOn.ref, inbox);
+        return waitingDelegateContext(nameOf(r), r.waitsOn.ref, executable, r.teammate, inbox);
       const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
-      return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
+      return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), executable, r.teammate, { inbox, parent: parent?.ref }) : undefined;
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
@@ -11402,17 +11469,20 @@ function createTicketCompletion(kata, scope, debug, timers) {
 }
 
 // core/shell-route.ts
-async function pinnedEnv(deps, command, cwd, ref, onlyWhenMoved) {
-  if (!deps.shell.commands(command).length || onlyWhenMoved && !movesActor(command))
-    return {};
+async function delegateActor(deps, cwd, ref) {
   try {
-    return { KATA_AUTHOR: await deps.actor(cwd, ref) };
+    return await deps.actor(cwd, ref);
   } catch (error) {
     const local = deps.localActor();
     if (local)
-      return { KATA_AUTHOR: local };
+      return local;
     throw new Error(`Kata did not report the actor this subagent's Kata calls run as (${error instanceof Error ? error.message : String(error)}); run the command again.`);
   }
+}
+async function pinnedEnv(deps, command, cwd, ref, onlyWhenMoved) {
+  if (!deps.shell.commands(command).length || onlyWhenMoved && !movesActor(command))
+    return {};
+  return { KATA_AUTHOR: await delegateActor(deps, cwd, ref) };
 }
 async function delegateWhere(host, shell, command, cwd, workspace) {
   const found = new Map;
@@ -11447,7 +11517,8 @@ function createShellRoute(deps) {
     const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
     const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
-    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where), teammate, deps.kataVersion(), options.schema);
+    const inbox = !extra.KATA_INBOX_USER && shell.readsOwnInbox(command) ? `${pinned.KATA_AUTHOR ?? await delegateActor(deps, binding?.workspace ?? cwd, binding?.parent)}/${teammate}` : undefined;
+    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, deps.kataVersion(), options.schema);
   };
 }
 
@@ -14656,8 +14727,21 @@ ${task.content}` : task.ref || task.content;
         const tasks = passOverWaiting((await resolve(job, named ?? params.task, params.phase, { wholePhase: true, active: true, openCopy: true })).filter((t) => OPEN.has(t.status)));
         await refuseSomebodyElses(job, tasks, op === "done", cwd);
         refuseBeforeChanging(job, tasks, op === "done" ? "completed" : "abandoned", change);
-        for (const task of tasks)
-          await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
+        const cite = (task, settled) => {
+          if (op === "done" && !state.plan.local)
+            adviseCall(ctx, { cited: citedEvidence(task.ticket ?? task.ref, change.evidence) }, settled);
+        };
+        for (const task of tasks) {
+          try {
+            await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
+          } catch (error) {
+            if (error instanceof ClosePending)
+              cite(task, false);
+            throw error;
+          }
+          if (!task.ticket || task.shut)
+            cite(task, true);
+        }
         break;
       }
       case "rm": {
@@ -14824,7 +14908,8 @@ ${planText}` : planText;
         const planText = await apply(job, params, ctx, call, force);
         const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
         const { delegate, lead } = quiet ? { delegate: [], lead: [] } : await owedNotices(ctx);
-        const owed = delegate.map(noticeLine), queued = lead;
+        const own = quiet ? undefined : takeAdvice(ctx);
+        const owed = delegate.map(noticeLine), queued = own ? [...lead, own] : lead;
         const option = !quiet && (params.op === "drop" || params.op === "rm") && call.wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
         return withNotice(deletionNotice(params.op === "init"), planText, [...option, ...owed, ...notices.map(noticeLine), ...queued]);
       } catch (err) {
@@ -15123,6 +15208,23 @@ ${planText}` : planText;
               labelLead(resolved, ctx);
             memory.ticketClosed.set(qualified, closed.status !== "open");
             await tidy(job, qualified, workspace, closed);
+          }).catch(debug), within(LIMITS.boundMs));
+        }
+        continue;
+      }
+      if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
+        const workspace = callFolder(found), ref = qualify(found.closes, found.project);
+        if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
+          const bound = currentId;
+          await bounded(serial(async (job) => {
+            if (bound !== currentId)
+              return;
+            const shown = (await kata.show(job, ref, workspace)).issue;
+            if (shown.status === "open")
+              return;
+            const resolved = await kata.qualify(job, shown, workspace, ref);
+            if (bound === currentId && !isPlanTask(resolved))
+              labelLead(resolved, ctx);
           }).catch(debug), within(LIMITS.boundMs));
         }
         continue;
@@ -16989,7 +17091,10 @@ ${JSON.stringify(changed)}`);
     if (child) {
       await root.core.delegates.woken(child);
       const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-      return given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }], PROMPT_BUDGET), deadline);
+      const answer = given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, inboxSection(sections)], PROMPT_BUDGET), deadline);
+      if (answer?.context.includes(INBOX_EMPTY))
+        core.tools.delivered(ctx, "");
+      return answer;
     }
     release(root);
     core.session.input(request);
@@ -17001,12 +17106,14 @@ ${JSON.stringify(changed)}`);
       ...owed.lines,
       { name: "contract", text: sections.contract },
       { name: "rules", text: unplanned(root) ? undefined : sections.todoRules },
-      { name: "inbox", text: sections.inbox },
+      inboxSection(sections),
       { name: "plan", text: sections.plan, cleared: PLAN_CLEARED },
       { name: "notice", text: view }
     ], PROMPT_BUDGET), deadline);
     if (answer)
       root.saved.compacted = false;
+    if (answer?.context.includes(INBOX_EMPTY))
+      core.tools.delivered(ctx, "");
     return answer;
   }
   function toolResult(data, extra) {

@@ -12,7 +12,7 @@ type Edit = { start: number; end: number; value: string };
 export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined; workspaceProject?: string; resolve: (folder: string[]) => string; within: (dir: string, base: string) => boolean };
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
 
-export const VALUE_OPTIONS = new Set(["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server", "--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
+export const VALUE_OPTIONS = new Set(["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server", "--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--project-id", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
 export function shellOptions(words: ShellWord[]) {
 	const options = new Map<string, ShellWord[]>(), occurrences = new Map<string, ShellWord[][]>(), args: string[] = [];
 	for (let i = 0; i < words.length; i++) {
@@ -31,7 +31,10 @@ export function shellOptions(words: ShellWord[]) {
 
 // `--dry-run`, or its hidden alias `--dry`: the call changes nothing. Off for every value Go's `strconv.ParseBool` reads as false.
 export const DRY_FLAGS = new Set(["--dry-run", "--dry"]);
-export const isDryRun = ({ options, value }: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!));
+const flagOn = ({ options, value }: ReturnType<typeof shellOptions>, flag: string) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!);
+export const isDryRun = (parsed: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => flagOn(parsed, flag));
+// A read across projects, or of a project named by id: Kata refuses `--project` or `--workspace` beside it. `wait --all` means every ref, not every project.
+const spansProjects = (parsed: ReturnType<typeof shellOptions>) => parsed.options.has("--project-id") || (parsed.args[0] !== "wait" && flagOn(parsed, "--all"));
 
 // Ref-bearing operands and options, as named by Kata's command forms.
 export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntries([
@@ -352,7 +355,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 	function pinsToPlan(invocation: Invocation, parsed: ReturnType<typeof shellOptions>, binding: Binding, where: Where | undefined, inited: Set<string>): boolean {
 		const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && where!.resolve(folder);
 		if (key && parsed.args[0] === "init") inited.add(key);
-		if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon")) return false;
+		if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon") || spansProjects(parsed)) return false;
 		if (invocation.assignments.some(word => OWN_STORE.has(assignedName(word.value)))) return false;
 		if (key && [...inited].some(made => where!.within(key, made))) return false;
 		const project = folder && where!.projectAt(folder);
@@ -374,7 +377,10 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		return { edits, flag: ` --teammate ${quote(teammate)}` };
 	}
 
-	function delegateEdits(command: string, teammate: string, binding: Binding | undefined, transcript: Transcript | undefined, extraEnv: Record<string, string>, where?: Where): Edit[] {
+	// A `kata inbox` that names no address: Kata would read the one `KATA_INBOX_USER` gives, which a delegate inherits from its lead.
+	const readsInbox = (parsed: ReturnType<typeof shellOptions>) => parsed.args[0] === "inbox" && !parsed.options.has("--for");
+
+	function delegateEdits(command: string, teammate: string, binding: Binding | undefined, transcript: Transcript | undefined, extraEnv: Record<string, string>, where?: Where, inbox?: string): Edit[] {
 		const assigned = identityAssignment(command, extraEnv);
 		if (assigned) throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
 		const edits: Edit[] = [], inited = new Set<string>();
@@ -388,6 +394,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 				if (!parsed.options.has("--workspace")) flags += ` --workspace ${quote(binding.workspace)}`;
 				if (!parsed.options.has("--project")) flags += ` --project ${quote(projectOf(binding.parent))}`;
 			}
+			if (inbox && readsInbox(parsed)) flags += ` --for ${quote(inbox)}`;
 			if (flags) edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
 			const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some(word => plainValue(word, name) === value)));
 			edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...owed }));
@@ -397,7 +404,8 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 
 	return {
 		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
-		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
+		readsOwnInbox: (command: string) => commands(command).some(invocation => readsInbox(shellOptions(invocation.words))),
+		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where, inbox?: string) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where, inbox)),
 	};
 }
 
