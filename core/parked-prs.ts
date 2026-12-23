@@ -1,4 +1,4 @@
-// A session start's check of the PRs its parked tasks wait on: a task blocked with `pr:<url>` closes done, citing the PR, once `gh` says the PR is merged.
+// A session start's check of the PRs its parked tasks wait on: a task blocked with `pr:<url>` closes done, citing the PR, once `gh` says the PR is merged and the issue still waits on it (see `closeParked`).
 // Background work that never holds the prompt.
 // A `gh` that is missing, not logged in, offline, too slow or without an answer for the URL means the PR's state is unknown: the task stays parked and the next start asks again.
 import type { Job } from "./kata-cli";

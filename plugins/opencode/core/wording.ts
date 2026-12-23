@@ -595,6 +595,18 @@ export const ambiguousLocalLine = (content: string) => `Ambiguous local task "${
 export const IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";
 export const mergedHeldLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 export const mergedDelayedLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
+// Why an automatic close on a merged PR did not go ahead, one phrase each.
+export const mergeHold = {
+	closed: "it is already closed",
+	otherPr: (url: unknown) => typeof url === "string" && url ? `it now waits on ${url}` : "it no longer names a PR",
+	attention: (attention: unknown, message: unknown) => `its attention is no longer that PR's wait (${String(attention ?? "unset")}${typeof message === "string" && message ? `: ${message.replace(/\s+/g, " ").slice(0, 200)}` : ""})`,
+	blockers: (refs: readonly string[]) => `open blockers ${refs.join(", ")}`,
+	children: (refs: readonly string[]) => `open child issues ${refs.join(", ")}`,
+};
+// `recheck`: only blockers and children hold it, which the next session start looks at again.
+export const mergedNotClosedLine = (url: string, named: string, why: readonly string[], recheck: boolean) => `Kata: PR ${url} is merged; the plugin did not close ${named}: ${why.join("; ")}. ${recheck ? "Once that is settled, the next session start checks it again." : "The plugin does not close it; close it yourself if it is done."}`;
+export const stayedOpenLine = (named: readonly string[]) => `Waiting on a PR, so leaving them out of the plan did not close them; they stay open in Kata: ${named.join(", ")}.`;
+export const bulkWaitingLine = (tasks: readonly { content: string; pr?: string; prUrl?: string }[]) => `This done covers tasks waiting on a PR that is not merged, so nothing changed:\n${tasks.map(t => `- "${t.content}" (${t.pr ?? t.prUrl})`).join("\n")}\nDo not cite other evidence for them: each closes once its PR is merged. To close one now, name it in done.`;
 export const mergedTicketOpenLine = (url: string, named: string, ticket: string) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
 // `name`: the task as the todo tool takes it: its text, which names one item where a ticket's ref can name several.
 const mergedConfirmedAdvice = (wording: ToolWording, url: string, name: string) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
@@ -714,7 +726,13 @@ export const completedUnclosedFlag = (content: string, list: string) => `"${cont
 export const removedFromListMessage = (list: string) => `removed from ${list}`;
 export const droppedInListMessage = (list: string) => `dropped in ${list}`;
 export const movedLeftFailedLine = (made: string, ref: string, content: string, why: string) => `Kata: the plan moved to ${made}, but closing ${ref} ("${content}") in ${projectOf(ref)} failed (${why}); close it with ${wontfixCommand(ref)}.`;
-export const mergedCloseMessage = (content: string, url: string) => `Merged: ${content} (${url}); the session start found its PR merged`;
+const FOUND_MERGED = "; the session start found its PR merged";
+export const mergedCloseMessage = (content: string, url: string) => `Merged: ${content} (${url})${FOUND_MERGED}`;
+// The PR an owed close was made for on finding it merged, read back from the close as it was saved; undefined: any other close.
+export function mergedCloseUrl(message: string | undefined, evidence: readonly string[]): string | undefined {
+	const url = evidence.length === 1 && evidence[0]!.startsWith("pr:") ? evidence[0]!.slice("pr:".length) : undefined;
+	return url && message?.includes(`(${url})${FOUND_MERGED}`) ? url : undefined;
+}
 export const retireFailedMessage = (old: string, why: string) => `could not retire the empty automatic parent ${old}: ${why}`;
 export const ticketItemDoneComment = (content: string, proof: string, evidence: readonly string[]) => `Todo item done: "${content}"\n${proof}\nEvidence: ${evidence.join(", ")}`;
 export const COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
@@ -727,6 +745,9 @@ export const INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no 
 
 // The blocked reason a task keeps: its PR's review, or the lead's own words, else the plan's tool says it is blocked.
 export const waitingOnReviewReason = (pr: string, reason?: string) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
+// Whether an attention message is still the wait a PR park wrote: a block's review wait (its reason after it), or a done's merge wait.
+export const isPrWaitMessage = (message: unknown, pr: string): boolean => typeof message === "string" &&
+	(message === waitingOnReviewReason(pr) || message.startsWith(`${waitingOnReviewReason(pr)}: `) || message === waitingOnMerge(pr));
 export const blockedInPlanReason = (tool: string) => `Blocked in the ${tool} plan.`;
 export const BLOCKED_IN_LOCAL_PLAN = "Blocked in the local plan.";
 // The comment of a plan task's done close: what was said and the evidence cited.

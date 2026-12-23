@@ -454,6 +454,7 @@ function parkedPr(evidence) {
     throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map((c) => `pr:${c}`).join(", ")}); nothing changed.`);
   return cited[0];
 }
+var waitsOnPr = (t) => !!t.waiting || t.status === "blocked" && !!t.pr;
 function tasksOf(children, parent, rule) {
   return [...children].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).map((c) => {
     const meta = c.metadata ?? {}, phase = meta[META.phase];
@@ -480,7 +481,7 @@ function tasksOf(children, parent, rule) {
       pr: status === "blocked" ? parkedOn(meta) : undefined,
       verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
       prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
-      waiting: c.status !== "closed" && meta[META.status] === "completed" && httpsUrl(meta[META.prUrl]) ? true : undefined
+      waiting: c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true : undefined
     };
   });
 }
@@ -973,6 +974,19 @@ var ambiguousLocalLine = (content) => `Ambiguous local task "${content}"; no tas
 var IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";
 var mergedHeldLine = (url, named) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 var mergedDelayedLine = (url, named) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
+var mergeHold = {
+  closed: "it is already closed",
+  otherPr: (url) => typeof url === "string" && url ? `it now waits on ${url}` : "it no longer names a PR",
+  attention: (attention, message) => `its attention is no longer that PR's wait (${String(attention ?? "unset")}${typeof message === "string" && message ? `: ${message.replace(/\s+/g, " ").slice(0, 200)}` : ""})`,
+  blockers: (refs) => `open blockers ${refs.join(", ")}`,
+  children: (refs) => `open child issues ${refs.join(", ")}`
+};
+var mergedNotClosedLine = (url, named, why, recheck) => `Kata: PR ${url} is merged; the plugin did not close ${named}: ${why.join("; ")}. ${recheck ? "Once that is settled, the next session start checks it again." : "The plugin does not close it; close it yourself if it is done."}`;
+var stayedOpenLine = (named) => `Waiting on a PR, so leaving them out of the plan did not close them; they stay open in Kata: ${named.join(", ")}.`;
+var bulkWaitingLine = (tasks) => `This done covers tasks waiting on a PR that is not merged, so nothing changed:
+${tasks.map((t) => `- "${t.content}" (${t.pr ?? t.prUrl})`).join(`
+`)}
+Do not cite other evidence for them: each closes once its PR is merged. To close one now, name it in done.`;
 var mergedTicketOpenLine = (url, named, ticket) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
 var mergedConfirmedAdvice = (wording, url, name) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
 var mergedUnconfirmedLine = (url, ref, wording, name) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url, name) ?? mergedConfirmedAdvice(wording, url, name)}`;
@@ -1082,7 +1096,12 @@ var completedUnclosedFlag = (content, list) => `"${content}" was marked complete
 var removedFromListMessage = (list) => `removed from ${list}`;
 var droppedInListMessage = (list) => `dropped in ${list}`;
 var movedLeftFailedLine = (made, ref, content, why) => `Kata: the plan moved to ${made}, but closing ${ref} ("${content}") in ${projectOf(ref)} failed (${why}); close it with ${wontfixCommand(ref)}.`;
-var mergedCloseMessage = (content, url) => `Merged: ${content} (${url}); the session start found its PR merged`;
+var FOUND_MERGED = "; the session start found its PR merged";
+var mergedCloseMessage = (content, url) => `Merged: ${content} (${url})${FOUND_MERGED}`;
+function mergedCloseUrl(message, evidence) {
+  const url = evidence.length === 1 && evidence[0].startsWith("pr:") ? evidence[0].slice("pr:".length) : undefined;
+  return url && message?.includes(`(${url})${FOUND_MERGED}`) ? url : undefined;
+}
 var retireFailedMessage = (old, why) => `could not retire the empty automatic parent ${old}: ${why}`;
 var ticketItemDoneComment = (content, proof, evidence) => `Todo item done: "${content}"
 ${proof}
@@ -1093,6 +1112,7 @@ var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachmen
 var refGuardRefusal = (kind, found) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 var INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
 var waitingOnReviewReason = (pr, reason) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
+var isPrWaitMessage = (message, pr) => typeof message === "string" && (message === waitingOnReviewReason(pr) || message.startsWith(`${waitingOnReviewReason(pr)}: `) || message === waitingOnMerge(pr));
 var blockedInPlanReason = (tool) => `Blocked in the ${tool} plan.`;
 var BLOCKED_IN_LOCAL_PLAN = "Blocked in the local plan.";
 var taskDoneComment = (said, evidence) => `Done: ${said}
@@ -6994,6 +7014,9 @@ function createDelegates(env) {
       if (flagged)
         set(META.attention, "ok");
       unset(META.attentionMsg);
+    } else if (meta[META.attention] === "needs-human" && typeof meta[META.prUrl] === "string" && isPrWaitMessage(meta[META.attentionMsg], meta[META.prUrl])) {
+      set(META.attention, "ok");
+      unset(META.attentionMsg);
     } else if (meta[META.status] === "blocked" && meta[META.attention] === "stuck") {
       unset(META.attentionMsg);
       set(META.attention, "ok");
@@ -9262,7 +9285,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map) {
   const removals = [], settles = [], adds = [], starts = [];
   const lastFlag = new Map;
   for (const task of tasks)
-    if (OPEN.has(task.status) && !task.waiting && !listed.has(task.content) && prev.has(task.content) && led(task))
+    if (OPEN.has(task.status) && !waitsOnPr(task) && !listed.has(task.content) && prev.has(task.content) && led(task))
       removals.push({ step: "rm", task });
   for (const [content, item] of listed) {
     const wanted = item.status;
@@ -9899,6 +9922,9 @@ function createNativeMirror(e) {
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
     const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
+    const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
+    if (stayed.length)
+      memory().lead.push({ key: `left-waiting:${digest(...stayed.map((t) => t.ref))}`, line: stayedOpenLine(stayed.map((t) => `${t.ref} ("${t.content}")`)) });
     for (const step of steps) {
       const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
       try {
@@ -10139,7 +10165,7 @@ function createNativeMirror(e) {
     const open = state.plan.tasks.filter((t) => OPEN.has(t.status));
     if ("init" in aim) {
       const { kept, was } = aim.init;
-      const left = open.filter((t) => !t.ticket && !t.waiting && !kept.has(t.content) && !delegatedTask(t));
+      const left = open.filter((t) => !t.ticket && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t));
       const lines = left.filter((t) => t.holder).map(held);
       const free = left.filter((t) => !t.holder);
       const listed = (tasks) => tasks.map((t) => `- "${t.content}" (${t.ref})`).join(`
@@ -12142,10 +12168,43 @@ ${task.content}` : task.ref || task.content;
     drain
   };
   const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "", task.verify ?? "")}`;
+  const mergedName = (task) => `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
+  async function mergeHeldBack(job, ref, url, cwd, named, subject, { cleared, sharedTicket = false, plainTask = false, recheck = true } = {}) {
+    const shown = await kata.show(kata.fresh(job), ref, cwd);
+    const { issue } = shown, why = [];
+    if (issue.status !== "open") {
+      why.push(mergeHold.closed);
+      recheck = false;
+    } else {
+      const prUrl = issue.metadata?.[META.prUrl], attention = issue.metadata?.[META.attention], message = issue.metadata?.[META.attentionMsg], wait = clearedBy(issue, cleared) ?? { attention, message };
+      if (prUrl !== url) {
+        why.push(mergeHold.otherPr(prUrl));
+        recheck = false;
+      }
+      const ours = wait.attention === "needs-human" && isPrWaitMessage(wait.message, url);
+      if (!ours && !(sharedTicket && attention === "ok" && message === undefined)) {
+        why.push(mergeHold.attention(attention, message));
+        recheck = false;
+      }
+      const blockers = (shown.links ?? []).filter((l) => l.type === "blocks" && l.to.uid === issue.uid && l.from.status !== "closed").map((l) => l.from.qualified_id ?? l.from.short_id);
+      if (blockers.length)
+        why.push(mergeHold.blockers(blockers));
+      const children = plainTask ? held.stranded(shown, ref, undefined) : openChildren(shown, ref);
+      if (children.length)
+        why.push(mergeHold.children(children));
+    }
+    if (!why.length)
+      return false;
+    tellLead(`pr-merged-held:${subject}:${digest(url, ...why)}`, mergedNotClosedLine(url, named, why, recheck));
+    return true;
+  }
   async function closeParked(job, task, url, cwd) {
-    const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
+    const named = mergedName(task);
     const key = `pr-merged:${windowKey(task)}`;
     const confirmKey = mergedConfirmKey(task);
+    const sharedTicket = !!task.ticket && state.named.some((other) => other !== task && other.ticket === task.ticket && OPEN.has(other.status));
+    if (await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, named, windowKey(task), { sharedTicket, plainTask: !task.ticket }))
+      return;
     try {
       await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false);
     } catch (error) {
@@ -12404,6 +12463,11 @@ ${task.content}` : task.ref || task.content;
       task.marked = true;
     }
     if (to === "blocked") {
+      const waited = decision.metadata?.[META.prUrl];
+      if (!change.pr && typeof waited === "string" && (from === "blocked" || isPrWaitMessage(decision.metadata?.[META.attentionMsg], waited))) {
+        decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
+        task.prUrl = undefined;
+      }
       const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
       if (change.pr)
         decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
@@ -12744,6 +12808,9 @@ ${task.content}` : task.ref || task.content;
     }
   }
   async function performTicket(job, ticket, request) {
+    const url = mergedCloseUrl(request.message, request.evidence);
+    if (url && await mergeHeldBack(job, ticket, url, request.cwd, ticket, ticket, { cleared: request.cleared, recheck: false }))
+      return;
     let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
     const parked = clearedBy(decision, request.cleared);
     if (parked)
@@ -12808,6 +12875,11 @@ ${task.content}` : task.ref || task.content;
     return label ? ` — waiting on Workflow ${label}` : "";
   };
   async function remove(job, task, change, cwd, forget = false, call) {
+    if (forget && waitsOnPr(task)) {
+      state.named = state.named.filter((t) => t !== task);
+      state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
+      return;
+    }
     if (task.ticket) {
       const working = WORKING.has(task.status);
       refuseTicketClose(task, change);
@@ -12819,7 +12891,7 @@ ${task.content}` : task.ref || task.content;
         await settleTicket(job, task, cwd);
       return;
     }
-    if (state.plan.local || forget && task.waiting) {
+    if (state.plan.local) {
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
       return;
     }
@@ -13137,6 +13209,9 @@ ${task.content}` : task.ref || task.content;
   }
   async function closeHeld(job, ref, { args, key, cwd, cleared }) {
     const request = { key, cwd };
+    const url = mergedCloseUrl(args[args.indexOf("--message") + 1], args.filter((_, i) => args[i - 1] === "--evidence"));
+    if (url && await mergeHeldBack(job, ref, url, cwd, ref, ref, { cleared, plainTask: true }))
+      return;
     let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
     const parked = clearedBy(decision, cleared);
     if (parked)
@@ -13156,6 +13231,9 @@ ${task.content}` : task.ref || task.content;
   }
   async function performTask(job, pending) {
     const { task, change, cwd } = pending;
+    const url = pending.to === "completed" ? mergedCloseUrl(change.message, change.evidence ?? []) : undefined;
+    if (url && await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, mergedName(task), windowKey(task), { plainTask: !task.ticket }))
+      return;
     if (change.remove)
       await remove(job, task, change, cwd);
     else
@@ -13198,7 +13276,7 @@ ${task.content}` : task.ref || task.content;
     persist(job);
   }
   function refuseDropped(replace, tasks, wanted) {
-    const open = tasks.filter((t) => OPEN.has(t.status) && !t.waiting && !runMade(t) && !wanted.has(itemKey(t)));
+    const open = tasks.filter((t) => OPEN.has(t.status) && !waitsOnPr(t) && !runMade(t) && !wanted.has(itemKey(t)));
     const delegated = replace ? open.filter(delegatedTask) : [];
     if (delegated.length)
       throw new Error(initDelegatedLine(delegated.map((t) => t.ticket ?? t.ref)));
@@ -13369,14 +13447,22 @@ ${task.content}` : task.ref || task.content;
       if (state.plan.parent && state.plan.auto)
         await load(job, state.plan.workspace);
       refusePlanChildTickets(desired, resolved, state.plan.tasks);
+      const stayed = new Set;
+      const keepsOpen = (t) => {
+        const waits = waitsOnPr(t) && !wanted.has(itemKey(t));
+        if (waits)
+          stayed.add(mergedName(t));
+        return waits;
+      };
       const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
       if (moving?.moves) {
         if (!needsParent(desired.map((d) => d.content)))
           throw new Error(WORKSPACE_TICKETS_ONLY);
-        const left = state.plan.tasks.filter((t) => !t.ticket && !runMade(t) && OPEN.has(t.status) && !t.waiting);
+        const left = state.plan.tasks.filter((t) => !t.ticket && !runMade(t) && OPEN.has(t.status) && !waitsOnPr(t));
         if (left.length && params.replace !== true)
           throw new Error(workspaceLeavesOpenLine(moving.project, state.plan.parent, left));
         refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter((t) => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
+        state.plan.tasks.forEach(keepsOpen);
         await movePlan(job, ctx, params, moving, left);
         params = { ...params, body: undefined };
       }
@@ -13428,9 +13514,13 @@ ${task.content}` : task.ref || task.content;
         if (wanted.has(itemKey(task)))
           settlement.cancelRemoval(task.ref);
       for (const task of state.plan.tasks) {
-        if (!wanted.has(itemKey(task)) && !runMade(task))
+        if (!wanted.has(itemKey(task)) && !runMade(task)) {
+          keepsOpen(task);
           await remove(job, task, { message: replacedByPlanMessage() }, cwd, true);
+        }
       }
+      if (stayed.size)
+        tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed]), ctx, { repeat: true });
       const have = new Set(state.plan.tasks.map(itemKey));
       const pool = state.plan.tasks.filter((t) => wanted.has(itemKey(t)));
       for (const d of desired)
@@ -13456,6 +13546,11 @@ ${task.content}` : task.ref || task.content;
     let children = await load(job, cwd);
     if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent))
       throw new Error(noPlanYetLine(wording));
+    if (op === "done" && !params.task && params.phase) {
+      const waiting = state.plan.tasks.filter((t) => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t));
+      if (waiting.length)
+        throw new Error(bulkWaitingLine(waiting));
+    }
     let taken;
     if (params.takeover === true) {
       if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op)))

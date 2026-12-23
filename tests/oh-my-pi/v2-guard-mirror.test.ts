@@ -106,7 +106,10 @@ test("omp's list removal of a parked task forgets it: the issue stays open, wait
   const child = await childRef(parent, "Ship feature");
   await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
   expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
-  expect((await app.call({ op: "rm", task: "Ship feature" })).isError).toBeUndefined();
+  const removed = await app.call({ op: "rm", task: "Ship feature" });
+  expect(removed.isError).toBeUndefined();
+  // The mirror runs after the call answers, so its line comes with the next one.
+  expect(JSON.stringify([removed, await app.call({ op: "view" })])).toContain("stay open in Kata");
   expect(await issueOf(child)).toMatchObject({ status: "open", metadata: { "todo.status": "completed", "work.attention": "needs-human" } });
 });
 

@@ -7,7 +7,7 @@ import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
 import { isHubOutage, isKataCode, KataFrozen, kataErrorOf, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { digest, itemTicket, META, sessionParentKeys, type KataIssue, type Task } from "./model";
+import { digest, itemTicket, META, sessionParentKeys, waitsOnPr, type KataIssue, type Task } from "./model";
 import { messageOf, type Timers } from "./platform";
 import { OPEN, WORKING } from "./status";
 import { groupsOf, representative } from "./plan-copies";
@@ -16,7 +16,7 @@ import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs"
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
-import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
+import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, stayedOpenLine, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
 export type NativePhase = { name: string; tasks: { content: string; status: NativeStatus }[] };
@@ -60,7 +60,7 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 	const removals: NativeStep[] = [], settles: NativeStep[] = [], adds: NativeStep[] = [], starts: NativeStep[] = [];
 	// The flag step that is the last one of its ticket: one ticket gets one such step per mirror, the later item of a call that completes several.
 	const lastFlag = new Map<string, Extract<NativeStep, { step: "flag" }>>();
-	for (const task of tasks) if (OPEN.has(task.status) && !task.waiting && !listed.has(task.content) && prev.has(task.content) && led(task)) removals.push({ step: "rm", task });
+	for (const task of tasks) if (OPEN.has(task.status) && !waitsOnPr(task) && !listed.has(task.content) && prev.has(task.content) && led(task)) removals.push({ step: "rm", task });
 	for (const [content, item] of listed) {
 		const wanted = item.status;
 		const group = copies.get(content);
@@ -686,6 +686,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const asked = new Map<string, NativeStatus>();
 		for (const item of items) if (!asked.has(item.content)) asked.set(item.content, item.status);
 		const steps = diffNativeList(state.plan.tasks, known, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
+		// A task waiting on a PR that the new list leaves out is not removed (see `diffNativeList`): the lead is told it stays open.
+		const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter(t => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
+		if (stayed.length) memory().lead.push({ key: `left-waiting:${digest(...stayed.map(t => t.ref))}`, line: stayedOpenLine(stayed.map(t => `${t.ref} ("${t.content}")`)) });
 		for (const step of steps) {
 			const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
 			try {
@@ -910,7 +913,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const open = state.plan.tasks.filter(t => OPEN.has(t.status));
 		if ("init" in aim) {
 			const { kept, was } = aim.init;
-			const left = open.filter(t => !t.ticket && !t.waiting && !kept.has(t.content) && !delegatedTask(t));
+			const left = open.filter(t => !t.ticket && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t));
 			const lines = left.filter(t => t.holder).map(held);
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.

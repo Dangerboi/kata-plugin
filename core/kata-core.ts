@@ -27,7 +27,7 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -36,7 +36,7 @@ import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
 import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, itemsNotTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
-import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason } from "./wording";
+import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason, isPrWaitMessage, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
 import { type AgentHook } from "./agent-hook";
@@ -1013,10 +1013,36 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	};
 	// A close Kata refuses for lack of confirmation is told once per state of the task as the lead sees it (title, status, PR, block reason, its own `verify.required`); the plugin's own writes (a session mark moved, a refused attempt's claim) never re-arm it.
 	const mergedConfirmKey = (task: Task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "", task.verify ?? "")}`;
+	const mergedName = (task: Task) => `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
+	// Every close the plugin makes on finding a PR merged, deferred ones included, reads the issue first and goes only while it still waits on that PR:
+	// open, `work.pr_url` that URL, the attention the park wrote, no open blocker, no open child. Otherwise nothing is written and the lead is told once per reason.
+	// `cleared`: the park a deferred ticket or held close took off before its first attempt and may have left half cleared.
+	// `sharedTicket`: an item whose ticket has other open items. Starting or finishing one of them clears the ticket's attention, which withdraws nothing.
+	// `plainTask`: its close is held for the children of Workflow agents (see `holdForChildren`), so those do not stop it here. `recheck`: the next session start asks again.
+	async function mergeHeldBack(job: Job, ref: string, url: string, cwd: string, named: string, subject: string, { cleared, sharedTicket = false, plainTask = false, recheck = true }: { cleared?: Cleared; sharedTicket?: boolean; plainTask?: boolean; recheck?: boolean } = {}): Promise<boolean> {
+		const shown: KataShow = await kata.show(kata.fresh(job), ref, cwd);
+		const { issue } = shown, why: string[] = [];
+		if (issue.status !== "open") { why.push(mergeHold.closed); recheck = false; }
+		else {
+			const prUrl = issue.metadata?.[META.prUrl], attention = issue.metadata?.[META.attention], message = issue.metadata?.[META.attentionMsg], wait = clearedBy(issue, cleared) ?? { attention, message };
+			if (prUrl !== url) { why.push(mergeHold.otherPr(prUrl)); recheck = false; }
+			const ours = wait.attention === "needs-human" && isPrWaitMessage(wait.message, url);
+			if (!ours && !(sharedTicket && attention === "ok" && message === undefined)) { why.push(mergeHold.attention(attention, message)); recheck = false; }
+			const blockers = (shown.links ?? []).filter(l => l.type === "blocks" && l.to.uid === issue.uid && l.from.status !== "closed").map(l => l.from.qualified_id ?? l.from.short_id);
+			if (blockers.length) why.push(mergeHold.blockers(blockers));
+			const children = plainTask ? held.stranded(shown, ref, undefined) : openChildren(shown, ref);
+			if (children.length) why.push(mergeHold.children(children));
+		}
+		if (!why.length) return false;
+		tellLead(`pr-merged-held:${subject}:${digest(url, ...why)}`, mergedNotClosedLine(url, named, why, recheck));
+		return true;
+	}
 	async function closeParked(job: Job, task: Task, url: string, cwd: string): Promise<void> {
-		const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
+		const named = mergedName(task);
 		const key = `pr-merged:${windowKey(task)}`;
 		const confirmKey = mergedConfirmKey(task);
+		const sharedTicket = !!task.ticket && state.named.some(other => other !== task && other.ticket === task.ticket && OPEN.has(other.status));
+		if (await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, named, windowKey(task), { sharedTicket, plainTask: !task.ticket })) return;
 		try { await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false); }
 		catch (error) {
 			if (error instanceof ConfirmationRequired) { tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording, task.content.replace(/\s+/g, " ").trim())); return; }
@@ -1245,6 +1271,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const session = markingSession(job);
 		if (session && !task.ticket && WORKING.has(to)) { decision = await work(job, ref, SESSION_KEY, session, cwd, decision); task.marked = true; }
 		if (to === "blocked") {
+			// A block with no PR ends an earlier PR wait, so that PR's merge closes nothing.
+			const waited = decision.metadata?.[META.prUrl];
+			if (!change.pr && typeof waited === "string" && (from === "blocked" || isPrWaitMessage(decision.metadata?.[META.attentionMsg], waited))) {
+				decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
+				task.prUrl = undefined;
+			}
 			// A block that cites a PR parks the task on its review: the PR is recorded and attention asks for it, until a session start finds the PR merged (see `sweepParked`).
 			const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
 			if (change.pr) decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
@@ -1555,6 +1587,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The deferred close of a ticket: the attention its first attempt cleared goes just before it, and comes back if the attempt does not close the ticket.
 	async function performTicket(job: Job, ticket: string, request: PendingClose) {
+		const url = mergedCloseUrl(request.message, request.evidence);
+		if (url && await mergeHeldBack(job, ticket, url, request.cwd, ticket, ticket, { cleared: request.cleared, recheck: false })) return;
 		let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
 		const parked = clearedBy(decision, request.cleared);
 		if (parked) decision = await clearPark(job, ticket, request.cwd, decision, parked);
@@ -1608,6 +1642,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	};
 
 	async function remove(job: Job, task: Task, change: Change, cwd: string, forget = false, call?: Call): Promise<void> {
+		// `forget`: an init that leaves a task waiting on a PR out forgets it, not closes it: it stays open in Kata, a plan task under its parent.
+		if (forget && waitsOnPr(task)) {
+			state.named = state.named.filter(t => t !== task);
+			state.plan.tasks = state.plan.tasks.filter(t => t !== task);
+			return;
+		}
 		if (task.ticket) {
 			const working = WORKING.has(task.status);
 			refuseTicketClose(task, change);
@@ -1617,8 +1657,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (working) await settleTicket(job, task, cwd);
 			return;
 		}
-		// `forget`: an init that leaves a task parked on its PR's merge out forgets it, not closes it: it stays open under its parent and closes with `--pr` after the merge.
-		if (state.plan.local || (forget && task.waiting)) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
+		if (state.plan.local) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
 		const closed = OPEN.has(task.status);
 		if (closed) {
 			try { await transition(job, task, "abandoned", { ...change, remove: true }, cwd, undefined, true, call); }
@@ -1881,6 +1920,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	async function closeHeld(job: Job, ref: string, { args, key, cwd, cleared }: HeldClose) {
 		const request = { key, cwd };
+		const url = mergedCloseUrl(args[args.indexOf("--message") + 1], args.filter((_, i) => args[i - 1] === "--evidence"));
+		if (url && await mergeHeldBack(job, ref, url, cwd, ref, ref, { cleared, plainTask: true })) return;
 		let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
 		// The attention the first attempt cleared goes again just before the close, and comes back if the attempt does not close the issue.
 		const parked = clearedBy(decision, cleared);
@@ -1897,6 +1938,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	async function performTask(job: Job, pending: TaskClose) {
 		const { task, change, cwd } = pending;
+		const url = pending.to === "completed" ? mergedCloseUrl(change.message, change.evidence ?? []) : undefined;
+		if (url && await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, mergedName(task), windowKey(task), { plainTask: !task.ticket })) return;
 		if (change.remove) await remove(job, task, change, cwd);
 		else await transition(job, task, pending.to, change, cwd);
 		// A deferred done auto-starts the next task at its retry only when no block, drop or rm ran since it (those mean "not this one"); nextTask starts nothing while a task is in progress.
@@ -1929,7 +1972,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	function refuseDropped(replace: boolean, tasks: Task[], wanted: Set<string>): void {
-		const open = tasks.filter(t => OPEN.has(t.status) && !t.waiting && !runMade(t) && !wanted.has(itemKey(t)));
+		const open = tasks.filter(t => OPEN.has(t.status) && !waitsOnPr(t) && !runMade(t) && !wanted.has(itemKey(t)));
 		// A replace that would remove tasks their delegates hold is refused whole, before any write.
 		const delegated = replace ? open.filter(delegatedTask) : [];
 		if (delegated.length) throw new Error(initDelegatedLine(delegated.map(t => t.ticket ?? t.ref)));
@@ -2091,13 +2134,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			call.tickets = [...resolved.values()];
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
 			refusePlanChildTickets(desired, resolved, state.plan.tasks);
+			// The tasks waiting on a PR that the new list leaves out, named once to the lead as left open.
+			const stayed = new Set<string>();
+			const keepsOpen = (t: Task) => { const waits = waitsOnPr(t) && !wanted.has(itemKey(t)); if (waits) stayed.add(mergedName(t)); return waits; };
 			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
 				if (!needsParent(desired.map(d => d.content))) throw new Error(WORKSPACE_TICKETS_ONLY);
-				const left = state.plan.tasks.filter(t => !t.ticket && !runMade(t) && OPEN.has(t.status) && !t.waiting);
+				const left = state.plan.tasks.filter(t => !t.ticket && !runMade(t) && OPEN.has(t.status) && !waitsOnPr(t));
 				if (left.length && params.replace !== true) throw new Error(workspaceLeavesOpenLine(moving.project, state.plan.parent!, left));
 				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
+				state.plan.tasks.forEach(keepsOpen);
 				await movePlan(job, ctx, params, moving, left);
 				// The new parent took the body; the rest of the init runs under it as under any parent.
 				params = { ...params, body: undefined };
@@ -2142,8 +2189,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			refusePlanChildTickets(desired, resolved, state.plan.tasks);
 			for (const task of state.plan.tasks) if (wanted.has(itemKey(task))) settlement.cancelRemoval(task.ref);
 			for (const task of state.plan.tasks) {
-				if (!wanted.has(itemKey(task)) && !runMade(task)) await remove(job, task, { message: replacedByPlanMessage() }, cwd, true);
+				if (!wanted.has(itemKey(task)) && !runMade(task)) { keepsOpen(task); await remove(job, task, { message: replacedByPlanMessage() }, cwd, true); }
 			}
+			if (stayed.size) tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed]), ctx, { repeat: true });
 			const have = new Set(state.plan.tasks.map(itemKey));
 			// The tasks removed above no longer block, and the plan is not reloaded between these creates.
 			const pool = state.plan.tasks.filter(t => wanted.has(itemKey(t)));
@@ -2164,6 +2212,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const closedBefore = mem.closes;
 		let children = await load(job, cwd);
 		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent)) throw new Error(noPlanYetLine(wording));
+		// Refused before anything changes: one proof does not cover a phase's tasks whose PRs are still open.
+		if (op === "done" && !params.task && params.phase) {
+			const waiting = state.plan.tasks.filter(t => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t));
+			if (waiting.length) throw new Error(bulkWaitingLine(waiting));
+		}
 		let taken: Set<string> | undefined;
 		if (params.takeover === true) {
 			if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op))) throw new Error(TAKEOVER_NEEDS_TASK);

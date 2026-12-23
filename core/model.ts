@@ -92,7 +92,8 @@ export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue)
 // `uid` and `handle` (`c:<suffix>`, valid only on the comment's own issue) are what Kata answers for a comment read back with `show`.
 type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
 // `web_url` sits at the top level: the shown issue itself carries none (its children each do).
-export type KataShow = { issue: KataIssue; web_url?: string; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
+export type KataLink = { type: string; from: { uid: string; short_id: string; qualified_id?: string; status?: string }; to: { uid: string } };
+export type KataShow = { issue: KataIssue; links?: KataLink[]; web_url?: string; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
@@ -129,6 +130,9 @@ export function parkedPr(evidence?: readonly string[]): string | undefined {
 	return cited[0];
 }
 
+// A task whose PR is not merged yet, as the plan last read it: marked done and waiting on the merge, or blocked on the review.
+export const waitsOnPr = (t: Pick<Task, "waiting" | "status" | "pr">): boolean => !!t.waiting || (t.status === "blocked" && !!t.pr);
+
 // Which children are plan tasks is the caller's choice (a lead's plan holds those with a phase; a pi child may also name any other
 // open child). What only the asker knows is its own: whether a delegate of another teammate holds a task, and which session started it.
 export function tasksOf(children: readonly KataIssue[], parent: string, rule: { delegated(issue: KataIssue): boolean; holder(issue: KataIssue): string | undefined }): Task[] {
@@ -157,7 +161,8 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				pr: status === "blocked" ? parkedOn(meta) : undefined,
 				verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
 				prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
-				waiting: c.status !== "closed" && meta[META.status] === "completed" && httpsUrl(meta[META.prUrl]) ? true as const : undefined,
+				// The park's `needs-human` too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
+				waiting: c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true as const : undefined,
 			};
 		});
 }
