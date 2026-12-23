@@ -124,7 +124,8 @@ test("a proven claim of a second issue after the plan has items names both, once
   const line = await a.core.tools.keptClaim(a.ctx)!;
   expect(line).toContain(`claimed ${second}`);
   expect(line).toContain(`under ${first}`);
-  expect(line).toContain("fresh session");
+  expect(line).toContain("still open");
+  expect(line).toContain(`claim ${second} again`);
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
   await claimResult(a, `kata claim ${second}`);
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
@@ -268,4 +269,67 @@ test("bare claims of one short id from two folders keep two notes: the one that 
   expect(told).toContain(ref);
   expect(told).toContain(`${projectB}#${mine.short_id}`);
   rmSync(folderB, { recursive: true, force: true });
+});
+
+// A plan whose one task was removed: it has had work and nothing is open.
+async function finishedUnder(a: ReturnType<typeof lead>, title: string) {
+  const first = await ticketRef(title);
+  await claim(first);
+  await claimResult(a, `kata claim ${first}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] });
+  return first;
+}
+const claimNext = async (a: ReturnType<typeof lead>, title: string) => {
+  const next = await ticketRef(title);
+  await claim(next);
+  await claimResult(a, `kata claim ${next}`);
+  return { next, line: (await a.core.tools.keptClaim(a.ctx))! };
+};
+const childTitles = async (ref: string) => ((await show(ref)).children ?? []).map((c: any) => c.title);
+
+test("a claim of a second issue on a finished plan moves the plan to it and leaves the old parent as it was", async () => {
+  const a = lead(); await a.view();
+  const first = await finishedUnder(a, "Finished first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  const before = (await show(first)).issue;
+  const { next, line } = await claimNext(a, "Moved to");
+  expect(line).toContain(`go under ${next}`);
+  expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
+  expect(await childTitles(next)).toEqual(["New step"]);
+  expect((await show(first)).issue).toMatchObject({ status: before.status, owner: before.owner });
+});
+
+test("a task waiting on a PR keeps the plan, and the line says so", async () => {
+  const a = lead(); await a.view();
+  const first = await finishedUnder(a, "Parked first");
+  const child = (await show(first)).children[0].qualified_id;
+  for (const [key, value] of [["work.pr_url", "https://github.com/acme/repo/pull/7"], ["work.attention", "needs-human"], ["todo.status", "completed"]]) await kata(["meta", "set", child, key, value, "--json"]);
+  const { next, line } = await claimNext(a, "While parked");
+  expect(line).toContain("on a PR");
+  expect(line).toContain(`claim ${next} again`);
+  expect(await childTitles(next)).toEqual([]);
+});
+
+test("a running delegate keeps a plan that has nothing open", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Delegating first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  await a.delegates.apply(a.started("still-busy", "List the top-level directories of the repository"));
+  const { next, line } = await claimNext(a, "While delegating");
+  expect(line).toContain("subagent is still running");
+  expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
+  expect(await childTitles(next)).toEqual([]);
+});
+
+test("KATA_REF keeps a finished plan where it is", async () => {
+  process.env.KATA_REF = await ticketRef("Fixed parent");
+  try {
+    const a = lead(); await a.view();
+    await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] });
+    await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+    const { next, line } = await claimNext(a, "Claimed under KATA_REF");
+    expect(line).toContain("KATA_REF");
+    expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
+    expect(await childTitles(next)).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
 });

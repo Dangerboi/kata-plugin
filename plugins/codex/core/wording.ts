@@ -1,4 +1,5 @@
 // Generated from core/wording.ts; edit there.
+import type { Kept } from "./engine-state";
 import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
@@ -241,7 +242,7 @@ export type TodoNotice =
 	// A line queued through the lead notice channel (`./lead-notices`), worded by its feature.
 	| { kind: "lead"; line: string }
 	// A settled delegate's finding: the handle of the comment that holds it, for the lead to pass on or read.
-	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
+	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended"; report?: true }
 	// A delegate that failed before it ran a tool or answered: it left no comment, so there is no finding to name. `reason` is the host's own words, else its code.
 	| { kind: "delegate-failed"; name: string; reason: string }
 	// `now`: told at its spawn, while it runs, instead of after it exited.
@@ -255,12 +256,12 @@ export type TodoNotice =
 function claimReason(n: Extract<TodoNotice, { kind: "claim" }>): string | undefined {
 	switch (n.why) {
 		case "fixed": return "KATA_REF fixes it";
-		case "kept": return "a claim sets the parent only of the session's first plan, and this plan already has items";
+		case "kept": return `the plan moves to a claimed issue only once it has nothing open (then claim ${n.ref} again)`;
 		case "unread": return `the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}`;
 		case "folder": return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow)";
 		case "refused": return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
 		case "outage": return "Kata could not be reached to look the issue up";
-		case "pending": return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
+		case "pending": return "the plugin had not finished looking it up";
 	}
 }
 
@@ -280,9 +281,13 @@ export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, word
 	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 
-// The line for a successful claim of `claimed` that the plan, which has had items, does not move to: new items still go under `parent`.
-export const keptClaimLine = (claimed: string, parent: string, w: ToolWording) =>
-	`Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
+// The line for a successful claim of `claimed` that the plan does not move to: `kept` what keeps it under `parent`, and the way on.
+export const keptClaimLine = (claimed: string, parent: string, w: ToolWording, kept: Kept = {}) =>
+	`Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again and the plan moves there.`;
+
+// The line for a claim the plan moved to, from `from`.
+export const movedClaimLine = (claimed: string, from: string | undefined, w: ToolWording) =>
+	`Kata: claimed ${claimed}. ${from ? `The plan under ${from}` : "The plan"} had nothing open, so it moved: new ${w.advice.tasks} go under ${claimed}.`;
 
 // The same for a claim made while KATA_REF fixes the plan parent.
 export const fixedClaimLine = (claimed: string, parent: string, w: ToolWording) =>
@@ -345,7 +350,9 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
 		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} is held by another actor, teammate or session${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
-		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
+		case "finding": return n.report
+			? `Kata: ${n.name} ${n.outcome === "failed" ? "failed and " : n.outcome === "aborted" ? "was aborted and " : ""}reported on ${n.ref}; its finding is ${n.handle}`
+			: `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
 		case "untracked": {
 			if (n.parent) return `Kata: ${n.parent.ref} is this session's plan parent and can't be delegated (subagent ${n.name} named it); ${n.parent.auto ? "it closes when its children close (or close it yourself)" : "it never closes by itself, so close it yourself"}. Plan the work as an item and delegate that.`;
@@ -586,7 +593,7 @@ export const refConflictLine = (ref: unknown, target: string) => `Kata init ref 
 // What to do for new work when the plan's parent is closed.
 const closedParentNewWork = (wording: ToolWording, fromEnv: boolean) => fromEnv
 	? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write."
-	: `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
+	: "claim its issue (`kata claim <ref>`): the plan moves there once it has nothing open.";
 export const closedParentLine = (parent: string, wording: ToolWording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${closedParentNewWork(wording, fromEnv)}`;
 // The advice after a spawn's `Kata task:` line met a closed parent; the line before it says what happened.
 export const spawnParentClosedAdvice = (parent: string, wording: ToolWording, fromEnv = false) => `If the work belongs in ${parent}, reopen it (\`kata reopen ${parent}\`) and spawn the subagent again. Otherwise: ${closedParentNewWork(wording, fromEnv)}`;
@@ -626,6 +633,8 @@ export const delegatedTicketLine = (content: string, ticket: string) => `"${cont
 export const closeTicketFirstLine = (content: string, ticket: string) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
+// A step marked done whose issue Kata refused to create.
+export const noIssueDoneLine = (content: string) => `"${content}" has no Kata issue yet, so it cannot be completed: Kata refused to create it. Send it as still open; once it has an issue, close that issue before marking it done.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 
 // A federated spoke's hub that does not answer while the local daemon does: the todo tool does not retry, so it says to call again. The mirror's own lines name the hub and keep their retry wording.

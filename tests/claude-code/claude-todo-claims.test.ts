@@ -84,7 +84,7 @@ test("Claude tells the lead, on the Bash result of a claim the plan keeps its pa
 	const first = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
 	const told = String(first.context);
 	expect(told).toContain("This session still adds");
-	expect(told).toContain("Start a fresh session and claim");
+	expect(told).toContain(`claim ${ref} again`);
 	const again = await bash(h, command, () => ({ result: "ok", text: "ok" }));
 	expect(String(again.context ?? "")).not.toContain("still adds");
 	const next = await h.todo({ op: "append", items: ["Second step"] });

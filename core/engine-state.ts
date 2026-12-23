@@ -13,7 +13,11 @@ import { confirmationRequiredNeutralLine, type TodoNotice } from "./wording";
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
 // the parent, `hadPlan` whether the plan had already had a task or ticket item when it ran, and `outcome` what its adoption found once it ran: the
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
-export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; outage?: true; outcome?: "kept" | "refused"; reason?: string };
+// What keeps a plan from moving to a claimed issue (`why`, and `next`: what ends it), and whether its parent is closed.
+export type Kept = { why?: string; next?: string; closed?: true };
+export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; outage?: true; outcome?: "kept" | "refused"; reason?: string;
+	// The claim's own step is still deciding whether the plan moves; `kept` what it found keeping the plan.
+	deciding?: true; kept?: Kept };
 
 // The Kata step of a bind that Kata refused (see `bind`): run again by `retryKata`.
 export type PendingKata = { run: (job: Job) => Promise<void> };
@@ -103,6 +107,8 @@ export type Memory = {
 	unqualified: Map<string, SavedClaim>;
 	// The record of each key of `unqualified` whose claim step is queued or running in this process: the step finishes its own record, and a hook's keep leaves it alone. Never saved.
 	stepping: Map<string, SavedClaim>;
+	// The claim result's line for a plan that moved to the claimed issue, until `keptClaim` takes it.
+	moved?: string;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.

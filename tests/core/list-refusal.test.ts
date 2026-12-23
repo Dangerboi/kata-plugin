@@ -2,14 +2,17 @@ import { expect, test } from "bun:test";
 import { realKata, unique } from "../support/kata-fixture";
 import type { NativePhase } from "../../core/native-mirror";
 import { ompCore } from "../support/core-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 const PROJECT = "delegates-test";
 // The one refusal entry for a change of a host's own list, as every whole-list host asks it: through the core, against a real Kata.
 const { binary, cwd, run, kata, text } = realKata({ prefix: "listref", author: "v2-builder", project: PROJECT, adopt: true });
 
-function session() {
+type Fault = (args: string[]) => { code: number; stdout: string; stderr: string } | undefined;
+
+function session(fault: Fault = () => undefined) {
   const id = `listref-${unique()}`, entries: any[] = [];
-  const core = ompCore({ entries, executable: binary, exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input) });
+  const core = ompCore({ entries, executable: binary, exec: async (_file, args, opts) => fault(args) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input) });
   const sessionManager = { getSessionId: () => id, getBranch: () => entries };
   return { core, ctx: { cwd, sessionManager }, sub: { cwd, agent: { kind: "sub", id: "child" }, sessionManager } };
 }
@@ -70,4 +73,48 @@ test("a context with an agent is a delegate's by default: with no assignment its
   const done = list({ [a]: "completed" });
   expect(await core.todo.listRefusal(ctx, previous, done)).toContain("kata close");
   expect(await core.todo.listRefusal(sub, previous, done)).toBeUndefined();
+});
+
+// Steps whose create did not succeed. `down` chooses how Kata fails the create of the named step, until `lift`.
+function failingCreate(step: string, outage = false) {
+  let failing = true;
+  const s = session(args => failing && args[0] === "create" && args.some(arg => arg === step) ? outage ? daemonUnavailable() : { code: 1, stdout: "", stderr: "create refused by the test" } : undefined);
+  return { ...s, lift: () => { failing = false; } };
+}
+const issueTitled = async (name: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === name);
+
+test("a refused step is told on the todo result and created when the same list is sent again", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  const { core, ctx, lift } = failingCreate(b);
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  const both = list({ [a]: "pending", [b]: "pending" });
+  expect((await core.todo.result(ctx, both, { applies: true })).notice).toContain("create refused by the test");
+  expect(await issueTitled(b)).toBeUndefined();
+  lift();
+  await core.todo.mirror(ctx, both);
+  expect((await issueTitled(b))?.status).toBe("open");
+});
+
+test("a step Kata refused to create cannot be marked completed", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  const { core, ctx } = failingCreate(b);
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  const previous = list({ [a]: "pending", [b]: "pending" });
+  await core.todo.mirror(ctx, previous);
+  const done = list({ [a]: "pending", [b]: "completed" });
+  expect(await core.todo.listRefusal(ctx, previous, done)).toContain(`"${b}" has no Kata issue yet`);
+  expect(await core.todo.listRefusal(ctx, previous, done, { op: "done" })).toContain(`"${b}" has no Kata issue yet`);
+});
+
+test("a step made during an outage and finished before recovery is created then and stays open", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  const { core, ctx, lift } = failingCreate(b, true);
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  const done = list({ [a]: "pending", [b]: "completed" });
+  await core.todo.mirror(ctx, done);
+  expect(await issueTitled(b)).toBeUndefined();
+  lift();
+  await core.todo.mirror(ctx, done);
+  expect((await issueTitled(b))?.status).toBe("open");
 });

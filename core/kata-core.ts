@@ -14,7 +14,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
-import { ChildrenHeld, ClosePending, ConfirmationRequired, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata, type SavedClaim } from "./engine-state";
+import { ChildrenHeld, ClosePending, ConfirmationRequired, type Kept, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata, type SavedClaim } from "./engine-state";
 import { savedClaimNext, settleSaved } from "./saved-claims";
 import { createIssueGuard, HoldRefused, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
@@ -35,7 +35,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, itemsNotTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
+import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, itemsNotTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
 import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason, isPrWaitMessage, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -2364,6 +2364,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
 	}
 	const planOpen = () => state.plan.tasks.some(t => OPEN.has(t.status));
+	// What keeps a plan that has had work from moving to a newly claimed issue; nothing once it is finished.
+	function planKeeps(): Kept | undefined {
+		const named = (tasks: Task[]) => tasks.map(t => t.ticket ?? t.ref).join(", ");
+		const waiting = state.plan.tasks.filter(waitsOnPr), open = state.plan.tasks.filter(t => OPEN.has(t.status) && !waitsOnPr(t));
+		if (open.length) return { why: `${named(open)} ${open.length === 1 ? "is" : "are"} still open`, next: "Finish or drop what is open" };
+		if (waiting.length) return { why: `${named(waiting)} ${waiting.length === 1 ? "waits" : "wait"} on a PR`, next: "Once merged, close with the PR as evidence" };
+		if (settlement.owesClose()) return { why: "the plugin still owes a close", next: "Wait for the plugin to make it" };
+		if (delegates.running()) return { why: "a subagent is still running", next: "Wait for it to finish" };
+	}
 	// The due lines, marked as said once the read answers, in `on`, the memory of the session the call started in; `open` is read from the plan when the job runs. A read that
 	// fails other than by `issue_not_found`, or outlasts `LIMITS.parentReadMs`, leaves them unsaid, for the next result.
 	async function namedParentNotices(job: Job, ctx: HostContext, on = mem): Promise<TodoNotice[]> {
@@ -2783,10 +2792,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.
 				// The saved record of a hinted bare id ends with the step when the claim is kept or settled here (a recovery that landed, a keep that succeeded or was refused); a recovery or keep
 				// that failed leaves it to the next `keptClaim`, as does a step the process ends before it gets here.
-				const next = savedNext(target, claiming && hintedRef(target), undefined, false, undefined, "step");
+				// A claim of the lead's own moves a plan that is finished, as Kata has it, the way a session's first claim binds it.
+				let moves = false, kept: Kept | undefined;
+				const from = state.plan.parent;
+				if (claiming && main(ctx) && hasPlanned() && !configuredRef() && !hintedRef(target) && !inPlan(target) && !state.plan.local && !namesPlanParent(from, state.aliases, target)) {
+					try { await load(kata.fresh(job), state.plan.workspace); kept = planKeeps(); moves = !kept; }
+					catch (error) { debug(error); }
+					if (moves && note) note.hadPlan = false;
+					else if (kept && await closedExplicitParent(job).catch(debug)) kept.closed = true;
+				}
+				const next = savedNext(target, claiming && hintedRef(target), undefined, false, moves ? false : undefined, "step");
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
 				if (next.how === "keep") {
-					if (next.tell && note) note.outcome = "kept";
+					if (next.tell && note) { note.outcome = "kept"; note.kept = kept; }
 					// The claim is still the session's work (see `keepOwnClaim`).
 					if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed") finished();
 					return;
@@ -2799,10 +2817,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				} catch (error) { if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } } throw error; }
 				// The parent is adopted: a hinted record of this claim ends here, and no hook keeps it again.
 				finished();
+				if (moves) {
+					nativeMirror.moved();
+					mem.moved = movedClaimLine(target, from, wording);
+					persist(job);
+				}
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
 			};
 			// A claim that adopts waits as it always did; the ones that only need their ref qualified are waited for together, once, after the loop.
+			if (adopts && note) { note.deciding = true; void step.catch(() => undefined).finally(() => { delete note.deciding; }); }
 			if (adopts) await bounded(step, within(LIMITS.boundMs)); else pendingPins.push(step.catch(debug));
 		}
 		// One wait for every pin of the result, within what the host has left: a quick pin tells its claim's warning with the claim's own result.
@@ -3156,6 +3180,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A later process also waits for its own bind to restore the plan parent a saved claim is judged against.
 				if (mem.unqualified.size || [...mem.claimNotes.values()].some(n => n.qualifying)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
 				if (currentId !== session) return undefined;
+				const moved = mem.moved;
+				if (moved) { mem.moved = undefined; return moved; }
 				const stillQualifying = (entry: { ref: string; workspace: string }) => [...mem.claimNotes.values()].some(n => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
 				// A saved claim is qualified now, within what the hook has left. A try counts only when the pin asked Kata with time to be answered; an issue or folder that is gone, or enough tries, drops it.
 				const pinSaved = async (key: string, entry: SavedClaim): Promise<string | undefined> => {
@@ -3215,18 +3241,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (!mem.lead.once(`kept-claim:${pinned}`)) continue;
 					mem.toldClaims.add(toldKey(pinned, why));
 					persist(NO_JOB);
-					return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
+					return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording, planKeeps());
 				}
 				for (const note of mem.claimNotes.values()) {
 					// A claim whose adoption failed (outage, refusal) is not kept. A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
-					if (note.failed || note.qualifying || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
+					if (note.failed || note.qualifying || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
 					const why = savedNext(note.ref, false, parent, undefined, note.hadPlan || note.outcome === "kept").tell;
 					if (!why || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
 					mem.toldClaims.add(toldKey(note.ref, why));
 					note.told = true;
 					// Saved here, not queued: this runs in the claim's own hook, which ends right after, and a later process must find the mark.
 					persist(NO_JOB);
-					return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording);
+					return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording, note.kept ?? planKeeps());
 				}
 				return undefined;
 			},
