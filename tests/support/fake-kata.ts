@@ -1,18 +1,15 @@
 // An in-memory stand-in for the `kata` CLI, for tests that would otherwise spend their time starting processes. It covers
 // only the verbs and flags the delegate lifecycle uses and answers anything else with a usage error, so a new call shows up
-// as a failure instead of a silent guess. `tests/core/delegates-untracked-fast.test.ts` holds its answers equal to the real
+// as a failure instead of a silent guess. `tests/core/delegates-untracked.test.ts` holds its answers equal to the real
 // binary's on whole scenarios.
 import type { KataLaunch } from "./kata-fixture";
 
 interface FakeComment { uid: string; body: string; teammate?: string; author: string; reply_to_uid?: string; key?: string }
-export interface FakeIssue {
+interface FakeIssue {
   id: number; uid: string; short_id: string; project_id: number; project: string; title: string; body: string; status: "open" | "closed";
   closed_reason?: string; closed_at?: string; owner?: string; assignment_expires_on?: string; author: string; metadata: Record<string, unknown>;
   revision: number; labels: Set<string>; parent?: number; comments: FakeComment[]; created_at: string; created: number; updated: number; key?: string; fingerprint?: string;
 }
-
-/** An id the real binary chose, for a test that runs both side by side and needs the fake to name things alike. */
-export type Ids = { uid: string; short_id: string };
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const VALUE_FLAGS = new Set(["teammate", "workspace", "project", "idempotency-key", "body", "meta", "label", "parent", "owner", "message", "evidence", "reply", "if-match", "if-value", "status", "sort", "limit", "after", "for", "to", "if-from", "ttl"]);
@@ -25,7 +22,7 @@ const notFound = () => new Refused(4, "not_found", "issue_not_found", "issue not
 
 const inboxKey = (address: string) => `notify.${Buffer.from(address).toString("base64url")}`;
 
-export function fakeKata(nextIds: () => Ids | undefined = () => undefined, nextCommentUid: () => string | undefined = () => undefined) {
+export function fakeKata() {
   const projects: { id: number; uid: string; name: string }[] = [];
   const issues: FakeIssue[] = [];
   const events: { event_id: number; type: string; project_name: string; issue_short_id?: string; payload: Record<string, unknown> }[] = [];
@@ -140,9 +137,9 @@ export function fakeKata(nextIds: () => Ids | undefined = () => undefined, nextC
           const twins = issues.filter(i => i.project === inProject.name && i.status === "open" && i.title.trim().toLowerCase() === title.trim().toLowerCase());
           if (twins.length) throw new Refused(5, "conflict", "duplicate_candidates", "an existing issue matches this title", { candidates: twins.map(t => ({ uid: t.uid, short_id: t.short_id, qualified_id: qualified(t), title: t.title, score: 1 })) });
         }
-        const ids = nextIds() ?? (uid => ({ uid, short_id: uid.slice(-4).toLowerCase() }))(newUid());
+        const uid = newUid();
         const metadata = Object.fromEntries(all("meta").map(pair => { const at = pair.indexOf("="); return [pair.slice(0, at), pair.slice(at + 1)]; }));
-        const issue: FakeIssue = { id: issues.length + 1, ...ids, project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", owner: one("owner"), author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
+        const issue: FakeIssue = { id: issues.length + 1, uid, short_id: uid.slice(-4).toLowerCase(), project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", owner: one("owner"), author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
         issues.push(issue);
         const event = wrote(issue, "issue.created", actor);
         // Linking a child is a write to its parent.
@@ -170,7 +167,7 @@ export function fakeKata(nextIds: () => Ids | undefined = () => undefined, nextC
           target = issue.comments.find(c => c.uid.toLowerCase().endsWith(handle));
           if (!target) throw new Refused(4, "not_found", "comment_not_found", "comment not found");
         }
-        const comment: FakeComment = { uid: nextCommentUid() ?? newUid(), body: one("body")!, teammate, author: actor, reply_to_uid: target?.uid, key };
+        const comment: FakeComment = { uid: newUid(), body: one("body")!, teammate, author: actor, reply_to_uid: target?.uid, key };
         issue.comments.push(comment);
         issue.updated = ++sequence;
         const event = emit("issue.commented", issue.project, issue.project_id, actor, { comment_uid: comment.uid, body: comment.body }, issue);

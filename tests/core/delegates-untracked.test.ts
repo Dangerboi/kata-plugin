@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
+import { fakeKata } from "../support/fake-kata";
+import { kataStore } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 import { notInitialized } from "../support/kata-errors";
 import type { Delegates } from "../../core/delegates";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // Untracked delegates and reports: an untracked delegate's report on the plan parent, its follow-ups, and the report posted under its teammate.
+// Against the tested Kata these run on `fakeKata()`, in memory, and the last two tests hold the fake's answers equal to the
+// real binary's. The fake models that release only: against an older Kata, every test runs on the real binary.
 // A report comment is "Report from subagent <name>[ (note)]:\n\n<text>"; its heading is pinned in the first test only.
 const texts = (comments: { body: string }[]) => comments.map(c => c.body.replace(/^Report from subagent [^\n]*:\n\n/, ""));
 // The line names the delegate, what it did, its issue and the comment of its finding: the issue's ref and the comment's handle suffix.
@@ -15,7 +20,10 @@ function expectFinding(lines: string[], name: string, ref: string, comment: { ha
   expect(lines[0]).toEndWith(`${ref}:${comment.handle!.replace(/^c:/, "")}`);
 }
 
-const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, childRef, ticketRef, resume, closeByDelegate, reportsOf, requestsFor, savedDelegates } = delegatesFixture();
+const faked = testKataMeets("0.27.0");
+const fakeSide = delegatesFixture({ launch: faked ? fakeKata() : undefined });
+const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, childRef, ticketRef, resume, closeByDelegate, reportsOf, requestsFor, savedDelegates } = fakeSide;
+const real = delegatesFixture();
 
 test("an untracked delegate that exits with a report leaves it as a comment on the plan parent, under its teammate, and makes no issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
@@ -640,4 +648,149 @@ test("an untracked delegate's next use after its exit keeps the report still wai
   const posted = texts(await reportsOf(parent.qualified_id)).join("\n");
   expect(posted).toContain("The first run's finding.");
   expect(posted).toContain("The next run's finding.");
+});
+
+type Fixture = ReturnType<typeof delegatesFixture>;
+type Store = Pick<ReturnType<typeof kataStore>, "run" | "cwd">;
+
+/** Replaces every id a backend made up by the order it first appeared in, so two backends' answers can be compared. */
+function anonymous(value: unknown, ids: Map<string, string>): string {
+  let text = JSON.stringify(value);
+  for (const [id, name] of ids) text = text.replaceAll(id, name).replaceAll(id.toLowerCase(), name);
+  return text;
+}
+
+// Every call form the delegate lifecycle sends, refusals included, each answered by the store under test.
+async function calls(store: Store) {
+  const ids = new Map<string, string>(), seen: unknown[] = [];
+  const name = (id: string, as: string) => { if (!ids.has(id)) ids.set(id, `<${as}${ids.size}>`); };
+  async function call(...args: string[]) {
+    const out = await store.run([args[0]!, "--json", ...args.slice(1)], store.cwd);
+    if (out.code) {
+      let error;
+      try { error = JSON.parse(out.stderr.trim().split("\n").pop()!).error; } catch { throw new Error(`kata ${args.join(" ")}: ${out.stderr}`); }
+      const { code, data } = error;
+      seen.push({ exit: out.code, code, owner: data?.current_owner, project: data?.project });
+      return undefined;
+    }
+    const body = JSON.parse(out.stdout);
+    for (const issue of [body.issue, ...body.issues ?? [], ...body.children ?? []]) if (issue?.uid) { name(issue.uid, "uid"); name(issue.short_id, "id"); }
+    for (const comment of [body.comment, ...body.comments ?? []]) if (comment?.uid) { name(comment.uid, "comment"); name(comment.uid.slice(-6).toLowerCase(), "handle"); }
+    const issue = (i: any) => i && typeof i === "object" ? { id: i.short_id, qualified: i.qualified_id, title: i.title, status: i.status, reason: i.closed_reason, owner: i.owner, expires: !!i.assignment_expires_on, revision: i.revision, metadata: i.metadata && Object.fromEntries(Object.entries(i.metadata).sort()), labels: i.labels?.map((l: any) => l.label ?? l).sort(), created: i.created_at !== undefined } : i;
+    // A write's answer may or may not repeat the labels; only reads of labels matter.
+    seen.push({
+      issue: args[0] === "show" ? issue(body.issue) : typeof body.issue === "object" ? { ...issue(body.issue), labels: undefined } : body.issue, issues: body.issues?.map(issue), children: body.children?.map(issue), parent: body.parent?.qualified_id,
+      comments: body.comments?.map((c: any) => [c.handle, c.teammate, c.body, c.reply_to_uid]), comment: body.comment && [body.comment.teammate, body.comment.body],
+      labels: args[0] === "show" ? (body.labels ?? []).map((l: any) => l.label) : undefined, changed: body.changed, newEvent: body.event ? [body.event.type, body.event.project_name] : body.event,
+      projects: body.projects?.map((p: any) => p.name), requests: body.requests?.map((r: any) => [r.ref, r.title, r.from, r.teammate, r.message, r.kind]),
+      events: body.events?.filter((e: any) => e.type !== "project.created").map((e: any) => [e.type, e.issue_short_id, e.payload?.message, e.type === "issue.closed" && !!e.payload.closed_at]),
+      actor: body.actor, source: body.source ?? body.actor_source, api: body.kata_api_version, version: body.version,
+      next: body.next_after_id,
+    });
+    return body;
+  }
+  const ref = async (...args: string[]) => `delegates-test#${(await call("create", ...args)).issue.short_id}`;
+  const handle = async (issue: string, at: number) => `${issue}:${(await call("show", issue)).comments[at].handle.slice(2)}`;
+
+  await call("version");
+  await call("whoami");
+  await call("projects", "list");
+  const parent = await ref("Contract parent", "--force-new", "--body", "B", "--meta", "a.session=s1", "--label", "a-session", "--idempotency-key", "p");
+  const child = await ref("--idempotency-key", "c", "--parent", parent, "--project", "delegates-test", "--meta", "todo.status=pending", "--label", "kata-plan", "--", "Contract child");
+  await call("create", "--idempotency-key", "c", "--parent", parent, "--", "Contract child");
+  await call("create", "--idempotency-key", "c2", "--parent", parent, "--", "Contract child");
+  await ref("--parent", parent, "--", "Contract sibling");
+  await call("claim", child, "--if-unowned");
+  await call("claim", child, "--if-unowned");
+  await call("claim", child, "--ttl", "600s");
+  await call("meta", "set", child, "teammate", "mate-a", "--if-match", "1");
+  await call("meta", "set", child, "teammate", "mate-a");
+  await call("meta", "set", child, "teammate", "mate-a");
+  await call("meta", "set", child, "todo.status", "--", "in_progress");
+  await call("meta", "set", child, "work.attention", '"ok"', "--if-absent", "--json-value");
+  await call("meta", "set", child, "work.attention", '"stuck"', "--if-absent", "--json-value");
+  await call("meta", "set", child, "work.attention", '"stuck"', "--if-value", '"other"', "--json-value");
+  await call("meta", "set", child, "work.attention", '"stuck"', "--if-value", '"ok"', "--json-value");
+  await call("meta", "unset", child, "work.attention");
+  await call("meta", "unset", child, "work.attention");
+  await call("label", "add", child, "needs-review");
+  await call("label", "add", child, "needs-review");
+  await call("label", "rm", child, "needs-review");
+  await call("label", "rm", child, "needs-review");
+  await call("comment", child, "--body", "first", "--teammate", "mate-a", "--idempotency-key", "r1");
+  await call("comment", child, "--body", "first", "--teammate", "mate-a", "--idempotency-key", "r1");
+  await call("comment", child, "--body", "same author", "--teammate", "mate-a", "--reply", await handle(child, 0));
+  await call("comment", child, "--body", "other author", "--teammate", "mate-b", "--reply", await handle(child, 0));
+  await call("comment", child, "--body", "no teammate", "--reply", await handle(child, 2));
+  await call("comment", child, "--body", "unknown target", "--reply", `${child}:zzzzzz`);
+  await call("inbox", "--for", "lead-actor/mate-a");
+  await call("inbox", "--for", "lead-actor/mate-b");
+  await call("notify", child, "--to", "lead-actor/lead-mate", "--message", "first request", "--no-replace");
+  await call("notify", child, "--to", "lead-actor/lead-mate", "--message", "second request", "--no-replace");
+  await call("inbox", "--for", "lead-actor/lead-mate");
+  await call("notify", child, "--to", "lead-actor/lead-mate", "--clear", "--if-from", "someone-else");
+  await call("notify", child, "--to", "lead-actor/lead-mate", "--clear", "--if-from", "lead-actor");
+  await call("status", child);
+  await call("show", child);
+  await call("show", parent);
+  await call("show", "delegates-test#zzzz");
+  await call("show", "nowhere#zzzz");
+  await call("close", parent, "--wontfix", "--message", "no longer needed: dropped from the plan before anything at all was built");
+  await call("close", child, "--done", "--message", "Implemented this isolated fixture and verified its behavior with the regression suite.", "--evidence", "test:bun test fixture", "--teammate", "mate-a");
+  await call("close", child, "--wontfix", "--message", "no longer needed: dropped from the plan before anything at all was built");
+  await call("comment", child, "--body", "after the close");
+  await call("comment", child, "--body", "a reply after the close", "--reply", await handle(child, 0));
+  await call("notify", child, "--to", "lead-actor/lead-mate", "--message", "too late", "--no-replace");
+  await call("close", parent, "--wontfix", "--if-match", "1", "--idempotency-key", "k", "--message", "no longer needed: dropped from the plan before anything at all was built");
+  await call("list", "--status", "open", "--sort", "created", "--meta", "a.session=s1", "--label", "a-session", "--limit", "2");
+  await call("list", "--status", "all", "--meta", "todo.status=pending");
+  await call("events", "--after", "0", "--limit", "500");
+  await call("events", "--after", "3", "--limit", "4", "--all");
+  await call("events", "--after", "0", "--limit", "500", "--project", "delegates-test");
+  await call("projects", "create", "é1");
+  await ref("Elsewhere", "--project", "é1");
+  await call("list", "--status", "all", "--project", "é1");
+  return anonymous(seen, ids);
+}
+
+test.skipIf(!faked)("the fake Kata answers each call the delegate lifecycle sends, and its refusals, as the real binary does", async () => {
+  const fake = kataStore("contract-fake", "lead-actor", {}, "delegates-test", fakeKata());
+  await fake.text(["init", "--project", "delegates-test"]);
+  const actual = await calls(fake);
+  expect(JSON.parse(actual)).toEqual(JSON.parse(await calls(real)));
+});
+
+// What the core leaves in a store after one lead's delegates ran: an untracked report and its follow-up, a hand back, a quiet hand back.
+async function lifecycle(f: Fixture) {
+  const a = f.lead(); const parent = await a.plan(["Build the omicron gadget", "Build the sigma gadget", "Lead step"]);
+  const loud = await f.childRef(parent, "Build the omicron gadget"), quiet = await f.childRef(parent, "Build the sigma gadget");
+  const rest = await f.childRef(parent, "Lead step");
+  await a.scout("contract-scout", "The layout is flat.");
+  await a.scout("contract-scout", "A second look: still flat.");
+  for (const [id, text] of [["omicron", "Build the omicron gadget"], ["sigma", "Build the sigma gadget. Leave the Kata issue open."]] as const) {
+    await a.delegates.apply(a.started(id, text));
+    await a.delegates.apply({ type: "ranTool", id });
+    await a.delegates.apply({ type: "reported", id, text: `The ${id} gadget is built.` });
+    await a.delegates.apply({ type: "exited", id, outcome: "completed" });
+  }
+  await a.core.todo.apply(a.ctx, "start", { task: "Lead step" });
+  await a.core.session.shutdown(a.ctx);
+  const ids = new Map([[a.id, "<lead>"], [f.home.replace(/home$/, ""), "<scratch>/"]]);
+  const issues = [], shorts: string[] = [];
+  for (const ref of [parent, loud, quiet, rest]) {
+    const view = await f.show(ref);
+    shorts.push(view.issue.short_id);
+    ids.set(view.issue.uid, `<uid ${view.issue.title}>`).set(view.issue.short_id, `<${view.issue.title}>`);
+    for (const [index, comment] of (view.comments ?? []).entries()) ids.set(comment.uid, `<comment ${view.issue.title} ${index}>`).set(comment.handle.slice(2), `<handle ${view.issue.title} ${index}>`);
+    const { title, status, closed_reason, owner, revision, metadata } = view.issue;
+    issues.push({ title, status, closed_reason, owner, revision, metadata: Object.fromEntries(Object.entries(metadata).sort()), labels: f.labels(view).sort(), comments: (view.comments ?? []).map((c: any) => [c.teammate, c.body, c.reply_to_uid]) });
+  }
+  const inbox = [];
+  for (const to of ["lead-actor/lead-mate", "lead-actor/mate-omicron", "lead-actor/mate-contract-scout"]) inbox.push((await f.kata(["inbox", "--for", to, "--json"])).requests.filter((r: any) => shorts.includes(r.ref)).map((r: any) => [r.ref, r.from, r.message]));
+  return anonymous({ issues, inbox }, ids);
+}
+
+test.skipIf(!faked)("the core's delegate lifecycle leaves the fake Kata as it leaves the real one", async () => {
+  const actual = await lifecycle(fakeSide);
+  expect(JSON.parse(actual)).toEqual(JSON.parse(await lifecycle(real)));
 });
