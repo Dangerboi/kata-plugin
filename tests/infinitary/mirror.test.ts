@@ -189,6 +189,21 @@ mirrorTest("uses the bound workspace, default with label, or project name", asyn
   expect((await issue("named")).qualified_id).toStartWith("v2other#");
 });
 
+mirrorTest("a dropped parent waits without review for a kept running part", async () => {
+  task("parent", { status: "dropped", closedReason: "superseded", children: { total: 1 } });
+  task("part", { parentId: "parent", status: "active", assignee: "Alice" });
+  board();
+  await mirror();
+  const parent = await issue("parent");
+  expect(parent.status).toBe("open");
+  expect(parent.labels).not.toContain("needs-review");
+  Object.assign(tasks.part, { status: "done", outcome: "Delivered the kept part" });
+  board();
+  await mirror();
+  expect((await issue("part")).status).toBe("closed");
+  expect((await issue("parent")).status).toBe("closed");
+});
+
 mirrorTest("Node bundle retries an outage and reads a burst of pushes once", async () => {
   task("node");
   board();
@@ -242,6 +257,11 @@ mirrorTest("board links replace hand links between tasks and preserve unrelated 
   expect(row.parent.short_id).toBe((await issue("original")).short_id);
   const kept = [own, (await issue("gone")).short_id];
   expect(row.blocked_by.map((b: any) => b.short_id).sort()).toEqual([...kept, (await issue("wait")).short_id].sort());
+  const gone = await issue("gone");
+  await store.text(["edit", part.uid, "--parent", gone.uid]);
+  await mirror();
+  expect((await issue("part")).parent.short_id).toBe(gone.short_id);
+  await store.text(["edit", part.uid, "--parent", (await issue("original")).uid]);
   tasks.part.parentId = null;
   // The part is detached in the pass that fails to read it, so it no longer holds its former parent.
   Object.assign(tasks.original, { children: { total: 0 }, status: "done", outcome: "Delivered alone" });

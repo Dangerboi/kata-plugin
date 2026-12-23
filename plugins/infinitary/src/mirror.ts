@@ -42,7 +42,7 @@ async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: st
 	return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
 
-// Match delegates' argv budget. Kata accepts bodies on stdin, but close takes only --message.
+// Kata takes --message as one argument. Delegates’ 160,000 characters exceed Linux’s 128 KiB even in ASCII.
 function closeText(text: string) {
 	const limit = 8_000;
 	return text.length > limit ? text.slice(0, limit) + "\n\n(cut at " + limit + " characters)" : text;
@@ -180,7 +180,7 @@ export async function mirror() {
 		const waits = new Set(board.links.filter(l => l.type === "blocks" && l.toId === task.id).map(l => refOf(l.fromId)));
 		const blockers = new Set(issue.blocked_by?.map(link => link.qualified_id));
 		const edits = task.title === issue.title ? [] : ["--title", task.title];
-		if (parent && parent !== currentParent && (!currentParent || mirrored.has(currentParent))) edits.push("--parent", parent);
+		if (parent && parent !== currentParent && (!currentParent || onBoard.has(currentParent))) edits.push("--parent", parent);
 		else if (!task.parentId && currentParent && onBoard.has(currentParent)) edits.push("--remove-parent", currentParent);
 		for (const ref of blockers) if (ref && onBoard.has(ref) && !waits.has(ref)) edits.push("--remove-blocked-by", ref);
 		for (const ref of waits) if (ref && !blockers.has(ref)) edits.push("--blocked-by", ref);
@@ -203,7 +203,7 @@ export async function mirror() {
 	});
 	const { order, descendants } = closePlan(closing, issues, mirrored);
 	await eachTask(reported.close, order, async task => {
-		for (const child of descendants(task.id)) if (deferred.has(child)) return;
+		for (const child of descendants(task.id)) if (deferred.has(child) || (running.has(child) && issues.has(child))) return;
 		const ref = issues.get(task.id)!.qualified_id!;
 		const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
 		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;

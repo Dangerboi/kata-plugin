@@ -1054,7 +1054,7 @@ async function mirror() {
     const waits = new Set(board.links.filter((l) => l.type === "blocks" && l.toId === task.id).map((l) => refOf(l.fromId)));
     const blockers = new Set(issue.blocked_by?.map((link) => link.qualified_id));
     const edits = task.title === issue.title ? [] : ["--title", task.title];
-    if (parent && parent !== currentParent && (!currentParent || mirrored.has(currentParent)))
+    if (parent && parent !== currentParent && (!currentParent || onBoard.has(currentParent)))
       edits.push("--parent", parent);
     else if (!task.parentId && currentParent && onBoard.has(currentParent))
       edits.push("--remove-parent", currentParent);
@@ -1087,7 +1087,7 @@ async function mirror() {
   const { order, descendants } = closePlan(closing, issues, mirrored);
   await eachTask(reported.close, order, async (task) => {
     for (const child of descendants(task.id))
-      if (deferred.has(child))
+      if (deferred.has(child) || running.has(child) && issues.has(child))
         return;
     const ref = issues.get(task.id).qualified_id;
     const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
