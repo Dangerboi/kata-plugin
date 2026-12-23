@@ -11,7 +11,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A claim, close or create made through a Kata MCP server that covers several projects counts again: since Kata 0.28.0 such a server gives an issue's ref with its project (`project#ab12`), and the plugin dropped the result.
 - `kata close --dry-run`, the name Kata 0.28.0 gives `--dry`, is no longer read as a real close.
 - `kata brief <ref>` counts as naming that issue, and the values of the options Kata 0.28.0 added are no longer taken for refs.
-- With Kata 0.28.0, folders without a git remote that share a name, or whose name has no Latin letters, get a project each, by the names `kata init` tries, instead of sharing one. A folder keeps the project its plans are already in. Thanks to @salmonumbrella ([#792](https://github.com/Dangerboi/kata-plugin/issues/792)).
+- With Kata 0.28.0, folders without a git remote that share a name, or whose name has no Latin letters, get a project each, by the names `kata init` tries, instead of sharing one. The plugin marks the project with the folder, so the folder finds it again after a rename. Of folders already mixed in one project, the first to plan keeps it and each other one gets its own; `kata init --project <name>` binds a folder to the project the plugin made. Thanks to @salmonumbrella ([#792](https://github.com/Dangerboi/kata-plugin/issues/792)).
 
 #### Delegates
 

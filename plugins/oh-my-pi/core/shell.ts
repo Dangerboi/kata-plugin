@@ -29,8 +29,9 @@ export function shellOptions(words: ShellWord[]) {
 	return { options, occurrences, args, value };
 }
 
-// `--dry-run`, or its hidden alias `--dry`: the call changes nothing.
-export const isDryRun = ({ options, value }: ReturnType<typeof shellOptions>) => ["--dry-run", "--dry"].some(flag => options.has(flag) && value(flag) !== "false");
+// `--dry-run`, or its hidden alias `--dry`: the call changes nothing. Off for every value Go's `strconv.ParseBool` reads as false.
+export const DRY_FLAGS = new Set(["--dry-run", "--dry"]);
+export const isDryRun = ({ options, value }: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!));
 
 // Ref-bearing operands and options, as named by Kata's command forms.
 export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntries([

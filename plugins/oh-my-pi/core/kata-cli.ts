@@ -1,8 +1,8 @@
 // Generated from core/kata-cli.ts; edit there.
 import { kataWait, LIMITS } from "./limits";
-import { digest, type KataIssue, type KataShow } from "./model";
+import { type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
-import { projectOf, QUALIFIED_REF_ONLY, UNREADABLE_IN_PROJECT } from "./refs";
+import { projectOf } from "./refs";
 
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
 // hint,message,exit_code,data}}) and its documented exit code are kept so callers
@@ -40,8 +40,6 @@ export const isHubOutage = (error: unknown): boolean => { const found = kataErro
 const MINIMUM = [0, 24, 0];
 // The release whose `kata init` names a project after the whole remote when the last segment is taken.
 const INIT_NAMES_FROM = "0.27.0";
-// The release whose `kata init` names a folder without a git remote after itself, then with its parents, until a name is free.
-const LOCAL_NAMES_FROM = "0.28.0";
 export const MINIMUM_VERSION = MINIMUM.join(".");
 // The one fix each refusal of an unusable release names; `/kata status` and the startup notice repeat it.
 export const FIX_UPGRADE = "Upgrade Kata and retry.";
@@ -58,7 +56,9 @@ export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION)
 }
 
 
-type Project = { id: number; name: string };
+// The project metadata key that names the folder without a git remote whose plans a project holds (see `local-project.ts`).
+export const FOLDER_KEY = "kata-plugin.folder";
+export type Project = { id: number; name: string; revision?: number; folder?: string };
 
 const READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list") || (args[0] === "agent-hook" && args[1] === "status");
@@ -99,14 +99,12 @@ export interface Kata {
 	// The oldest release this client accepts: the host's `minimum`, else `MINIMUM_VERSION`.
 	minimum: string;
 	// Registers a project in the daemon (idempotent; no files in the repo).
-	createProject(job: Job, name: string, cwd: string): Promise<void>;
+	createProject(job: Job, name: string, cwd: string): Promise<string>;
+	// The alias identities attached to a project.
+	aliases(job: Job, project: Project, cwd: string): Promise<string[]>;
 	// The project name `kata init` would give a git workspace whose remote is `identity` (`github.com/work-co/api`): Kata 0.27.0's rule, walked against the projects it holds.
 	// Undefined on an older Kata (it always takes the last segment), or when the list cannot be read or every candidate is held.
 	initName(job: Job, cwd: string, identity: string): Promise<string | undefined>;
-	// The project of the folder `root` when it is a git repository without a remote, or no repository: the one among its names that already holds its plans
-	// (`kept`, the name an older plugin took, among them), else the first name Kata 0.28.0's `kata init` would take. `plansIn` tells whose plans a project's
-	// issues are. Undefined on an older Kata, or when Kata cannot be read.
-	localName(job: Job, cwd: string, root: string, kept: string, plansIn: (issues: KataIssue[]) => Promise<PlanOwner>): Promise<string | undefined>;
 	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` through that job is read once until a
 	// runner on this thread writes. An operation is one tool call; Kata changes made elsewhere meanwhile (an agent's own
 	// shell command, another process or thread) show in the next one. Inside an open operation `fn` gets `from` as it is.
@@ -128,33 +126,9 @@ export async function locateDaemon(run: Kata["run"], job: Job, cwd: string, http
 	return typeof daemon === "string" && daemon ? daemon : undefined;
 }
 
-// Whose plans a project holds: of this folder, only of other folders, or (undefined) none.
-export type PlanOwner = "here" | "elsewhere" | undefined;
-
-// A name Kata takes but the ref grammar cannot read is made readable; a digest keeps names apart whose letters are lost.
-function refName(name: string): string {
-	if (QUALIFIED_REF_ONLY.test(`${name}#0000`)) return name;
-	const readable = name.replace(UNREADABLE_IN_PROJECT, "-").replace(/^[-.\p{M}]+|-+$/gu, "");
-	const lost = name.match(UNREADABLE_IN_PROJECT)?.some(part => /[\p{L}\p{N}]/u.test(part));
-	return readable && !lost ? readable : `${readable || "workspace"}-${digest(name).slice(0, 8)}`;
-}
-
-// Kata's `LocalNameCandidates`: the folder, then the folder with each parent (`api`, `work-api`, …), and on Windows with the volume.
-function localNames(path: Pick<PathOps, "resolve" | "dirname" | "basename">, root: string): string[] {
-	const parts: string[] = [], names: string[] = [];
-	let dir = path.resolve(root);
-	for (; path.dirname(dir) !== dir; dir = path.dirname(dir)) {
-		parts.unshift(path.basename(dir).trim());
-		names.push(parts.join("-"));
-	}
-	const volume = dir.replace(/[:\\/]+/g, "-").replace(/^-+|-+$/g, "");
-	if (volume && parts.length) names.push([volume, ...parts].join("-"));
-	return names.map(refName);
-}
-
 export function createKata(env: {
 	exec: Exec;
-	path: Pick<PathOps, "resolve" | "dirname" | "basename">;
+	path: Pick<PathOps, "resolve">;
 	executable: string;
 	teammate(): string | undefined;
 	// The oldest Kata this host works with; default `MINIMUM_VERSION`. A host that needs a newer Kata names it here, and the refusal and `release()` carry it.
@@ -259,7 +233,7 @@ export function createKata(env: {
 		if (fresh || registered?.id !== env.session()) registered = undefined;
 		const entry: NonNullable<typeof registered> = registered ??= {
 			id: env.session(),
-			list: run(job, ["projects", "list"], cwd).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name })))
+			list: run(job, ["projects", "list"], cwd).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] })))
 				.catch(error => { if (registered === entry) registered = undefined; throw error; }),
 		};
 		return entry.list;
@@ -276,14 +250,13 @@ export function createKata(env: {
 	}
 
 	// `projects list` carries no aliases; `projects show` does. A numeric selector is the project's id, so no other project's alias or name can match it.
-	async function unaliased(job: Job, project: Project, cwd: string): Promise<boolean> {
+	async function aliases(job: Job, project: Project, cwd: string): Promise<string[]> {
 		const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
-		return !Array.isArray(shown.aliases) || shown.aliases.length === 0;
+		return Array.isArray(shown.aliases) ? shown.aliases.map((alias: any) => alias.alias_identity) : [];
 	}
-	const released = (from: string) => !!release?.version && !!meetsMinimum(release.version, from);
 
 	return {
-		argv, run, show, projects, qualify,
+		argv, run, show, projects, qualify, aliases,
 		release: () => release,
 		minimum,
 		operation,
@@ -294,8 +267,9 @@ export function createKata(env: {
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async initName(job, cwd, identity) {
-			if (!released(INIT_NAMES_FROM)) return undefined;
-			// Kata's `gitInitName`: the repository (the last segment after `/` or `:`), the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet.
+			const version = release?.version;
+			if (!version || !meetsMinimum(version, INIT_NAMES_FROM)) return undefined;
+			// Kata's `gitInitName`: the repository (the last segment after `/` or `:`), the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet and is not marked for a folder.
 			// Kata checks a name only for being non-blank and printable (`ValidateProjectName`), keeps its case, and refuses the whole init on a name that fails, so no name is invented here.
 			const parts = identity.split("/");
 			const candidates = [identity.split(/[/:]/).at(-1)!, ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
@@ -304,32 +278,14 @@ export function createKata(env: {
 				for (const name of candidates) {
 					if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name)) return undefined;
 					const project = held.find(p => p.name === name);
-					if (!project || await unaliased(job, project, cwd)) return name;
+					if (!project || project.folder === undefined && !(await aliases(job, project, cwd)).length) return name;
 				}
-			} catch (error) { env.debug(error); }
-			return undefined;
-		},
-		async localName(job, cwd, root, kept, plansIn) {
-			if (!released(LOCAL_NAMES_FROM)) return undefined;
-			try {
-				const held = await projects(job, cwd, true), names = localNames(env.path, root);
-				const owners = new Map<string, Promise<PlanOwner>>();
-				const ownerOf = (name: string) => owners.get(name) ?? owners.set(name, run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false })
-					.then(out => plansIn(JSON.parse(out).issues ?? []))).get(name)!;
-				// A folder keeps the project that already has its plans, whatever was freed since.
-				for (const name of new Set([kept, ...names])) if (held.some(p => p.name === name) && await ownerOf(name) === "here") return name;
-				// The plugin attaches no alias, so a project it made for another folder shows only by the plans in it.
-				for (const name of names) {
-					const project = held.find(p => p.name === name);
-					if (!project || await unaliased(job, project, cwd) && await ownerOf(name) !== "elsewhere") return name;
-				}
-				return `${names[0] ?? "workspace"}-${digest(root).slice(0, 8)}`;
 			} catch (error) { env.debug(error); }
 			return undefined;
 		},
 		async createProject(job, name, cwd) {
 			registered = undefined;
-			await run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
+			return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
 		},
 	};
 }

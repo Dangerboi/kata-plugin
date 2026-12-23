@@ -346,6 +346,9 @@ test("a server covering several projects answers with a qualified ref, and a ref
 	const scoped = { qualified_ref: "demo#8nch", ref: "demo#8nch" };
 	expect(mcpOutcome("claim", { structuredContent: { issue: scoped, project: { name: "demo" } } })?.issue).toBe("demo#8nch");
 	expect(mcpOutcome("list", { structuredContent: { issues: [scoped], project: { name: "demo" } } })?.issues).toEqual(["demo#8nch"]);
+	const several = { issues: [scoped, { qualified_ref: "other#9nch", ref: "other#9nch" }], projects: [{ name: "demo" }, { name: "other" }] };
+	expect(mcpOutcome("list", { structuredContent: several })?.projects).toEqual(["demo", "other"]);
+	expect(mcpOutcome("search", { structuredContent: { results: [{ issue: scoped }], projects: [{ name: "demo" }, { name: "other" }] } })?.issues).toEqual(["demo#8nch"]);
 	expect(mcpOutcome("claim", { structuredContent: { issue: { qualified_ref: "demo#8nch", ref: "other#8nch" }, project: { name: "demo" } } })).toBeUndefined();
 });
 
@@ -355,9 +358,12 @@ test("a --dry-run close cites no test and is no close to hold", () => {
 		expect(citedTests(shell, call), flag).toEqual([]);
 		expect(ownCloses(shell, call, "/work"), flag).toEqual([]);
 	}
-	const real = { shell: { command: "kata close 8nch --done --dry-run=false --test 'bun test'" } };
-	expect(citedTests(shell, real)).toEqual([{ ref: "8nch", tests: ["bun test"] }]);
-	expect(ownCloses(shell, real, "/work")).toHaveLength(1);
+	for (const off of ["--dry-run=false", "--dry-run=0", "--dry=F"]) {
+		const real = { shell: { command: `kata close 8nch --done ${off} --test 'bun test'` } };
+		expect(citedTests(shell, real), off).toEqual([{ ref: "8nch", tests: ["bun test"] }]);
+		// The held close drops the flag: its throttled retry adds `--dry`.
+		expect(ownCloses(shell, real, "/work")[0]?.args, off).toEqual(["close", "8nch", "--done", "--test", "bun test"]);
+	}
 });
 
 test("a delegate's done close is held as written: every flag stays, and a dry run, a chained command and another reason are not a close to hold", () => {

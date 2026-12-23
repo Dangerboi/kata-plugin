@@ -115,7 +115,7 @@ export function createRefLearning(e: RefLearningEngine) {
 		return found.map(({ outcome, proven }) => ({
 			outcome,
 			call: {
-				kind: outcome.verb, refs: outcome.issues, project: outcome.projects[0], folder: [ctx.cwd], proven, as: false,
+				kind: outcome.verb, refs: outcome.issues, project: outcome.projects.length === 1 ? outcome.projects[0] : undefined, folder: [ctx.cwd], proven, as: false,
 				target: outcome.verb === "claim" ? outcome.issue : undefined,
 				closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined,
 			},

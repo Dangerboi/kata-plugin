@@ -7,7 +7,7 @@ import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
 import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
-import { isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
+import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
 import { sameRef } from "./refs";
 import { isRecord, OPEN } from "./status";
@@ -68,7 +68,8 @@ function shellDoneCloses(shell: Pick<KataShell, "commands">, written: string, cw
 			// Kata refuses evidence its reason does not take, so a close citing it is no close the plugin can repeat.
 			const cited = flag === "--evidence" ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : invocation.words[i + 1]?.value ?? "").split(":")[0] : EVIDENCE_BY_FLAG[flag];
 			if (cited && !accepted.has(cited)) return [];
-			if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
+			// A false dry-run flag is left out: a throttled retry adds `--dry`, and Kata refuses the two when they disagree.
+			if (!UNHELD_OPTIONS.has(flag) && !DRY_FLAGS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
 			if (pair) i++;
 		}
 		return [{ ref, args }];

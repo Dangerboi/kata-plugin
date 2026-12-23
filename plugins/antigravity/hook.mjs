@@ -870,6 +870,12 @@ function slug(text, keepCase = false) {
   const value = (keepCase ? text ?? "" : (text ?? "").toLowerCase()).replace(keepCase ? /[^A-Za-z0-9._-]+/g : /[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 64).replace(/[-._]+$/, "");
   return value || undefined;
 }
+function repoLabel(name) {
+  const label = slug(name);
+  if (!/(?![A-Za-z0-9])[\p{L}\p{N}]/u.test(name))
+    return label;
+  return `${slug(label?.slice(0, 55)) ?? "workspace"}-${digest(name).slice(0, 8)}`;
+}
 function digest(...parts) {
   return sha256Hex(parts.join("\x00")).slice(0, 24);
 }
@@ -1508,7 +1514,6 @@ var isHubOutage = (error) => {
 };
 var MINIMUM = [0, 24, 0];
 var INIT_NAMES_FROM = "0.27.0";
-var LOCAL_NAMES_FROM = "0.28.0";
 var MINIMUM_VERSION = MINIMUM.join(".");
 var FIX_UPGRADE = "Upgrade Kata and retry.";
 var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
@@ -1520,6 +1525,7 @@ function meetsMinimum(version, minimum = MINIMUM_VERSION) {
   const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
   return order > 0 || order === 0 && !match[4];
 }
+var FOLDER_KEY = "kata-plugin.folder";
 var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
 var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
@@ -1528,25 +1534,6 @@ async function locateDaemon(run, job, cwd, httpTimeout) {
   const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
   const daemon = route?.request_base_url || route?.address;
   return typeof daemon === "string" && daemon ? daemon : undefined;
-}
-function refName(name) {
-  if (QUALIFIED_REF_ONLY.test(`${name}#0000`))
-    return name;
-  const readable = name.replace(UNREADABLE_IN_PROJECT, "-").replace(/^[-.\p{M}]+|-+$/gu, "");
-  const lost = name.match(UNREADABLE_IN_PROJECT)?.some((part) => /[\p{L}\p{N}]/u.test(part));
-  return readable && !lost ? readable : `${readable || "workspace"}-${digest(name).slice(0, 8)}`;
-}
-function localNames(path, root) {
-  const parts = [], names = [];
-  let dir = path.resolve(root);
-  for (;path.dirname(dir) !== dir; dir = path.dirname(dir)) {
-    parts.unshift(path.basename(dir).trim());
-    names.push(parts.join("-"));
-  }
-  const volume = dir.replace(/[:\\/]+/g, "-").replace(/^-+|-+$/g, "");
-  if (volume && parts.length)
-    names.push([volume, ...parts].join("-"));
-  return names.map(refName);
 }
 function createKata(env) {
   let registered;
@@ -1665,7 +1652,7 @@ function createKata(env) {
       registered = undefined;
     const entry = registered ??= {
       id: env.session(),
-      list: run(job, ["projects", "list"], cwd).then((out) => JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name }))).catch((error) => {
+      list: run(job, ["projects", "list"], cwd).then((out) => JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }))).catch((error) => {
         if (registered === entry)
           registered = undefined;
         throw error;
@@ -1682,17 +1669,17 @@ function createKata(env) {
       throw new Error("Kata issue project could not be pinned.");
     return `${project.name}#${issue.short_id}`;
   }
-  async function unaliased(job, project, cwd) {
+  async function aliases(job, project, cwd) {
     const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
-    return !Array.isArray(shown.aliases) || shown.aliases.length === 0;
+    return Array.isArray(shown.aliases) ? shown.aliases.map((alias) => alias.alias_identity) : [];
   }
-  const released = (from) => !!release?.version && !!meetsMinimum(release.version, from);
   return {
     argv,
     run,
     show,
     projects,
     qualify,
+    aliases,
     release: () => release,
     minimum,
     operation,
@@ -1708,7 +1695,8 @@ function createKata(env) {
     }),
     pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
     async initName(job, cwd, identity) {
-      if (!released(INIT_NAMES_FROM))
+      const version = release?.version;
+      if (!version || !meetsMinimum(version, INIT_NAMES_FROM))
         return;
       const parts = identity.split("/");
       const candidates = [identity.split(/[/:]/).at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
@@ -1718,30 +1706,9 @@ function createKata(env) {
           if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
             return;
           const project = held.find((p) => p.name === name);
-          if (!project || await unaliased(job, project, cwd))
+          if (!project || project.folder === undefined && !(await aliases(job, project, cwd)).length)
             return name;
         }
-      } catch (error) {
-        env.debug(error);
-      }
-      return;
-    },
-    async localName(job, cwd, root, kept, plansIn) {
-      if (!released(LOCAL_NAMES_FROM))
-        return;
-      try {
-        const held = await projects(job, cwd, true), names = localNames(env.path, root);
-        const owners = new Map;
-        const ownerOf = (name) => owners.get(name) ?? owners.set(name, run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }).then((out) => plansIn(JSON.parse(out).issues ?? []))).get(name);
-        for (const name of new Set([kept, ...names]))
-          if (held.some((p) => p.name === name) && await ownerOf(name) === "here")
-            return name;
-        for (const name of names) {
-          const project = held.find((p) => p.name === name);
-          if (!project || await unaliased(job, project, cwd) && await ownerOf(name) !== "elsewhere")
-            return name;
-        }
-        return `${names[0] ?? "workspace"}-${digest(root).slice(0, 8)}`;
       } catch (error) {
         env.debug(error);
       }
@@ -1749,7 +1716,7 @@ function createKata(env) {
     },
     async createProject(job, name, cwd) {
       registered = undefined;
-      await run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
+      return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
     }
   };
 }
@@ -1921,10 +1888,11 @@ function mcpShape(verb, value) {
     case "list":
     case "search": {
       const rows = verb === "list" ? value.issues : value.results;
-      if (!Array.isArray(rows) || !project)
+      const projects = project ? [project] : Array.isArray(value.projects) ? value.projects.map(projectName).filter((name) => !!name) : [];
+      if (!Array.isArray(rows) || !projects.length)
         return;
       const issues = rows.map((row) => issueRef(verb === "list" ? row : isRecord(row) ? row.issue : undefined)).filter((ref) => !!ref);
-      return { verb, issue: undefined, issues, projects: [project], changed };
+      return { verb, issue: undefined, issues, projects, changed };
     }
   }
 }
@@ -3401,7 +3369,8 @@ function shellOptions(words) {
   };
   return { options, occurrences, args, value };
 }
-var isDryRun = ({ options, value }) => ["--dry-run", "--dry"].some((flag) => options.has(flag) && value(flag) !== "false");
+var DRY_FLAGS = new Set(["--dry-run", "--dry"]);
+var isDryRun = ({ options, value }) => [...DRY_FLAGS].some((flag) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)));
 var REF_AFTER = Object.fromEntries([
   ..."assign unassign brief claim close comment delete edit notify deadline schedule purge restore reopen status show".split(" ").map((key) => [key, "one"]),
   ["wait", "all"],
@@ -3940,7 +3909,7 @@ function createRefLearning(e) {
       call: {
         kind: outcome.verb,
         refs: outcome.issues,
-        project: outcome.projects[0],
+        project: outcome.projects.length === 1 ? outcome.projects[0] : undefined,
         folder: [ctx.cwd],
         proven,
         as: false,
@@ -5742,7 +5711,7 @@ function createSessionInbox(e) {
     if (kept !== undefined)
       return kept;
     await probe(job, folder);
-    if (state.scope === "down")
+    if (state.scope === "down" || state.scope === "unknown")
       return;
     let unbound = state.refusal !== undefined;
     if (!unbound && state.scope === "bound") {
@@ -8486,6 +8455,112 @@ function createSettlement(deps) {
   };
 }
 
+// core/local-project.ts
+var LOCAL_NAMES_FROM = "0.28.0";
+function refName(name) {
+  if (QUALIFIED_REF_ONLY.test(`${name}#0000`))
+    return name;
+  const readable = name.replace(UNREADABLE_IN_PROJECT, "-").replace(/^[-.\p{M}]+|-+$/gu, "");
+  const lost = name.match(UNREADABLE_IN_PROJECT)?.some((part) => /[\p{L}\p{N}]/u.test(part));
+  return readable && !lost ? readable : `${readable || "workspace"}-${digest(name).slice(0, 8)}`;
+}
+function localNames(path, root) {
+  const parts = [], names = [];
+  let dir = root;
+  for (;path.dirname(dir) !== dir; dir = path.dirname(dir)) {
+    parts.unshift(path.basename(dir).trim());
+    names.push(parts.join("-"));
+  }
+  const volume = dir.replace(/[:\\/]+/g, "-").replace(/^-+|-+$/g, "");
+  if (volume && parts.length)
+    names.push([volume, ...parts].join("-"));
+  return names.map(refName);
+}
+function localProjects({ kata, platform }) {
+  const { path } = platform;
+  const fresh = (job, cwd) => kata.projects(job, cwd, true);
+  const markedIn = (held, folder) => held.find((p) => p.folder === folder.root)?.name;
+  const options = { timeout: LIMITS.projectCreateMs, workspace: false };
+  async function planOwner(job, name, folder, cwd) {
+    const issues = JSON.parse(await kata.run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, options)).issues ?? [];
+    const recorded = new Set(issues.flatMap((issue) => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
+    let elsewhere = false;
+    for (const file of recorded) {
+      const at = await platform.realpath(path.resolve(cwd, file)).catch(() => {
+        return;
+      });
+      if (at === undefined)
+        continue;
+      const rel = path.relative(folder.root, at);
+      if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)))
+        return "here";
+      elsewhere = true;
+    }
+    return elsewhere ? "elsewhere" : undefined;
+  }
+  async function free(job, project, folder, cwd, before) {
+    if (before)
+      return await planOwner(job, project.name, folder, cwd) === "here";
+    const aliases = await kata.aliases(job, project, cwd);
+    if (aliases.length)
+      return aliases.includes(folder.alias) || aliases.includes(`local://${folder.root}`);
+    return await planOwner(job, project.name, folder, cwd) !== "elsewhere";
+  }
+  return {
+    supported() {
+      const version = kata.release()?.version;
+      return !!version && !!meetsMinimum(version, LOCAL_NAMES_FROM);
+    },
+    async locate(alias, cwd) {
+      const written = alias ? alias.slice("local://".length) : path.resolve(cwd);
+      return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
+    },
+    marked: async (job, folder, cwd) => markedIn(await fresh(job, cwd), folder),
+    async take(job, folder, before, cwd) {
+      let held = await fresh(job, cwd);
+      const names = localNames(path, folder.root);
+      const candidates = [before, ...names, `${names[0] ?? "workspace"}-${digest(folder.root).slice(0, 8)}`];
+      for (const [at, name] of candidates.entries()) {
+        for (;; ) {
+          const mine = markedIn(held, folder);
+          if (mine)
+            return mine;
+          let project = held.find((p) => p.name === name), made = false;
+          if (!project) {
+            if (at === 0)
+              break;
+            try {
+              const created = JSON.parse(await kata.createProject(job, name, cwd));
+              project = { id: created.project.id, name, revision: created.project.revision, folder: created.project.metadata?.[FOLDER_KEY] };
+              made = created.created === true;
+            } catch (error) {
+              if (isKataCode(error, "project_archived"))
+                break;
+              throw error;
+            }
+          }
+          if (project.folder !== undefined) {
+            if (project.folder === folder.root)
+              return name;
+            break;
+          }
+          if (!made && !await free(job, project, folder, cwd, at === 0))
+            break;
+          try {
+            await kata.run(job, ["projects", "meta", "set", String(project.id), FOLDER_KEY, folder.root, "--if-match", String(project.revision)], cwd, options);
+            return name;
+          } catch (error) {
+            if (!isKataCode(error, "revision_conflict"))
+              throw error;
+            held = await fresh(job, cwd);
+          }
+        }
+      }
+      throw new Error(`Every Kata project name for ${folder.root} is taken: run \`kata init --project <name>\` in the folder.`);
+    }
+  };
+}
+
 // core/lead-notices.ts
 var PREFIX = "Kata: ";
 var isNotice = (value) => !!value && typeof value === "object" && typeof value.key === "string" && typeof value.line === "string";
@@ -10972,13 +11047,17 @@ function resolved2(given) {
     sessionInbox: () => facts.inboxPrefix && (!switched || settings.on("sessionInbox")) && (given.sessionInbox?.() ?? true) ? facts.inboxPrefix : undefined
   };
 }
-function inferredName(path, data, cwd) {
+function repoName(path, data, cwd) {
   const text = (value) => typeof value === "string" && value ? value : undefined;
-  const named = text(data?.named);
-  if (named)
-    return named;
-  const alias = text(data?.alias)?.replace(/^local:\/\//, "").replace(/\/+$/, "").split("/").pop();
-  return slug((text(data?.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, ""), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
+  const alias = text(data.alias)?.replace(/^local:\/\//, "").replace(/\/+$/, "").split("/").pop();
+  return (text(data.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, "");
+}
+function inferredName(path, data, cwd) {
+  if (typeof data.named === "string")
+    return data.named;
+  if (typeof data.project === "string" && QUALIFIED_REF_ONLY.test(`${data.project}#0000`))
+    return data.project;
+  return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
 function blockersFor(phase, tasks) {
   const phases = phasesOf(tasks);
@@ -11112,6 +11191,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
   };
   const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
+  const folders = localProjects({ kata, platform });
   const late = {
     assignment: (ctx) => delegates.assignment(ctx),
     agentOf: (ctx) => delegates.agentOf(ctx),
@@ -11658,18 +11738,6 @@ ${task.content}` : task.ref || task.content;
       return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
     }
   }
-  async function planOwner(issues, root, cwd) {
-    const folders = new Set(issues.flatMap((issue) => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
-    if (!folders.size)
-      return;
-    const base = await canonicalPath(platform, root, cwd);
-    for (const folder of folders) {
-      const rel = path.relative(base, await canonicalPath(platform, folder, cwd));
-      if (rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)))
-        return "here";
-    }
-    return "elsewhere";
-  }
   async function withInitName(job, cwd, refusal) {
     const alias = refusal.alias;
     if (refusal.project)
@@ -11678,16 +11746,16 @@ ${task.content}` : task.ref || task.content;
       const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
       return project ? { ...refusal, project } : refusal;
     }
-    if (setting("KATA_DEFAULT_PROJECT")?.trim())
+    if (setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported())
       return refusal;
-    const root = path.resolve(typeof alias === "string" ? alias.slice("local://".length) : cwd);
-    const named = await kata.localName(job, cwd, root, inferredName(path, refusal, cwd), (issues) => planOwner(issues, root, cwd));
-    return named ? { ...refusal, named } : refusal;
+    const local = await folders.locate(typeof alias === "string" ? alias : undefined, cwd);
+    return { ...refusal, local, named: await folders.marked(job, local, cwd) };
   }
   function probe(job, cwd) {
     if (state.scope !== "unknown" && state.scope !== "down")
       return Promise.resolve(true);
-    if (probing?.cwd === cwd)
+    const { aliases } = state, session = currentId;
+    if (probing?.cwd === cwd && probing.aliases === aliases)
       return probing.done;
     const done = (async () => {
       const asked = await askKata(job, cwd);
@@ -11697,14 +11765,26 @@ ${task.content}` : task.ref || task.content;
         wentDown(asked.error);
         return false;
       }
-      state.scope = asked.kind === "unbound" ? "unbound" : "workspace";
-      state.refusal = asked.kind === "unbound" ? await withInitName(job, cwd, asked.refusal) : undefined;
+      let refusal;
+      try {
+        refusal = asked.kind === "unbound" ? await withInitName(job, cwd, asked.refusal) : undefined;
+      } catch (error) {
+        if (!isUnusable(error))
+          throw error;
+        wentDown(error);
+        return false;
+      }
+      if (state.aliases !== aliases || currentId !== session)
+        return true;
+      if (state.scope !== "bound")
+        state.scope = asked.kind === "unbound" ? "unbound" : "workspace";
+      state.refusal = refusal;
       return true;
     })().finally(() => {
       if (probing?.done === done)
         probing = undefined;
     });
-    probing = { cwd, done };
+    probing = { cwd, aliases, done };
     return done;
   }
   function wentDown(error) {
@@ -11718,15 +11798,24 @@ ${task.content}` : task.ref || task.content;
   function candidate(cwd) {
     if (!state.refusal)
       return {};
-    const name = inferredName(path, state.refusal, cwd);
     const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
-    return configured ? { project: configured, label: slug(name) } : { project: name, register: true };
+    if (configured)
+      return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
+    return { project: inferredName(path, state.refusal, cwd), register: true };
   }
   async function destination(job, cwd) {
-    const target = candidate(cwd);
-    if (target.register)
+    const target = candidate(cwd), { refusal } = state;
+    if (!target.register)
+      return target;
+    const local = refusal?.local;
+    if (!local) {
       await kata.createProject(job, target.project, cwd);
-    return target;
+      return target;
+    }
+    const project = await folders.take(job, local, target.project, cwd);
+    if (state.refusal === refusal)
+      state.refusal = { ...refusal, named: project };
+    return { ...target, project };
   }
   function goLocal(ctx) {
     state.plan.local = true;

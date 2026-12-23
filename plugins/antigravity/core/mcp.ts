@@ -147,7 +147,7 @@ const issueRef = (value: unknown): string | undefined => isRecord(value) && type
 const projectName = (value: unknown): string | undefined => isRecord(value) && typeof value.name === "string" && value.name ? value.name : undefined;
 
 // The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;
-// search `{results[].issue, project}`; comment `{comment, issue}`; notify none (it is no evidence of work or of a server).
+// search `{results[].issue, project}` (`projects[]` for several); comment `{comment, issue}`; notify none (it is no evidence of work or of a server).
 function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 	if (!isRecord(value)) return undefined;
 	const issue = issueRef(value.issue), project = projectName(value.project), changed = value.changed !== false;
@@ -162,9 +162,11 @@ function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 		default: return undefined; // the other writes name an issue the session already knows
 		case "list": case "search": {
 			const rows = verb === "list" ? value.issues : value.results;
-			if (!Array.isArray(rows) || !project) return undefined;
+			// A server that covers several projects names them in `projects` instead of `project`.
+			const projects = project ? [project] : Array.isArray(value.projects) ? value.projects.map(projectName).filter((name): name is string => !!name) : [];
+			if (!Array.isArray(rows) || !projects.length) return undefined;
 			const issues = rows.map(row => issueRef(verb === "list" ? row : isRecord(row) ? row.issue : undefined)).filter((ref): ref is string => !!ref);
-			return { verb, issue: undefined, issues, projects: [project], changed };
+			return { verb, issue: undefined, issues, projects, changed };
 		}
 	}
 }
