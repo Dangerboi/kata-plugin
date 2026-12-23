@@ -75,7 +75,7 @@ if (command === "watch") {
   const unreadable = value.unreadable === true ? "Infinitary is still answering an earlier command; run this again" : value.unreadable;
   if (unreadable) { console.log("error: " + unreadable + "\\ncode: BUSY"); process.exit(1); }
   // As the real detail does, a task's lists the tasks filed under it.
-  if (channel === "inf:tasks:detail") value.parts = Object.entries(data.tasks).filter(([, t]) => t.parentId === id).map(([part]) => ({ id: part }));
+  if (channel === "inf:tasks:detail") value.parts ??= Object.entries(data.tasks).filter(([, t]) => t.parentId === id).map(([part]) => ({ id: part }));
   console.log(JSON.stringify({ channel, value }));
 }
 `, { mode: 0o755 });
@@ -489,3 +489,63 @@ mirrorTest("cuts a long outcome visibly and retains evidence", async () => {
   expect(close.payload.message).toContain("(cut at ");
   expect(close.payload.evidence).toEqual([{ type: "external", account: "Infinitary task INF-result" }]);
 });
+
+mirrorTest("a failed close read holds ancestors once and lets unrelated work close", async () => {
+  task("other");
+  task("root");
+  task("middle", { parentId: "root" });
+  task("leaf", { parentId: "middle" });
+  board();
+  await mirror();
+  const leaf = await issue("leaf");
+  const bin = path.join(store.scratch, "kata");
+  writeFileSync(bin, `#!/bin/sh
+if [ "$1" = show ] && [ "$2" = "${leaf.qualified_id}" ]; then
+  echo "cannot read leaf" >&2
+  exit 1
+fi
+exec "${store.binary}" "$@"
+`, { mode: 0o755 });
+  process.env.PATH = store.scratch + path.delimiter + process.env.PATH;
+  for (const t of Object.values(tasks)) Object.assign(t, { status: "done", outcome: "Delivered " + t.id });
+  board();
+  const errors = spyOn(console, "error");
+  try {
+    await mirror();
+    await mirror();
+    expect(errors.mock.calls.filter(call => call.join(" ").includes("cannot read leaf"))).toHaveLength(1);
+  } finally {
+    errors.mockRestore();
+  }
+  expect((await issue("other")).status).toBe("closed");
+  for (const id of ["middle", "root"]) {
+    const parent = await issue(id);
+    expect(parent.status).toBe("open");
+    expect(parent.labels).not.toContain("needs-review");
+  }
+});
+
+for (const reversed of [true, false]) {
+  mirrorTest(reversed ? "a reversed link keeps the outer parent waiting" : "the child alone names the new parent", async () => {
+    if (reversed) task("upper");
+    task("lower", { parentId: reversed ? "upper" : null });
+    task("outer");
+    board();
+    await mirror();
+    for (const t of Object.values(tasks)) Object.assign(t, { absent: true, status: "done", outcome: "Delivered " + t.id });
+    if (reversed) tasks.upper.parentId = "lower";
+    tasks.lower.parentId = "outer";
+    if (!reversed) tasks.outer.parts = [];
+    board();
+    const lines = spyOn(console, "log");
+    try {
+      await mirror();
+      const closed = lines.mock.calls.filter(call => call[0] === "Closed").map(call => call[1]);
+      expect(closed[0]).toBe("INF-lower");
+      expect(closed).toContain("INF-outer");
+      if (reversed) expect(closed).toContain("INF-upper");
+    } finally {
+      lines.mockRestore();
+    }
+  });
+}

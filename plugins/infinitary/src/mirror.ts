@@ -48,9 +48,56 @@ function closeText(text: string) {
 	return text.length > limit ? text.slice(0, limit) + "\n\n(cut at " + limit + " characters)" : text;
 }
 
+const stopsPass = (error: unknown) => isUnusable(error) || isKataCode(error, "sibling_throttle") || isKataCode(error, "revision_conflict");
+
+// Either detail can see a move first. A parent outside the mirror overrides both reads.
+function closePlan(closing: Map<string, Task>, issues: Map<string, KataIssue>, mirrored: Map<string, string>) {
+	const children = new Map([...closing.keys()].map(id => [id, new Set<string>()]));
+	function link(parent: string, child: string) {
+		const ref = issues.get(child)?.parent?.qualified_id;
+		if (!ref || mirrored.has(ref)) children.get(parent)?.add(child);
+	}
+	for (const [id, issue] of issues) {
+		const parent = issue.parent && mirrored.get(issue.parent.qualified_id);
+		if (parent) children.get(parent)?.add(id);
+	}
+	for (const task of closing.values()) {
+		if (task.parentId) link(task.parentId, task.id);
+		for (const part of task.parts ?? []) link(task.id, part.id);
+	}
+
+	function descendants(id: string) {
+		const found = new Set(children.get(id));
+		for (const child of found) {
+			for (const next of children.get(child) ?? []) found.add(next);
+		}
+		return found;
+	}
+
+	// Ignore only Infinitary edges with a path back. Keep every edge for deciding who waits after a failure.
+	const pending = new Set(closing.keys());
+	const order: Task[] = [];
+	function visit(id: string) {
+		if (!pending.delete(id)) return;
+		for (const child of children.get(id)!) {
+			if (!pending.has(child)) continue;
+			const held = issues.get(child)!.parent?.qualified_id === issues.get(id)!.qualified_id;
+			if (held || !descendants(child).has(id)) visit(child);
+		}
+		order.push(closing.get(id)!);
+	}
+	for (const id of pending) visit(id);
+	return { order, descendants };
+}
+
 // The latest reason each task gave, in one record for each step of a pass: a reason is printed when it first appears or
 // changes. A step that gets its list forgets the tasks no longer on it.
-const reported = { copy: new Map<string, string>(), link: new Map<string, string>(), close: new Map<string, string>() };
+const reported = {
+	copy: new Map<string, string>(),
+	link: new Map<string, string>(),
+	detail: new Map<string, string>(),
+	close: new Map<string, string>(),
+};
 
 // A task that fails or waits in a pass makes its parent wait for the next one, unless a person moved its issue elsewhere.
 export async function mirror() {
@@ -98,7 +145,7 @@ export async function mirror() {
 				await action(task);
 				reasons.delete(task.id);
 			} catch (error) {
-				if (isUnusable(error)) throw error;
+				if (stopsPass(error)) throw error;
 				const reason = reasonOf(error);
 				if (reasons.get(task.id) !== reason) console.error(task.key, reason);
 				reasons.set(task.id, reason);
@@ -123,7 +170,7 @@ export async function mirror() {
 	});
 
 	const refOf = (id: string) => issues.get(id)?.qualified_id;
-	const mirrored = new Set([...issues.values()].map(issue => issue.qualified_id));
+	const mirrored = new Map([...issues].map(([id, issue]) => [issue.qualified_id!, id]));
 	const onBoard = new Set(board.tasks.map(t => refOf(t.id)));
 	await eachTask(reported.link, tasks, async task => {
 		const issue = issues.get(task.id);
@@ -149,23 +196,14 @@ export async function mirror() {
 	});
 
 	const closing = new Map<string, Task>();
-	await eachTask(reported.close, [...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
+	await eachTask(reported.detail, [...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
 		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW) || running.has(key)) return;
 		const task = await detail(key);
 		if (!active(task)) closing.set(key, task);
 	});
-	// A child, for the waits and the order of the closes: an issue under the parent's in Kata, or a part the parent's
-	// detail read lists. An issue you moved under one of your own is neither.
-	const parts = new Set([...closing.values()].flatMap(task => (task.parts ?? []).map(part => part.id + " " + task.id)));
-	const held = (id: string, parent: string) => issues.get(id)?.parent?.qualified_id === refOf(parent);
-	const isChild = (id: string, parent: string) =>
-		held(id, parent) || (mirrored.has(issues.get(id)?.parent?.qualified_id ?? refOf(parent)) && parts.has(id + " " + parent));
-	// Every level of waits is found before anything closes. Each task is held once, so a cycle between the two ends.
-	for (const id of deferred) for (const parent of closing.keys()) if (isChild(id, parent)) {
-		closing.delete(parent);
-		deferred.add(parent);
-	}
-	async function settle(task: Task) {
+	const { order, descendants } = closePlan(closing, issues, mirrored);
+	await eachTask(reported.close, order, async task => {
+		for (const child of descendants(task.id)) if (deferred.has(child)) return;
 		const ref = issues.get(task.id)!.qualified_id!;
 		const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
 		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;
@@ -198,17 +236,8 @@ export async function mirror() {
 			await run(...args, ...(teammate ? ["--teammate", teammate] : []));
 			console.log("Closed", task.key, ref);
 		} catch (error) {
-			if (isUnusable(error) || isKataCode(error, "sibling_throttle") || isKataCode(error, "revision_conflict")) throw error;
+			if (stopsPass(error)) throw error;
 			await review(reasonOf(error));
 		}
-	}
-	// Children close first. A link you have since reversed in Infinitary can make a loop with the reads, and there Kata's
-	// links decide, since Kata refuses to close an issue that holds an open one.
-	while (closing.size) {
-		const left = [...closing.values()];
-		const childless = (child: typeof held) => left.find(task => !left.some(other => child(other.id, task.id)));
-		const next = childless(isChild) ?? childless(held)!;
-		closing.delete(next.id);
-		await settle(next);
-	}
+	});
 }
