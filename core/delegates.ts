@@ -1211,8 +1211,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// vouch for makes no issue and no close. The record keeps where it went from the first post on, so a later run's report goes on the
 	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
-		if (r.waitsOn) return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, true);
-		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited);
+		if (r.waitsOn) return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited); // no reply: the item may have closed meanwhile, which refuses one
+		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
 		const where = await reportPlace(job, r);
 		if (!where) throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };

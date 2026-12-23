@@ -7266,9 +7266,9 @@ ${r.report}`;
   }
   async function recordRun(job, r, exited) {
     if (r.waitsOn)
-      return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, true);
+      return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited);
     if (r.reportedOn && r.followUp)
-      return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited);
+      return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
     const where = await reportPlace(job, r);
     if (!where)
       throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);

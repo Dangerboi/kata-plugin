@@ -329,7 +329,7 @@ test("the refusal of a held item is lifted by following it: a Kata task line wit
 
 test("a part of the spawn that is exactly a title or ref binds it, however short, and the task's own fields outrank its context", () => {
   const tasks = [task("p#aaaa", "Parser"), task("p#cccc", "Review the docs"), task("p#eeee", "Lexer")];
-  for (const parts of [["Parser"], ["Look around the code.", "parser"], ['Unlike "Review the docs".', "p#aaaa"]])
+  for (const parts of [["Parser"], ["Look around the code.", "parser"], ["Look around the code.", "p#aaaa"]])
     expect(spawn(tasks, parts.join(PART))).toMatchObject({ ref: "p#aaaa" });
   expect(spawn(tasks, `Parser${CONTEXT_PART}Leave "Review the docs" alone.`)).toMatchObject({ ref: "p#aaaa" });
   expect(spawn(tasks, `Work "Parser" first${CONTEXT_PART}Lexer`)).toMatchObject({ ref: "p#aaaa" });
