@@ -11,7 +11,7 @@ On Claude Code a `Workflow` script starts agents of its own. Each agent is track
 
 ## Name one item per agent
 
-Plan the work first with `todo init`, one item per agent, then quote each item's exact title in the prompt of the agent that works it. A prompt can also name its item with `task: <ref>`.
+Plan the work first with `todo init`, one item per agent, then quote each item's exact title in the prompt of the agent that works it. A prompt can also name its item with `task: <ref>`. An agent's label and name never claim an item: only its prompt does.
 
 ```js
 export const meta = {
@@ -67,7 +67,7 @@ await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.
 
 ## Refs that are only context
 
-A script often puts refs in a shared context block. A ref in a prompt that is not marked as the task is context, and the agent does not take its issue. To name the one task an agent works, write `task: <ref>` next to it, or quote the title of a plan item. When a prompt cites several refs and marks none, Kata refuses it as ambiguous. A prompt that names exactly one unmarked ref binds to it.
+A script often puts refs in a shared context block. A ref in a prompt that is not marked as the task is context, and the agent does not take its issue. To name the one task an agent works, write `task: <ref>` next to it (every other title and ref in the prompt is then context), or quote the title of a plan item (the other refs are then context). When a prompt cites several refs and marks none, Kata refuses it as ambiguous. A prompt that names exactly one unmarked ref binds to it.
 
 Reviewers of one item cite it as context. Only the agent that works the item names it as its task, because an item has one worker at a time.
 

@@ -55,6 +55,18 @@ test("a Codex spawn named by an item's encoded ref binds that item and makes no 
 
 });
 
+test("a Codex spawn named by a ticket item's encoded ticket ref binds the ticket", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "ticket-real");
+  const short = JSON.parse((await real.run(["create", "Lexer ticket", "--json"], f.root, undefined, f.env)).stdout).issue.short_id;
+  const ticket = `codextest#${short}`;
+  const call = { tool_input: { plan: [{ step: `${ticket}: Fix the lexer`, status: "pending" }] }, tool_use_id: "exec-2" };
+  f.run(E.planPre(call)); f.run(E.planPost(call));
+  const name = ticket.replace(/[^a-z0-9]/g, "_");
+  expect(f.spawn("c1", name).stdout).toBe("");
+  expect(contextOf(f.start("lexer-1", name).stdout)).toContain(`Your Kata issue is ${ticket}`);
+  expect(await f.issues(name)).toEqual([]);
+});
+
 test("KATA_CODEX_DELEGATES=off leaves a free-form spawn untracked, as before", { timeout: 60000 }, async () => {
   const f = await freeSpawnLead(real, "off-real");
   f.env.KATA_CODEX_DELEGATES = "off";

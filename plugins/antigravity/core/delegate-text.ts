@@ -62,6 +62,8 @@ export function parseAssignment(text: string): { ref: string; teammate: string }
 export const untrackedMarker = (text: string): boolean => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
 
 // The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
+const TASK_LINE = /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m;
 export function taskMarker(text: string): string | undefined {
-	return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
+	return TASK_LINE.exec(text)?.[1];
 }
+export const taskMarkers = (text: string): string[] => [...text.matchAll(new RegExp(TASK_LINE, "gm"))].map(match => match[1]);

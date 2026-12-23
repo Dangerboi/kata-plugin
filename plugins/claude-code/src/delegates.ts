@@ -168,7 +168,8 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const untracked = nested || remote;
 	const base = e.workflow ? `${e.tool_use_id || e.workflow.runId}.${e.workflow.agentIndex}` : e.tool_use_id || "spawn";
 	const id = `${base}-${(await $.clock.now()).toString(36)}`;
-	const text = spawnText({ prompt: e.prompt, description: e.description, name: e.name });
+	// A Workflow agent's label and name never claim an item: only its prompt does.
+	const text = spawnText(e.workflow ? { prompt: e.prompt } : { prompt: e.prompt, description: e.description, name: e.name });
 	if (!untracked) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
 		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined), await within(spend, ENGINE_MS));

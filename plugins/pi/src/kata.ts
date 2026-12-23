@@ -259,7 +259,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (event.toolName === "subagent_launch") {
 			if (event.parentToolCallId && reservedCalls.has(event.parentToolCallId)) return undefined;
 			const input = event.input;
-			return typeof input.task === "string" ? reserve([spawnText({ prompt: input.task, name: typeof input.agent === "string" ? input.agent : undefined })]) : undefined;
+			// `agent` is the agent's type, which names no item.
+			return typeof input.task === "string" ? reserve([spawnText({ prompt: input.task })]) : undefined;
 		}
 		const p = fieldsOf(event.input);
 		if (p.action !== undefined) return undefined;
@@ -270,9 +271,9 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (main) { await core.session.inboxReady(); if (!ownMarker?.inbox) exportParent(ctx); }
 		bindings[BINDING] = JSON.parse(JSON.stringify(ownMarker ?? parentMarker(ctx)));
 		const texts: string[] = [];
-		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task, description: typeof p.label === "string" ? p.label : undefined, name: p.agent }));
+		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task, description: typeof p.label === "string" ? p.label : undefined }));
 		else if (event.input.workflow === "parallel" && isRecord(event.input.args) && Array.isArray(event.input.args.tasks)) {
-			for (const task of event.input.args.tasks) if (isRecord(task) && typeof task.task === "string") texts.push(spawnText({ prompt: task.task, description: typeof task.label === "string" ? task.label : undefined, name: typeof task.agent === "string" ? task.agent : undefined }));
+			for (const task of event.input.args.tasks) if (isRecord(task) && typeof task.task === "string") texts.push(spawnText({ prompt: task.task, description: typeof task.label === "string" ? task.label : undefined }));
 		}
 		const refused = await reserve(texts);
 		if (!refused && main && texts.length) reservedCalls.add(event.toolCallId);

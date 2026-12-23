@@ -616,12 +616,12 @@ test("a spawn's Kata task line makes a plan item under its phase and binds it; t
   expect((await show(parent)).children.filter((c: any) => c.title === "Port module alpha")).toHaveLength(1);
 });
 
-test("a Kata task line next to an item's quoted title binds the existing item and makes none", async () => {
+test("a Kata task line with a new title next to an item's quoted title makes its own item and leaves the quoted one", async () => {
   const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
   const ref = await childRef(parent, "Build the mu widget");
   await a.delegates.apply(a.started("mu", 'Work on "Build the mu widget".\nKata task: Something else'));
-  expect(await a.delegate("mu").assignment()).toContain(ref);
-  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step"]);
+  expect(await a.delegate("mu").assignment()).not.toContain(ref);
+  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step", "Something else"]);
 });
 
 test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once", async () => {
@@ -708,7 +708,7 @@ test("a Kata task line does not hide the refusal of another ticket the text mark
   const a = lead(); await a.plan(["Existing job", "Other step"]);
   const foreign = await ticketRef("Foreign ticket");
   await heldByAnotherDelegate(foreign, "other");
-  await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined), /cannot be delegated|already delegated|held/);
+  await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined), /names more than one/);
 });
 
 // The agents of one Workflow run that share an item: the first holds it, each further one gets a child issue made when it is decided.

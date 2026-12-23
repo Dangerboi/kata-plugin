@@ -8,7 +8,7 @@ import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext } from "./delegate-context";
-import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
+import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
 import { namesPlanParent } from "./plan-parent";
 import { slotAddress, slotOf } from "./inbox";
 import { claimWait, kataWait, LIMITS } from "./limits";
@@ -388,7 +388,10 @@ export interface AgentView {
 	readonly left: readonly { ref: string; content: string }[];
 }
 
-export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
+export const spawnText = ({ prompt, description, name, context }: { prompt?: string; description?: string; name?: string; context?: string }) => {
+	const own = [prompt, description, name].filter(Boolean).join(PART);
+	return context ? `${own}${CONTEXT_PART}${context}` : own;
+};
 
 const REPORT_LIMIT = LIMITS.reportChars;
 // A report up to this length goes on the command line, which Windows caps at 32,767 characters: a kata the host leaves behind when it

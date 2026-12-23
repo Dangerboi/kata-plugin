@@ -391,6 +391,18 @@ test("delegate_task binds each task's child to the item it names; each closes it
 	expect(new Set(teammates).size).toBe(2);
 });
 
+test("delegate_task binds a child to the item its goal names, not to one its context only quotes", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"], ["2", "Write beta"]));
+	const tasks = await planOf(l.id), alpha = refOf(tasks.find(t => t.title === "Write alpha")), beta = refOf(tasks.find(t => t.title === "Write beta"));
+	expect(await l.delegate({ goal: "Write alpha", context: 'Leave "Write beta" alone.' }, async () => {
+		const prompt = await (await l.child(0)).prompt();
+		expect(prompt).toContain(alpha);
+		expect(prompt).not.toContain(beta);
+	})).toBeNull();
+});
+
 test("a lead whose first prompt is Hermes's first turn owes the note for a close that cites a test it never ran; a resumed session's lead does not", async () => {
 	const noticeAfter = async (first: boolean) => {
 		const s = sidecar(), l = lead(s);

@@ -557,9 +557,11 @@ var namesHandle = (text) => !!text && HANDLE.test(text);
 var HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
 var assignmentText = (ref, teammate) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 var untrackedMarker = (text) => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
+var TASK_LINE = /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m;
 function taskMarker(text) {
-  return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
+  return TASK_LINE.exec(text)?.[1];
 }
+var taskMarkers = (text) => [...text.matchAll(new RegExp(TASK_LINE, "gm"))].map((match) => match[1]);
 
 // core/sha256.ts
 var K = new Uint32Array([
@@ -893,7 +895,7 @@ var TODO_ADVICE = {
   tasks: "todo tasks",
   nextCall: "todo call"
 };
-var OWN_ITEM = `give this work its own item with a "Kata task: <title>" line`;
+var OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has, in place of any "task:" line`;
 var OWN_LIST_WORDING = {
   ownItem: OWN_ITEM,
   feedsClaims: true,
@@ -1050,7 +1052,7 @@ var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task:
 var markerTakenLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 var markerWaitingLine = (name, title, ref, pr) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
 var markerParentClosedLine = (name, title, parent, advice) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked, because ${parent} is closed. ${advice}`;
-var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
+var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
 var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 function todoNoticeLine(n, advice = TODO_ADVICE) {
   switch (n.kind) {
@@ -6007,7 +6009,15 @@ function untrackedDelegateContext(name, options = {}) {
 
 // core/spawn-match.ts
 var itemTitle = (t) => itemTicket(t.content)?.action ?? t.content;
-var quotesTitle = (text, title) => new RegExp(`["'\`“‘]\\s*${escapeRegExp(title.trim())}\\s*["'\`”’]`, "i").test(text);
+var OPENING = "[\"'`“‘„‚«‹»›「『《〈＂]";
+var CLOSING = "[\"'`”’“‘»›«‹」』》〉＂]";
+var quotesTitle = (text, title) => new RegExp(`${OPENING}\\s*${escapeRegExp(title.trim())}\\s*${CLOSING}`, "i").test(text);
+var PART = `
+\x1E
+`;
+var CONTEXT_PART = `
+\x1D
+`;
 var marks = (text, pattern) => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "iu").test(text);
 var marksRef = (text, ref) => marks(text, wholeRef(ref).source);
 var marksIssue = (text, ref) => marks(text, issuePattern(ref));
@@ -6041,7 +6051,7 @@ function namedTasks(tasks, text, parent, former) {
   const cited = (ref) => citesIssue(text, ref);
   const named = tasks.filter((t) => OPEN.has(t.status) && !isParent(t.ticket, parent) && !(t.ticket && former?.has(t.ticket)) && (titled(t.content) || !!t.ticket && quotesTitle(text, itemTitle(t)) || cited(t.ref) || !!t.ticket && cited(t.ticket) || namesShortId(text, t)));
   const byTitle = named.filter((t) => titled(t.content));
-  return named.filter((t) => !byTitle.some((other) => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
+  return named.filter((t) => quotesTitle(text, t.content) || !byTitle.some((other) => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
 }
 function namedTargets(tasks, text, projects, parent, former) {
   return { tasks: namedTasks(tasks, text, parent, former), tickets: qualifiedRefs(text, projects).filter((ref) => !isParent(ref, parent) && !former?.has(ref) && !tasks.some((t) => isIssue(ref, t.ref) || OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket))) };
@@ -6057,6 +6067,30 @@ class Refusal extends Error {
   }
 }
 var ALREADY = (what, ref, wording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
+var AMBIGUOUS = (spawn, targets) => new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, write "task: <ref>" for that one as the spawn's only "task:" or "Kata task:" line; every other title and ref is then context only.`, targets);
+var keyOf = (t) => t.ticket ?? t.ref;
+var UNBOUND = "\x00";
+function markedKeys(text, open, tasks, projects, skip) {
+  const keys = new Set;
+  for (const t of open)
+    if (marksIssue(text, t.ref) || !!t.ticket && marksIssue(text, t.ticket) || marks(text, `#?${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`))
+      keys.add(keyOf(t));
+  for (const ref of qualifiedRefs(text, projects)) {
+    if (!marksRef(text, ref) || skip(ref))
+      continue;
+    const item = open.find((t) => isIssue(ref, t.ref) || !!t.ticket && isIssue(ref, t.ticket));
+    keys.add(item ? keyOf(item) : tasks.some((t) => isIssue(ref, t.ref)) ? UNBOUND + ref : ref);
+  }
+  for (const value of taskMarkers(text)) {
+    if (new RegExp(`^[*_\`\\s]*(?:${QUALIFIED_REF})`, "u").test(value))
+      continue;
+    const wanted = value.replace(new RegExp(`^[*_\\s]*${OPENING}?|${CLOSING}?[*_\\s]*$`, "g"), "").trim().toLowerCase();
+    const same = (s) => s.trim().toLowerCase() === wanted;
+    const item = open.find((t) => !t.ticket && same(itemTitle(t))) ?? open.find((t) => same(t.content) || same(itemTitle(t)) || same(t.ref) || same(shortIdOf(t.ref)));
+    keys.add(item ? keyOf(item) : UNBOUND + wanted);
+  }
+  return keys;
+}
 var THE_TASK = "The task";
 function pickMarkerItem(title, tasks, held) {
   const wanted = title.trim().toLowerCase();
@@ -6068,21 +6102,51 @@ function pickMarkerItem(title, tasks, held) {
   return closed ? { kind: closed.waiting ? "waiting" : "closed", task: closed } : { kind: "bind" };
 }
 function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set, shares) {
-  let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent, plan.former);
-  if (ignore.size)
-    others = others.filter((ref) => !ignore.has(ref));
-  const explicit = new Set([
-    ...named.filter((t) => quotesTitle(text, t.content) || quotesTitle(text, itemTitle(t)) || marksIssue(text, t.ref) || !!t.ticket && marksIssue(text, t.ticket)).map((t) => t.ticket ?? t.ref),
-    ...others.filter((ref) => marksRef(text, ref))
-  ]);
-  if (explicit.size === 1) {
-    const [key] = explicit;
-    named = named.filter((t) => (t.ticket ?? t.ref) === key || namesTitle(text, t.content) || namesShortId(text, t));
-    others = others.filter((ref) => ref === key);
+  const open = plan.tasks.filter((t) => OPEN.has(t.status) && !isParent(t.ticket, plan.parent) && !(t.ticket && plan.former?.has(t.ticket)));
+  const mentioned = (segment) => {
+    const parts = segment.split(PART).map((part) => part.trim().toLowerCase());
+    const exact = open.filter((t) => [t.content, itemTitle(t), t.ref, t.ticket].some((name) => !!name && parts.includes(name.trim().toLowerCase())));
+    if (exact.length)
+      return { tasks: exact, tickets: [] };
+    let { tasks: named, tickets: others } = namedTargets(plan.tasks, segment, projects, plan.parent, plan.former);
+    if (ignore.size)
+      others = others.filter((ref) => !ignore.has(ref));
+    const explicit = new Set([
+      ...named.filter((t) => quotesTitle(segment, t.content) || quotesTitle(segment, itemTitle(t)) || marksIssue(segment, t.ref) || !!t.ticket && marksIssue(segment, t.ticket)).map(keyOf),
+      ...others.filter((ref) => marksRef(segment, ref))
+    ]);
+    if (explicit.size === 1) {
+      const [key] = explicit;
+      named = named.filter((t) => keyOf(t) === key || namesTitle(segment, t.content) || namesShortId(segment, t));
+      others = others.filter((ref) => ref === key);
+    }
+    return { tasks: named, tickets: others };
+  };
+  const segments = text.split(CONTEXT_PART);
+  const skip = (ref) => isParent(ref, plan.parent) || !!plan.former?.has(ref) || ignore.has(ref);
+  let marked = new Set;
+  for (const segment of segments)
+    if ((marked = markedKeys(segment, open, plan.tasks, projects, skip)).size)
+      break;
+  let named = [], others = [];
+  if (marked.size === 1) {
+    const [key] = marked;
+    named = open.filter((t) => keyOf(t) === key);
+    if (!named.length && !key.startsWith(UNBOUND))
+      others = [key];
+  } else {
+    const bound = [...marked].filter((key) => !key.startsWith(UNBOUND));
+    if (bound.length > 1)
+      throw AMBIGUOUS(spawn, bound);
+    for (const segment of segments) {
+      ({ tasks: named, tickets: others } = mentioned(segment));
+      if (named.length || others.length)
+        break;
+    }
   }
-  const targets = [...new Set([...named.map((t) => t.ticket ?? t.ref), ...others])];
+  const targets = [...new Set([...named.map(keyOf), ...others])];
   if (targets.length > 1)
-    throw new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, quote the one item's exact title or write "task: <ref>"; the other refs are then context only.`, targets);
+    throw AMBIGUOUS(spawn, targets);
   const contextOf = (key) => {
     const context = qualifiedRefs(text, projects).filter((ref) => !isIssue(ref, key) && !ignore.has(ref));
     return context.length ? { context } : {};
