@@ -670,7 +670,8 @@ function anonymous(value: unknown, ids: Map<string, string>): string {
   return text;
 }
 
-// Fields Kata sends that the fake leaves out. The core reads `web_url` too, a link it does without; the others it does not read from these answers.
+// Fields Kata sends that the fake leaves out. The core reads three of them, none for what these tests check: `web_url` (an issue's link), `reply` (an inbox notice's
+// quote) and `hlc_physical_ms` (the time of a reply from another issue). A test of those needs them in the fake first.
 const LEFT_OUT = new Set(["agent_format", "alias", "arch", "auth", "backlinks", "built", "child_counts", "close_event_uid", "close_evidence", "commit", "content_hash", "content_revision", "created", "distribution", "event_uid", "go", "hints", "hlc_counter", "hlc_physical_ms", "hold", "idempotency_fingerprint", "instance", "label", "links", "origin_instance_uid", "os", "recipients", "reply", "source_actor", "updated_at", "verification", "web_url"]);
 // The events whose payload the core or these tests read.
 const READ = new Set(["issue.closed", "issue.commented", "issue.metadata_updated"]);
@@ -717,6 +718,7 @@ async function calls(store: Store) {
   await call("create", "--idempotency-key", "c", "--parent", parent, "--", "Contract child");
   await call("create", "Contract parent", "--force-new", "--body", "B", "--meta", "a.session=s1", "--label", "a-session", "--idempotency-key", "p");
   await call("create", "--idempotency-key", "c2", "--parent", parent, "--", "Contract child");
+  await ref("Contract unrelated");
   await ref("--parent", parent, "--", "Contract sibling");
   await call("claim", child, "--if-unowned");
   await call("claim", child, "--if-unowned");

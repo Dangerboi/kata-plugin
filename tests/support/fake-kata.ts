@@ -2,8 +2,8 @@
 // and flags below and refuses the situations it is known to answer differently: each such call is a usage error listed in
 // `unsupported`, which the tests on it expect to be empty (the core survives a failed call, so the error alone would pass unseen).
 // The contract test in `tests/core/delegates-untracked.test.ts` compares its answers with the real binary's; one that test does not
-// make can still differ, so a new use here comes with a call there. Known to differ: Kata scores how alike a new issue is to the open
-// ones, and the fake refuses only an equal title and body.
+// make can still differ, so a new use here comes with a call there. One known difference is not refused: Kata
+// scores how alike a new issue is to the open ones, and the fake turns down only an equal title and body.
 import type { KataLaunch } from "./kata-fixture";
 import { testKataVersion } from "./kata-version";
 
@@ -195,8 +195,8 @@ export function fakeKata() {
         issues.push(issue);
         const event = wrote(issue, "issue.created", actor);
         issue.created_event = event;
-        // Linking a child is a write to its parent, at the same moment.
-        if (parent) { parent.revision++; parent.updated = issue.updated; }
+        // Linking a child raises its parent's revision and leaves its place in the lists.
+        if (parent) parent.revision++;
         return written(issue, event);
       }
       case "claim": {
