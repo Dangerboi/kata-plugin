@@ -52,10 +52,10 @@ test("Codex announces an emptied inbox once, on a poll, whether a prompt or a qu
     expect(f.due(POLLED).stdout).toBe("");
     writeInbox(f.root, item);
     expect(f.idle(prompt).stdout).toContain("Pending request");
-    // A prompt that finds the inbox empty says nothing of it: the announcement waits for a poll.
+    // A prompt that finds the inbox empty announces it, and no poll repeats it.
     writeInbox(f.root);
+    expect(f.idle(prompt).stdout).toContain(EMPTIED);
     expect(f.idle(prompt).stdout).not.toContain("empty now");
-    expect(f.due(POLLED).stdout).toContain(EMPTIED);
     expect(f.due(POLLED).stdout).toBe("");
     // A Stop that asks a question blocks nothing and announces nothing.
     writeInbox(f.root, item);

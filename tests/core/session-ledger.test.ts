@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createLedger, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
+import { createLedger, inboxSection, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
+import { INBOX_EMPTY, INBOX_SECTION_CLEARED } from "../../core/wording";
 
 const plan = "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)";
 
@@ -27,6 +28,30 @@ test("a plan known to be empty clears what the model holds once; one not read ye
   expect(send("child", "")).toBe("");
   // After a clear the next plan is news again.
   expect(send(LEAD_RECIPIENT, plan)).toContain("demo#ab12");
+});
+
+test("an inbox request goes once, its withdrawal is told once, and an unread inbox withdraws nothing", () => {
+  const ledger = createLedger(() => 0);
+  const send = (sections: { inbox?: string; inboxTold?: true }) => { const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection(sections)]); sent.mark(); return sent.text; };
+  expect(send({ inbox: "- hold" })).toBe("- hold");
+  expect(send({ inbox: "- hold" })).toBe("");
+  expect(send({})).toBe("");
+  expect(send({ inbox: "" })).toBe(INBOX_EMPTY);
+  expect(send({ inbox: "" })).toBe("");
+  // The same request again is news after its withdrawal.
+  expect(send({ inbox: "- hold" })).toBe("- hold");
+  // Requests delivered as messages still stand, so only the section is withdrawn.
+  expect(send({ inbox: "", inboxTold: true })).toBe(INBOX_SECTION_CLEARED);
+});
+
+test("what a poll delivered is what the prompt's inbox section compares with", () => {
+  const ledger = createLedger(() => 0);
+  const prompt = (inbox: string) => ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox })]).text;
+  ledger.polled(LEAD_RECIPIENT, "- hold");
+  expect(prompt("- hold")).toBe("");
+  expect(prompt("")).toBe(INBOX_EMPTY);
+  ledger.polled(LEAD_RECIPIENT, "");
+  expect(prompt("")).toBe("");
 });
 
 test("a budget leaves the parts that no longer fit for a later prompt, and the first part always goes", () => {

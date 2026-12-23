@@ -599,16 +599,71 @@ for (const failure of ["error", "malformed", "foreign schema"]) test(`a ${failur
 	} finally { t.follow.stop(); }
 });
 
-test("a pending seed retry does nothing once the first read landed another way", async () => {
+test("a pending seed retry is dropped once the first read landed another way", async () => {
 	let reads = 0;
 	const t = follower({ read: async () => { if (++reads === 1) throw new Error("kata slow"); return { kata_api_version: 1, requests: [{ ref: "abcd", title: "T", ...slot("waiting") }] }; } });
 	t.follow.start(); await tick();
 	expect(t.timers).toHaveLength(1);
 	t.streams[0].push(JSON.stringify({ reset_required: true, reset_after_id: 9 })); await tick();
 	expect(t.published.at(-1)).toBe("abcd:waiting");
-	const before = t.reads();
-	t.timers.shift()!(); await tick();
-	expect(t.reads()).toBe(before);
+	expect(t.timers).toEqual([]);
+	t.follow.stop();
+});
+
+test("a failed reread after a reset, a delete or a restore is retried, and only the reset's retry delivers what it finds", async () => {
+	for (const [line, deliveries] of [['{"reset_required":true,"reset_after_id":9}', 1], ['{"type":"issue.soft_deleted"}', 0], ['{"type":"issue.restored"}', 0]] as const) {
+		let failing = false, requests: unknown[] = [];
+		const t = follower({ read: async () => { if (failing) throw new Error("kata slow"); return { kata_api_version: 1, requests }; } });
+		t.follow.start(); await tick();
+		failing = true;
+		requests = [{ ref: "abcd", title: "T", ...slot("found") }];
+		t.streams[0].push(line); await tick();
+		expect(t.timers, line).toHaveLength(1);
+		failing = false;
+		t.timers.shift()!(); await tick();
+		expect(held(t), line).toBe("abcd:found");
+		expect(t.delivered, line).toHaveLength(deliveries);
+		t.follow.stop();
+	}
+});
+
+test("an event counts from when it arrived: a later read wins over one still waiting on the actor", async () => {
+	let slow: PromiseWithResolvers<string> | undefined;
+	let requests: unknown[] = [];
+	const t = follower({ requests: () => requests, actor: () => slow?.promise ?? Promise.resolve("lead") });
+	t.follow.start(); await tick();
+	slow = Promise.withResolvers<string>();
+	const waiting = slow;
+	t.streams[0].push(slotLine(5, "abcd", slot("old")));
+	await tick();
+	slow = undefined;
+	requests = [{ ref: "abcd", title: "T", ...slot("current") }];
+	t.streams[0].push('{"reset_required":true,"reset_after_id":9}');
+	await tick();
+	waiting.resolve("lead"); await tick();
+	expect(held(t)).toBe("abcd:current");
+	t.follow.stop();
+});
+
+test("a second teammate's report with the same words is delivered, and a repeat from the same teammate is not", async () => {
+	const t = follower();
+	t.follow.start(); await tick();
+	for (const [id, teammate] of [[1, "design"], [2, "build"], [3, "build"], [4, undefined]] as const) {
+		t.streams[0].push(slotLine(id, "abcd", slot("Review complete", teammate ? { teammate } : {})));
+		await tick();
+	}
+	expect(t.delivered).toHaveLength(3);
+	t.follow.stop();
+});
+
+test("a request whose title is not known has no title in the listing, not an empty one", async () => {
+	const t = follower();
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("hi")));
+	await tick();
+	const listed = trustedInbox(t.snapshots.at(-1)!.requests, "lead", ADDRESS, "");
+	expect(listed).toContain("abcd");
+	expect(listed).not.toContain("title=");
 	t.follow.stop();
 });
 

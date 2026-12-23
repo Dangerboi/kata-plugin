@@ -10,7 +10,8 @@ import type { GuardCall } from "../core/ref-guard";
 import { isRecord } from "../core/status";
 import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
 import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
-import { PLAN_CLEARED, type Unsent } from "../core/session-ledger";
+import { inboxSection, PLAN_CLEARED, type Unsent } from "../core/session-ledger";
+import { INBOX_EMPTY } from "../core/wording";
 import { spawnText } from "../core/delegates";
 import { debugTo, waitAtMost } from "../core/platform";
 import { hostSettings } from "../core/settings";
@@ -263,7 +264,10 @@ export function createSidecar(init: Init) {
 		if (child) {
 			await root.core.delegates.woken(child);
 			const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-			return given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }], PROMPT_BUDGET), deadline);
+			const answer = given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, inboxSection(sections)], PROMPT_BUDGET), deadline);
+			// The withdrawal this prompt carried is not repeated on a tool result.
+			if (answer?.context.includes(INBOX_EMPTY)) core.tools.delivered(ctx, "");
+			return answer;
 		}
 		release(root);
 		core.session.input(request);
@@ -277,11 +281,12 @@ export function createSidecar(init: Init) {
 			...owed.lines,
 			{ name: "contract", text: sections.contract },
 			{ name: "rules", text: unplanned(root) ? undefined : sections.todoRules },
-			{ name: "inbox", text: sections.inbox },
+			inboxSection(sections),
 			{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED },
 			{ name: "notice", text: view },
 		], PROMPT_BUDGET), deadline);
 		if (answer) root.saved.compacted = false;
+		if (answer?.context.includes(INBOX_EMPTY)) core.tools.delivered(ctx, "");
 		return answer;
 	}
 

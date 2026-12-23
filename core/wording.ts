@@ -4,6 +4,7 @@ import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
 import { projectOf, shellRef, shortIdOf, ticketAction } from "./refs";
+import { quoteIfNeeded } from "./shell-lex";
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
 const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
@@ -721,7 +722,7 @@ export const contractStubLine = (reason: string, how: { source: string } | { com
 export const contractUnreadNotice = (reason: string, source: string | undefined) => source ? `Kata contract source \`${source}\` could not be read (${reason}).` : `Kata contract was unavailable (${reason}).`;
 export const contractSourceMissingNotice = (source: string) => `Kata contract source \`${source}\` does not exist; Kata uses its built-in contract.`;
 export const personalInboxNotice = (user: string) => `KATA_INBOX_USER=${user} is a personal inbox, so this session reads none. Use ${user}/<name> for a session inbox.`;
-export const derivedInboxLine = (address: string) => `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`;
+export const derivedInboxLine = (address: string) => `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${quoteIfNeeded(address, /^[\w.@\/:-]+$/)}\`) reaches it.`;
 
 // What the native-list mirror tells the user when Kata refused or missed part of a change to the host's list.
 const retryClause = (again: boolean) => again ? "the next change tries again" : "nothing tries again";
@@ -771,6 +772,7 @@ export const linkedKeptNote = (attachments: readonly string[], issue: string) =>
 export const refGuardRefusal = (kind: "shell" | "write", found: readonly string[]) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 // What a recipient is told when its inbox section was non-empty and is empty now.
 export const INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
+export const INBOX_SECTION_CLEARED = "The Kata inbox section no longer lists any request. Requests delivered to you as separate messages still stand.";
 
 // The blocked reason a task keeps: its PR's review, or the lead's own words, else the plan's tool says it is blocked.
 export const blockedInPlanReason = (tool: string) => `Blocked in the ${tool} plan.`;

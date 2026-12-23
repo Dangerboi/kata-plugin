@@ -23,6 +23,7 @@ import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shel
 import { createLead, LEAD_LIMITS, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
 import { owes, savedSnapshot } from "../core/saved-state";
+import { inboxSection } from "../core/session-ledger";
 import { checkList, firstLine, gate, listOfCall, storedButNotApplied } from "./todo";
 import { WORDING } from "./host-wording";
 
@@ -249,7 +250,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		},
 	});
 
-	// What a step of the lead carries: the inbox at each step, and the plan the first time. A subagent's first step
+	// What a step of the lead carries: the inbox when it changed, and the plan the first time. A subagent's first step
 	// waits for its binding and carries its assignment; a later turn retries an assignment that failed.
 	async function stepMessage(agent: Agent, turn: number): Promise<KataMessage | undefined> {
 		const role = roleOf(agent.id);
@@ -263,10 +264,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (sections.contract) contracts.set(lead.id, sections.contract);
 			// A plan the core left out (its read failed or ran out) was not sent: the next step asks again. A lead with no plan has none to send.
 			// The core hands back the plan it holds whether or not it was asked to read it: it is sent only when the lead has not been told.
-			const sent = ledger.unsent(lead.id, [{ name: "plan", text: plan ? sections.todo || undefined : undefined }]);
+			const sent = ledger.unsent(lead.id, [inboxSection(sections), { name: "plan", text: plan ? sections.todo || undefined : undefined }]);
 			sent.mark();
-			const text = [sections.inbox, sent.text].filter(Boolean).join("\n\n");
-			return text ? kataMessage(text, "Kata inbox and plan") : undefined;
+			return sent.text ? kataMessage(sent.text, "Kata inbox and plan") : undefined;
 		}
 		if (role.kind !== "child") return;
 		const { lead, child } = role;

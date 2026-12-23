@@ -176,8 +176,11 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		if (id !== (starting ?? currentId())) return;
 		// A daemon that named no actor is no source to blame: it reads as "did not say".
 		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
-		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
-		const name = setting("KATA_TEAMMATE") || sessionName(prefix, platform.path, ctx.cwd, id);
+		// A resume from another folder reads at the name the session saved, where replies to its comments go. Only its own default name counts:
+		// a fork's inherited one, or a shared one such as `pi`, would have two sessions read one inbox.
+		const saved = state.leadTeammate;
+		const own = saved?.startsWith(`${prefix}-`) && saved.endsWith(`-${digest(id).slice(0, 6)}`) ? saved : undefined;
+		const name = setting("KATA_TEAMMATE") || own || sessionName(prefix, platform.path, ctx.cwd, id);
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
 		signals.derived = address;
@@ -268,12 +271,14 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			inboxRead = readInbox(entry, job, cwd, undefined, () => user);
 		}
 		const done = Promise.all([entry.pending && bounded(entry.pending, LIMITS.contractReadMs), inboxRead]).then(() => undefined);
-		return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), done, address: () => entry.address };
+		// With the switch on, no address means Kata has not named one yet (or the lead's is not known): nothing is known of the inbox, not that it is empty.
+		const unresolved = mode.kind === "unset" && !!e.sessionInbox();
+		return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), unresolved, done, address: () => entry.address };
 	}
 
-	type Held = { entry: PromptReads; showsInbox: boolean; inboxEligible: boolean };
+	type Held = { entry: PromptReads; showsInbox: boolean; inboxEligible: boolean; unresolved: boolean };
 	function sections(ctx: HostContext, turn: Turn, { contract, inbox: wantsInbox }: { contract: boolean; inbox: boolean }): InboxSections {
-		const { entry, showsInbox, inboxEligible } = turn as Turn & Held;
+		const { entry, showsInbox, inboxEligible, unresolved } = turn as Turn & Held;
 		const out: InboxSections = {};
 		if (contract && main(ctx)) {
 			if (entry.contract) out.contract = entry.contract;
@@ -284,7 +289,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		}
 		if (contract) warnContract(ctx, entry);
 		const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
-		if (showsInbox && wantsInbox) out.inbox = inboxEligible ? inbox : "";
+		if (showsInbox && wantsInbox) out.inbox = inboxEligible ? inbox : unresolved ? undefined : "";
 		if (main(ctx) && follower && liveRequests && liveRequests.told > 0) out.inboxTold = true;
 		if (out.inbox) e.ledger.inbox(entry.recipient).delivered = out.inbox;
 		return out;
@@ -452,10 +457,11 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		if (main(ctx) && follower) return undefined;
 		if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 		const { entry, agent } = readsOf(ctx);
-		const inbox = entry.inbox ?? "";
+		// Undefined until a read succeeded in this process: a saved mark is then no sign of a withdrawal.
+		const inbox = entry.inbox;
 		let notice: string | undefined;
 		const marks = e.ledger.inbox(entry.recipient);
-		if (inbox !== (marks.delivered ?? "")) {
+		if (inbox !== undefined && inbox !== (marks.delivered ?? "")) {
 			marks.delivered = inbox;
 			notice = tagged("inbox", inbox || INBOX_EMPTY);
 		}

@@ -311,6 +311,20 @@ test("live inbox requests wake an idle lead through followup", async () => {
 	expect(await until(() => inboxChildren(cwd).length === 0)).toBe(true);
 });
 
+test("with the live inbox off a request enters the conversation once, and its withdrawal once", async () => {
+	const address = `${AUTHOR}/dsh-per-step`;
+	process.env.KATA_INBOX_USER = address;
+	const { host, id } = await startLead({ liveInbox: false });
+	const ref = await store.issue("Per-step dsh request");
+	await kata(["notify", ref, "--to", address, "--message", "dsh-step-ping", "--json"]);
+	const step = async () => (await host.step(id)).join("\n");
+	expect(await step()).toContain("dsh-step-ping");
+	expect(await step()).toBe("");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+	expect(await step()).toContain("empty now");
+	expect(await step()).toBe("");
+});
+
 test("the lead's first pre-step after a compaction carries the plan", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));

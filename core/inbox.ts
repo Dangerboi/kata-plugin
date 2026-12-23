@@ -69,7 +69,7 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 			: !r.kind ? `re ${re}: ${r.message}`
 			: target ? [...r.message.trim() && !r.message.startsWith("latest: ") ? [r.message] : [], ...replyFactsLines({ replier: String(from), teammate: typeof r.teammate === "string" ? r.teammate : undefined, kind: String(r.kind), ...target }, s => s)].join(" ")
 			: `${r.message.startsWith("latest: ") ? r.message : `latest: ${r.kind} c:${uidSuffix(re)} by ${from}: ${r.message}`} ${replyReadLine(r.ref, re, s => s)}`;
-		const text = `- issue=${cut(r.ref, INBOX_LIMITS.ref)}${r.teammate ? ` teammate=${cut(r.teammate, INBOX_LIMITS.teammate)}` : ""} title=${cut(r.title, INBOX_LIMITS.title)} from=${cut(r.from, INBOX_LIMITS.from)} message=${cut(attention, INBOX_LIMITS.message)}\n`;
+		const text = `- issue=${cut(r.ref, INBOX_LIMITS.ref)}${r.teammate ? ` teammate=${cut(r.teammate, INBOX_LIMITS.teammate)}` : ""}${typeof r.title === "string" && r.title ? ` title=${cut(r.title, INBOX_LIMITS.title)}` : ""} from=${cut(r.from, INBOX_LIMITS.from)} message=${cut(attention, INBOX_LIMITS.message)}\n`;
 		return { text, truncated: cuts.some(c => c.truncated) };
 	});
 	const size = (s: string) => encoder.encode(s).length;
@@ -229,7 +229,8 @@ export function slotAddress(key: string): string | undefined {
 	}
 	return new TextDecoder().decode(Uint8Array.from(bytes));
 }
-const identityOf = (slot: Slot) => JSON.stringify([slot.from, slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
+// Kata stores no send time, so a request is its sender (actor and teammate) and its content; the issue is the map's key.
+const identityOf = (slot: Slot) => JSON.stringify([slot.from, slot.teammate ?? "", slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
 
 export function toSlot(value: unknown): Slot | undefined {
 	const r = asRecord(value);
@@ -434,7 +435,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		}).catch(deps.debug);
 	}
 
-	function apply(ref: string, slot: Slot | null, o: { eventId?: number; quiet: boolean; title?: string; read?: boolean }) {
+	// `received`: the stream's count when the event arrived, which may be well before it is applied.
+	function apply(ref: string, slot: Slot | null, o: { eventId?: number; received?: number; quiet: boolean; title?: string; read?: boolean }) {
 		const issue = keyFor(ref), stored = states.get(issue);
 		if (o.eventId !== undefined && stored?.eventId !== undefined && o.eventId <= stored.eventId) return;
 		const identity = slot ? identityOf(slot) : null;
@@ -443,8 +445,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		const send = (!same || confirm) && slot !== null && !o.quiet && isTrusted(slot, mine) && !!slot.message.trim();
 		const uid = stored?.uid ?? ++uids;
 		states.set(issue, {
-			uid, eventId: o.eventId ?? stored?.eventId, identity, slot: slot ?? undefined, title: o.title ?? stored?.title ?? (o.read ? "" : undefined), ref: stored?.ref ?? issue,
-			streamed: o.read ? (stored?.streamed ?? 0) : ++streamed,
+			uid, eventId: o.eventId ?? stored?.eventId, identity, slot: slot ?? undefined, title: o.title || stored?.title, ref: stored?.ref ?? issue,
+			streamed: o.received ?? stored?.streamed ?? 0,
 			seeded: same && !confirm ? stored?.seeded === true : slot !== null && !!o.read && o.quiet,
 			told: same && identity !== null && stored?.told === identity ? identity : undefined,
 			sending: send ? identity! : same && stored?.sending === identity ? stored.sending : undefined,
@@ -456,8 +458,13 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	async function readOnce(gen: number, forceQuiet: boolean) {
 		const since = streamed, quiet = forceQuiet || !seededOnce;
 		let requests: unknown;
-		try { requests = inboxRequests(await deps.read()); } catch (error) { deps.debug(error); return scheduleSeedRetry(gen); }
-		if (gen !== generation || !Array.isArray(requests)) return scheduleSeedRetry(gen);
+		try { requests = inboxRequests(await deps.read()); } catch (error) { deps.debug(error); return scheduleReadRetry(gen, quiet); }
+		if (gen !== generation || !Array.isArray(requests)) return scheduleReadRetry(gen, quiet);
+		// This read supersedes a retry still waiting.
+		if (readTimer !== undefined) deps.clearTimer(readTimer);
+		readTimer = undefined;
+		retryLoud = false;
+		readBackoff = LIMITS.streamBackoffMinMs;
 		await pending;
 		await refreshActor();
 		if (gen !== generation) return;
@@ -476,11 +483,15 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		publish();
 	}
 
-	function scheduleSeedRetry(gen: number) {
-		if (seededOnce || gen !== generation || readTimer !== undefined) return;
+	// A failed read owes another, loud (delivering what it finds) when any of the failed ones was.
+	let retryLoud = false;
+	function scheduleReadRetry(gen: number, quiet: boolean) {
+		if (gen !== generation) return;
+		retryLoud ||= !quiet;
+		if (readTimer !== undefined) return;
 		const delay = readBackoff;
 		readBackoff = Math.min(readBackoff * 2, LIMITS.streamBackoffMaxMs);
-		readTimer = deps.setTimer(() => { readTimer = undefined; if (gen === generation && !seededOnce) void readInbox(); }, delay);
+		readTimer = deps.setTimer(() => { readTimer = undefined; if (gen === generation) void readInbox(!retryLoud); }, delay);
 	}
 
 	let loudAgain = false;
@@ -505,8 +516,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			if (event.after < cursor) pending = pending.then(() => { for (const state of states.values()) state.eventId = undefined; }).catch(deps.debug);
 			cursor = event.after; void readInbox(); return;
 		}
-		const { to, eventId, ref } = event, gen = generation;
-		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(ref, to, { eventId, quiet: false }); }).catch(deps.debug);
+		const { to, eventId, ref } = event, gen = generation, received = ++streamed;
+		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(ref, to, { eventId, received, quiet: false }); }).catch(deps.debug);
 	}
 
 	let streamId = 0;
@@ -557,6 +568,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			running = true;
 			generation++;
 			backoff = readBackoff = LIMITS.streamBackoffMinMs;
+			retryLoud = false;
 			void boot(generation);
 		},
 		stop() {

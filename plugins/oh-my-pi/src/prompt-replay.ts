@@ -1,7 +1,7 @@
 // What the model has been told of the inbox and the plan, and the system-prompt sections and hidden message that bring it up to date.
 
 import type { KataCore, PromptSections } from "../core/core-api";
-import { PROMPT_TAGS, tagged } from "../core/wording";
+import { INBOX_SECTION_CLEARED, PROMPT_TAGS, tagged } from "../core/wording";
 
 const PROMPT_MESSAGE = "kata-prompt";
 // `apart`: requests delivered to the model as separate messages still stand, as far as it knows.
@@ -90,7 +90,7 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			const inboxDue = withdrawn || send(inbox, previous.inbox);
 			if (inboxDue) updates.push(inbox
 				? tagged("inbox", `Current Kata inbox (replaces earlier inbox section messages${stands ? "; requests delivered to you as separate messages still stand" : withdrawn ? "; no request delivered to you as a separate message stands beyond those listed here" : ""}):\n${inbox}`)
-				: stands ? "The Kata inbox section no longer lists any request. Requests delivered to you as separate messages still stand."
+				: stands ? INBOX_SECTION_CLEARED
 				: `The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.${withdrawn ? " No request delivered to you as a separate message stands either." : ""}`);
 			if (send(plan, previous.plan)) updates.push(plan ? planMessage(plan) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.

@@ -251,6 +251,22 @@ test("a child still running after its lead's session ended is left alone, and th
 	expect(await hasEnded(restarted(ending), m.id)).toBe(false);
 });
 
+test("a withdrawn request is announced once, at the prompt, and the same request sent again reaches the lead", async () => {
+	const address = `hermes-builder/lead-${unique()}`;
+	process.env.KATA_INBOX_USER = address;
+	const s = sidecar(), l = lead(s);
+	const ref = `${PROJECT}#${await issue("Hermes withdrawal")}`;
+	const notify = () => kata(["notify", ref, "--to", address, "--message", "hermes-hold-3318", "--json"]);
+	await notify();
+	expect(await l.prompt()).toContain("hermes-hold-3318");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+	expect(count(await l.prompt(false), "empty now")).toBe(1);
+	expect((await l.tool()) ?? "").not.toContain("empty now");
+	expect(await l.prompt(false)).not.toContain("empty now");
+	await notify();
+	expect(await l.prompt(false)).toContain("hermes-hold-3318");
+});
+
 test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
 	const address = `hermes-builder/lead-${unique()}`;
 	process.env.KATA_INBOX_USER = address;

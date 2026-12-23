@@ -1,5 +1,5 @@
 import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
-import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
+import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
 import { addNotice, markEnding, pruneRecords, recordStart, sameIssue, settleEnds, SWEEP_ENDS, takeNotices } from "./attention-record";
@@ -132,14 +132,14 @@ type Pending = { text: string; mark: () => void };
 async function promptContext(core: any, ctx: any, ledger: Ledger, contract = false): Promise<Pending> {
   contract &&= !agentId && !ledger.holds(recipient, "contract");
   const { sections } = await core.session.beforePrompt(ctx, { contract });
-  const inbox = sections.inbox || "";
-  const polled = () => ledger.polled(recipient, inbox || undefined);
+  const inbox = inboxSection(sections);
+  const polled = () => ledger.polled(recipient, sections.inbox);
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) {
-    const sent = ledger.unsent(recipient, [{ name: "assignment", text: sections.assignment }, { text: inbox }]);
+    const sent = ledger.unsent(recipient, [{ name: "assignment", text: sections.assignment }, inbox]);
     return { text: sent.text, mark: () => { sent.mark(); polled(); } };
   }
-  const sent = ledger.unsent(recipient, [...contract ? [{ name: sections.contractStub ? "contractStub" : "contract", text: sections.contract }] : [], { name: "assignment", text: sections.assignment }, { text: inbox }, { name: "rules", text: sections.todoRules }, { name: "plan", text: sections.plan, cleared: PLAN_CLEARED }]);
+  const sent = ledger.unsent(recipient, [...contract ? [{ name: sections.contractStub ? "contractStub" : "contract", text: sections.contract }] : [], { name: "assignment", text: sections.assignment }, inbox, { name: "rules", text: sections.todoRules }, { name: "plan", text: sections.plan, cleared: PLAN_CLEARED }]);
   return { text: [sent.text, sections.todo].filter(Boolean).join("\n\n"), mark: () => { sent.mark(); polled(); } };
 }
 

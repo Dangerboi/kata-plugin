@@ -4,6 +4,7 @@ import { createKataCore } from "../../core/kata-core";
 import { LIMITS } from "../../core/limits";
 import { nodePlatform } from "../../core/node-host";
 import { digest } from "../../core/model";
+import { snapshotEntry } from "../../core/saved-state";
 import { daemonWhoami, memoryDelegateStore } from "../support/kata-fixture";
 import { testSettings } from "../support/core-settings";
 
@@ -12,7 +13,8 @@ import { testSettings } from "../support/core-settings";
 type Whoami = (attempt: number) => string | Error;
 const confirmed = (actor = "builder"): Whoami => () => daemonWhoami(actor);
 
-function session(whoami: Whoami, env: Record<string, string> = {}, variables: Record<string, string> = {}) {
+// `saved`: the teammate a resumed session's own snapshot holds.
+function session(whoami: Whoami, env: Record<string, string> = {}, variables: Record<string, string> = {}, saved?: string) {
   let asked = 0;
   const timers: { fire: () => void; ms: number }[] = [];
   const platform = { ...nodePlatform, env: { get: (name: string) => env[name], set: () => {} }, setTimer: (fire: () => void, ms: number) => { const timer = { fire, ms }; timers.push(timer); return timer; }, clearTimer: () => {} };
@@ -27,8 +29,9 @@ function session(whoami: Whoami, env: Record<string, string> = {}, variables: Re
       }
       return { code: 0, stdout: "{}", stderr: "" };
     },
-  }, { settings: testSettings("kata", variables) });
-  const ctx = (id: string, cwd = "/work/Parser Folder") => ({ cwd, agent: { kind: "main" }, sessionManager: { getSessionId: () => id, getBranch: () => [] } });
+  }, { settings: testSettings("kata", variables), ...saved ? { hostTeammate: "omp" } : {} });
+  const branch = (id: string) => saved ? [{ type: "custom", customType: snapshotEntry("omp"), data: { version: 1, sessionId: id, teammate: saved, plan: { tasks: [] } } }] : [];
+  const ctx = (id: string, cwd = "/work/Parser Folder") => ({ cwd, agent: { kind: "main" }, sessionManager: { getSessionId: () => id, getBranch: () => branch(id) } });
   return { core, ctx, asked: () => asked, timers };
 }
 const start = async (s: ReturnType<typeof session>, id: string) => {
@@ -51,6 +54,24 @@ test("two sessions of one folder whose ids share their first hex digits get diff
   expect(a).toBeDefined();
   expect(b).toBeDefined();
   expect(a).not.toBe(b);
+});
+
+test("a session resumed from another folder reads the address its saved teammate gives, and never a name other sessions share", async () => {
+  const name = `omp-first-folder-${digest("s").slice(0, 6)}`;
+  const resumed = session(confirmed(), {}, {}, name);
+  await start(resumed, "s");
+  expect(resumed.core.session.address()).toBe(`builder/${name}`);
+  for (const shared of ["omp", `omp-first-folder-${digest("the fork's source").slice(0, 6)}`]) {
+    const other = session(confirmed(), {}, {}, shared);
+    await start(other, "s");
+    expect(other.core.session.address(), shared).toBe(`builder/omp-parser-folder-${digest("s").slice(0, 6)}`);
+  }
+});
+
+test("a prompt says nothing of the inbox while Kata has not named the address", async () => {
+  const s = session(() => new Error("daemon unavailable"));
+  const ctx = await start(s, "s");
+  expect((await s.core.session.beforePrompt(ctx, { contract: false })).sections.inbox).toBeUndefined();
 });
 
 test("KATA_TEAMMATE names the derived address's session part; an explicit KATA_INBOX_USER derives nothing and asks Kata nothing", async () => {
