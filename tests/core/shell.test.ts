@@ -497,9 +497,17 @@ test("Kata issue operands respect flags and command arity", () => {
     ["kata label add m7x2 beef", ["m7x2"]],
     ["kata edit n7x2 --parent p7x2,r7x2", ["p7x2", "r7x2", "n7x2"]],
     ["kata notify --to lead --clear --if-from work s7x2", ["s7x2"]],
+    ["kata brief t7x2", ["t7x2"]],
+    ...["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server"].map(flag => [`kata brief ${flag} beef t7x2`, ["t7x2"]] as const),
   ] as const) {
     expect(callRefs(shell.commands(command)[0].words), command).toEqual([...refs]);
   }
+});
+
+test("a dry-run close names no issue it closes", () => {
+  const closes = (command: string) => shell.call(command, "/base").calls[0].closes;
+  for (const flag of ["--dry-run", "--dry"]) expect(closes(`kata close e7x2 --done ${flag}`), flag).toBeUndefined();
+  expect(closes("kata close e7x2 --done --dry-run=false")).toBe("e7x2");
 });
 
 test("lone Kata output excludes shell control and active substitutions", () => {

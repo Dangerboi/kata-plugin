@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createMcpRoute, mcpBlocks, mcpOutcome, mcpVerb } from "../../core/mcp";
 import { kataShell } from "../../core/shell";
 import { ownCloses } from "../../core/workflow-runs";
+import { citedTests } from "../../core/cited-tests";
 import { LIMITS } from "../../core/limits";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
@@ -338,6 +339,30 @@ test("a tool's prefix is what stands before its kata_<verb> ending, whatever the
 		server.learn(tool, { result: { ok: true } });
 		expect(server.carries(sibling, commented), `${tool} judges its server's other tools`).toBe(false);
 		expect(server.carries("zz__kata_create"), `${tool} leaves another prefix alone`).toBe(true);
+	}
+});
+
+test("a server covering several projects answers with a qualified ref, and a ref of another project is not its own", () => {
+	const scoped = { qualified_ref: "demo#8nch", ref: "demo#8nch" };
+	expect(mcpOutcome("claim", { structuredContent: { issue: scoped, project: { name: "demo" } } })?.issue).toBe("demo#8nch");
+	expect(mcpOutcome("list", { structuredContent: { issues: [scoped], project: { name: "demo" } } })?.issues).toEqual(["demo#8nch"]);
+	const several = { issues: [scoped, { qualified_ref: "other#9nch", ref: "other#9nch" }], projects: [{ name: "demo" }, { name: "other" }] };
+	expect(mcpOutcome("list", { structuredContent: several })?.projects).toEqual(["demo", "other"]);
+	expect(mcpOutcome("search", { structuredContent: { results: [{ issue: scoped }], projects: [{ name: "demo" }, { name: "other" }] } })?.issues).toEqual(["demo#8nch"]);
+	expect(mcpOutcome("claim", { structuredContent: { issue: { qualified_ref: "demo#8nch", ref: "other#8nch" }, project: { name: "demo" } } })).toBeUndefined();
+});
+
+test("a --dry-run close cites no test and is no close to hold", () => {
+	for (const flag of ["--dry-run", "--dry"]) {
+		const call = { shell: { command: `kata close 8nch --done ${flag} --test 'bun test'` } };
+		expect(citedTests(shell, call), flag).toEqual([]);
+		expect(ownCloses(shell, call, "/work"), flag).toEqual([]);
+	}
+	for (const off of ["--dry-run=false", "--dry-run=0", "--dry=F"]) {
+		const real = { shell: { command: `kata close 8nch --done ${off} --test 'bun test'` } };
+		expect(citedTests(shell, real), off).toEqual([{ ref: "8nch", tests: ["bun test"] }]);
+		// The held close drops the flag: its throttled retry adds `--dry`.
+		expect(ownCloses(shell, real, "/work")[0]?.args, off).toEqual(["close", "8nch", "--done", "--test", "bun test"]);
 	}
 });
 

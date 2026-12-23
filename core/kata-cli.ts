@@ -55,7 +55,9 @@ export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION)
 }
 
 
-type Project = { id: number; name: string };
+// The project metadata key that names the folder without a git remote whose plans a project holds (see `local-project.ts`).
+export const FOLDER_KEY = "kata-plugin.folder";
+export type Project = { id: number; name: string; revision?: number; folder?: string };
 
 const READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list") || (args[0] === "agent-hook" && args[1] === "status");
@@ -96,7 +98,9 @@ export interface Kata {
 	// The oldest release this client accepts: the host's `minimum`, else `MINIMUM_VERSION`.
 	minimum: string;
 	// Registers a project in the daemon (idempotent; no files in the repo).
-	createProject(job: Job, name: string, cwd: string): Promise<void>;
+	createProject(job: Job, name: string, cwd: string): Promise<string>;
+	// The alias identities attached to a project.
+	aliases(job: Job, project: Project, cwd: string): Promise<string[]>;
 	// The project name `kata init` would give a git workspace whose remote is `identity` (`github.com/work-co/api`): Kata 0.27.0's rule, walked against the projects it holds.
 	// Undefined on an older Kata (it always takes the last segment), or when the list cannot be read or every candidate is held.
 	initName(job: Job, cwd: string, identity: string): Promise<string | undefined>;
@@ -228,7 +232,7 @@ export function createKata(env: {
 		if (fresh || registered?.id !== env.session()) registered = undefined;
 		const entry: NonNullable<typeof registered> = registered ??= {
 			id: env.session(),
-			list: run(job, ["projects", "list"], cwd).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name })))
+			list: run(job, ["projects", "list"], cwd).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] })))
 				.catch(error => { if (registered === entry) registered = undefined; throw error; }),
 		};
 		return entry.list;
@@ -244,8 +248,14 @@ export function createKata(env: {
 		return `${project.name}#${issue.short_id}`;
 	}
 
+	// `projects list` carries no aliases; `projects show` does. A numeric selector is the project's id, so no other project's alias or name can match it.
+	async function aliases(job: Job, project: Project, cwd: string): Promise<string[]> {
+		const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
+		return Array.isArray(shown.aliases) ? shown.aliases.map((alias: any) => alias.alias_identity) : [];
+	}
+
 	return {
-		argv, run, show, projects, qualify,
+		argv, run, show, projects, qualify, aliases,
 		release: () => release,
 		minimum,
 		operation,
@@ -258,7 +268,7 @@ export function createKata(env: {
 		async initName(job, cwd, identity) {
 			const version = release?.version;
 			if (!version || !meetsMinimum(version, INIT_NAMES_FROM)) return undefined;
-			// Kata's `gitInitName`: the repository (the last segment after `/` or `:`), the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet.
+			// Kata's `gitInitName`: the repository (the last segment after `/` or `:`), the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet and is not marked for a folder.
 			// Kata checks a name only for being non-blank and printable (`ValidateProjectName`), keeps its case, and refuses the whole init on a name that fails, so no name is invented here.
 			const parts = identity.split("/");
 			const candidates = [identity.split(/[/:]/).at(-1)!, ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
@@ -267,17 +277,14 @@ export function createKata(env: {
 				for (const name of candidates) {
 					if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name)) return undefined;
 					const project = held.find(p => p.name === name);
-					if (!project) return name;
-					// `projects list` carries no aliases; `projects show` does. A numeric selector is the project's id, so no other project's alias or name can match it.
-					const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
-					if (!Array.isArray(shown.aliases) || shown.aliases.length === 0) return name;
+					if (!project || project.folder === undefined && !(await aliases(job, project, cwd)).length) return name;
 				}
 			} catch (error) { env.debug(error); }
 			return undefined;
 		},
 		async createProject(job, name, cwd) {
 			registered = undefined;
-			await run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
+			return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
 		},
 	};
 }

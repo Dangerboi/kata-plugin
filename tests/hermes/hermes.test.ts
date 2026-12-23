@@ -13,7 +13,8 @@ import { testKataMeets } from "../support/kata-version";
 // The Hermes sidecar against a real Kata, fed the kwargs Hermes 1.0.2 passed its hooks (tests/hermes/fixtures), with fresh ids.
 const PROJECT = "hermestest";
 const { kata, show, cwd, scratch, issue, sessionParents, events } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
-const CONTRACT = "Use kata for requested changes";
+// A phrase the contract holds once in every supported Kata.
+const CONTRACT = "distinctive words";
 const LOCAL: Extra = { cwd, surface: "local" };
 
 function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scratch, "data-")), extra: Extra = LOCAL) {

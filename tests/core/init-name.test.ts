@@ -3,11 +3,11 @@ import { createKata, NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
 
 // Kata 0.27.0's `gitInitName`: the last segment after `/` or `:`, the path without the host, the whole remote; a name is only checked for being non-blank and printable, and keeps its case.
-function client(projects: { id: number; name: string; aliases?: string[] }[] | "unreadable") {
+function client(projects: { id: number; name: string; aliases?: string[]; metadata?: Record<string, string> }[] | "unreadable") {
   const exec = async (_file: string, args: string[]) => {
     if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, name: "kata", version: "v0.27.0" }) };
-    if (args[0] === "projects" && args[1] === "list") return projects === "unreadable" ? { code: 1, stdout: "", stderr: "boom" } : { code: 0, stdout: JSON.stringify({ projects: projects.map(({ id, name }) => ({ id, name })) }) };
-    if (args[0] === "projects" && args[1] === "show") return { code: 0, stdout: JSON.stringify({ aliases: projects === "unreadable" ? [] : projects.find(p => String(p.id) === args[2])?.aliases ?? [] }) };
+    if (args[0] === "projects" && args[1] === "list") return projects === "unreadable" ? { code: 1, stdout: "", stderr: "boom" } : { code: 0, stdout: JSON.stringify({ projects: projects.map(({ id, name, metadata }) => ({ id, name, metadata })) }) };
+    if (args[0] === "projects" && args[1] === "show") return { code: 0, stdout: JSON.stringify({ aliases: (projects === "unreadable" ? [] : projects.find(p => String(p.id) === args[2])?.aliases ?? []).map(alias_identity => ({ alias_identity })) }) };
     return { code: 0, stdout: "{}" };
   };
   return createKata({ path: nodePlatform.path, exec: exec as any, executable: "/fixture/kata", teammate: () => "lead", ctx: () => "event", session: () => "session", debug() {} });
@@ -23,6 +23,10 @@ test("an uppercase remote keeps its case, and a project holding the name with an
   expect(await name([], "github.com/Work-Co/API")).toBe("API");
   expect(await name([{ id: 1, name: "API", aliases: ["github.com/other/API"] }], "github.com/Work-Co/API")).toBe("Work-Co-API");
   expect(await name([{ id: 1, name: "api", aliases: ["x"] }], "github.com/Work-Co/API")).toBe("API");
+});
+
+test("a project marked for a folder without a remote is taken", async () => {
+  expect(await name([{ id: 1, name: "api", metadata: { "kata-plugin.folder": "/work/api" } }], "github.com/work-co/api")).toBe("work-co-api");
 });
 
 test("a host:owner/repo remote splits its last segment on the colon too, and joins the path as written", async () => {

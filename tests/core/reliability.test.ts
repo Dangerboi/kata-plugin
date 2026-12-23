@@ -677,6 +677,157 @@ test("a refusal without data falls back to the folder name", async () => {
   expect(await init(a)).toMatch(/^outside#/);
 });
 
+const reports = (version: string) => (args: string[]) => args[0] === "version" ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version }), stderr: "" } : undefined;
+// A new session in a folder under the scratch root.
+function at(folder: string[], version = "0.28.0", before?: (args: string[]) => unknown) {
+  const dir = path.join(root, ...folder);
+  mkdirSync(dir, { recursive: true });
+  return app({ cwd: dir, before: async (args: string[]) => await before?.(args) ?? reports(version)(args) });
+}
+const projectOfPlan = async (a: ReturnType<typeof app>) => (await init(a)).split("#")[0];
+const projectIn = (...folder: string[]) => projectOfPlan(at(folder));
+const projectNamed = async (name: string) => (await kata(["projects", "list", "--json"])).projects.find((p: any) => p.name === name);
+
+test("same-named folders without a remote get projects of their own by Kata 0.28's names, and each finds its own again", async () => {
+  expect(await projectIn("work", "twin-api")).toBe("twin-api");
+  expect(await projectIn("home", "twin-api")).toBe("home-twin-api");
+  expect(await projectIn("home", "twin-api")).toBe("home-twin-api");
+  expect(await projectIn("work", "twin-api")).toBe("twin-api");
+});
+test("two folders of one name that both probed before either planned get two projects, and two sessions of one folder get one", async () => {
+  const probed = async (...folder: string[]) => { const a = at(folder); await a.call({ op: "view" }); return a; };
+  const first = await probed("one", "race"), second = await probed("two", "race"), again = await probed("one", "race");
+  expect(await projectOfPlan(first)).toBe("race");
+  expect(await projectOfPlan(second)).toBe("two-race");
+  expect(await projectOfPlan(again)).toBe("race");
+});
+test("a probe reads the project list once and no project's issues or aliases", async () => {
+  await projectIn("seen", "quiet");
+  const a = at(["elsewhere", "quiet"]);
+  await a.call({ op: "view" });
+  expect(a.calls.filter(args => args[0] === "projects").map(args => args[1])).toEqual(["list"]);
+  expect(a.calls.filter(args => args[0] === "list" && args[args.indexOf("--limit") + 1] === "0")).toEqual([]);
+});
+test("folders named in any script, or in digits, get separate readable projects", async () => {
+  expect(await projectIn("проект")).toBe("проект");
+  expect(await projectIn("2024")).toBe("2024");
+  const [notes, photos] = [await projectIn("資料"), await projectIn("写真")];
+  expect(notes).toMatch(/^workspace-[0-9a-f]{8}$/);
+  expect(photos).toMatch(/^workspace-[0-9a-f]{8}$/);
+  expect(photos).not.toBe(notes);
+  expect(await projectIn("資料")).toBe(notes);
+});
+test("a renamed project is found again by its folder", async () => {
+  expect(await projectIn("moved-name")).toBe("moved-name");
+  await text(["projects", "rename", String((await projectNamed("moved-name")).id), "new-name"]);
+  expect(await projectIn("moved-name")).toBe("new-name");
+});
+test("an archived name is skipped, and so is one whose project is attached elsewhere", async () => {
+  await text(["projects", "create", "localgone"]);
+  await text(["projects", "remove", String((await projectNamed("localgone")).id), "--force"]);
+  expect(await projectIn("attic", "localgone")).toBe("attic-localgone");
+  const bound = path.join(root, "bound", "localtaken");
+  mkdirSync(bound, { recursive: true });
+  await text(["init", "--project", "localtaken"], bound);
+  expect(await projectIn("free", "localtaken")).toBe("free-localtaken");
+});
+test("a plan made in a repository's subfolder is the repository's, and a nested plain folder of one name is its own", async () => {
+  // A plan an older plugin left, recorded in a subfolder of the repository.
+  mkdirSync(path.join(root, "src", "localmono", "web"), { recursive: true });
+  expect(Bun.spawnSync(["git", "init", "-q", path.join(root, "src", "localmono")]).exitCode).toBe(0);
+  await text(["projects", "create", "localmono"]);
+  await issue("Old plan", { project: "localmono", meta: [`omp.workspace=${path.join(root, "src", "localmono", "web")}`] });
+  expect(await projectIn("src", "localmono")).toBe("localmono");
+  expect(await projectIn("nest", "box", "box")).toBe("box");
+  expect(await projectIn("nest", "box")).toBe("nest-box");
+});
+test("two folders whose plans were mixed in one project separate: the first to plan keeps it", async () => {
+  // The name every such folder once got. A person's own store can hold it, so it is no fixture name for the canary.
+  const shared = "workspace";
+  await text(["projects", "create", shared]);
+  for (const folder of ["甲", "乙"]) {
+    mkdirSync(path.join(root, "mix", folder), { recursive: true });
+    await issue("Mixed plan", { project: shared, meta: [`omp.workspace=${path.join(root, "mix", folder)}`] });
+  }
+  expect(await projectIn("mix", "甲")).toBe(shared);
+  expect(await projectIn("mix", "乙")).toMatch(/^workspace-[0-9a-f]{8}$/);
+});
+test("a failed read plans nowhere and the next call chooses the folder's project", async () => {
+  await text(["projects", "create", "localflaky"]);
+  let failing = true;
+  const a = at(["shaky", "localflaky"], "0.28.0", args => args[0] === "projects" && args[1] === "show" && failing ? { code: 1, stdout: "", stderr: "boom" } : undefined);
+  expect((await a.call({ op: "init", items: ["First"] }).catch((error: Error) => ({ failed: true, text: error.message }))).text).toContain("boom");
+  expect(a.calls.filter(args => args[0] === "create")).toEqual([]);
+  failing = false;
+  expect(await projectOfPlan(a)).toBe("localflaky");
+});
+test("a repository with a remote keeps off a folder's marked project, and a marked folder keeps its own once it has a remote", async () => {
+  const withRemote = (folder: string[], remote: string) => {
+    const dir = path.join(root, ...folder);
+    mkdirSync(dir, { recursive: true });
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", remote]).exitCode).toBe(0);
+  };
+  expect(await projectIn("plain", "localweb")).toBe("localweb");
+  withRemote(["cloned", "clone"], "https://github.com/co/localweb.git");
+  expect(await projectIn("cloned", "clone")).toBe("co-localweb");
+  withRemote(["plain", "localweb"], "https://github.com/co/elsewise.git");
+  expect(await projectIn("plain", "localweb")).toBe("localweb");
+});
+test("the old name is not taken from a project attached to another folder, and a moved folder's plans stay the old project's", async () => {
+  const bound = path.join(root, "owner", "localbound"), old = path.join(root, "guest", "localbound");
+  mkdirSync(bound, { recursive: true }); mkdirSync(old, { recursive: true });
+  await text(["init", "--project", "localbound"], bound);
+  await issue("Old plan", { project: "localbound", meta: [`omp.workspace=${old}`] });
+  expect(await projectIn("guest", "localbound")).toBe("guest-localbound");
+  await text(["projects", "create", "localafar"]);
+  await issue("Plan from another machine", { project: "localafar", meta: ["omp.workspace=/not/on/this/machine/localafar"] });
+  expect(await projectIn("hub", "localafar")).toBe("hub-localafar");
+});
+test("the status before the first plan names no project marked for another folder", async () => {
+  await projectIn("status", "one", "localweb-status");
+  const a = at(["status", "two", "localweb-status"]);
+  const view = await a.core.session.view(a.ctx);
+  expect(view.ownProject).toBe(true);
+  expect(view.project).toBeUndefined();
+});
+// Writes a mark on the project the plugin is about to mark, between its list and its write.
+function markedMeanwhile(folder: (root: string) => string) {
+  let done = false;
+  return async (args: string[]) => {
+    if (done || args[0] !== "projects" || args[2] !== "set") return undefined;
+    done = true;
+    await text(["projects", "meta", "set", args[3], args[4], folder(args[5])]);
+    return undefined;
+  };
+}
+test("another folder's mark landing first sends the plan to the next name, and the same folder's is used", async () => {
+  expect(await projectOfPlan(at(["lost", "contest"], "0.28.0", markedMeanwhile(() => "/another/folder")))).toBe("lost-contest");
+  expect(await projectOfPlan(at(["won", "agreed"], "0.28.0", markedMeanwhile(root => root)))).toBe("agreed");
+});
+test("a folder whose every name is taken gets one with a digest", async () => {
+  const archived = { code: 5, stdout: "", stderr: '{"error":{"kind":"conflict","code":"project_archived","message":"archived","exit_code":5}}\n' };
+  const a = at(["crowded", "full"], "0.28.0", args => args[0] === "projects" && args[1] === "create" && !/-[0-9a-f]{8}$/.test(args[2]) ? archived : undefined);
+  expect(await projectOfPlan(a)).toMatch(/^full-[0-9a-f]{8}$/);
+});
+test("a name Kata supplies that a ref cannot carry is made readable, apart from others", async () => {
+  const supplied = async (name: string) => {
+    const a = app({ cwd: outside, before: async (args: string[]) => refuseList(reworded(notInitializedProject(), '"project":"nope"', `"project":"${name}"`))(args) ?? reports("0.28.0")(args) });
+    return (await init(a)).split("#")[0];
+  };
+  const [first, second] = [await supplied("資料"), await supplied("写真")];
+  expect(first).toMatch(/^workspace-[0-9a-f]{8}$/);
+  expect(second).not.toBe(first);
+});
+test("an older Kata keeps one project per folder name", async () => {
+  expect(await projectOfPlan(at(["old", "Ünï café"], "0.27.0"))).toBe("n-caf");
+  expect(await projectOfPlan(at(["other", "Ünï café"], "0.27.0"))).toBe("n-caf");
+});
+test("an unregistered project .kata.toml names is planned in as written", async () => {
+  const a = app({ cwd: outside, before: refuseList(reworded(notInitializedProject(), '"project":"nope"', '"project":"Проект"')) });
+  expect(await init(a)).toMatch(/^Проект#/);
+});
+
 // A person can delete the automatic parent (Kata 0.22's TUI does it with X). The plan goes with it; its tasks stay.
 test("after the automatic parent is deleted, init says so, creates a new parent and leaves the old tasks alone", async () => {
   const a = app(); const parent = await init(a); const first = await child(parent, "First");

@@ -13,6 +13,8 @@ export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 // any other character (a Thai word ending in a mark) is no part of the word. At most 8 marks count (the scan stays linear): a letter
 // followed by 9 or more marks no longer extends the word.
 const LETTERS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{N}_";
+// What the ref grammar cannot read inside a project name.
+export const UNREADABLE_IN_PROJECT = new RegExp(`[^${LETTERS}\\p{M}.-]+`, "gu");
 const NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}{0,8})`;
 const NOT_AFTER = `(?![${LETTERS}\\p{M}-])`;
 export const QUALIFIED_REF = `${NOT_BEFORE}[${LETTERS}]\\p{M}{0,8}(?:[${LETTERS}]\\p{M}{0,8}|[.-])*#${ID_CHAR}{4,26}${NOT_AFTER}`;
