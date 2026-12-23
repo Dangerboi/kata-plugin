@@ -696,7 +696,7 @@ const projectNamed = async (name: string) => (await kata(["projects", "list", "-
 
 test("a repository label keeps apart the names that lose letters, and is never empty", () => {
   expect(repoLabel("My.Repo")).toBe("my.repo");
-  const names = ["cafe", "caf\u00e9", "\u8cc7\u6599", "\u5199\u771f", "\u{1f389}"], labels = names.map(repoLabel);
+  const names = ["cafe", "x", "x\u0302", "caf\u00e9", "\u8cc7\u6599", "\u5199\u771f", "\u{1f389}"], labels = names.map(repoLabel);
   expect(new Set(labels).size).toBe(names.length);
   for (const label of labels) expect(label).toMatch(/^[a-z0-9][a-z0-9._-]*$/);
   // One name however its accent is composed.

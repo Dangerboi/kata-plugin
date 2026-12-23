@@ -503,7 +503,7 @@ describe("diffTodoList with an item somebody else holds", () => {
 	const mine: ListItem = { content: "mine", status: "pending" };
 
 	test("completing or cancelling it is refused, naming the owner", () => {
-		for (const theirs of [{ content: "theirs", status: "completed", message: LONG, evidence: ["test:bun test"] }, { content: "theirs", status: "cancelled", reason: "no longer needed" }] as const)
+		for (const theirs of [{ content: "theirs", status: "completed", message: LONG, evidence: ["test:bun test"] }, { content: "theirs", status: "cancelled", reason: "no longer needed" }] satisfies ListItem[])
 			refusedWith(refusal(plan, [theirs, mine]).problems, "owned by bob");
 	});
 

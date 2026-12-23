@@ -8,7 +8,7 @@ import type { Planner } from "../../core/plan-lead";
 const result = (body: string, held?: string, failed = false, told: string[] = []): TodoResult => ({ text: [body, ...told].join("\n"), body, told, notice: "", failed, view: { phases: [{ name: "Plan", tasks: [{ content: "A", status: "pending", ref: "demo#a", ...(held ? { held } : {}) }] }] } } as unknown as TodoResult);
 const planner = (answers: TodoResult[]): Planner & { calls: string[] } => {
   const calls: string[] = [];
-  return { id: "s", calls, unstarted: new Set<string>(), batch: fn => fn(NO_JOB), seen: () => undefined, refusal: async () => undefined, todo: async name => { calls.push(name); return answers.shift() ?? result("view"); } };
+  return { id: "s", calls, unstarted: new Set<string>(), batch: fn => fn(NO_JOB), seen: () => undefined, past: () => new Map(), refusal: async () => undefined, todo: async name => { calls.push(name); return answers.shift() ?? result("view"); } };
 };
 const write = (over: Partial<ListWrite<true>> & Pick<ListWrite<true>, "planner" | "result" | "ops">): ListWrite<true> => ({
   job: NO_JOB, items: [{ content: "A", status: "in_progress" }], accepted: new Set(), init: undefined,

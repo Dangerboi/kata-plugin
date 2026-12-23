@@ -598,7 +598,7 @@ function slug(text, keepCase = false) {
 }
 function repoLabel(name) {
   const written = name.normalize("NFC"), label = slug(written);
-  if (label && !/(?![A-Za-z0-9])[\p{L}\p{N}]/u.test(written))
+  if (label && !/(?![A-Za-z0-9])[\p{L}\p{M}\p{N}]/u.test(written))
     return label;
   return `${slug(label?.slice(0, 55)) ?? "workspace"}-${digest(written).slice(0, 8)}`;
 }
@@ -695,7 +695,7 @@ var TODO_PARAMS = {
   reason: "blocker note for block",
   ref: "existing Kata issue the plan serves (init)",
   workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
-  replace: "init: replace a plan that still has open tasks (they close as wontfix; one waiting on a PR stays open)",
+  replace: "init: replace a plan that still has open tasks (they close as wontfix, unless waiting on a PR)",
   takeover: "start/done/drop/rm/block/unblock: take over tasks a crashed or killed session started",
   message: "done: the proof; drop/rm: reason; init without ref: title for the automatic parent",
   body: "init without ref: body for the automatic parent; append of one item: body for that task",

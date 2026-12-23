@@ -1491,12 +1491,12 @@ test("a refused step is told on the todo result, which still shows the plan, and
 test("after a move, a step omp's own start moves on is not made again under the new parent", async () => {
   const claimed = refOf(await issue("Claim beside an unfinished list"));
   const app = host(); await app.event("session_start");
-  const list = (...tasks: [string, string][]) => [{ name: "Tasks", tasks: tasks.map(([content, status]) => ({ content, status })) }];
-  await app.todoBackend.replace(list(["First old", "in_progress"], ["Second old", "pending"]), app.ctx);
-  const parent = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((i: any) => i.title === "First old" && i.parent).parent.qualified_id;
+  const parent = await app.init(["First old", "Second old"]);
   for (const step of ["First old", "Second old"]) await kata(["close", await childRef(parent, step), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
   await kata(["claim", claimed, "--json"]);
   await claimOutput(app, `kata claim ${claimed} --agent`);
-  await app.todoBackend.replace(list(["First old", "completed"], ["Second old", "in_progress"]), app.ctx);
+  // omp starts the next open item of its list by itself.
+  expect((await app.call({ op: "done", task: "First old" })).isError).toBeUndefined();
+  expect(app.list()[0]!.tasks.find(t => t.content === "Second old")!.status).toBe("in_progress");
   expect(await titles(claimed)).toEqual([]);
 });
