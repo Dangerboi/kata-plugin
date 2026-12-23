@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { fakeKata } from "../support/fake-kata";
 import { kataStore, MESSAGE } from "../support/kata-fixture";
@@ -25,8 +25,10 @@ const fake = faked ? fakeKata() : undefined;
 const fakeSide = delegatesFixture({ launch: fake?.launch });
 const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, childRef, ticketRef, resume, closeByDelegate, reportsOf, requestsFor, savedDelegates } = fakeSide;
 const real = faked ? delegatesFixture() : undefined;
-// The core logs a failed call and goes on, so a call the fake lacks fails its test here.
-afterEach(() => { expect(fake?.unsupported.splice(0) ?? []).toEqual([]); });
+// The core logs a failed call and goes on, so a call the fake lacks fails here: after its test, or after a later one or the last when background work sent it.
+const nothingUnsupported = () => { expect(fake?.unsupported.splice(0) ?? []).toEqual([]); };
+afterEach(nothingUnsupported);
+afterAll(nothingUnsupported);
 
 test("an untracked delegate that exits with a report leaves it as a comment on the plan parent, under its teammate, and makes no issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
@@ -711,6 +713,8 @@ async function calls(store: Store) {
   await call("claim", child, "--if-unowned");
   await call("claim", child, "--if-unowned");
   await call("claim", child, "--ttl", "600s");
+  await call("claim", child, "--ttl", "1200s");
+  await call("claim", child);
   await call("unassign", child, "--expect-owner", "someone-else");
   await call("unassign", child, "--expect-owner", "lead-actor");
   await call("unassign", child, "--expect-owner", "lead-actor");
@@ -752,6 +756,7 @@ async function calls(store: Store) {
   await call("close", parent, "--wontfix", "--message", "no longer needed: dropped from the plan before anything at all was built");
   await call("label", "add", child, "needs-review");
   await call("close", child, "--done", "--message", "too short", "--evidence", "test:bun test fixture");
+  await call("close", child, "--done", "--message", "too short", "--if-match", "1");
   await call("close", child, "--done", "--message", MESSAGE);
   await call("close", child, "--message", MESSAGE, "--evidence", "test:bun test fixture");
   await call("close", child, "--done", "--wontfix", "--message", MESSAGE);
@@ -762,6 +767,8 @@ async function calls(store: Store) {
   await call("close", child, "--wontfix", "--message", "no longer needed: dropped from the plan before anything at all was built");
   await call("close", child, "--done", "--message", MESSAGE, "--evidence", "test:bun test fixture", "--if-match", "1");
   await call("close", child, "--done", "--message", MESSAGE, "--evidence", "test:bun test fixture", "--idempotency-key", "late");
+  await call("close", child, "--done", "--message", "too short");
+  await call("close", child, "--done", "--wontfix", "--message", MESSAGE);
   await call("show", child);
   await call("comment", child, "--body", "after the close");
   await call("comment", child, "--body", "a reply after the close", "--reply", await handle(child, 0));
@@ -773,6 +780,10 @@ async function calls(store: Store) {
   await call("events", "--after", "3", "--limit", "4", "--all");
   await call("events", "--after", "0", "--limit", "500", "--project", "delegates-test");
   await call("projects", "create", "é1");
+  const guarded = await call("create", "Closed under a key", "--force-new"), again = `delegates-test#${guarded.issue.short_id}`;
+  const keyed = ["close", again, "--done", "--message", MESSAGE, "--evidence", "test:bun test fixture", "--if-match", String(guarded.issue.revision), "--idempotency-key", "once"];
+  await call(...keyed);
+  await call(...keyed);
   const made = await call("create", "Elsewhere", "--project", "é1");
   const elsewhere = `é1#${made.issue.short_id}`;
   await call("notify", elsewhere, "--to", "lead-actor/lead-mate", "--message", "from another project", "--no-replace");
@@ -786,11 +797,17 @@ async function calls(store: Store) {
 }
 
 test.skipIf(!faked)("the fake Kata answers each call the delegate lifecycle sends, and its refusals, as the real binary does", async () => {
-  const own = fakeKata(), store = kataStore("contract-fake", "lead-actor", {}, "delegates-test", own.launch);
-  await store.text(["init", "--project", "delegates-test"]);
-  const actual = await calls(store);
+  const own = fakeKata();
+  // Stores of their own: the calls name event positions and keys, so an earlier test's would count.
+  const answers = [];
+  for (const store of [kataStore("contract-fake", "lead-actor", {}, "delegates-test", own.launch), kataStore("contract-real", "lead-actor", {}, "delegates-test")]) {
+    try {
+      await store.text(["init", "--project", "delegates-test"]);
+      answers.push(JSON.parse(await calls(store)));
+    } finally { await store.run.end(); }
+  }
   expect(own.unsupported).toEqual([]);
-  expect(JSON.parse(actual)).toEqual(JSON.parse(await calls(real!)));
+  expect(answers[0]).toEqual(answers[1]);
 });
 
 // What the core leaves in a store after its delegates ran: an untracked report and its follow-up, a hand back, a quiet hand back, an

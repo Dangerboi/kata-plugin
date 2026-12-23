@@ -17,7 +17,7 @@ const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const FLAGS: Record<string, string> = {
   version: "", daemon: "", init: "", whoami: "", projects: "", show: "", status: "", label: "",
   list: "status= sort= limit= meta= label=",
-  create: "force-new idempotency-key= body= meta= label= parent= owner=",
+  create: "force-new idempotency-key= body= meta= label= parent=",
   claim: "if-unowned ttl=",
   unassign: "expect-owner=",
   comment: "body= teammate= reply= idempotency-key=",
@@ -153,7 +153,7 @@ export function fakeKata() {
       case "create": {
         const title = after[0] ?? rest[0]!, key = one("idempotency-key");
         // A repeated idempotency key answers with the issue it made, unless the request differs.
-        const fingerprint = JSON.stringify([title, one("body"), one("owner"), one("parent"), all("meta"), all("label")]);
+        const fingerprint = JSON.stringify([title, one("body"), one("parent"), all("meta"), all("label")]);
         const replay = key !== undefined && issues.find(i => i.key === key);
         if (replay) {
           if (replay.fingerprint !== fingerprint) throw new Refused(5, "conflict", "idempotency_mismatch", `idempotency key ${key} was used for a different request`);
@@ -167,7 +167,7 @@ export function fakeKata() {
         }
         const uid = newUid();
         const metadata = Object.fromEntries(all("meta").map(pair => { const at = pair.indexOf("="); return [pair.slice(0, at), pair.slice(at + 1)]; }));
-        const issue: FakeIssue = { id: issues.length + 1, uid, short_id: uid.slice(-4).toLowerCase(), project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", owner: one("owner"), author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
+        const issue: FakeIssue = { id: issues.length + 1, uid, short_id: uid.slice(-4).toLowerCase(), project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
         issues.push(issue);
         const event = wrote(issue, "issue.created", actor);
         // Linking a child is a write to its parent, at the same moment.
@@ -177,10 +177,13 @@ export function fakeKata() {
       case "claim": {
         const issue = find(rest[0]!);
         if (issue.owner && (has("if-unowned") || issue.owner !== actor)) throw new Refused(5, "conflict", "already_claimed", `issue is already assigned to ${issue.owner}`, { current_owner: issue.owner });
+        const ttl = one("ttl"), seconds = /^(\d+)s$/.exec(ttl ?? "")?.[1];
+        if (ttl !== undefined && !seconds) break;
+        if (issue.owner && !seconds) return { issue: view(issue), events: [], changed: false };
+        const renewed = !!issue.owner && !!issue.assignment_expires_on;
         issue.owner = actor;
-        const ttl = /^(\d+)s$/.exec(one("ttl") ?? "");
-        if (ttl) issue.assignment_expires_on = new Date(Date.now() + Number(ttl[1]) * 1000).toISOString();
-        const event = wrote(issue, "issue.assigned", actor, { owner: actor });
+        if (seconds) issue.assignment_expires_on = new Date(Date.now() + Number(seconds) * 1000).toISOString();
+        const event = wrote(issue, renewed ? "issue.assignment_renewed" : "issue.assigned", actor, { owner: actor });
         return written(issue, event, { events: [event] });
       }
       case "unassign": {
@@ -222,6 +225,14 @@ export function fakeKata() {
       case "close": {
         const issue = find(rest[0]!), key = one("idempotency-key");
         if (has("done") === has("wontfix")) throw new Refused(2, "usage", undefined, has("done") ? "flag conflict: multiple reason sugar flags set: done, wontfix" : "close needs a reason");
+        // Kata's order: the close this key already made, the revision, an issue already closed, the proof, the open children.
+        if (key !== undefined && key === issue.close_key) return written(issue, null);
+        const match = one("if-match");
+        if (match !== undefined && Number(match) !== issue.revision) throw new Refused(6, "confirm", "revision_conflict", `issue revision is ${issue.revision}`);
+        if (issue.status === "closed") {
+          if (key !== undefined) throw new Refused(5, "conflict", "issue_already_closed", "issue was already closed by another request");
+          return written(issue, null);
+        }
         const reason = has("wontfix") ? "wontfix" : "done", least = has("wontfix") ? 60 : 40;
         const invalid = (message: string) => new Refused(3, "validation", "validation", message);
         const length = (one("message") ?? "").trim().replace(/\s+/g, " ").replace(/[.?!]+$/, "").length;
@@ -230,12 +241,6 @@ export function fakeKata() {
         const refused = all("evidence").map(e => e.split(":")[0]!).find(type => !accepted.includes(type));
         if (refused) throw invalid(`evidence type "${refused}" not allowed for reason=${reason}`);
         if (has("done") && !has("evidence")) throw invalid("evidence required for reason=done");
-        const match = one("if-match");
-        if (match !== undefined && Number(match) !== issue.revision) throw new Refused(6, "confirm", "revision_conflict", `issue revision is ${issue.revision}`);
-        if (issue.status === "closed") {
-          if (key !== undefined && key !== issue.close_key) throw new Refused(5, "conflict", "issue_already_closed", "issue was already closed by another request");
-          return written(issue, null);
-        }
         const open = issues.filter(i => i.parent === issue.id && i.status === "open");
         if (open.length) throw new Refused(5, "conflict", "parent_has_open_children", `refusing — issue has ${open.length} open children`);
         issue.status = "closed";
@@ -249,7 +254,9 @@ export function fakeKata() {
         return written(issue, event);
       }
       case "meta": {
-        const [op, ref] = rest, key = rest[2]!, issue = find(ref!);
+        const [op, ref] = rest;
+        if (op !== "set" && op !== "unset") break;
+        const key = rest[2]!, issue = find(ref!);
         const json = has("json-value");
         const parse = (value: string) => json ? JSON.parse(value) : value;
         const exists = Object.hasOwn(issue.metadata, key), current = issue.metadata[key];
@@ -268,7 +275,9 @@ export function fakeKata() {
         return written(issue, wrote(issue, "issue.metadata_updated", actor, { key }));
       }
       case "label": {
-        const [op, ref, label] = rest, issue = find(ref!);
+        const [op, ref, label] = rest;
+        if (op !== "add" && op !== "rm") break;
+        const issue = find(ref!);
         if (issue.labels.has(label!) === (op === "add")) return written(issue, null);
         op === "add" ? issue.labels.add(label!) : issue.labels.delete(label!);
         return written(issue, wrote(issue, op === "add" ? "issue.labeled" : "issue.unlabeled", actor, { label }));

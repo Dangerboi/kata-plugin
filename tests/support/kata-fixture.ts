@@ -32,7 +32,7 @@ type KataResult = { stdout: string; stderr: string; code: any; killed: boolean }
  * the returned `run` is running (a host's fire-and-forget call included, which would start a daemon again if it ran after
  * the stop), and every call made through `run` after it is refused without starting a process, because a `kata` run
  * against a home with no daemon starts one nothing stops. It covers only calls through `run`: a host adopted into the
- * process that spawns `kata` from PATH itself is not tracked. `launch` replaces the process start, for tests of this wrapper.
+ * process that spawns `kata` from PATH itself is not tracked. `launch` replaces the process start: for tests of this wrapper, and for `fakeKata`.
  */
 export type KataLaunch = (args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout: number; input?: string }) => Promise<KataResult>;
 export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string, launch: KataLaunch = launchKata(binary)) {
@@ -85,7 +85,7 @@ export async function notifyHas(store: { run: ReturnType<typeof isolatedKata>; c
 }
 
 /**
- * A real Kata with a store of its own: a scratch directory under the test root holding a workspace and the Kata home,
+ * A real Kata, or what `launch` answers in its place, with a store of its own: a scratch directory under the test root holding a workspace and the Kata home,
  * and Kata's environment for `author` with every scrubbed variable removed, then `extra` set. `kata` returns a call's
  * JSON, `text` its output, `show` an issue's whole view; all three throw when Kata fails. `project` is the one the
  * ref helpers (`qref`, `refOf`, `childRef`, `ticketRef`) name. Registers no hooks: test files call `realKata`.
