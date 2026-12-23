@@ -6,7 +6,7 @@ import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, inje
 
 // The Antigravity hook against a real Kata: task.md mirrored into a plan and gated, what the lead is told about it, and the claims that pick its parent.
 
-const { cwd, kata, show, sessionParents, titles, ticketRef, conversation, close, childrenOf, planRef, written, planned } = antigravityHost();
+const { cwd, kata, show, sessionParents, titles, ticketRef, conversation, close, childrenOf, planRef, written, planned, wrapKata, withKata } = antigravityHost();
 
 test("task.md lines become phases and native statuses", async () => {
   const c = await planned("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [ ] Ship\nplain text\n");
@@ -279,4 +279,33 @@ test("a second claim that the plan keeps its parent against is told with the cla
   expect(await next()).not.toContain("still adds");
   await claim(await ticketRef("Refused claim"), 4);
   expect(await next()).not.toContain("still adds");
+});
+
+test("Antigravity moves a finished plan to the claimed issue: the same list again recreates nothing, a new step goes under it", async () => {
+  const [first, second] = [await ticketRef("Finished parent"), await ticketRef("Next parent")];
+  await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
+  const c = conversation();
+  await c.event("SessionStart");
+  const claim = (ref: string) => shell(c, `kata claim ${ref}`).post(`Command exited with code 0.\n\nCommand output:\nOK claim ${ref}\n`);
+  await claim(first);
+  const content = "- [ ] Old step\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  await kata(["close", (await childrenOf(c.id))[0]!.qualified_id, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+  const done = "- [x] Old step\n";
+  await written(c, editTask(c, { Target: "- [ ]", Replacement: "- [x]" }), done, "Edited file.");
+  await claim(second);
+  expect(injected(await firstTurn(c, 1))).toContain(`go under ${second}`);
+  await written(c, writeTask(c, done), done, "Created file.");
+  const more = `${done}- [ ] New step\n`;
+  await written(c, writeTask(c, more), more, "Created file.");
+  expect((await show(second)).children.map((child: any) => child.title)).toEqual(["New step"]);
+});
+
+test("Antigravity tells the model of a step Kata refused to create", async () => {
+  const c = await planned("- [ ] Count files\n");
+  const refusing = wrapKata("refused-create");
+  refusing.refuse("create*", { code: 1, stderr: "create refused by the test" });
+  const content = "- [ ] Count files\n- [ ] Refused step\n";
+  await withKata(refusing.path, () => written(c, writeTask(c, content), content, "Created file."));
+  expect(injected(await firstTurn(c, 1))).toContain("create refused by the test");
 });

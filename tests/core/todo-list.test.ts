@@ -152,6 +152,11 @@ describe("diffTodoList", () => {
 		expect(r.problems.join()).not.toContain("old");
 	});
 
+	test("a missing item waiting on a PR is no problem: it may be left out", () => {
+		const plan: PlanItem[] = [{ content: "reviewed", status: "blocked", blocker: "Waiting on review", pr: "https://github.com/o/r/pull/9", waits: true }, { content: "kept", status: "pending" }];
+		expect(ops(plan, [{ content: "kept", status: "pending" }], new Set(["reviewed", "kept"]))).toEqual([]);
+	});
+
 	test("refusal text lists every problem and the current plan", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "w" }, { content: "b", status: "pending" }];
 		const r = refusal(plan, [{ content: "a", status: "completed" }, { content: "c", status: "cancelled" }]);
@@ -490,5 +495,24 @@ describe("a blocker with a pr: evidence", () => {
 	test("a blocked item sent with the PR it is parked on, written with a space after pr:, gives no op", () => {
 		const blocker = "review";
 		expect(ops([{ content: "a", status: "blocked", blocker, pr: PR.slice(3) }], [{ content: "a", status: "in_progress", blocker, evidence: [`pr: ${PR.slice(3)}`] }])).toEqual([]);
+	});
+});
+
+describe("diffTodoList with an item somebody else holds", () => {
+	const plan: PlanItem[] = [{ content: "theirs", status: "pending", ref: "p#bbbb", owner: "bob" }, { content: "mine", status: "pending", ref: "p#aaaa" }];
+	const mine: ListItem = { content: "mine", status: "pending" };
+
+	test("completing or cancelling it is refused, naming the owner", () => {
+		for (const theirs of [{ content: "theirs", status: "completed", message: LONG, evidence: ["test:bun test"] }, { content: "theirs", status: "cancelled", reason: "no longer needed" }] as const)
+			refusedWith(refusal(plan, [theirs, mine]).problems, "owned by bob");
+	});
+
+	test("leaving it out, or sending it as it was, asks for nothing", () => {
+		expect(ops(plan, [mine])).toEqual([]);
+		expect(ops(plan, [{ content: "theirs", status: "pending" }, mine])).toEqual([]);
+	});
+
+	test("sending it in progress asks for the start, which Kata refuses", () => {
+		expect(ops(plan, [{ content: "theirs", status: "in_progress" }, mine])).toEqual([{ op: "start", task: "theirs" }]);
 	});
 });

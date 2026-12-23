@@ -93,12 +93,12 @@ export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue)
 type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
 // `web_url` sits at the top level: the shown issue itself carries none (its children each do).
 export type KataLink = { type: string; from: { uid: string; short_id: string; qualified_id?: string; status?: string }; to: { uid: string } };
-export type KataShow = { issue: KataIssue; links?: KataLink[]; web_url?: string; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
+export type KataShow = { issue: KataIssue; parent?: { qualified_id?: string }; links?: KataLink[]; web_url?: string; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // `teammateOf` spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s.
-export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", teammate: "teammate" } as const;
+export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
@@ -115,6 +115,21 @@ export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} is
 // Kata lists labels as strings or as `{ label }` objects.
 export const hasLabel = (issue: Pick<KataIssue, "labels">, label: string) => (issue.labels ?? []).some(l => (typeof l === "string" ? l : l?.label) === label);
 
+// What a PR park writes to `work.attention_msg`: a done's merge wait, or a block's review wait with its reason after it, which `todo.pr_wait` keeps as written beside the URL.
+export const waitingOnMerge = (pr: string) => `Waiting on merge of ${pr}`;
+export const waitingOnReviewReason = (pr: string, reason?: string) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
+const isReviewWait = (message: unknown, pr: string): boolean => typeof message === "string" && (message === waitingOnReviewReason(pr) || message.startsWith(`${waitingOnReviewReason(pr)}: `));
+export const wroteReviewWait = (meta: Record<string, unknown>, pr: string): boolean => isReviewWait(meta[META.prWait], pr);
+// Whether the attention message is still the wait the plugin wrote for `pr`, with nothing added. A wait saved without `todo.pr_wait` (an earlier release) is told by its opening.
+export function isPrWaitMessage(meta: Record<string, unknown>, pr: string): boolean {
+	const message = meta[META.attentionMsg];
+	if (message === waitingOnMerge(pr)) return true;
+	return wroteReviewWait(meta, pr) ? message === meta[META.prWait] : isReviewWait(message, pr);
+}
+export function ownPrWait(meta: Record<string, unknown>): boolean {
+	const url = httpsUrl(meta[META.prUrl]);
+	return meta[META.attention] === "needs-human" && url !== undefined && isPrWaitMessage(meta, url);
+}
 // A `work.pr_url` alone, which the agent's own `kata meta set` may have written, parks nothing.
 const parkedOn = (meta: Record<string, unknown>): string | undefined => {
 	const url = meta[META.prUrl];
@@ -143,8 +158,8 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 			let status: Status;
 			if (c.status === "closed") status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
 			else status = openTaskStatus(meta[META.status]);
-			// The park's `needs-human` too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
-			const waiting = c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true as const : undefined;
+			// The park's own wait too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
+			const waiting = c.status !== "closed" && meta[META.status] === "completed" && ownPrWait(meta) ? true as const : undefined;
 			const ref = qualifiedRef(c, parent), owner = rule.owner?.(c, ref);
 			return {
 				ref,

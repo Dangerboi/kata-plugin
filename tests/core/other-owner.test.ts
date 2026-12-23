@@ -164,3 +164,58 @@ test("the session that took over ends first and the last one to end closes the f
   await a.core.session.shutdown(a.ctx);
   expect((await issueOf(parent)).status).toBe("closed");
 });
+
+test("an item somebody else finished never blocks a later init or a replaced plan, and is left as it is", async () => {
+  const { a, parent, ref } = await given("Bob finished", "My own");
+  await kata(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--as", "bob", "--json"]);
+  const before = await issueOf(ref);
+  await ok(a, "init", { replace: true, items: ["Next round"] });
+  expect((await issueOf(await childRef(parent, "Next round"))).status).toBe("open");
+  const b = lead();
+  await ok(b, "init", { ref: parent, replace: true, items: ["Another round"] });
+  expect(await issueOf(ref)).toEqual(before);
+});
+
+test("the first of two sessions to end marks nothing on a parent the other still works", async () => {
+  const a = lead();
+  const parent = await a.plan(["Kept by the first", "Passed to the second"]);
+  await ok(a, "start", { task: "Kept by the first" });
+  const b = lead();
+  await ok(b, "init", { ref: parent, items: ["Kept by the first", "Passed to the second"] });
+  await ok(b, "start", { task: "Passed to the second", takeover: true });
+  await a.core.session.shutdown(a.ctx);
+  const shown = await show(parent);
+  expect(JSON.stringify(shown.labels ?? [])).not.toContain("needs-review");
+  expect(shown.issue.metadata["work.attention"]).not.toBe("needs-human");
+});
+
+test("a session's end writes nothing on an item somebody else took over", async () => {
+  const a = lead();
+  const parent = await a.plan(["Taken while started"]);
+  await ok(a, "start", { task: "Taken while started" });
+  const ref = await childRef(parent, "Taken while started");
+  await giveTo(ref, "bob");
+  const before = await issueOf(ref);
+  await a.core.session.shutdown(a.ctx);
+  expect(await issueOf(ref)).toEqual(before);
+});
+
+test("a plain init that leaves out another session's item says to keep it, not to replace", async () => {
+  const a = lead();
+  const parent = await a.plan(["Held by the first"]);
+  await ok(a, "start", { task: "Held by the first" });
+  const b = lead();
+  const refused = await call(b, "init", { ref: parent, items: ["Something else"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("another session started");
+  expect(refused.text).not.toContain("replace: true");
+});
+
+test("starting a title somebody else holds suggests a title of one's own", async () => {
+  const { a } = await given("Shared title", "Filler step");
+  await ok(a, "append", { items: ["Shared title"] });
+  const refused = await call(a, "start", { task: "Shared title" });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("bob");
+  expect(refused.text).toContain("another title");
+});

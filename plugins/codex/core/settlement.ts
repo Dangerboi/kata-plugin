@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { digest, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { digest, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
 import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
@@ -284,6 +284,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	}
 
 	async function auditAutoParents(job: Job, ending: boolean) {
+		const keys = sessionParentKeys(namespace);
 		parentDone.clear();
 		for (const binding of autoParents.values()) {
 			const { parent, workspace } = binding;
@@ -297,6 +298,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// The session ends with tasks open, delegates still running or not: they die with it, so the parent is marked for a person.
 				const open = children.filter(c => c.status !== "closed");
 				if (ending && open.length) {
+					// A parent taken over between sessions is left unmarked while another of them holds an open task.
+					const shared = initial.issue.metadata?.[keys.shared];
+					const others = typeof shared === "string" ? [String(initial.issue.metadata?.[keys.session]), ...shared.split(",")].filter(session => session !== binding.sessionId) : [];
+					if (open.some(c => others.includes(String(c.metadata?.[SESSION_KEY])))) { parentDone.add(parent); continue; }
 					try { await markEnded(job, binding, initial, open); parentDone.add(parent); }
 					catch (error) { debug(error); if (!isUnusable(error)) parentDone.add(parent); }
 					continue;

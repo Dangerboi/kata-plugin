@@ -1,10 +1,10 @@
 // Generated from core/delegates.ts; edit there.
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, ownPrWait, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
-import { markerParentClosedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, isPrWaitMessage, type TodoNotice, type ToolWording } from "./wording";
+import { markerParentClosedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
@@ -1041,7 +1041,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (isHandBackAttention(meta[META.attentionMsg])) {
 			if (flagged) set(META.attention, "ok");
 			unset(META.attentionMsg);
-		} else if (meta[META.attention] === "needs-human" && typeof meta[META.prUrl] === "string" && isPrWaitMessage(meta[META.attentionMsg], meta[META.prUrl] as string)) {
+		} else if (ownPrWait(meta)) {
 			// A PR wait that outlived its close (a `kata close` of the agent's own): left on, a reopened issue would still read as waiting on the merge.
 			set(META.attention, "ok");
 			unset(META.attentionMsg);

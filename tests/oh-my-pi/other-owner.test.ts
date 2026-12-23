@@ -103,3 +103,28 @@ test("a takeover's taker ends first and the last session to end closes the finis
   await maker.event("session_shutdown");
   expect((await issueOf(parent)).status).toBe("closed");
 });
+
+test("a completion listed while the item was somebody else's is applied once it is handed back", async () => {
+  const { app, theirs, mine, ref } = await given("handed-back");
+  await app.edit(list([theirs, "completed"], [mine, "in_progress"]));
+  await giveTo(ref, "actor-a");
+  await app.edit(list([theirs, "completed"], [mine, "in_progress"]));
+  expect(JSON.stringify((await show(ref)).labels ?? [])).toContain("needs-review");
+});
+
+test("reopening a step somebody else finished is refused before the finished parent is reopened", async () => {
+  const running = title("Listed running"), theirs = title("Theirs"), mine = title("Own");
+  const app = ompHost({ run: args => run(args), cwd, sid: "reopen-theirs", agent: { kind: "main", id: "main-reopen-theirs" } });
+  await app.event("session_start");
+  const parent = await app.init([running, theirs, mine]);
+  const refOf = async (content: string) => (await show(parent)).children.find((c: { title: string }) => c.title === content).qualified_id as string;
+  const ref = await refOf(theirs);
+  await giveTo(ref, "bob");
+  await kata(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--as", "bob", "--json"]);
+  for (const content of [running, mine]) await closeTask(await refOf(content));
+  await app.edit(list([running, "in_progress"], [theirs, "completed"], [mine, "completed"]));
+  if ((await issueOf(parent)).status === "open") await closeTask(parent);
+  await app.edit(list([running, "in_progress"], [theirs, "pending"], [mine, "completed"]));
+  expect((await issueOf(parent)).status).toBe("closed");
+  expect((await issueOf(ref)).status).toBe("closed");
+});

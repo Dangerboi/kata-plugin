@@ -6,7 +6,7 @@ import { delegatesFixture } from "./delegates-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
-const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
+const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf, resume } = delegatesFixture();
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
@@ -303,7 +303,7 @@ test("a task waiting on a PR keeps the plan, and the line says so", async () => 
   const a = lead(); await a.view();
   const first = await finishedUnder(a, "Parked first");
   const child = (await show(first)).children[0].qualified_id;
-  for (const [key, value] of [["work.pr_url", "https://github.com/acme/repo/pull/7"], ["work.attention", "needs-human"], ["todo.status", "completed"]]) await kata(["meta", "set", child, key, value, "--json"]);
+  for (const [key, value] of [["work.pr_url", "https://github.com/acme/repo/pull/7"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://github.com/acme/repo/pull/7"], ["todo.status", "completed"]]) await kata(["meta", "set", child, key, value, "--json"]);
   const { next, line } = await claimNext(a, "While parked");
   expect(line).toContain("on a PR");
   expect(line).toContain(`claim ${next} again`);
@@ -332,4 +332,49 @@ test("KATA_REF keeps a finished plan where it is", async () => {
     expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
     expect(await childTitles(next)).toEqual([]);
   } finally { delete process.env.KATA_REF; }
+});
+
+test("an item somebody else owns does not keep the plan", async () => {
+  const a = lead(); await a.view();
+  const first = await finishedUnder(a, "Shared first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  await kata(["create", "Bob's step", "--parent", first, "--owner", "bob", "--meta", "todo.phase=Tasks", "--force-new", "--json"]);
+  const { next, line } = await claimNext(a, "Past Bob's step");
+  expect(line).toContain(`go under ${next}`);
+  expect(await childTitles(first)).toContain("Bob's step");
+});
+
+test("a claim kept for a new reason is told again", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Kept twice");
+  const { next, line } = await claimNext(a, "Claimed while open");
+  expect(line).toContain("still open");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  await a.delegates.apply(a.started("busy-again", "List the top-level directories of the repository"));
+  await claimResult(a, `kata claim ${next}`);
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain("subagent is still running");
+});
+
+test("a claim of an issue somebody else holds keeps the plan and says why", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Held elsewhere first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  const held = await ticketRef("Held elsewhere");
+  await kata(["assign", held, "other-actor", "--json"]);
+  await claimResult(a, `kata claim ${held}`);
+  const line = (await a.core.tools.keptClaim(a.ctx))!;
+  expect(line).toContain(`claimed ${held}`);
+  expect(line).toContain("stays under");
+});
+
+test("the moved line outlives the process that made the move", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Moved before a restart");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  const next = await ticketRef("Told after a restart");
+  await claim(next);
+  await claimResult(a, `kata claim ${next}`);
+  await a.core.tools.idle(5000);
+  const b = await resume(a);
+  expect(await b.core.tools.keptClaim(b.ctx)).toContain(`go under ${next}`);
 });

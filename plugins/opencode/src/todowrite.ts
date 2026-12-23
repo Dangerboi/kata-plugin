@@ -73,7 +73,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		if (result.failed) throw new Error(result.text);
 		const hasPlan = !!result.view?.parent || !!result.view?.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
-		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content));
+		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content), planner.past());
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
 		const written = await applyList({

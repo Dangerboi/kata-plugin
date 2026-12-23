@@ -219,3 +219,16 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	expect(h.background.filter(argv => argv[0] === "gh")).toHaveLength(3);
 	expect(h.calls.filter(c => c.argv[0] === "gh")).toEqual([]);
 });
+
+test("Claude moves a finished plan to the claimed issue, and new items go under it", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Move finished step"] });
+	await h.todo({ op: "rm", task: "Move finished step" });
+	const ref = `claudetest#${await issue("Claimed after the plan")}`;
+	const command = `kata claim ${ref}`;
+	const told = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
+	expect(String(told.context)).toContain(`go under ${ref}`);
+	await h.todo({ op: "append", items: ["Step under the claimed one"] });
+	expect(((await show(ref)).children ?? []).map((c: any) => c.title)).toEqual(["Step under the claimed one"]);
+});

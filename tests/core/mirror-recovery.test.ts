@@ -40,10 +40,71 @@ test("a new plan that repeats a finished step gets a new issue and leaves the fi
   await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
   await closeTask(a);
   await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "pending" }));
-  const next = list({ [a]: "in_progress", [other]: "pending" });
+  const next: NativePhase[] = [{ name: "Release", tasks: [{ content: a, status: "in_progress" }, { content: other, status: "pending" }] }];
   expect(await core.todo.listRefusal(ctx, list({ [a]: "completed", [other]: "pending" }), next, { op: "init" })).toBeUndefined();
   await core.todo.mirror(ctx, next);
   expect(await statusesOf(a)).toEqual(["closed", "open"]);
+  const made = (await kata(["list", "--all", "--status", "open", "--json"])).issues.find((issue: any) => issue.title === a);
+  expect(made.metadata["todo.phase"]).toBe("Release");
+});
+
+test("a refused step of a new plan is still new when the same list comes again, also after a restart", async () => {
+  const id = `mirrec-${unique()}`, entries: any[] = [];
+  let refusing: string | undefined;
+  const exec: Exec = async (_file, args, opts) => refusing && args[0] === "create" && args.includes(refusing) ? internalFailure("boom") : run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  const started = () => ({ core: ompCore({ entries, executable: binary, exec }), ctx: { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } } });
+  const [a, other] = [title("Run the tests"), title("Docs")];
+  const first = started();
+  await first.core.todo.mirror(first.ctx, list({ [a]: "pending" }));
+  await closeTask(a);
+  await first.core.todo.mirror(first.ctx, list({ [a]: "completed" }));
+  refusing = a;
+  const next = list({ [a]: "pending", [other]: "pending" });
+  expect(await first.core.todo.listRefusal(first.ctx, list({ [a]: "completed" }), next, { op: "init" })).toBeUndefined();
+  await first.core.todo.mirror(first.ctx, next);
+  expect(await statusesOf(a)).toEqual(["closed"]);
+  refusing = undefined;
+  const second = started();
+  await second.core.todo.mirror(second.ctx, next);
+  expect(await statusesOf(a)).toEqual(["closed", "open"]);
+});
+
+test("`todo init` repeating a step closed in Kata while omp still listed it open makes a new issue", async () => {
+  const { core, ctx } = session();
+  const [a, other] = [title("Run the tests"), title("Docs")];
+  const running = list({ [a]: "pending", [other]: "pending" });
+  await core.todo.mirror(ctx, running);
+  await closeTask(a);
+  expect(await core.todo.listRefusal(ctx, running, running, { op: "init" })).toBeUndefined();
+  await core.todo.mirror(ctx, running);
+  expect(await statusesOf(a)).toEqual(["closed", "open"]);
+});
+
+test("a finished task nobody claimed, moved back to pending, is reopened with its status set", async () => {
+  const { core, ctx } = session();
+  const [a, other] = [title("Parse"), title("Docs")];
+  await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
+  const task = await issueOf(a);
+  await text(["close", `${PROJECT}#${task.short_id}`, "--done", "--message", "Closed by the test without a claim, as a person or a script closes a task.", "--test", "true"]);
+  await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
+  const after = await issueOf(a);
+  expect(after.status).toBe("open");
+  expect(after.metadata["todo.status"]).toBe("pending");
+});
+
+test("a ticket item ticked before its ticket closed is open again, marked reopened, once somebody reopens the ticket", async () => {
+  const { core, ctx } = session();
+  const made = await kata(["create", title("Ticket ticked first"), "--json"]);
+  const ref = `${PROJECT}#${made.issue.short_id}`, item = `${ref}: ship it`;
+  const row = async () => (await core.todo.apply(ctx, "view", {}, { force: true })).view!.phases.flatMap(phase => phase.tasks).find(t => t.content === item)!;
+  await core.todo.mirror(ctx, list({ [item]: "pending" }));
+  await core.todo.mirror(ctx, list({ [item]: "completed" }));
+  expect((await row()).status).toBe("completed");
+  await text(["close", ref, "--done", "--message", "Closed by the test after the item was ticked, as a merge or a person would.", "--test", "true"]);
+  expect((await row()).status).toBe("completed");
+  await kata(["reopen", ref, "--json"]);
+  expect(await row()).toMatchObject({ status: "pending", reopened: true });
 });
 
 test("on a host that names no op, a finished step reopens while the list had work left and is a new issue once it had none", async () => {

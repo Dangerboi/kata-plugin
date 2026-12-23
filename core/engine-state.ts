@@ -107,7 +107,7 @@ export type Memory = {
 	unqualified: Map<string, SavedClaim>;
 	// The record of each key of `unqualified` whose claim step is queued or running in this process: the step finishes its own record, and a hook's keep leaves it alone. Never saved.
 	stepping: Map<string, SavedClaim>;
-	// The claim result's line for a plan that moved to the claimed issue, until `keptClaim` takes it.
+	// The claim result's line about the plan's move, until `keptClaim` or a todo result takes it; saved, so it outlives the hook that made the move.
 	moved?: string;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
@@ -152,7 +152,8 @@ export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new S
 
 // What one todo call tallies as it runs, for its result: the tickets it plans as items (an item citing one is no cite), and the plan tasks it closed or
 // deferred as wontfix (a drop or rm that did, says what else a close can cite).
-export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number };
+// `reasonInTask`: `task` is `/todo block`'s argument, with the reason still in it.
+export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number; reasonInTask?: boolean };
 export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
 
 // A close Kata deferred (its throttle) or the plugin holds: the call that made it is no failure, and the plugin closes the item later.

@@ -32,7 +32,7 @@ const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undef
 	return listCompleteNeedsProof(item.content, problem, item.evidence?.some(e => e.trim()) ? undefined : cited?.(item));
 };
 
-export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined): { ops: ListOp[] } | { refusal: string; problems: string[] } {
+export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined, past: ReadonlyMap<string, boolean> = new Map()): { ops: ListOp[] } | { refusal: string; problems: string[] } {
 	const problems: string[] = [];
 	const known = groupsOf(plan);
 	const seen = new Set<string>();
@@ -69,6 +69,9 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		const all = known.get(item.content);
 
 		if (!all) {
+			// Items of the parent the plan moved from; `true`: left open there, somebody else's.
+			const left = past.get(item.content);
+			if (left || (left === false && (item.status === "completed" || item.status === "cancelled"))) continue;
 			if (item.status === "cancelled") { problems.push(listNewItemCancelled(item.content)); continue; }
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
@@ -130,7 +133,8 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 
 	const reported = new Set<string>();
 	for (const t of plan) {
-		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner) continue;
+		// One waiting on a PR may be left out: it stays open, and the result names it (see `applyList`).
+		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner || t.waits) continue;
 		reported.add(t.content);
 		problems.push(listItemMissing(t.content, accepted.has(t.content)));
 	}

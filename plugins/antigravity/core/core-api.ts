@@ -30,7 +30,7 @@ export type ChildLead = { sessionId: string; workspace: string; teammate: string
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did
@@ -163,6 +163,8 @@ export interface TodoApi {
 	section(): string;
 	// The `Kata:` line a refused done for the item named `content` carries, from the plan as last read; undefined when the shell ran nothing it could cite.
 	seen(content: string): string | undefined;
+	// What the plan held before it moved to another parent, by content; `true`: left open there. A whole-list host's diff leaves these out (see `diffTodoList`).
+	past(): ReadonlyMap<string, boolean>;
 	// Runs `fn` as one job of this session: the todo calls and delegate checks `fn` makes run in it one after another, share its Kata reads until a write, and no delegate event,
 	// timer or other call runs between them. For a host whose one tool call is several todo calls (OpenCode's todowrite).
 	batch<T>(ctx: HostContext, fn: (job: Job) => Promise<T>): Promise<T>;

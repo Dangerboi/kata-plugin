@@ -27,6 +27,8 @@ export interface Planner {
 	todo(op: string, params: Record<string, unknown>, job: Job, quiet?: boolean): Promise<TodoResult>;
 	// The `Kata:` line a refused done of the item named `content` carries: what the lead's shell ran that it could cite, or undefined.
 	seen(content: string): string | undefined;
+	// See `TodoApi.past`.
+	past(): ReadonlyMap<string, boolean>;
 	// The core's refusal of a change of this session's list (`todo.listRefusal`), run in the batch `job`.
 	refusal(previous: NativePhase[], next: NativePhase[], job: Job): Promise<string | undefined>;
 	// The items a list's start was held back for (see `applyList`); kept for the life of the lead, whichever call of the session asks.
@@ -129,6 +131,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 			batch: fn => of.todo.batch(ctx, fn),
 			todo: (op, params, job, quiet) => of.todo.apply(ctx, op, params, { within: job, quiet }),
 			seen: content => of.todo.seen(content),
+			past: () => of.todo.past(),
 			refusal: (previous, next, job) => of.todo.listRefusal(ctx, previous, next, { within: job }),
 			...init.planner?.(sessionID) as P,
 		};

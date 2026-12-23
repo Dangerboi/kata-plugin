@@ -118,3 +118,28 @@ test("a step made during an outage and finished before recovery is created then 
   await core.todo.mirror(ctx, done);
   expect((await issueTitled(b))?.status).toBe("open");
 });
+
+test("a repeated step that Kata refused to create cannot be completed on its finished twin", async () => {
+  const [a, b] = [title("Run tests"), title("Docs")];
+  let failing = false;
+  const s = session(args => failing && args[0] === "create" && args.includes(a) ? { code: 1, stdout: "", stderr: "create refused by the test" } : undefined);
+  await s.core.todo.mirror(s.ctx, list({ [a]: "pending", [b]: "pending" }));
+  const task = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === a);
+  await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed."]);
+  await s.core.todo.mirror(s.ctx, list({ [a]: "completed", [b]: "completed" }));
+  failing = true;
+  const repeated = list({ [a]: "pending" });
+  await s.core.todo.mirror(s.ctx, repeated);
+  expect(await s.core.todo.listRefusal(s.ctx, repeated, list({ [a]: "completed" }))).toContain(`"${a}" has no Kata issue yet`);
+});
+
+test("steps a refused read left without an issue cannot be completed, and the refusal blames the setup", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  let failing = false;
+  const s = session(args => failing && args[0] === "show" ? { code: 1, stdout: "", stderr: "show refused by the test" } : undefined);
+  await s.core.todo.mirror(s.ctx, list({ [a]: "pending" }));
+  failing = true;
+  const previous = list({ [a]: "pending", [b]: "pending" });
+  await s.core.todo.mirror(s.ctx, previous);
+  expect(await s.core.todo.listRefusal(s.ctx, previous, list({ [a]: "pending", [b]: "completed" }))).toContain("could not be set up");
+});

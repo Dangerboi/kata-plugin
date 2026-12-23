@@ -1084,3 +1084,20 @@ test("/kata refresh in OpenCode before the session's first list binds the sessio
 	expect(await host.command("kata", id, "refresh")).toEqual(["Kata plan refreshed."]);
 	expect(kataCalls().slice(mark).filter(line => /^show\b/.test(line))).toEqual([]);
 });
+
+test("a claim moves a finished plan: the whole list resent keeps its finished item without a new issue or a new close", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Old step", "pending"]));
+	const parent = qref(await parentOf(id));
+	const [old] = await childrenOf(parent);
+	await kata(["close", qref(old!), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+	const next = await ticketRef("OpenCode next parent");
+	await kata(["claim", next, "--json"]);
+	await host.callTool(id, "shell", { command: `kata claim ${next}` }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "claimed" }] }) });
+	const moved = await write(host, id, todos(["Old step", "completed"], ["New step", "pending"]));
+	expect(moved.status, moved.text).toBe("completed");
+	expect((await childrenOf(next)).map(c => c.title)).toEqual(["New step"]);
+	const again = await write(host, id, todos(["New step", "pending"]));
+	expect(again.status, again.text).toBe("completed");
+	expect((await childrenOf(parent)).map(c => c.title)).toEqual(["Old step"]);
+});

@@ -1168,6 +1168,19 @@ test("a drop whose close is still running past the wait says so", quick(async ()
   stalled = false; hold.release(); resume(); await app.settled();
 }), 30_000);
 
+test("a task waiting on its PR review that the list drops is not reported as being closed", quick(async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  for (const [key, value] of [["todo.status", "blocked"], ["work.attention", "needs-human"], ["work.pr_url", PR]]) await kata(["meta", "set", docs, key, value, "--json"]);
+  // The mirror has not run when the result is made.
+  const resume = app.holdReplace();
+  const dropped = textOf(await app.call({ op: "rm", task: "Write docs" }));
+  expect(dropped).not.toContain(`closing ${docs}`);
+  resume(); await app.settled();
+  expect((await issueOf(docs)).status).toBe("open");
+}), 30_000);
+
 test("a claim made after the plan has tasks is told as kept, not as a claim to read differently", async () => {
   const claimed = refOf(await issue("Late piped claim"));
   const app = host(); await app.event("session_start");
@@ -1458,4 +1471,32 @@ test("omp records nothing the shell ran and advertises no docbank form: a done r
   const closes = await closesOf(child);
   expect(closes).toHaveLength(1);
   expect(closes[0].payload.message).toBe(`${short} again, end to end.`);
+});
+
+test("a refused step is told on the todo result, which still shows the plan, and is sent again with the next list", async () => {
+  let refusing = false;
+  const app = host({ before: (args: string[]) => refusing && args[0] === "create" && args.includes("Refused step") ? refuse("create refused by the test") : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  refusing = true;
+  const told = textOf(await app.call({ op: "append", items: ["Refused step"] }));
+  expect(told).toContain("create refused by the test");
+  expect(told).toContain("with the next change to the list");
+  expect(await titles(parent)).toEqual(["Write parser"]);
+  refusing = false;
+  expect((await app.call({ op: "append", items: ["Write docs"] })).isError).toBeUndefined();
+  expect(await titles(parent)).toEqual(["Refused step", "Write docs", "Write parser"]);
+});
+
+test("after a move, a step omp's own start moves on is not made again under the new parent", async () => {
+  const claimed = refOf(await issue("Claim beside an unfinished list"));
+  const app = host(); await app.event("session_start");
+  const list = (...tasks: [string, string][]) => [{ name: "Tasks", tasks: tasks.map(([content, status]) => ({ content, status })) }];
+  await app.todoBackend.replace(list(["First old", "in_progress"], ["Second old", "pending"]), app.ctx);
+  const parent = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((i: any) => i.title === "First old" && i.parent).parent.qualified_id;
+  for (const step of ["First old", "Second old"]) await kata(["close", await childRef(parent, step), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  await app.todoBackend.replace(list(["First old", "completed"], ["Second old", "in_progress"]), app.ctx);
+  expect(await titles(claimed)).toEqual([]);
 });

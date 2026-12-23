@@ -3,7 +3,7 @@
 import { OPEN, type Status } from "./status";
 
 // `ref` tells apart plan tasks that share a content: ops then name the task by ref.
-export type PlanItem = { content: string; status: Status; blocker?: string; ref?: string; pr?: string; reopened?: boolean; /** Who else holds it: see `Task.owner`. */ owner?: string };
+export type PlanItem = { content: string; status: Status; blocker?: string; ref?: string; pr?: string; reopened?: boolean; /** Who else holds it: see `Task.owner`. */ owner?: string; /** See `waitsOnPr`. */ waits?: true };
 
 // The plan task a list item stands for. Core identity is phase+content, so one content can have several tasks that are one list item: open copies
 // before closed, among open this session's before one somebody else holds, then an in_progress one, then paused, then pending, so the item never reads pending while a copy is in progress.

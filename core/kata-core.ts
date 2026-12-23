@@ -20,7 +20,7 @@ import { savedClaimNext, settleSaved } from "./saved-claims";
 import { createIssueGuard, HoldRefused, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
-import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, todoInputProblem } from "./todo-tool";
+import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, TODO_SCHEMA, todoInputProblem } from "./todo-tool";
 import { createTicketCompletion } from "./autocomplete";
 import { createMcpRoute, mcpVerb, type McpRoute } from "./mcp";
 import { createActorRecord, LEAD_ACTOR, type ActorRecord } from "./actor-record";
@@ -28,7 +28,7 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -36,8 +36,8 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, itemsNotTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
-import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason, isPrWaitMessage, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
+import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
+import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
 import { type AgentHook } from "./agent-hook";
@@ -172,6 +172,8 @@ function blockersFor(phase: string, tasks: Task[]): string[] {
 
 
 const oneLine = (text: string | undefined, max: number) => (text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+// The `todo` arguments that can name a task: any of them in a call without `task` names the wrong way.
+const NAMING_PARAMS: ReadonlySet<string> = new Set(["task", "ref", "items", "list"]);
 const delegateLabel = (d: { name?: string; description?: string }) => oneLine(d.description, TITLE_MAX) || oneLine(d.name, TITLE_MAX);
 function delegateEntry(d: { name?: string; description?: string }): string | undefined {
 	const name = oneLine(d.name, 80), description = oneLine(d.description, 200);
@@ -413,7 +415,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
-		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], native: savedNative(state.native) });
+		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], native: savedNative(state.native), moved: mem.moved });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -529,18 +531,22 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		for (const task of state.named) {
 			if (task.ticket !== ticket || !task.shut) continue;
 			delete task.shut;
-			if (!OPEN.has(task.status)) { task.status = "pending"; task.again = nextStamp(); }
+			if (!OPEN.has(task.status)) { task.status = "pending"; task.reopened = true; task.again = nextStamp(); }
 		}
 	}
 
-	// A finished ticket is not read again, so the open issues of its project are listed once per read, newest change first: one a person
-	// reopened is in them, and is read again.
+	// A finished item's ticket is not read again on its own, so the open issues of its project are listed once per read, newest change
+	// first: a ticket reopened after its close is in them, and one closed after its item was ticked is missing from a list that was not cut short.
 	async function findReopened(job: Job, cwd: string): Promise<void> {
-		const shut = state.named.filter(t => t.shut && !OPEN.has(t.status) && state.tidied.has(t.ticket!));
-		await Promise.all([...new Set(shut.map(t => projectOf(t.ticket!)))].map(async project => {
+		const done = state.named.filter(t => t.status === "completed" && state.tidied.has(t.ticket!));
+		await Promise.all([...new Set(done.map(t => projectOf(t.ticket!)))].map(async project => {
 			try {
-				const open: KataIssue[] = JSON.parse(await kata.run(job, ["list", "--status", "open", "--project", project], cwd)).issues ?? [];
-				for (const t of shut) if (open.some(i => i.qualified_id === t.ticket)) state.tidied.delete(t.ticket!);
+				const page: { issues?: KataIssue[]; truncated?: boolean } = JSON.parse(await kata.run(job, ["list", "--status", "open", "--project", project], cwd));
+				for (const t of done) {
+					if (projectOf(t.ticket!) !== project) continue;
+					const listed = (page.issues ?? []).some(i => i.qualified_id === t.ticket);
+					if (t.shut ? listed : !listed && !page.truncated) state.tidied.delete(t.ticket!);
+				}
 			} catch (error) { debug(error); }
 		}));
 	}
@@ -801,10 +807,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const cwd = state.plan.workspace;
 			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
 			const pool: Task[] = [];
-			for (const t of local) await create(job, { phase: t.phase, content: t.content, cwd, pool, status: t.status });
+			// The issue made or found for each step: a finished one of the same title may sit beside it.
+			const refs = new Map<Task, string>();
+			for (const t of local) await create(job, { phase: t.phase, content: t.content, cwd, pool, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
 			await load(job, cwd);
+			const replayed = (t: Task) => { const ref = refs.get(t); return ref === undefined ? undefined : state.plan.tasks.find(x => sameRef(x.ref, ref)); };
 			for (const t of local) {
-				const task = state.plan.tasks.find(x => itemKey(x) === itemKey(t));
+				const task = replayed(t);
 				if (!task || t.status === "pending") continue;
 				try {
 					if (t.status === "completed" && proofProblem(t.proof ?? {})) {
@@ -822,7 +831,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			// Each task keeps the window it had in the local plan, whatever the replay did to it: what the shell ran while Kata was down still counts for it.
 			for (const t of local) {
-				const task = state.plan.tasks.find(x => itemKey(x) === itemKey(t));
+				const task = replayed(t);
 				if (task) touched.seen.carry(windowKey(t), windowKey(task));
 			}
 		} catch (error) {
@@ -972,7 +981,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A resumed lead takes its queue and told keys back; a fork takes the told keys only: the queued lines are its source's to show.
 		if (isNew && main(ctx)) mem.lead.restore(saved.lead, { toldOnly: !!source });
 		// A fork has no delegates of its own, so it reads no verdicts; a resumed lead goes on from the saved cursor.
-		if (isNew && !source && main(ctx)) { mem.verdictCursor = saved.verdicts; for (const u of saved.unqualified) mem.unqualified.set(`${u.workspace}\0${u.ref}`, u); for (const h of saved.hinted) mem.hinted.add(h); }
+		if (isNew && !source && main(ctx)) { mem.verdictCursor = saved.verdicts; mem.moved = saved.moved; for (const u of saved.unqualified) mem.unqualified.set(`${u.workspace}\0${u.ref}`, u); for (const h of saved.hinted) mem.hinted.add(h); }
 		// A resumed lead keeps its saved sessions; a fork adds itself to its source's, so it works on what its source started.
 		// A delegate has none: its own issue is held through the delegate keys, and the lead's tasks are not its to judge.
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
@@ -987,6 +996,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.deletedParent = saved.deletedParent;
 		// The mirror continues from the list this branch's snapshot last mirrored, or from none: a tree move or a branch switch must not carry the old branch's.
 		if (main(ctx) && options.mirror) nativeMirror.resume(ctx, snapshot, branch);
+		// A whole-list host keeps no mirrored list, but it does keep what the plan held before it moved.
+		else if (main(ctx)) state.native = nativeMirror.pastOf(snapshot);
 		let stored = savedParent(branch, namespace, parentOwner, saved.parent);
 		if (source && !snapshot) stored = stored && { ...stored, sessionId: parentOwner };
 		if (state.plan.local && !requested) stored = undefined;
@@ -1091,17 +1102,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// Every close the plugin makes on finding a PR merged, deferred ones included, reads the issue first and goes only while it still waits on that PR:
 	// open, `work.pr_url` that URL, the attention the park wrote, no open blocker, no open child. Otherwise nothing is written and the lead is told once per reason.
 	// `cleared`: the park a deferred ticket or held close took off before its first attempt and may have left half cleared.
-	// `sharedTicket`: an item whose ticket has other open items. Starting or finishing one of them clears the ticket's attention, which withdraws nothing.
+	// `others`: the ticket's other items. They write to the ticket too, which withdraws nothing: the last one parked holds `work.pr_url`, a start or finish clears the attention, a plain block writes its reason.
 	// `plainTask`: its close is held for the children of Workflow agents (see `holdForChildren`), so those do not stop it here. `recheck`: the next session start asks again.
-	async function mergeHeldBack(job: Job, ref: string, url: string, cwd: string, named: string, subject: string, { cleared, sharedTicket = false, plainTask = false, recheck = true }: { cleared?: Cleared; sharedTicket?: boolean; plainTask?: boolean; recheck?: boolean } = {}): Promise<boolean> {
+	async function mergeHeldBack(job: Job, ref: string, url: string, cwd: string, named: string, subject: string, { cleared, others = [], plainTask = false, recheck = true }: { cleared?: Cleared; others?: readonly Task[]; plainTask?: boolean; recheck?: boolean } = {}): Promise<boolean> {
 		const shown: KataShow = await kata.show(kata.fresh(job), ref, cwd);
 		const { issue } = shown, why: string[] = [];
 		if (issue.status !== "open") { why.push(mergeHold.closed); recheck = false; }
 		else {
-			const prUrl = issue.metadata?.[META.prUrl], attention = issue.metadata?.[META.attention], message = issue.metadata?.[META.attentionMsg], wait = clearedBy(issue, cleared) ?? { attention, message };
-			if (prUrl !== url) { why.push(mergeHold.otherPr(prUrl)); recheck = false; }
-			const ours = wait.attention === "needs-human" && isPrWaitMessage(wait.message, url);
-			if (!ours && !(sharedTicket && attention === "ok" && message === undefined)) { why.push(mergeHold.attention(attention, message)); recheck = false; }
+			const meta = issue.metadata ?? {}, prUrl = meta[META.prUrl], attention = meta[META.attention], message = meta[META.attentionMsg], wait = clearedBy(issue, cleared) ?? { attention, message };
+			const named = prUrl === url || (others.length > 0 && typeof prUrl === "string" && wroteReviewWait(meta, prUrl));
+			if (!named) { why.push(mergeHold.otherPr(prUrl)); recheck = false; }
+			const ours = wait.attention === "needs-human" && isPrWaitMessage({ ...meta, [META.attentionMsg]: wait.message }, named ? prUrl as string : url);
+			const theirs = others.length > 0 && ((attention === "ok" && message === undefined) || (attention === "stuck" && others.some(other => other.status === "blocked" && other.blocker === message)));
+			if (!ours && !theirs) { why.push(mergeHold.attention(attention, message)); recheck = false; }
 			const blockers = (shown.links ?? []).filter(l => l.type === "blocks" && l.to.uid === issue.uid && l.from.status !== "closed").map(l => l.from.qualified_id ?? l.from.short_id);
 			if (blockers.length) why.push(mergeHold.blockers(blockers));
 			const children = plainTask ? held.stranded(shown, ref, undefined) : openChildren(shown, ref);
@@ -1115,8 +1128,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const named = mergedName(task);
 		const key = `pr-merged:${windowKey(task)}`;
 		const confirmKey = mergedConfirmKey(task);
-		const sharedTicket = !!task.ticket && state.named.some(other => other !== task && other.ticket === task.ticket && OPEN.has(other.status));
-		if (await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, named, windowKey(task), { sharedTicket, plainTask: !task.ticket })) return;
+		const others = task.ticket ? state.named.filter(other => other !== task && other.ticket === task.ticket) : [];
+		if (await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, named, windowKey(task), { others, plainTask: !task.ticket })) return;
 		try { await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false); }
 		catch (error) {
 			if (error instanceof ConfirmationRequired) { tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording, task.content.replace(/\s+/g, " ").trim())); return; }
@@ -1281,10 +1294,21 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A closed replay is brought back only when it was dropped and is still the child of this title that the create asks for.
 	const restorable = (issue: KataIssue, title: string) => !finished(issue) && issue.title.trim() === title.trim() && loaded.some(c => c.uid === issue.uid);
 
+	// Whether a create answered with an issue that is not the step asked for. A step finished offline (`open` false) keeps an issue closed
+	// after it was planned (`since`), which an earlier replay closed; one closed before is another plan's.
+	async function otherStep(job: Job, { ref, issue, replayed, adopted }: Created, content: string, cwd: string, open: boolean, since: number): Promise<boolean> {
+		if (issue.status === "closed") return (open || Date.parse(issue.closed_at ?? "") < since) && !restorable(issue, content);
+		if (!replayed && !adopted) return false;
+		if (issue.title.trim() !== content.trim()) return true;
+		if (loaded.some(c => c.uid === issue.uid)) return false;
+		const under = (await kata.show(job, ref, cwd)).parent?.qualified_id;
+		return !under || !namesPlanParent(state.plan.parent, state.aliases, under);
+	}
+
 	// `pool`: the plan's tasks as the caller sees them; the new task joins it, so the next create of the same call (the plan is not reloaded between them) waits on it too.
 	// `tickets`: the tickets the call plans as ticket items, whatever their order in it: an item citing one is no cite.
-	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[] };
-	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [] }: NewTask): Promise<KataIssue | undefined> {
+	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[]; since?: number };
+	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [], since = 0 }: NewTask): Promise<KataIssue | undefined> {
 		const parent = state.plan.parent;
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
@@ -1314,9 +1338,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			if ("deleted" in created) throw created.error;
 			// A key that replays a finished task, or one renamed or moved since, hands over to the key derived from it, one hop at a time: a
-			// repeated step gets an issue of its own, and a retry of this call reaches that same one. A local plan's finished task is replayed as it is.
+			// repeated step gets an issue of its own, and a retry of this call reaches that same one.
 			const past = created.issue.uid;
-			if (keyed || !OPEN.has(status) || created.issue.status !== "closed" || restorable(created.issue, content) || spent.has(past)) break;
+			if (keyed || spent.has(past) || !await otherStep(job, created, content, cwd, OPEN.has(status), since)) break;
 			spent.add(past);
 			key = `${base}:after:${past}`;
 		}
@@ -1364,13 +1388,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (to === "blocked") {
 			// A block with no PR ends an earlier PR wait, so that PR's merge closes nothing.
 			const waited = decision.metadata?.[META.prUrl];
-			if (!change.pr && typeof waited === "string" && (from === "blocked" || isPrWaitMessage(decision.metadata?.[META.attentionMsg], waited))) {
+			// Another item of the ticket still waiting on a PR keeps it.
+			const othersWait = !!task.ticket && state.named.some(other => other !== task && other.ticket === task.ticket && other.status === "blocked" && !!other.pr);
+			if (!change.pr && !othersWait && typeof waited === "string" && (from === "blocked" || isPrWaitMessage(decision.metadata ?? {}, waited))) {
 				decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
 				task.prUrl = undefined;
 			}
 			// A block that cites a PR parks the task on its review: the PR is recorded and attention asks for it, until a session start finds the PR merged (see `sweepParked`).
 			const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
-			if (change.pr) decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
+			if (change.pr) {
+				decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
+				decision = await work(job, ref, META.prWait, reason, cwd, decision);
+			}
 			decision = await work(job, ref, META.attention, change.pr ? "needs-human" : "stuck", cwd, decision);
 			decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
 			task.blocker = reason;
@@ -1443,7 +1472,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) || (to === "pending" && !OPEN.has(from)) ? "check" : true, allowClosed: !OPEN.has(from) && (to === "in_progress" || to === "pending"), revision: task.revision, ...(links(change) ? {} : { known: loadedRow(task) }) });
 		if (!OPEN.has(from) && (to === "in_progress" || to === "pending")) {
 			if (decision.status !== "closed") throw new Error(changedBeforeRestartLine(ref));
-			decision = await reopen(job, ref, cwd, decision);
+			// A task moved back to pending may never have been claimed: the ownership check after the reopen takes it as it is.
+			decision = await reopen(job, ref, cwd, decision, to === "pending" ? "check" : false);
 		}
 
 		switch (to) {
@@ -1584,6 +1614,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 		}
 		task.status = to;
+		if (to !== "pending") delete task.reopened;
 		if (to !== "blocked") { task.blocker = undefined; task.pr = undefined; }
 		if (OPEN.has(to)) unflag(task);
 	}
@@ -1669,7 +1700,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// The deferred close of a ticket: the attention its first attempt cleared goes just before it, and comes back if the attempt does not close the ticket.
 	async function performTicket(job: Job, ticket: string, request: PendingClose) {
 		const url = mergedCloseUrl(request.message, request.evidence);
-		if (url && await mergeHeldBack(job, ticket, url, request.cwd, ticket, ticket, { cleared: request.cleared, recheck: false })) return;
+		if (url && await mergeHeldBack(job, ticket, url, request.cwd, ticket, ticket, { cleared: request.cleared, others: state.named.filter(t => t.ticket === ticket).slice(1), recheck: false })) return;
 		let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
 		const parked = clearedBy(decision, request.cleared);
 		if (parked) decision = await clearPark(job, ticket, request.cwd, decision, parked);
@@ -1756,7 +1787,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		// After the close above, the revision is the one our own writes left (`task.revision`): the mark is guarded by it, so no read.
 		const row = closed ? loaded.find(c => qualifiedRef(c, state.plan.parent!) === task.ref) : undefined;
-		const decision = row && task.revision !== undefined ? { ...row, revision: task.revision } : await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision: task.revision });
+		let decision: KataIssue;
+		try { decision = row && task.revision !== undefined ? { ...row, revision: task.revision } : await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision: task.revision }); }
+		catch (error) {
+			// A finished item somebody else holds never blocks a new plan: it leaves the list with nothing written to it.
+			if (!forget || closed || !(error instanceof OwnershipRefused)) throw error;
+			state.plan.tasks = state.plan.tasks.filter(t => t !== task);
+			return;
+		}
 		await work(job, task.ref, META.removed, true, cwd, decision);
 		state.plan.tasks = state.plan.tasks.filter(t => t !== task);
 		loaded = loaded.filter(c => c !== row);
@@ -1824,13 +1862,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const spaced = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
 	// The one item a todo call names, or a refusal that changes nothing: a title is matched whole, never by a part of it.
-	// `bare`: what a call that names no task may act on, the items of its `phase` or the one task in progress.
-	async function resolve(job: Job, target: string | undefined, phase: string | undefined, bare: { wholePhase?: boolean; active?: boolean } = {}): Promise<Task[]> {
+	// `may`: what a call that names no task may act on, the items of its `phase` or the one task in progress; `openCopy`: of items of one title, the only open one is meant.
+	async function resolve(job: Job, target: string | undefined, phase: string | undefined, may: { wholePhase?: boolean; active?: boolean; openCopy?: boolean } = {}): Promise<Task[]> {
 		const inPhase = phase ? state.plan.tasks.filter(t => t.phase === phase) : state.plan.tasks;
 		if (phase && !target) {
 			if (inPhase.length === 0) throw new Error(noPhaseLine(phase, phasesOf(state.plan.tasks).map(p => p.name)));
 			// A whole phase passes over somebody else's items, unless they are all it has open: then the call is refused naming their owner.
-			if (bare.wholePhase) {
+			if (may.wholePhase) {
 				const mine = inPhase.filter(t => !t.owner);
 				return mine.some(t => OPEN.has(t.status)) ? mine : inPhase;
 			}
@@ -1840,8 +1878,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// counts too: the caller may mean it, and closing this session's own task with that evidence would be wrong.
 			const active = inPhase.filter(t => t.status === "in_progress" && leads(t));
 			const held = inPhase.filter(t => t.status === "in_progress" && t.holder);
-			if (bare.active && active.length === 1 && !held.length) return active;
-			if (bare.active && active.length + held.length > 1) throw new Error(severalActiveLine([...active, ...held].map(t => t.content)));
+			if (may.active && active.length === 1 && !held.length) return active;
+			if (may.active && active.length + held.length > 1) throw new Error(severalActiveLine([...active, ...held].map(t => t.content)));
 			throw new Error(NAME_THE_TASK);
 		}
 		if (!state.plan.local && !state.plan.tasks.some(t => t.content === target) && FULL_ID_REF.test(target)) target = await kata.pin(job, target, state.plan.workspace);
@@ -1861,10 +1899,26 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const open = found.filter(t => OPEN.has(t.status));
 			if (open.length < 2) return open.length ? open : found.slice(-1);
 		}
+		if (may.openCopy && new Set(found.map(t => spaced(t.content))).size === 1) {
+			const open = found.filter(t => OPEN.has(t.status));
+			if (open.length === 1) return open;
+		}
 		if (found.length) throw new Error(noTaskLine(true, name, found));
 		const needle = spaced(name), words = needle.split(" ").filter(word => word.length > 2);
 		const close = state.plan.tasks.filter(t => { const title = spaced(t.content); return title.includes(needle) || needle.includes(title) || words.some(word => title.split(" ").includes(word)); });
 		throw new Error(noTaskLine(false, name, close.length ? close : state.plan.tasks));
+	}
+
+	// `/todo block`'s argument is `[task] [-- reason]`. All of it that names an item is the task; else it is cut at a ` -- `, the first whose head names one.
+	async function splitReason(job: Job, arg: string): Promise<{ task?: string; reason?: string }> {
+		if ((await namedBy(job, arg)).length) return { task: arg };
+		let first: { task?: string; reason?: string } | undefined;
+		for (const cut of arg.matchAll(/(?:^|\s+)--(?=\s|$)/g)) {
+			const split = { task: arg.slice(0, cut.index) || undefined, reason: arg.slice(cut.index + cut[0].length).trim() || undefined };
+			if (split.task && (await namedBy(job, split.task)).length) return split;
+			first ??= split;
+		}
+		return first ?? { task: arg };
 	}
 
 	// Every plan item `name` stands for: by its ref or its ticket's, by its whole title, or by a form the plugin prints for it.
@@ -2075,8 +2129,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A replace that would remove tasks their delegates hold is refused whole, before any write.
 		const delegated = replace ? open.filter(delegatedTask) : [];
 		if (delegated.length) throw new Error(initDelegatedLine(delegated.map(t => t.ticket ?? t.ref)));
+		// `replace` cannot drop these either, so a plain init is told to keep them before anything about replacing.
 		const held = open.filter(t => t.holder);
-		if (replace && held.length) throw new Error(leavesOutHeldLine(held, wording));
+		if (held.length) throw new Error(leavesOutHeldLine(held, wording));
 		if (replace || !open.length) return;
 		throw new Error(leavesOutOpenLine(open, wording));
 	}
@@ -2118,7 +2173,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!session || !state.plan.parent || state.plan.local) return undefined;
 		// The shutdown has a time limit, so what is released first is what the loaded plan shows marked (started ones before pending ones); an item it shows unmarked needs no read at all.
 		const rank = (t: Task) => (t.marked ? 0 : 1) + (WORKING.has(t.status) ? 0 : 0.5);
-		const refs = state.plan.tasks.filter(t => !t.ticket && !t.delegated && !t.holder && t.marked !== false && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).sort((a, b) => rank(a) - rank(b)).map(t => t.ref);
+		const refs = state.plan.tasks.filter(t => !t.ticket && !t.delegated && !t.holder && !t.owner && t.marked !== false && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).sort((a, b) => rank(a) - rank(b)).map(t => t.ref);
 		return refs.length ? { session, workspace: state.plan.workspace, parent: state.plan.parent, refs } : undefined;
 	}
 	async function moveMarks(job: Job, from: Leaving | undefined, to: string | undefined): Promise<void> {
@@ -2207,6 +2262,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (params.op === "append" && itemTicket(items[0])) throw new Error(BODY_TICKET_ITEM);
 			if (params.op !== "init" && params.op !== "append") throw new Error(bodyNotForOpLine(params.op));
 		}
+		// An op on a task that names one in another argument, or in a blank `task`, meant to name something: it never falls back to the task in progress.
+		if (params.op !== "init" && params.op !== "append" && params.op !== "view" && !params.task?.trim()) {
+			const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
+			if (misnamed) throw new Error(misnamedTaskLine(params.op, misnamed[0]));
+		}
 		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, force);
 		if (state.plan.local) {
 			try { await replayLocal(job, ctx); }
@@ -2235,7 +2295,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			refusePlanChildTickets(desired, resolved, state.plan.tasks);
 			// The tasks waiting on a PR that the new list leaves out, named once to the lead as left open.
 			const stayed = new Set<string>();
-			const keepsOpen = (t: Task) => { const waits = waitsOnPr(t) && !wanted.has(itemKey(t)); if (waits) stayed.add(mergedName(t)); return waits; };
+			const unwatched = new Set<string>();
+			const keepsOpen = (t: Task) => {
+				if (!waitsOnPr(t) || wanted.has(itemKey(t))) return;
+				stayed.add(mergedName(t));
+				if (t.ticket) unwatched.add(t.ticket);
+			};
+			// Before anything moves the plan: a new parent's tasks do not hold the ones it leaves.
+			state.plan.tasks.forEach(keepsOpen);
 			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
@@ -2243,7 +2310,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const left = state.plan.tasks.filter(t => !t.ticket && !t.owner && !runMade(t) && OPEN.has(t.status) && !waitsOnPr(t));
 				if (left.length && params.replace !== true) throw new Error(workspaceLeavesOpenLine(moving.project, state.plan.parent!, left));
 				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
-				state.plan.tasks.forEach(keepsOpen);
 				await movePlan(job, ctx, params, moving, left);
 				// The new parent took the body; the rest of the init runs under it as under any parent.
 				params = { ...params, body: undefined };
@@ -2264,8 +2330,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
 				refusePlanChildTickets(desired, resolved, tasks);
 				const kept = tasks.filter(t => wanted.has(itemKey(t)));
-				// What is left out without a write needs no ownership check: a task waiting on a PR, and one somebody else holds.
-				const affected = new Set(tasks.filter(t => !kept.includes(t) && !runMade(t) && !waitsOnPr(t) && !t.owner));
+				// What is left out without a write needs no ownership check: a task waiting on a PR, and one somebody else holds. A finished one is checked as it is removed, which leaves somebody else's.
+				const affected = new Set(tasks.filter(t => !kept.includes(t) && OPEN.has(t.status) && !runMade(t) && !waitsOnPr(t) && !t.owner));
 				const next = nextTask(kept);
 				if (next) affected.add(next);
 				for (const task of affected) await owned(job, task.ref, workspace, { mayClaim: "check", allowClosed: true, revision: task.revision, known: loadedRow(task) });
@@ -2292,7 +2358,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			for (const task of state.plan.tasks) {
 				if (!wanted.has(itemKey(task)) && !runMade(task)) { keepsOpen(task); await remove(job, task, { message: replacedByPlanMessage() }, cwd, true); }
 			}
-			if (stayed.size) tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed]), ctx, { repeat: true });
+			if (stayed.size) tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed], [...unwatched]), ctx, { repeat: true });
 			// A finished or dropped task is not this list's step: the create below makes a new issue, or restores the dropped one. A local plan has
 			// one row per title.
 			const have = new Set(state.plan.tasks.filter(t => state.plan.local || t.ticket || OPEN.has(t.status)).map(itemKey));
@@ -2309,23 +2375,28 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			await advance(job, cwd);
 			return render(state.plan, wording, delegation, isDelegated);
 		}
-		// `items` is for init and append: any other op that carries them instead of `task` meant to name something.
-		if (op !== "append" && !params.task && params.items?.length) throw new Error(itemsNotTaskLine(op));
 		if (op === "block" || op === "drop" || op === "rm") mem.stopOps++;
 		const closedBefore = mem.closes;
 		let children = await load(job, cwd);
 		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent)) throw new Error(noPlanYetLine(wording));
-		// Refused before anything changes: one proof does not cover a phase's tasks whose PRs are still open.
+		// Refused before anything changes: one proof does not cover a phase's tasks whose PRs are still open. Somebody else's wait is passed over below.
 		if (op === "done" && !params.task && params.phase) {
-			const waiting = state.plan.tasks.filter(t => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t));
+			const waiting = state.plan.tasks.filter(t => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t) && !t.owner && !delegatedTask(t) && (params.takeover || !t.holder));
 			if (waiting.length) throw new Error(bulkWaitingLine(waiting));
 		}
+		// A whole phase passes over what waits on a PR, and names it: naming the task acts on it.
+		const passOverWaiting = (tasks: Task[]): Task[] => {
+			if (params.task || !params.phase) return tasks;
+			const waiting = tasks.filter(t => OPEN.has(t.status) && waitsOnPr(t) && !t.owner);
+			if (waiting.length) tellLead(`left-waiting:${digest(...waiting.map(mergedName))}`, stayedOpenLine(waiting.map(mergedName)), ctx, { repeat: true });
+			return tasks.filter(t => !waiting.includes(t));
+		};
 		let taken: Set<string> | undefined;
 		if (params.takeover === true) {
 			if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op))) throw new Error(TAKEOVER_NEEDS_TASK);
 			// Everything else the call says is checked before the takeover writes anything.
 			if (op === "block") parkedPr(change.evidence);
-			const named = await resolve(job, params.task, params.phase, { wholePhase: true });
+			const named = await resolve(job, params.task, params.phase, { wholePhase: true, openCopy: op === "done" || op === "drop" || op === "block" });
 			if (op === "done" || op === "drop" || op === "rm") {
 				if (op === "done" && change.evidence?.some(value => docbankSelector(value) === "")) throw new Error(EMPTY_DOCBANK);
 				const acted = (op === "rm" ? named : named.filter(t => OPEN.has(t.status))).map(t => ({ ...t, holder: undefined }));
@@ -2400,7 +2471,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				// A start that sends other tasks back writes to them before its own first guarded write: it reads the task itself, so a stale row stops it first.
 				const movesOthers = autoStart && state.plan.tasks.some(other => other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref));
-				const decision = state.plan.local || task.ticket ? undefined : await owned(job, task.ref, cwd, { mayClaim: true, allowClosed: !OPEN.has(task.status), revision: task.revision, ...(movesOthers ? {} : { known: loadedRow(task) }) });
+				const decision = state.plan.local || task.ticket ? undefined : await owned(job, task.ref, cwd, { mayClaim: true, allowClosed: !OPEN.has(task.status), revision: task.revision, ...(movesOthers ? {} : { known: loadedRow(task) }) })
+					// The agent may have meant a step of its own that shares the title.
+					.catch(error => { throw task.owner && error instanceof OwnershipRefused ? new OwnershipRefused(error.why, [error.advice, OWN_TITLE_ADVICE].filter(Boolean).join(" ")) : error; });
 				// owned(job) may have returned a closed item a past delegate still marked; it no longer is delegated.
 				if (decision) { task.revision = decision.revision; task.delegated = false; }
 				if (!OPEN.has(task.status) && !task.ticket) await reopenParent(job);
@@ -2418,14 +2491,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			case "done":
 			case "drop": {
 				const named = await refuseOwnIssue(job, params.task);
-				const tasks = (await resolve(job, named ?? params.task, params.phase, { wholePhase: true, active: true })).filter(t => OPEN.has(t.status));
+				const tasks = passOverWaiting((await resolve(job, named ?? params.task, params.phase, { wholePhase: true, active: true, openCopy: true })).filter(t => OPEN.has(t.status)));
 				await refuseSomebodyElses(job, tasks, op === "done", cwd);
 				refuseBeforeChanging(job, tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
 				break;
 			}
 			case "rm": {
-				const tasks = await resolve(job, params.task, params.phase, { wholePhase: true });
+				const tasks = passOverWaiting(await resolve(job, params.task, params.phase, { wholePhase: true }));
 				await refuseSomebodyElses(job, tasks, false, cwd);
 				refuseBeforeChanging(job, tasks, "abandoned", change, true);
 				for (const task of tasks) await remove(job, task, change, cwd, false, call);
@@ -2434,8 +2507,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			case "block": {
 				// Refused before anything changes: a `pr:` that is not one https URL.
 				change.pr = parkedPr(change.evidence);
+				if (call.reasonInTask && params.task) {
+					const split = await splitReason(job, params.task);
+					params = { ...params, task: split.task };
+					change.reason = split.reason;
+				}
 				const named = await refuseOwnIssue(job, params.task);
-				for (const task of await resolve(job, named ?? params.task, params.phase, { active: true })) await transition(job, task, "blocked", change, cwd);
+				for (const task of await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true })) await transition(job, task, "blocked", change, cwd);
 				break;
 			}
 			case "unblock":
@@ -2459,7 +2537,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			...(state.plan.error ? { error: render(state.plan, wording, delegation, isDelegated) } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks, state.native.order).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.reopened ? { reopened: true as const } : {}), ...(held ? { held } : {}), ...(t.owner ? { owner: t.owner } : {}) }; }),
+				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.reopened ? { reopened: true as const } : {}), ...(held ? { held } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(waitsOnPr(t) ? { waits: true as const } : {}) }; }),
 			})),
 		};
 	}
@@ -2481,14 +2559,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
 	}
 	const planOpen = () => state.plan.tasks.some(t => OPEN.has(t.status));
+	// A kept claim is told once per reason: claimed again when something else keeps the plan, it says so.
+	const keptKey = (ref: string, kept: Kept | undefined) => `kept-claim:${ref}:${kept?.next ?? ""}`;
 	// What keeps a plan that has had work from moving to a newly claimed issue; nothing once it is finished.
 	function planKeeps(): Kept | undefined {
+		if (delegates.running()) return { why: "a subagent is still running", next: "Wait for it to finish" };
 		const named = (tasks: Task[]) => tasks.map(t => t.ticket ?? t.ref).join(", ");
-		const waiting = state.plan.tasks.filter(waitsOnPr), open = state.plan.tasks.filter(t => OPEN.has(t.status) && !waitsOnPr(t));
+		// What somebody else owns or another live session holds is not this session's to finish: it stays under the old parent.
+		const own = state.plan.tasks.filter(t => !t.owner && !t.holder);
+		const waiting = own.filter(waitsOnPr), open = own.filter(t => OPEN.has(t.status) && !waitsOnPr(t));
 		if (open.length) return { why: `${named(open)} ${open.length === 1 ? "is" : "are"} still open`, next: "Finish or drop what is open" };
 		if (waiting.length) return { why: `${named(waiting)} ${waiting.length === 1 ? "waits" : "wait"} on a PR`, next: "Once merged, close with the PR as evidence" };
 		if (settlement.owesClose()) return { why: "the plugin still owes a close", next: "Wait for the plugin to make it" };
-		if (delegates.running()) return { why: "a subagent is still running", next: "Wait for it to finish" };
 	}
 	// The due lines, marked as said once the read answers, in `on`, the memory of the session the call started in; `open` is read from the plan when the job runs. A read that
 	// fails other than by `issue_not_found`, or outlasts `LIMITS.parentReadMs`, leaves them unsaid, for the next result.
@@ -2545,6 +2627,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// The delegates' findings, failures and untracked runs, and the lines of a Workflow run, each told once.
 		const delegate: TodoNotice[] = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line): TodoNotice => ({ kind: "lead", line }))] : [];
 		const lead = leadLines(ctx);
+		// The claim result's line, when its hook ended before taking it.
+		if (main(ctx) && isCurrentLead(ctx) && mem.moved) { lead.push(mem.moved); mem.moved = undefined; saveSoon(); }
 		// A deferred delegate line is marked, and saved, by its ack.
 		if ((acks ? 0 : delegate.length) || lead.length) saveSoon();
 		return { delegate, lead };
@@ -2553,9 +2637,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
 	// `quiet`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
-	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false, force = false, user = false }: { quiet?: boolean; force?: boolean; user?: boolean } = {}): Promise<TodoOutcome> {
+	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false, force = false, user = false, reasonInTask = false }: { quiet?: boolean; force?: boolean; user?: boolean; reasonInTask?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
 			const call = newCall();
+			call.reasonInTask = reasonInTask;
 			const refusal = entryRefusal(ctx);
 			if (refusal === "identity") {
 				const text = IDENTITY_CHANGED;
@@ -2711,8 +2796,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (sub === "ref") return { text: await pinRef(ctx, arg), changed: false };
 		if (sub === "workspace") return { text: await pinWorkspace(ctx, arg), changed: false };
 		const user = setting("USER") || "user";
-		// `/todo block [task] [-- reason]`.
-		const reasoned = /^(?:([\s\S]*?)\s+)?--(?:\s+([\s\S]*))?$/.exec(arg ?? "");
 		const supported: Record<"" | Exclude<(typeof TODO_COMMANDS)[number], (typeof PLAN_COMMANDS)[number]>, PlanParams> = {
 			"": { op: "view" },
 			start: { op: "start", task: arg },
@@ -2720,14 +2803,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			drop: { op: "drop", task: arg, message: commandDropMessage(user) },
 			rm: { op: "rm", task: arg, message: commandRmMessage(user) },
 			append: { op: "append", items: arg ? [arg] : [] },
-			block: { op: "block", task: reasoned ? reasoned[1] : arg, reason: reasoned?.[2] },
+			// `[task] [-- reason]`, split once the plan is read (see `splitReason`).
+			block: { op: "block", task: arg },
 			unblock: { op: "unblock", task: arg },
 			// The user takes a task over from a session that crashed, and continues it here.
 			takeover: { op: "start", task: arg, takeover: true },
 		};
 		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return { text: commandUnavailableLine(sub, TODO_COMMANDS), changed: false };
 		const params = supported[sub as keyof typeof supported];
-		const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true });
+		const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true, reasonInTask: sub === "block" });
 		return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
 	}
 
@@ -2932,14 +3016,24 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				if (!next.adopt) { finished(); return; }
 				let applied = false;
+				const left = moves ? [...state.plan.tasks] : [];
 				try {
 					await owned(job, target, workspace, { silent: true });
 					applied = await adoptParent(job, target, ctx, workspace);
-				} catch (error) { if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } } throw error; }
+				} catch (error) {
+					if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } }
+					// Somebody else holds the issue: the claim's own result says why the plan stays.
+					if (moves && error instanceof OwnershipRefused) {
+						mem.moved = unmovedClaimLine(target, from, reasonOf(error));
+						mem.toldClaims.add(toldKey(target, "refused"));
+						persist(job);
+					}
+					throw error;
+				}
 				// The parent is adopted: a hinted record of this claim ends here, and no hook keeps it again.
 				finished();
 				if (moves) {
-					nativeMirror.moved();
+					nativeMirror.moved(left);
 					mem.moved = movedClaimLine(target, from, wording);
 					persist(job);
 				}
@@ -3295,14 +3389,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				return undefined;
 			},
 			async keptClaim(ctx, deadline) {
-				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || (!state.plan.parent && !mem.unqualified.size)) return undefined;
+				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || (!state.plan.parent && !mem.unqualified.size && !mem.moved && ![...mem.claimNotes.values()].some(n => n.deciding))) return undefined;
 				const session = currentId;
 				// Whether the plan moved is the queued step's to find. A bare id is qualified by the pin queued behind the claim: the told mark is keyed by the qualified ref, so another project's same short id is its own claim.
 				// A later process also waits for its own bind to restore the plan parent a saved claim is judged against.
 				if (mem.unqualified.size || [...mem.claimNotes.values()].some(n => n.qualifying || n.deciding)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
 				if (currentId !== session) return undefined;
 				const moved = mem.moved;
-				if (moved) { mem.moved = undefined; return moved; }
+				if (moved) { mem.moved = undefined; persist(NO_JOB); return moved; }
 				const stillQualifying = (entry: { ref: string; workspace: string }) => [...mem.claimNotes.values()].some(n => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
 				// A saved claim is qualified now, within what the hook has left. A try counts only when the pin asked Kata with time to be answered; an issue or folder that is gone, or enough tries, drops it.
 				const pinSaved = async (key: string, entry: SavedClaim): Promise<string | undefined> => {
@@ -3352,28 +3446,30 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (entry.hinted || stillQualifying(entry) || mem.stepping.has(key)) continue;
 					const pinned = await pinSaved(key, entry);
 					if (!pinned || currentId !== session || state.plan.parent !== parent) continue;
-					const next = savedNext(pinned, false, parent);
+					const kept = planKeeps();
+					const next = savedNext(pinned, false, parent, mem.lead.has(keptKey(pinned, kept)));
 					// The claim's own step died with its process before it kept the claim (owner checked, expiry dropped, attention started): it is kept here before it is told. A keep that timed out
 					// or met an outage leaves the record and the told key for the next hook; a refusal means the claim is not ours to keep, and nothing is told.
 					if (next.how === "keep" && await keepSaved(key, entry, pinned, !!next.plan) !== "kept") continue;
 					const why = next.tell;
 					settle(mem, key, entry, "finish");
 					if (!why) continue;
-					if (!mem.lead.once(`kept-claim:${pinned}`)) continue;
+					if (!mem.lead.once(why === "kept" ? keptKey(pinned, kept) : `kept-claim:${pinned}`)) continue;
 					mem.toldClaims.add(toldKey(pinned, why));
 					persist(NO_JOB);
-					return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording, planKeeps());
+					return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording, kept);
 				}
 				for (const note of mem.claimNotes.values()) {
 					// A claim whose adoption failed (outage, refusal) is not kept. A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
 					if (note.failed || note.qualifying || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
-					const why = savedNext(note.ref, false, parent, undefined, note.hadPlan || note.outcome === "kept").tell;
-					if (!why || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
+					const kept = note.kept ?? planKeeps(), key = configuredRef() ? `kept-claim:${note.ref}` : keptKey(note.ref, kept);
+					const why = savedNext(note.ref, false, parent, configuredRef() ? undefined : mem.lead.has(key), note.hadPlan || note.outcome === "kept").tell;
+					if (!why || !mem.lead.once(key)) continue;
 					mem.toldClaims.add(toldKey(note.ref, why));
 					note.told = true;
 					// Saved here, not queued: this runs in the claim's own hook, which ends right after, and a later process must find the mark.
 					persist(NO_JOB);
-					return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording, note.kept ?? planKeeps());
+					return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording, kept);
 				}
 				return undefined;
 			},
@@ -3396,6 +3492,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			batch,
 			command,
+			past: () => state.native.past,
 			mirror: nativeMirror.mirror,
 			recovery: nativeMirror.recovery,
 			mirrorFailed: nativeMirror.mirrorFailed,

@@ -304,6 +304,44 @@ test("items instead of task is refused, naming the argument, and closes nothing;
   expect(await statusOf(running)).toBe("closed");
 });
 
+test("an op that names its task in another argument is refused and leaves the task in progress open", async () => {
+  const a = lead();
+  const parent = await a.plan(["Running task", "Other task"]);
+  const running = (await childOf(parent, "Running task")).qualified_id;
+  for (const op of ["done", "drop", "block"]) {
+    for (const wrong of [{ content: "Other task" }, { id: "x" }, { ref: running }, { task: "  " }, { items: [] }]) {
+      expect(await refused(a, op, { ...wrong, ...proof })).toContain("`task`");
+    }
+  }
+  expect((await show(running)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "in_progress" } });
+});
+
+test("/todo block takes a title holding -- whole, and a reason after it", async () => {
+  const a = lead();
+  const parent = await a.plan(["Active now", "Run tests -- all of them"]);
+  const [active, titled] = [(await childOf(parent, "Active now")).qualified_id, (await childOf(parent, "Run tests -- all of them")).qualified_id];
+  await a.core.todo.command(a.ctx, "block Run tests -- all of them");
+  expect((await show(titled)).issue.metadata["todo.status"]).toBe("blocked");
+  expect((await show(active)).issue.metadata["todo.status"]).toBe("in_progress");
+  await a.core.todo.command(a.ctx, "unblock Run tests -- all of them");
+  await a.core.todo.command(a.ctx, "block Run tests -- all of them -- waiting on CI");
+  expect((await show(titled)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting on CI" });
+});
+
+test("of two tasks of one title with one open, done, drop and block mean the open one and start and rm ask", async () => {
+  const a = lead();
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Other"] }, { phase: "Ship", items: ["Check it"] }, { phase: "Release", items: ["Check it"] }] }));
+  const copies = (await show(parent)).children.filter((c: { title: string }) => c.title === "Check it") as { qualified_id: string; metadata: Record<string, string> }[];
+  const [build, ship, release] = ["Build", "Ship", "Release"].map(phase => copies.find(c => c.metadata["todo.phase"] === phase)!.qualified_id);
+  await ok(a, "done", { task: "Check it", phase: "Build", ...proof });
+  await ok(a, "done", { task: "Check it", phase: "Ship", ...proof });
+  for (const op of ["start", "rm"]) expect(await refused(a, op, { task: "Check it", ...proof })).toContain(build);
+  await ok(a, "block", { task: "Check it", reason: "Waiting on a reply" });
+  expect((await show(release)).issue.metadata["todo.status"]).toBe("blocked");
+  await ok(a, "done", { task: "Check it", ...proof });
+  expect([await statusOf(ship), await statusOf(release)]).toEqual(["closed", "closed"]);
+});
+
 test("two tasks of one title are refused unqualified and picked by phase or ref, and a phase that does not hold the task is refused", async () => {
   const a = lead();
   const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Only build"] }, { phase: "Ship", items: ["Check it"] }] }));

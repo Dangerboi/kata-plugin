@@ -109,6 +109,8 @@ test("a ticket item done with its ticket is open again once somebody reopens the
   await ok(a, "done", { task: second, ...proof });
   await kata(["reopen", now, "--json"]);
   expect(await statusOf(a, first)).toBe("pending");
+  // A list host must not finish it again with the proof it has already spent.
+  expect((await tasks(a)).find(t => t.content === first)!.reopened).toBe(true);
   expect(await statusOf(a, second)).toBe("completed");
 
   await kata(["reopen", later, "--json"]);
@@ -117,4 +119,40 @@ test("a ticket item done with its ticket is open again once somebody reopens the
   await ok(b, "done", { task: second, ...proof });
   expect((await show(later)).issue.status).toBe("closed");
   expect(await closesOf(later)).toHaveLength(2);
+});
+
+test("an open step renamed or moved by a person is left as theirs, and the step gets an issue of its own", async () => {
+  const elsewhere = await ticketRef("Umbrella for a moved step");
+  const a = lead();
+  const parent = await a.plan(["Renamed while open", "Moved while open", "Keep the plan open"]);
+  const [renamed, moved] = [await childRef(parent, "Renamed while open"), await childRef(parent, "Moved while open")];
+  await kata(["edit", renamed, "--title", "A person's own title", "--json"]);
+  await kata(["edit", moved, "--parent", elsewhere, "--json"]);
+  await ok(a, "append", { items: ["Renamed while open"] });
+  await ok(a, "append", { items: ["Moved while open"] });
+  expect(await statuses(parent, "Renamed while open")).toEqual(["open"]);
+  expect(await statuses(parent, "Moved while open")).toEqual(["open"]);
+  expect((await show(renamed)).issue.title).toBe("A person's own title");
+});
+
+test("a plan made while Kata was down replays into new issues, not into the finished ones of the same titles", async () => {
+  const umbrella = await ticketRef("Named parent of a replay");
+  const named = () => lead(undefined, undefined, undefined, undefined, { KATA_REF: umbrella });
+  const before = named();
+  await ok(before, "init", { items: ["Run the tests", "Write the notes"] });
+  for (const task of ["Run the tests", "Write the notes"]) await ok(before, "done", { task, ...proof });
+  const finished = await titled(umbrella, "Write the notes");
+
+  const offline = named();
+  fault.unreachable = () => true;
+  await ok(offline, "init", { items: ["Run the tests", "Write the notes"] });
+  await ok(offline, "start", { task: "Run the tests" });
+  await ok(offline, "done", { task: "Write the notes", ...proof });
+  fault.unreachable = undefined;
+  await ok(offline, "view");
+  const running = await titled(umbrella, "Run the tests");
+  expect(running.map(c => [c.status, c.metadata["todo.status"]]).sort()).toEqual([["closed", "completed"], ["open", "in_progress"]]);
+  const notes = await titled(umbrella, "Write the notes");
+  expect(notes.map(c => c.status)).toEqual(["closed", "closed"]);
+  expect(await closesOf(finished[0].short_id)).toHaveLength(1);
 });
