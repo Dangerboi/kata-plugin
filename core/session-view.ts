@@ -27,7 +27,7 @@ interface SessionViewEngine {
 	retryHeld(ctx: HostContext): Promise<unknown>;
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	actorConfirmed(session: string | undefined): string | undefined;
-	candidate(cwd: string): { project?: string; own?: boolean };
+	candidate(cwd: string): { project?: string; unchosen?: boolean };
 	workspaceProject(folder: string): Promise<string | undefined>;
 	teammate(): string;
 	teammateImplicit(): boolean;
@@ -106,7 +106,7 @@ export function createSessionView(e: SessionViewEngine) {
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
 		const target = parent ? undefined : e.candidate(ctx.cwd);
 		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
-			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : target!.own ? undefined : target!.project ?? await e.workspaceProject(ctx.cwd), ...target?.own ? { ownProject: true as const } : {},
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : target!.unchosen ? undefined : target!.project ?? await e.workspaceProject(ctx.cwd), ...target?.unchosen ? { chosenLater: true as const } : {},
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), ...(e.teammateImplicit() ? { teammateDefault: true as const } : {}), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : contractError, contractSource: opts.context === false ? undefined : contractSource,
