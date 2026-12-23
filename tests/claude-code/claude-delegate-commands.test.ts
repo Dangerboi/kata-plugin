@@ -433,3 +433,12 @@ test("a ticket from one project worked in a folder of a third project still tell
 		expect(lines[0]).toContain("kata create --project thirdproj");
 	} finally { rmSync(home, { recursive: true, force: true }); rmSync(third, { recursive: true, force: true }); }
 });
+
+test("a subagent's close that cites a test it never ran is noted in its own tool results", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-cites");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const run = (command: string) => h.agentCall("agent-cites", "Bash", { command }, (e: any) => ({ ...e, result: "", text: "" }));
+	const results = [await run("ls"), await run(`kata close ${ref} --done --message '${MESSAGE}' --test 'bun test'`), await run("ls")];
+	expect(results.flatMap(result => result.context ?? []).join("\n")).toContain("cites test:bun test");
+});

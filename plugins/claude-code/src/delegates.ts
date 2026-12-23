@@ -4,7 +4,7 @@ import { describe, type DelegateOutcome, type StoredDelegate } from "../core/del
 import { LIMITS } from "../core/limits";
 import { PLUGIN_SETS, PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
-import type { Session } from "./host";
+import type { RunContext, Session } from "./host";
 import { enter, homeRecord, homeSession, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
 
@@ -55,6 +55,13 @@ async function find($: EngineInterface, agentId: string): Promise<Found | undefi
 	if (found.record || !rt.spawning.size) return found;
 	await waitFor($, rt, Promise.allSettled([...rt.spawning]), SPAWN_MS);
 	return lookup(rt, session, agentId);
+}
+
+// The context the core knows a subagent by: its record's id (the engine's when no record holds it) and the session that holds the record.
+// Notes and refs written under the engine's id would be read by nobody.
+export async function subagentContext($: EngineInterface, rt: Runtime, live: Session, agentId: string): Promise<RunContext> {
+	const found = await find($, agentId);
+	return contextOf($, rt, found?.session ?? live, found?.record?.id ?? agentId);
 }
 
 // Kata's hook gives a subagent no contract. A delegate's own inbox opens its prompt and then arrives on its tool results.

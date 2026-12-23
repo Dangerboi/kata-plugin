@@ -2,7 +2,7 @@ import type { EngineInterface, Hook, Next } from "claude-code";
 import { TODO_SCHEMA } from "../core/todo-tool";
 import { DESCRIPTION, tagged } from "../core/wording";
 import { LEAD_RECIPIENT } from "../core/session-ledger";
-import { delegateOffered, delegateTodo } from "./delegates";
+import { delegateOffered, delegateTodo, subagentContext } from "./delegates";
 import { mcpVerb } from "../core/mcp";
 import { contextOf, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
@@ -84,7 +84,7 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (rt?.bound && latest && e.agentId !== undefined && e.tool === "Bash" && typeof e.command === "string" && done?.deny === undefined) {
 		const content = typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text;
 		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
-		await rt.core.tools.learn(contextOf($, rt, latest.held, e.agentId), { shell: { command: e.command, background: e.run_in_background === true }, isError: done?.isError === true, content, ...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }) }).catch(rt.debug);
+		await rt.core.tools.learn(await subagentContext($, rt, latest.held, e.agentId), { shell: { command: e.command, background: e.run_in_background === true }, isError: done?.isError === true, content, ...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }) }).catch(rt.debug);
 	}
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {

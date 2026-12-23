@@ -117,6 +117,15 @@ test("the lead is labelled with an issue it closes in its shell, by the qualifie
   expect(labelsNow().sort()).toEqual([`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
 });
 
+test("a close piped to another command labels the lead only once Kata shows the issue closed", async () => {
+  const a = lead();
+  const closed = await ticketRef("Piped ticket"), open = await ticketRef("Open ticket");
+  await kata(["close", closed.split("#").pop()!, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"]);
+  for (const ref of [closed, open]) await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${closed}`]);
+});
+
 test("the lead is labelled with an issue it closes through MCP, once: a failed or a repeated MCP close labels nothing more", async () => {
   const a = lead(), mcp = kataMcp({ binary, cwd, env });
   try {

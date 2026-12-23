@@ -4,7 +4,7 @@
 // (a resume, a restart or a trim means "since start" is unknown, and an unknown record is silent, never "ran nothing").
 import { LIMITS } from "./limits";
 import type { KataShell } from "./shell";
-import { provenSegments } from "./shell-lex";
+import { foldDirs, provenSegments } from "./shell-lex";
 import { TEST_COMMANDS } from "./seen";
 
 export const LEAD_ACTOR = "";
@@ -17,23 +17,55 @@ export function exercisedByNoTest(place: string): boolean {
 	return dot > 0 && NO_TEST_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
-const normal = (text: string) => text.trim().replace(/\s+/g, " ");
+// A command as it was written, on one line: what a note shows.
+const shown = (text: string) => text.replace(/\\\n/g, "").trim().replace(/\s+/g, " ");
 
-// The simple commands a passing shell command proves ran, whitespace-normalised: a segment counts when the command's own exit proves it (the last of its chain, or only `&&` after it,
-// nothing but `&&` before it from a `|` or `||`), never one behind `;`, `||` or a pipe, and never a `kata` command. Each once, without its leading variable assignments.
-export function provenRuns(shell: Pick<KataShell, "commands">, command: string, cwd?: string): string[] {
+// A folder as far as the text tells it: absolute, or the trailing part of a path whose start is unknown. Undefined: unknown.
+function folderOf(dir: string | null | undefined): string | undefined {
+	if (!dir) return undefined;
+	let text = dir.replace(/\\/g, "/");
+	if (text.startsWith("~")) { if (!text.startsWith("~/")) return undefined; text = text.slice(2); }
+	const root = /^(?:[A-Za-z]:)?\//.exec(text)?.[0] ?? "", parts: string[] = [];
+	for (const part of text.slice(root.length).split("/")) {
+		if (!part || part === ".") continue;
+		if (part !== "..") parts.push(part);
+		else if (parts.length) parts.pop();
+		else if (!root) return undefined;
+	}
+	return root + parts.join("/") || undefined;
+}
+const absolute = (dir: string) => /^(?:[A-Za-z]:)?\//.test(dir);
+const endsIn = (dir: string, tail: string) => dir === tail || dir.endsWith(`/${tail}`);
+// Two folders, both known, that cannot be one: two absolute paths that differ, else neither path ends in the other.
+const differ = (a: string | undefined, b: string | undefined) => !!a && !!b && (absolute(a) && absolute(b) ? a !== b : !endsIn(a, b) && !endsIn(b, a));
+
+// A command an actor ran: `text` as a note shows it, `key` its words without quoting or line continuations, `dir` the folder it ran in when the text or the host names one.
+export type Run = { text: string; key: string; dir?: string };
+type Segment = ReturnType<typeof provenSegments>[number];
+
+function runOf(command: string, { words, context, dir }: Segment): Run | undefined {
+	const own = words.slice(context.index);
+	if (!own.length) return undefined;
+	const folder = folderOf(foldDirs(dir, context.directories));
+	return { text: shown(command.slice(own[0].start, own[own.length - 1].end)), key: own.map(word => word.value).join("\0"), ...folder ? { dir: folder } : {} };
+}
+
+// The simple commands a passing shell command proves ran: a segment counts when the command's own exit proves it (the last of its chain, or only `&&` after it,
+// nothing but `&&` before it from a `|` or `||`, inside `( … )` when the subshell itself is proven), never one behind `;`, `||` or a pipe, and never a `kata` command.
+// Each without its leading variable assignments. `cwd`: the folder the host says this call ran in, undefined when it names none.
+export function provenRuns(shell: Pick<KataShell, "commands">, command: string, cwd?: string): Run[] {
 	const kata = shell.commands(command, cwd).map(invocation => invocation.executable.start);
-	const found = new Set<string>();
-	const add = (text: string) => { const one = normal(text); if (one && one.length <= LIMITS.ranTextMax) found.add(one); };
-	for (const { words, context, proven } of provenSegments(command, cwd)) {
+	const found: Run[] = [];
+	for (const segment of provenSegments(command, cwd, true)) {
+		const { words, proven } = segment;
 		if (!proven || !words.length) continue;
 		const first = words[0].start, last = words[words.length - 1].end;
 		if (kata.some(at => at >= first && at < last)) continue;
-		// Once, without its leading variable assignments: a cited command is reduced the same way when it is matched.
-		const own = words.slice(context.index);
-		if (own.length) add(command.slice(own[0].start, own[own.length - 1].end));
+		// A cited command is reduced the same way when it is matched.
+		const run = runOf(command, segment);
+		if (run) found.push(run);
 	}
-	return [...found];
+	return found;
 }
 
 // The commands that read or run tests only. A segment whose program is not one of these, or that redirects its output into a file, may write files.
@@ -57,17 +89,17 @@ export function mayWrite(command: string): boolean {
 }
 
 // `unknownPast`: the actor ran or wrote things before this record began (its session was resumed, or it was dropped for room), so what the record lacks proves nothing.
-type Own = { runs: string[]; trimmed: boolean; unknownPast: boolean; wrote: Set<string>; unknownWrites: boolean };
+type Own = { runs: Run[]; trimmed: boolean; unknownPast: boolean; wrote: Set<string>; unknownWrites: boolean };
 
 export interface ActorRecord {
 	// A passing shell command's proven segments (see `provenRuns`).
-	record(actor: string, runs: readonly string[]): void;
+	record(actor: string, runs: readonly Run[]): void;
 	wrote(actor: string, places: readonly string[]): void;
 	// The actor wrote something the record cannot name: a shell command that may write files, or a write call that names no file.
 	wroteUnknown(actor: string): void;
 	// Whether the record can say what the actor ran: something recorded, nothing trimmed, not a resumed session.
 	known(actor: string): boolean;
-	// Whether `cited` is one of the actor's recorded segments exactly, or a chain every part of which (a `cd` aside) is.
+	// Whether every command of `cited` (a `cd` aside) is one the actor ran, in no folder known to differ from the one `cited` names.
 	ran(actor: string, cited: string): boolean;
 	// The most recent distinct commands the actor ran, newest first.
 	recent(actor: string, count?: number): string[];
@@ -109,10 +141,12 @@ export function createActorRecord(enabled = true): ActorRecord {
 		record(actor, runs) {
 			if (none || !runs.length) return;
 			const mine = own(actor);
-			for (const text of runs) {
-				const at = mine.runs.indexOf(text);
+			for (const run of runs) {
+				// A command too long to keep leaves the record incomplete, as one dropped for room does.
+				if (run.text.length > LIMITS.ranTextMax) { mine.trimmed = true; continue; }
+				const at = mine.runs.findIndex(old => old.key === run.key && old.dir === run.dir);
 				if (at >= 0) mine.runs.splice(at, 1);
-				mine.runs.push(text);
+				mine.runs.push(run);
 			}
 			if (mine.runs.length > LIMITS.ranMax) { mine.runs.splice(0, mine.runs.length - LIMITS.ranMax); mine.trimmed = true; }
 		},
@@ -126,16 +160,11 @@ export function createActorRecord(enabled = true): ActorRecord {
 		wroteUnknown(actor) { if (none) return; const mine = own(actor); mine.unknownWrites = true; mine.wrote.clear(); },
 		known: actor => { const mine = actors.get(actor); return !none && !!mine?.runs.length && !mine.trimmed && !mine.unknownPast; },
 		ran(actor, cited) {
-			const runs = actors.get(actor)?.runs ?? [], text = normal(cited);
-			if (!text || runs.includes(text)) return !!text;
-			const parts: string[] = [];
-			for (const { words, context } of provenSegments(cited)) {
-				const mine = words.slice(context.index);
-				if (mine.length && mine[0].value !== "cd") parts.push(normal(cited.slice(mine[0].start, mine[mine.length - 1].end)));
-			}
-			return parts.length > 0 && parts.every(part => runs.includes(part));
+			const runs = actors.get(actor)?.runs ?? [];
+			const parts = provenSegments(cited).flatMap(segment => segment.words[segment.context.index]?.value === "cd" ? [] : runOf(cited, segment) ?? []);
+			return parts.length > 0 && parts.every(part => runs.some(run => run.key === part.key && !differ(run.dir, part.dir)));
 		},
-		recent: (actor, count = LIMITS.seenShown) => [...actors.get(actor)?.runs ?? []].reverse().slice(0, count),
+		recent: (actor, count = LIMITS.seenShown) => [...new Set([...actors.get(actor)?.runs ?? []].reverse().map(run => run.text))].slice(0, count),
 		docsOnly(actor) {
 			const mine = actors.get(actor);
 			return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
