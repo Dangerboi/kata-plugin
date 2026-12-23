@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { daemonUnavailable, federationOffline } from "../support/kata-errors";
+import { MISSING_ID } from "../support/kata-fixture";
 import { snapshotEntry } from "../../core/saved-state";
 import { LIMITS } from "../../core/limits";
 import { statusText } from "../../core/session-status";

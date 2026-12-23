@@ -55,12 +55,13 @@ export function createSessionView(e: SessionViewEngine) {
 			else if (asked.kind === "other") debug(asked.error);
 		} catch (error) { debug(error); }
 	}
+	const noAddress = ({ none, unconfirmed }: SessionView["inbox"]): InboxView => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
 	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean } = {}): Promise<InboxView> {
 		const inbox = box.describe();
-		if (opts.nativeInbox && !inbox.address) return { none: inbox.none, native: true };
+		if (opts.nativeInbox && !inbox.address) return { ...noAddress(inbox), native: true };
 		const hook = opts.nativeInbox && opts.harness ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
 		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind === "unknown" ? "unknown" as const : "none" as const, text: hookText(hook!, opts.harness!).replace(/^.*? — /, "") } } } : {};
-		if (!inbox.address) return { none: inbox.none };
+		if (!inbox.address) return noAddress(inbox);
 		try {
 			const { text, counts } = await box.render(ctx, inbox.address);
 			return { address: inbox.address, text, counts, ...native };
@@ -96,6 +97,7 @@ export function createSessionView(e: SessionViewEngine) {
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";
 		if (read?.failed !== undefined) { inbox.delivery = "failed"; inbox.code = read.code; }
 		const { contract, error: contractError } = box.contractOf(ctx), contractSource = box.contractSource();
+		const contractMissing = opts.context !== false && await box.contractMissing(ctx);
 		// A host's own answer for the contract (`opts.hook`) stands; otherwise Kata's offline status is read.
 		let hook: AgentHook | undefined = opts.hook, attentionHook: AgentHook | undefined = e.attentionRead();
 		if (!hook && opts.harness && opts.attention && !attentionHook) {
@@ -110,7 +112,7 @@ export function createSessionView(e: SessionViewEngine) {
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : target!.unchosen ? undefined : target!.project ?? await e.workspaceProject(ctx.cwd), ...target?.unchosen ? { chosenLater: true as const } : {},
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), ...(e.teammateImplicit() ? { teammateDefault: true as const } : {}), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
-			contractError: opts.context === false || contract ? undefined : contractError, contractSource: opts.context === false ? undefined : contractSource,
+			contractError: opts.context === false || contract ? undefined : contractError, contractSource: opts.context === false ? undefined : contractSource, ...contractMissing ? { contractMissing: true as const } : {},
 			settings: { executable: e.executable, executableSetting: e.executableSetting, refGuard: e.refGuardOn(), liveInbox: !!e.liveInbox, debug: !!debugFileOf(e.debugFile), contractSource, ...e.settingsReport?.() } };
 	}
 
