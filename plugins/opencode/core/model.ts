@@ -127,6 +127,11 @@ export function isPrWaitMessage(meta: Record<string, unknown>, pr: string): bool
 	if (message === waitingOnMerge(pr)) return true;
 	return wroteReviewWait(meta, pr) ? message === meta[META.prWait] : isReviewWait(message, pr);
 }
+// Whether the message still begins with the wait the plugin wrote, whatever was added after it.
+export function opensAsPrWait(meta: Record<string, unknown>): boolean {
+	const message = meta[META.attentionMsg], pr = httpsUrl(meta[META.prUrl]);
+	return pr !== undefined && typeof message === "string" && (message.startsWith(waitingOnMerge(pr)) || message.startsWith(waitingOnReviewReason(pr)));
+}
 export function ownPrWait(meta: Record<string, unknown>): boolean {
 	const url = httpsUrl(meta[META.prUrl]);
 	return meta[META.attention] === "needs-human" && url !== undefined && isPrWaitMessage(meta, url);

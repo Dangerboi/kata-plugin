@@ -759,6 +759,10 @@ function isPrWaitMessage(meta, pr) {
     return true;
   return wroteReviewWait(meta, pr) ? message === meta[META.prWait] : isReviewWait(message, pr);
 }
+function opensAsPrWait(meta) {
+  const message = meta[META.attentionMsg], pr = httpsUrl(meta[META.prUrl]);
+  return pr !== undefined && typeof message === "string" && (message.startsWith(waitingOnMerge(pr)) || message.startsWith(waitingOnReviewReason(pr)));
+}
 function ownPrWait(meta) {
   const url = httpsUrl(meta[META.prUrl]);
   return meta[META.attention] === "needs-human" && url !== undefined && isPrWaitMessage(meta, url);
@@ -7051,7 +7055,7 @@ function createDelegates(env) {
     const status = metadata?.[META.status];
     if (status === "blocked")
       return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-    return status === "completed" && !!metadata?.[META.prUrl] && metadata[META.attention] === "needs-human" && !isPluginAttention(metadata[META.attentionMsg], runName(r));
+    return status === "completed" && metadata?.[META.attention] === "needs-human" && opensAsPrWait(metadata);
   }
   function ownFlag({ metadata }, r) {
     const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];

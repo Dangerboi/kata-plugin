@@ -560,3 +560,14 @@ test("a question an idle agent asked stays when its next turn works, since a wak
   expect(metadata["work.attention"]).toBe("needs-human");
   expect(metadata["work.attention_msg"]).toBe("Which API do I keep?");
 });
+
+test("a follow-up takes up an item reopened after its PR merged, though a person flagged it in words of their own", async () => {
+  const text = "Build the reopened widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "again", text, "First pass.");
+  for (const [key, value] of [["todo.status", "completed"], ["work.pr_url", "https://example.test/pr/5"], ["work.attention", "needs-human"], ["work.attention_msg", "Still broken on the phone"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await a.delegates.apply(a.started("again", text));
+  await a.delegates.apply({ type: "ranTool", id: "again" });
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
