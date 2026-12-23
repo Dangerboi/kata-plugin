@@ -144,7 +144,7 @@ export interface ToolsApi {
 	// The one-time line for a claim the lead's shell ran that did not become the plan parent, for a host whose lead may never call todo: why, and how to bind it. Taken like a todo
 	// result's claim line, which then skips it. Undefined when there is none, the host has no way to bind, or the plugin is still looking the claim up.
 	unboundClaim(ctx: HostContext): string | undefined;
-	// The one-time line for a proven claim of another issue than the plan parent, which the plan keeps because it has had items: names both, and says a fresh session that claims it first puts new items there.
+	// The one-time line for a proven claim of another issue than the plan parent: that the plan moved there, or, when it has open work, what keeps it and that claiming it again once nothing is open moves it.
 	// For a host whose hook process ends before the next todo result, so the line must come with the claim's own result. Undefined when none is owed; told once per claimed ref, across processes.
 	// `deadline`: when the host must answer (epoch ms); the wait for a bare claim's pin ends by it.
 	keptClaim(ctx: HostContext, deadline?: number): Promise<string | undefined>;

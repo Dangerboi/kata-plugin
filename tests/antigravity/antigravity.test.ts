@@ -274,7 +274,7 @@ test("a second claim that the plan keeps its parent against is told with the cla
   const told = await next();
   expect(told).toContain(second);
   expect(told).toContain(first);
-  expect(told).toContain("fresh session");
+  expect(told).toContain(`claim ${second} again`);
   await claim(second);
   expect(await next()).not.toContain("still adds");
   await claim(await ticketRef("Refused claim"), 4);

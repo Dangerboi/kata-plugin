@@ -719,7 +719,7 @@ function claimReason(n) {
     case "fixed":
       return "KATA_REF fixes it";
     case "kept":
-      return "a claim sets the parent only of the session's first plan, and this plan already has items";
+      return `the plan moves to a claimed issue only once it has nothing open (then claim ${n.ref} again)`;
     case "unread":
       return `the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}`;
     case "folder":
@@ -729,7 +729,7 @@ function claimReason(n) {
     case "outage":
       return "Kata could not be reached to look the issue up";
     case "pending":
-      return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
+      return "the plugin had not finished looking it up";
   }
 }
 function claimLine(n) {
@@ -744,7 +744,8 @@ function unboundClaimLine(n, wording) {
   const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} before the first plan write, if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
-var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
+var keptClaimLine = (claimed, parent, w, kept = {}) => `Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again and the plan moves there.`;
+var movedClaimLine = (claimed, from, w) => `Kata: claimed ${claimed}. ${from ? `The plan under ${from}` : "The plan"} had nothing open, so it moved: new ${w.advice.tasks} go under ${claimed}.`;
 var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it and claim ${claimed}) in a new session before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
 var LOOKALIKE_TITLE_MAX = 80;
@@ -780,7 +781,7 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
     case "unresolved":
       return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
     case "finding":
-      return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
+      return n.report ? `Kata: ${n.name} ${n.outcome === "failed" ? "failed and " : n.outcome === "aborted" ? "was aborted and " : ""}reported on ${n.ref}; its finding is ${n.handle}` : `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
     case "delegate-failed":
       return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
     case "untracked": {
@@ -978,7 +979,7 @@ ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
 `)}
 To close them there as replaced, call init again with replace: true.`;
 var refConflictLine = (ref, target) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
-var closedParentNewWork = (wording, fromEnv) => fromEnv ? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write." : `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
+var closedParentNewWork = (wording, fromEnv) => fromEnv ? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write." : "claim its issue (`kata claim <ref>`): the plan moves there once it has nothing open.";
 var closedParentLine = (parent, wording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${closedParentNewWork(wording, fromEnv)}`;
 var spawnParentClosedAdvice = (parent, wording, fromEnv = false) => `If the work belongs in ${parent}, reopen it (\`kata reopen ${parent}\`) and spawn the subagent again. Otherwise: ${closedParentNewWork(wording, fromEnv)}`;
 var noPlanYetLine = (wording) => `No todo plan yet. ${wording.planFirst}`;
@@ -1023,6 +1024,7 @@ var delegatedTicketLine = (content, ticket) => `"${content}" works ticket ${tick
 var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 var ticketNotWritableLine = (content, why, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
 var listedTwiceLine = (content, list) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
+var noIssueDoneLine = (content) => `"${content}" has no Kata issue yet, so it cannot be completed: Kata refused to create it. Send it as still open; once it has an issue, close that issue before marking it done.`;
 var newItemDoneLine = (content, list) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 var HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
 var heldHubOutageLine = (parent) => `plan parent${parent ? ` ${parent}` : ""} held; Kata's hub is unreachable, retrying`;
@@ -7821,7 +7823,7 @@ ${newer}` : cut(r.held);
       };
       for (const r of mine)
         if (r.finding && once(r, r.finding))
-          out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome });
+          out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...r.reportedOn && sameRef(r.reportedOn.ref, r.finding.ref) ? { report: true } : {} });
       for (const r of mine)
         if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure))
           out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
@@ -8563,6 +8565,7 @@ function createSettlement(deps) {
       ...deps.held.entries().length ? { held: deps.held.entries() } : {},
       ...owedBackoffs().length ? { throttled: owedBackoffs() } : {}
     }),
+    owesClose: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0,
     owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some((parent) => !parentDone.has(parent)),
     restore(saved) {
       retries.clear();
@@ -9423,7 +9426,7 @@ function lastOfTicket(tasks, prev, listed, led, task, isParent = () => false) {
   const keeps = (other) => OPEN.has(other.status) && other.content !== task.content && (nativeOpen(listed.get(other.content)) || !listed.has(other.content) && (!prev.has(other.content) || !led(other)));
   return !tasks.some((other) => (other.ticket === ticket || !other.ticket && isParent(ticket)) && keeps(other));
 }
-function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, newPlan = false) {
+function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, newPlan = false, owed = new Map) {
   const listed = new Map;
   for (const item of next)
     if (!listed.has(item.content))
@@ -9440,7 +9443,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, newPl
     const group = copies.get(content);
     const task = group && representative(group);
     if (!task) {
-      if (nativeOpen(wanted) && prev.get(content) !== wanted)
+      if (nativeOpen(wanted) ? prev.get(content) !== wanted : wanted === "completed" && owed.has(content))
         adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
       continue;
     }
@@ -9502,11 +9505,11 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, newPl
 var mapOf = (value) => new Map(Object.entries(typeof value === "object" && value ? value : {}));
 var savedNative = (memory, withLeaf = false) => {
   const leaf = withLeaf ? memory.leaf : undefined;
-  return memory.prev.size || memory.phase.size || memory.listed || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...leaf ? { leaf } : {} } : undefined;
+  return memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: [...memory.past] } : {}, ...leaf ? { leaf } : {} } : undefined;
 };
 var nativeMemory = (saved, leaf) => {
   const prev = mapOf(saved?.prev);
-  return { prev, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, leaf };
+  return { prev, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: new Set(Array.isArray(saved?.past) ? saved.past : []), leaf };
 };
 var CHECKED_OPS = new Set(["init", "rm", "start", "done", "drop"]);
 var STATUS_OPS = new Map([["start", "in_progress"], ["done", "completed"], ["drop", "abandoned"]]);
@@ -9646,7 +9649,10 @@ function createNativeMirror(e) {
       for (const f of members)
         memory().notices.add(shownKey(f));
       const tasks = [...new Map(members.flatMap((f) => f.task ? [[f.task.content, f.task]] : [])).values()];
-      uiOf(ctx)?.notify?.(mirrorRefusedLine(message, mirrorStaysLine(listName, tasks, removed)), "warning");
+      const line = mirrorRefusedLine(message, mirrorStaysLine(listName, tasks, removed));
+      uiOf(ctx)?.notify?.(line, "warning");
+      if (!removed && !members[0].task?.ref && !(error instanceof UnresolvedItem))
+        pushNotice(ctx, { kind: "lead", line });
     }
   }
   const statusFailure = (error) => ({ error, outage: false, status: true });
@@ -9977,7 +9983,10 @@ function createNativeMirror(e) {
           phaseOf.set(content, oldPhase);
       }
       const own = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
-      state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, leaf: tipOf(own) };
+      const listed = new Map(items.map((item) => [item.content, item.status]));
+      const owed = new Map([...state.native.owed].filter(([content]) => listed.has(content) && listed.get(content) !== "abandoned" && !state.plan.tasks.some((t) => t.content === content)));
+      const past = new Set([...state.native.past].filter((content) => listed.has(content)));
+      state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, owed, past, leaf: tipOf(own) };
       markSeen(own);
     };
     if (entryRefusal(ctx))
@@ -9992,8 +10001,8 @@ function createNativeMirror(e) {
     await load(job, state.plan.workspace);
     bindRecord();
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
-      const open = items.filter((item) => nativeOpen(item.status));
-      const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
+      const open = items.filter((item) => nativeOpen(item.status) || item.status === "completed" && state.native.owed.has(item.content));
+      const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads, undefined, undefined, undefined, state.native.owed).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
       let wanted = added ? open.filter((item) => added.has(item.content)) : open;
       if (!wanted.length) {
         remember(items);
@@ -10024,8 +10033,10 @@ function createNativeMirror(e) {
           const refused = failureOf(error);
           if (refused.outage)
             throw error;
-          if (!(error instanceof UnresolvedItem))
+          if (!(error instanceof UnresolvedItem)) {
+            oweNew(items, true);
             return [refused];
+          }
           tellUnresolved(ctx, error);
           const left = wanted.filter((item) => !error.items.some((u) => u.content === item.content));
           if (!left.length || left.length === wanted.length)
@@ -10073,13 +10084,21 @@ function createNativeMirror(e) {
       state.native.order = state.native.order.map((content) => content === from ? to : content);
     }
     bindRecord();
-    const known = interrupted ? new Map([...state.native.prev, ...Object.entries(interrupted.landed)]) : state.native.prev;
+    const known = new Map(interrupted ? [...state.native.prev, ...Object.entries(interrupted.landed)] : state.native.prev);
     const asked = new Map;
     for (const item of items)
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
     const session = sid(ctx) ?? "", newPlan = newPlans.has(session) || e.wholeList && ![...state.native.prev.values()].some(nativeOpen);
-    const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})), newPlan);
+    for (const content of state.native.past) {
+      if (nativeOpen(asked.get(content)))
+        state.native.past.delete(content);
+      else
+        known.delete(content);
+    }
+    const isParent = (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent);
+    const steps = diffNativeList(state.plan.tasks, known, items.filter((item) => !state.native.past.has(item.content)), leads, isParent, new Map(Object.entries(interrupted?.tried ?? {})), newPlan, state.native.owed);
+    const unmade = new Set;
     const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
     if (stayed.length)
       memory().lead.push({ key: `left-waiting:${digest(...stayed.map((t) => t.ref))}`, line: stayedOpenLine(stayed.map((t) => `${t.ref} ("${t.content}")`)) });
@@ -10119,6 +10138,9 @@ function createNativeMirror(e) {
             const added = step.start && state.plan.tasks.find((t) => t.content === step.content && OPEN.has(t.status));
             if (added && added.status === "pending" && leads(added))
               await apply(job, { op: "start", task: added.ref }, ctx).catch(afterLanded("start"));
+            const done = asked.get(step.content) === "completed" && state.plan.tasks.find((t) => t.content === step.content && OPEN.has(t.status));
+            if (done && !state.plan.local)
+              await flagCompleted(job, done, lastOfTicket(state.plan.tasks, known, asked, leads, done, isParent), cwd);
             const reopened = closedItem && state.plan.tasks.find((t) => t.ticket && t.content === step.content && OPEN.has(t.status));
             if (reopened)
               await setTicketStatus(job, reopened.ticket, cwd, "pending").catch((error) => {
@@ -10177,6 +10199,11 @@ function createNativeMirror(e) {
           await noteDropFailure(job, ctx, step.task, error, next.outage);
         if (next.outage || next.again)
           failed.add(task.content);
+        if (step.step === "append" && !(error instanceof UnresolvedItem) && !next.status && !next.landed) {
+          if (!next.outage)
+            unmade.add(step.content);
+          state.native.owed.set(step.content, !next.outage);
+        }
         failures.push(next);
       }
       if (interrupted && step.step === "append" && kata.refused() > refusedBefore && kata.started() === startedBefore) {
@@ -10201,7 +10228,7 @@ function createNativeMirror(e) {
       state.named = state.named.filter((t) => !gone.includes(t));
       state.plan.tasks = state.plan.tasks.filter((t) => !gone.includes(t));
     }
-    remember(items, failed);
+    remember(items, new Set([...failed, ...unmade]));
     if (newPlan && failed.size)
       newPlans.add(session);
     else
@@ -10273,6 +10300,11 @@ function createNativeMirror(e) {
     state.native.leaf = last.id;
     seenIds.add(last.id);
   }
+  function oweNew(items, refused) {
+    for (const item of items)
+      if (nativeOpen(item.status) && item.content.trim() && !state.native.prev.has(item.content) && !state.plan.tasks.some((t) => t.content === item.content))
+        state.native.owed.set(item.content, refused);
+  }
   async function mirrorPass(job, ctx, phases) {
     const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
     pendingRenames.delete(session);
@@ -10282,6 +10314,8 @@ function createNativeMirror(e) {
       failures = await mirrorList(job, ctx, phases, renames);
     } catch (error) {
       failures = [failureOf(error)];
+      if (failures[0].outage)
+        oweNew(nativeItems(phases), false);
     } finally {
       if (renames.length)
         pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
@@ -10474,7 +10508,10 @@ function createNativeMirror(e) {
           listApplied(ctx, previous, await mirrorPass(job, ctx, previous), seq);
         }
       }
-      return ops.length && await loadFresh(job) ? refusalOf(job, ops, previous, next) : undefined;
+      const refusal = ops.length && await loadFresh(job) ? await refusalOf(job, ops, previous, next) : undefined;
+      const missing = ops.includes("done") ? targetsOf("done", previous, next).filter((content) => state.native.owed.get(content) === true && !state.plan.tasks.some((t) => t.content === content)) : [];
+      return [refusal, ...missing.map(noIssueDoneLine)].filter(Boolean).join(`
+`) || undefined;
     }, within ?? { ctx }).finally(() => {
       answered = true;
     }), LIMITS.todoApplyMs).then((text) => {
@@ -10558,7 +10595,12 @@ function createNativeMirror(e) {
       } };
     }
   };
+  const moved = () => {
+    for (const content of state.native.prev.keys())
+      state.native.past.add(content);
+  };
   return {
+    moved,
     recovery,
     mirror,
     mirrorFailed,
@@ -14024,6 +14066,18 @@ ${task.content}` : task.ref || task.content;
     return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
   }
   const planOpen = () => state.plan.tasks.some((t) => OPEN.has(t.status));
+  function planKeeps() {
+    const named = (tasks) => tasks.map((t) => t.ticket ?? t.ref).join(", ");
+    const waiting = state.plan.tasks.filter(waitsOnPr), open = state.plan.tasks.filter((t) => OPEN.has(t.status) && !waitsOnPr(t));
+    if (open.length)
+      return { why: `${named(open)} ${open.length === 1 ? "is" : "are"} still open`, next: "Finish or drop what is open" };
+    if (waiting.length)
+      return { why: `${named(waiting)} ${waiting.length === 1 ? "waits" : "wait"} on a PR`, next: "Once merged, close with the PR as evidence" };
+    if (settlement.owesClose())
+      return { why: "the plugin still owes a close", next: "Wait for the plugin to make it" };
+    if (delegates.running())
+      return { why: "a subagent is still running", next: "Wait for it to finish" };
+  }
   async function namedParentNotices(job, ctx, on = mem) {
     const due = namedParentDue(ctx, planOpen(), on);
     if (!due)
@@ -14463,14 +14517,31 @@ ${planText}` : planText;
         }
         if (!adopts)
           return;
-        const next = savedNext(target, claiming && hintedRef(target), undefined, false, undefined, "step");
+        let moves = false, kept;
+        const from = state.plan.parent;
+        if (claiming && main(ctx) && hasPlanned() && !configuredRef() && !hintedRef(target) && !inPlan(target) && !state.plan.local && !namesPlanParent(from, state.aliases, target)) {
+          try {
+            await load(kata.fresh(job), state.plan.workspace);
+            kept = planKeeps();
+            moves = !kept;
+          } catch (error) {
+            debug(error);
+          }
+          if (moves && note)
+            note.hadPlan = false;
+          else if (kept && await closedExplicitParent(job).catch(debug))
+            kept.closed = true;
+        }
+        const next = savedNext(target, claiming && hintedRef(target), undefined, false, moves ? false : undefined, "step");
         const finished = () => {
           if (savedEntry)
             settle(memory, key, savedEntry, "finish");
         };
         if (next.how === "keep") {
-          if (next.tell && note)
+          if (next.tell && note) {
             note.outcome = "kept";
+            note.kept = kept;
+          }
           if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed")
             finished();
           return;
@@ -14495,9 +14566,22 @@ ${planText}` : planText;
           throw error;
         }
         finished();
+        if (moves) {
+          nativeMirror.moved();
+          mem.moved = movedClaimLine(target, from, wording);
+          persist(job);
+        }
         if (claiming && !applied && state.plan.parent)
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
       };
+      if (adopts && note) {
+        note.deciding = true;
+        step.catch(() => {
+          return;
+        }).finally(() => {
+          delete note.deciding;
+        });
+      }
       if (adopts)
         await bounded(step, within(LIMITS.boundMs));
       else
@@ -14994,6 +15078,11 @@ ${planText}` : planText;
           }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
         if (currentId !== session)
           return;
+        const moved = mem.moved;
+        if (moved) {
+          mem.moved = undefined;
+          return moved;
+        }
         const stillQualifying = (entry) => [...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
         const pinSaved = async (key, entry) => {
           const left = untilDeadline(LIMITS.pinWaitMs, deadline);
@@ -15072,10 +15161,10 @@ ${planText}` : planText;
             continue;
           mem.toldClaims.add(toldKey(pinned, why));
           persist(NO_JOB);
-          return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
+          return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording, planKeeps());
         }
         for (const note of mem.claimNotes.values()) {
-          if (note.failed || note.qualifying || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
+          if (note.failed || note.qualifying || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
             continue;
           const why = savedNext(note.ref, false, parent, undefined, note.hadPlan || note.outcome === "kept").tell;
           if (!why || !mem.lead.once(`kept-claim:${note.ref}`))
@@ -15083,7 +15172,7 @@ ${planText}` : planText;
           mem.toldClaims.add(toldKey(note.ref, why));
           note.told = true;
           persist(NO_JOB);
-          return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording);
+          return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording, note.kept ?? planKeeps());
         }
         return;
       },
@@ -16242,10 +16331,14 @@ ${JSON.stringify(changed)}`);
     }).catch(debug);
     if (data.appends === false)
       return null;
-    return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(() => {
+    return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(async () => {
       const { ctx, core } = pick();
-      const notice = core.tools.inbox(ctx);
-      if (notice)
+      const claim = route.child ? undefined : await core.tools.keptClaim(ctx, deadlineOf(extra));
+      const inbox = core.tools.inbox(ctx);
+      const notice = [inbox, claim].filter(Boolean).join(`
+
+`);
+      if (inbox)
         core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
       return notice ?? null;
     });

@@ -80,6 +80,8 @@ interface Settlement {
 	// audit still means to make, not one it left open on purpose (flagged needs-review, closed, or no longer this session's).
 	// A parent not yet audited is owed.
 	owes(): boolean;
+	// A close of a task or ticket is still owed or held.
+	owesClose(): boolean;
 	restore(saved: SettlementSnapshot | undefined): void;
 }
 
@@ -486,6 +488,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			...(deps.held.entries().length ? { held: deps.held.entries() } : {}),
 			...(owedBackoffs().length ? { throttled: owedBackoffs() } : {}),
 		}),
+		owesClose: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0,
 		owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
 		restore(saved) {
 			retries.clear(); autoParents.clear(); pendingCloses.clear(); failures.clear(); flagged.clear(); parentDone.clear(); throttled.clear();

@@ -207,7 +207,7 @@ test("a claim the plan keeps its parent against is told with the claim's own res
   const claim = async () => (await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } }) as any)?.content?.map((part: any) => part.text).join("\n") ?? "";
   const told = await claim();
   expect(told).toContain(`Kata: claimed ${other}. This session still adds`);
-  expect(told).toContain(`Start a fresh session and claim ${other} before the first todo`);
+  expect(told).toContain(`claim ${other} again`);
   expect(await claim()).not.toContain("still adds");
   const next = await app.call({ op: "append", items: ["Pi second task"] });
   expect(next.content.map((part: any) => part.text).join("\n")).not.toContain("not the plan parent");
@@ -439,4 +439,16 @@ test("a ticket close Kata refuses under a code the plugin does not map shows Kat
   const result = await app.call({ op: "done", task: `pitest#${ticket}: only step`, message, evidence });
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain("close rejected");
+});
+
+test("a claim after every task left the plan moves it to the claimed issue", async () => {
+  const app = await start();
+  const other = `pitest#${await issue("Claim on a finished plan")}`;
+  await app.call({ op: "init", items: ["Pi finished task"] });
+  await app.call({ op: "rm", task: "Pi finished task" });
+  await kata(["claim", other, "--json"]);
+  const told = (await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } }) as any).content.map((part: any) => part.text).join("\n");
+  expect(told).toContain(`go under ${other}`);
+  expect((await app.call({ op: "append", items: ["Pi next task"] })).isError).toBeFalsy();
+  expect((await show(other)).children.map((c: any) => c.title)).toEqual(["Pi next task"]);
 });

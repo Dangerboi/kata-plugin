@@ -772,7 +772,7 @@ test("a refusal Kata gives while apply catches the mirror up with omp's committe
   release(); await app.settled();
   expect(refusalsOf(app)).toHaveLength(1);
   refusing = false;
-  // A refused step is sent again when its task changes.
+  // A refused step is sent again with the next list, also when that step did not change.
   expect((await app.call({ op: "start", task: "Plain one" })).isError).toBeUndefined();
   expect(await titles(parent)).toEqual(["Plain one", "Plain start"]);
   expect(refusalsOf(app)).toHaveLength(1);
@@ -1056,7 +1056,9 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   const parent = await app.init(["Write parser"]);
   await kata(["claim", other, "--json"]);
   const [line] = kept(await claimOutput(app, `kata claim ${other} --agent`));
-  expect(line).toBe(`Kata: claimed ${other}. This session still adds todo tasks under ${parent}. Start a fresh session and claim ${other} before the first todo to put new todo tasks there.`);
+  expect(line).toContain(`Kata: claimed ${other}. This session still adds todo tasks under ${parent}: `);
+  expect(line).toContain("is still open");
+  expect(line).toContain(`claim ${other} again`);
   expect(notices(textOf(await app.call({ op: "append", items: ["Write docs"] })))).toEqual([]);
   expect(kept(await claimOutput(app, `kata claim ${other} --agent`))).toEqual([]);
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
@@ -1172,7 +1174,7 @@ test("a claim made after the plan has tasks is told as kept, not as a claim to r
   const parent = await app.init(["Write parser"]);
   await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
   const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
-  expect(line).toContain("only of the session's first plan");
+  expect(line).toContain("once it has nothing open");
   expect(line).not.toContain("runs alone");
   expect(line).toContain(`which stays ${parent}:`);
 });
@@ -1189,19 +1191,50 @@ test("a claim of an issue the same call adds as an item gets no line telling it 
   expect(notices(textOf(appended))).toEqual([]);
 });
 
-test("a claim and /todo ref on a plan whose tasks are all closed are both kept", async () => {
+test("a claim on a plan whose tasks are all closed moves the plan, and the old parent keeps its tasks; a /todo ref after it is kept", async () => {
   const claimed = refOf(await issue("Claim after a finished plan")), named = refOf(await issue("Ref after a finished plan"));
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser"]);
   await app.close("Write parser");
   expect((await app.call({ op: "done", task: "Write parser" })).isError).toBeUndefined();
   await kata(["claim", claimed, "--json"]);
-  expect(kept(await claimOutput(app, `kata claim ${claimed} --agent`))[0]).toContain(`still adds todo tasks under ${parent}`);
-  expect(notices(textOf(await app.call({ op: "append", items: ["Write docs"] })))).toEqual([]);
+  const [line] = kept(await claimOutput(app, `kata claim ${claimed} --agent`));
+  expect(line).toContain(`claimed ${claimed}`);
+  expect(line).toContain(`go under ${claimed}`);
+  const appended = await app.call({ op: "append", items: ["Write docs"] });
+  expect(appended.isError, appended.content[0].text).toBeUndefined();
+  expect(await titles(claimed)).toEqual(["Write docs"]);
   await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
   expect(await titles(named)).toEqual([]);
-  expect(await titles(claimed)).toEqual([]);
-  expect(await titles(parent)).toContain("Write docs");
+  expect(await titles(parent)).toEqual(["Write parser"]);
+});
+
+test("claiming two tickets in a row while a task is open moves nothing", async () => {
+  const first = refOf(await issue("First of two")), second = refOf(await issue("Second of two"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  for (const ref of [first, second]) {
+    await kata(["claim", ref, "--json"]);
+    expect(kept(await claimOutput(app, `kata claim ${ref} --agent`))[0]).toContain("is still open");
+  }
+  expect((await app.call({ op: "append", items: ["Write docs"] })).isError).toBeUndefined();
+  expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
+  expect(await titles(first)).toEqual([]);
+  expect(await titles(second)).toEqual([]);
+});
+
+test("after a move, a step omp still lists finished is neither made again nor removed under the new parent", async () => {
+  const claimed = refOf(await issue("Claim after a mirrored plan"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Old step"]);
+  await kata(["close", await childRef(parent, "Old step"), "--done", "--message", "Closed by the test so that the plan is finished before the claim.", "--test", "true", "--json"]);
+  expect((await app.call({ op: "done", task: "Old step" })).isError).toBeUndefined();
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  expect((await app.call({ op: "append", items: ["New step"] })).isError).toBeUndefined();
+  expect((await app.call({ op: "rm", task: "Old step" })).isError).toBeUndefined();
+  expect(await titles(claimed)).toEqual(["New step"]);
+  expect(await titles(parent)).toEqual(["Old step"]);
 });
 
 test("/todo ref retires an automatic parent that holds no tasks in Kata (its child create was refused)", async () => {
@@ -1222,20 +1255,20 @@ test("a claim made while the plan holds only ticket items is told as kept, with 
   await claimOutput(app, `kata claim ${claimed} --agent`);
   const [line] = notices(textOf(await app.call({ op: "append", items: [`v2test#${ticket}: second step`] })));
   expect(line).toContain(`${claimed} is not the plan parent`);
-  expect(line).toContain("only of the session's first plan");
+  expect(line).toContain("once it has nothing open");
   expect(line).toContain("The plan has no parent issue yet");
 });
 
-test("a claim after the only task was removed is kept: the session has planned", async () => {
+test("a claim after the only task was removed moves the plan: nothing is open", async () => {
   const claimed = refOf(await issue("Claim after rm"));
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser"]);
   await app.call({ op: "rm", task: "Write parser" });
   await kata(["claim", claimed, "--json"]);
-  expect(kept(await claimOutput(app, `kata claim ${claimed} --agent`))[0]).toContain(`still adds todo tasks under ${parent}`);
-  expect(notices(textOf(await app.call({ op: "append", items: ["Write docs"] })))).toEqual([]);
-  expect(await titles(claimed)).toEqual([]);
-  expect(await titles(parent)).toContain("Write docs");
+  expect(kept(await claimOutput(app, `kata claim ${claimed} --agent`))[0]).toContain(`go under ${claimed}`);
+  expect((await app.call({ op: "append", items: ["Write docs"] })).isError).toBeUndefined();
+  expect(await titles(claimed)).toEqual(["Write docs"]);
+  expect(await titles(parent)).not.toContain("Write docs");
 });
 
 test("a claim in a session that starts on its closed automatic parent becomes the new plan's parent", async () => {

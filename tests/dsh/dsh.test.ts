@@ -252,7 +252,8 @@ test("a claim the plan keeps its parent against is told with the claim's own res
 	const claim = `kata claim ${other} --agent`;
 	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
 	const told = await host.callTool(id, "bash", { command: claim, cwd }, ran);
-	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+\\. Start a fresh session and claim ${other} before the first todo_write to put new todo_write items there\\.`));
+	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+: `));
+	expect(told.text).toContain(`claim ${other} again`);
 	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).not.toContain("still adds");
 	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]));
 	expect(next.text).not.toContain("not the plan parent");
