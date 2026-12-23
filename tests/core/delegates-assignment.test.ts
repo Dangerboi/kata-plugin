@@ -616,12 +616,12 @@ test("a spawn's Kata task line makes a plan item under its phase and binds it; t
   expect((await show(parent)).children.filter((c: any) => c.title === "Port module alpha")).toHaveLength(1);
 });
 
-test("a Kata task line next to an item's quoted title binds the existing item and makes none", async () => {
+test("a Kata task line with a new title next to an item's quoted title makes its own item and leaves the quoted one", async () => {
   const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
   const ref = await childRef(parent, "Build the mu widget");
   await a.delegates.apply(a.started("mu", 'Work on "Build the mu widget".\nKata task: Something else'));
-  expect(await a.delegate("mu").assignment()).toContain(ref);
-  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step"]);
+  expect(await a.delegate("mu").assignment()).not.toContain(ref);
+  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step", "Something else"]);
 });
 
 test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once", async () => {
@@ -635,6 +635,26 @@ test("a Kata task line naming a closed item runs untracked with that item as con
   expect(await a.delegate("xi").assignment()).toContain("no Kata issue");
   expect(((await a.view()).text as string)).not.toContain("is closed, so it ran untracked");
   expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
+});
+
+test("every spawn whose Kata task line names a closed item is told", async () => {
+  const a = lead(); await a.plan(["Build the omicron widget", "Lead step"]);
+  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the omicron widget", message: MESSAGE, evidence: EVIDENCE })).failed).toBeUndefined();
+  for (const name of ["first", "second"]) {
+    await a.delegates.apply(a.started(name, "Kata task: Build the omicron widget"));
+    const told = ((await a.view()).text as string).split("\n").filter(l => l.includes("is closed"));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain(`subagent ${name}`);
+  }
+});
+
+test("a spawn that marks a closed item and quotes an open one is told it ran untracked", async () => {
+  const a = lead(); const parent = await a.plan(["Build the pi widget", "Lead step"]);
+  const closed = await childRef(parent, "Build the pi widget");
+  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the pi widget", message: MESSAGE, evidence: EVIDENCE })).failed).toBeUndefined();
+  await a.delegates.apply(a.started("quiet", `task: ${closed}. Unlike "Lead step".`));
+  await a.delegates.apply({ type: "exited", id: "quiet", outcome: "completed" });
+  expect((await a.view()).text as string).toContain("quiet ran untracked");
 });
 
 test("a run that already made the capped number of items by Kata task lines runs the next marker spawn untracked", async () => {
@@ -708,7 +728,7 @@ test("a Kata task line does not hide the refusal of another ticket the text mark
   const a = lead(); await a.plan(["Existing job", "Other step"]);
   const foreign = await ticketRef("Foreign ticket");
   await heldByAnotherDelegate(foreign, "other");
-  await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined), /cannot be delegated|already delegated|held/);
+  await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined), /names more than one/);
 });
 
 // The agents of one Workflow run that share an item: the first holds it, each further one gets a child issue made when it is decided.

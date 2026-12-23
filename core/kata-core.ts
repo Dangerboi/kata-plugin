@@ -410,7 +410,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A delegate that begins arms the verdict cursor (see `./verdicts`), so a verdict on its comments is never missed.
 		began: () => verdicts.arm(),
 		inFolder: delegate => learning.noteDelegateFolder(delegate),
-		debug, label: labels.request,
+		debug, label: labels.request, bounded,
 		clock: now,
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
@@ -2224,6 +2224,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A host that fires no shutdown for the session a switch leaves (Claude Code's /clear and /resume) has it audited as an end here, before the bind replaces its plan.
 		if (switchedAway && endedSession !== currentId && !state.plan.local) await endLead(job).catch(debug);
 		const ending = switchedAway ? leaving() : undefined;
+		// Before the bind resets the plan.
+		if (switchedAway || switchedToFork) delegates.leave(job);
 		let source: Leaving | undefined;
 		if (switchedToFork) source = leaving();
 		// pi: the source's instance handed over what it left at its fork shutdown (read below, after bind, if it did not).

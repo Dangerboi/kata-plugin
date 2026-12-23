@@ -39,6 +39,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A teammate or subagent woken while its earlier end is still being settled in Kata takes its issue up again once that is done, and the report of the run that goes on is no longer lost.
 - The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
 - The line for a subagent that worked no item says it reported on the plan's parent, not that it finished it. Thanks to @salmonumbrella ([#496](https://github.com/Dangerboi/kata-plugin/issues/496)).
+- One marker decides what a subagent works on: with a `task: <ref>` or `Kata task: <title>` line, every other title and ref in its text is context, also when that item is held. Thanks to @salmonumbrella ([#721](https://github.com/Dangerboi/kata-plugin/issues/721)), [#563](https://github.com/Dangerboi/kata-plugin/issues/563).
+- A subagent whose prompt, description or name is exactly an item's title or ref works that item, however short the title; when they name different items, the spawn is refused. Quotes of other scripts («…», 「…」) count as quotes. Thanks to @salmonumbrella ([#720](https://github.com/Dangerboi/kata-plugin/issues/720)).
+- A spawn that names two items whose titles overlap, each quoted on its own, is refused as naming two instead of taking the longer one. Thanks to @salmonumbrella ([#696](https://github.com/Dangerboi/kata-plugin/issues/696)).
+- A Workflow agent's label no longer claims a plan item or ticket: only its prompt does. Thanks to @salmonumbrella ([#745](https://github.com/Dangerboi/kata-plugin/issues/745)).
+- A question a subagent leaves in `work.attention` (`needs-human` or `stuck`, with its message) stays when the subagent ends, until it works again; the hand-back still adds its comment, label and notice. Thanks to @salmonumbrella ([#809](https://github.com/Dangerboi/kata-plugin/issues/809)).
+- Asking a finished subagent something leaves its item alone when the item is blocked or is done but for its pull request: the answer is a comment, and the item keeps waiting. Thanks to @salmonumbrella ([#808](https://github.com/Dangerboi/kata-plugin/issues/808)).
+- A finished subagent's review mark goes only once the subagent works again (its first tool call), not when it is asked a question. Thanks to @salmonumbrella ([#717](https://github.com/Dangerboi/kata-plugin/issues/717)).
+- When a subagent's only report was a question and it then closes its item without a comment, its last report is added. Thanks to @salmonumbrella ([#737](https://github.com/Dangerboi/kata-plugin/issues/737)).
+- A background subagent that ends after `/clear` or `/resume` reports to the plan it was started from, and its item is settled there at once (a Workflow agent's when that session is resumed). Thanks to @salmonumbrella ([#787](https://github.com/Dangerboi/kata-plugin/issues/787)).
+- Returning to a session right after leaving it no longer loses what is saved then.
 
 ## [3.12.0] - 2026-12-20
 

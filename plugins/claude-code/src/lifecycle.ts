@@ -77,7 +77,8 @@ export const onEnd: Hook<"session.end"> = async ($, e, next) => {
 		// debts are its bound session's; the latest session, when the core never switched to it, owes nothing the core knows of.
 		const bound = rt.bound;
 		if (bound) await bound.writer.end(rt.core.session.owes()).catch(rt.debug);
-		if (latest.held !== bound) await latest.held.writer.end(false).catch(rt.debug);
+		if (latest.held.writer !== bound?.writer) await latest.held.writer.end(false).catch(rt.debug);
+		for (const session of rt.open.values()) await session.writer.settled();
 	}
 	return next(e);
 };

@@ -320,9 +320,11 @@ export function nextUse(key: string, id: string): Promise<void> | undefined {
 /** Resolves once the answer to the delegate's latest question is in: a record read before it misses the lead's state. */
 export const awaitAnswer = async (key: string): Promise<void> => { await latestQuestion.get(key); };
 
-export function ranTool(record: StoredDelegate) {
+// On the main thread the tool waits for the lead's core (see `Delegates.used`); a worker only posts, so there a follow-up's marks
+// come off while its first tool runs.
+export async function ranTool(record: StoredDelegate): Promise<void> {
 	const { leadSessionId, sessionId } = describe(record);
-	if (isMainThread) void leads.get(leadSessionId)?.used(record);
+	if (isMainThread) await leads.get(leadSessionId)?.used(record);
 	else channel.postMessage({ kind: "ranTool", key: sessionId, id: record.id } satisfies Wire);
 }
 

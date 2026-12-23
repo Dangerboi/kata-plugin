@@ -20,6 +20,15 @@ test("the launch line says the run is tracked, under the plan parent or an autom
 	expect((await launch(off, `agent({ prompt: "Scan the repo" });`)).context?.join("\n")).toContain("workflowItems option is off");
 });
 
+test("a Workflow agent labelled after an item its prompt never names does not take that item", async () => {
+	const h = await started();
+	const before = (await itemsOf(h)).find(item => item.title === "Implement parser module")!.short_id;
+	const spawned = await h.spawn({ tool_use_id: "toolu_wf_label", workflow: { runId: "wf_label", agentIndex: 1 }, prompt: "Look around and report.", description: "Implement parser module" }, "wf-label");
+	expect(spawned.prompt).toBe("Look around and report.");
+	expect((await show(before)).issue.metadata[KEYS.subagent]).toBeUndefined();
+	expect((await itemsOf(h)).filter(item => item.title === "Implement parser module")).toHaveLength(2);
+});
+
 test("the agents of a Workflow run left out of tracking are told as one line", async () => {
 	const h = await started();
 	for (const [i, id] of ["wf-u1", "wf-u2", "wf-u3"].entries()) {

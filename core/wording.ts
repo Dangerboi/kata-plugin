@@ -86,7 +86,7 @@ export const TODO_ADVICE: ToolAdvice = {
 };
 
 // The clause a host whose delegates read a `Kata task: <title>` line in the spawn text gives a spawn whose item is held.
-const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line`;
+const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has and with no issue ref in it, in place of any "task:" line`;
 
 // What the hosts with a list of their own (no ops) word the same way: a spawn's `Kata task:` line, the agent's `kata claim` read as the plan parent,
 // and child issues made with `kata create`. A host overrides what its own tool changes, and gives the rest of `ToolWording`.
@@ -343,7 +343,7 @@ export const markerLocalLine = (name: string, title: string) => `Kata: subagent 
 export const markerTakenLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 export const markerWaitingLine = (name: string, title: string, ref: string, pr?: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
 export const markerParentClosedLine = (name: string, title: string, parent: string, advice: string) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked, because ${parent} is closed. ${advice}`;
-export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
+export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
 // A held close the plugin dropped because the item has other open children, which no agent of the run closes: the note on the item and the lead's line.
 export const heldStuckNote = (ref: string, others: readonly string[]) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 

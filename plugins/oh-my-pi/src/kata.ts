@@ -420,7 +420,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	on("tool_call", async (event, ctx) => {
 		await core.tools.call(ctx);
 		const record = kindOf(ctx) === "sub" ? await recordOf(ctx) : undefined;
-		if (record) bus.ranTool(record);
+		if (record) await bus.ranTool(record);
 		const agent = record && core.delegates.agentOf(ctx);
 		const key = bus.onWorker && kindOf(ctx) === "sub" ? sessionKeyOf(ctx) : undefined;
 		const guarded = guardCall(event.toolName, event.input);

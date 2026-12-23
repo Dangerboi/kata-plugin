@@ -11,6 +11,7 @@ import { isRecord } from "../core/status";
 import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
 import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
 import { PLAN_CLEARED, type Unsent } from "../core/session-ledger";
+import { spawnText } from "../core/delegates";
 import { debugTo, waitAtMost } from "../core/platform";
 import { hostSettings } from "../core/settings";
 import type { AgentHook } from "../core/agent-hook";
@@ -420,7 +421,7 @@ export function createSidecar(init: Init) {
 	// children until the call's result.
 	async function spawnGate(root: Root, ctx: HostContext, core: KataCore, data: Data, args: Record<string, unknown>): Promise<unknown> {
 		if ((str(args.action) || "spawn") !== "spawn") return null;
-		const part = (task: unknown) => isRecord(task) ? [str(task.goal), str(task.context)].filter(Boolean).join("\n\n") : "";
+		const part = (task: unknown) => isRecord(task) ? spawnText({ prompt: str(task.goal), context: str(task.context) }) : "";
 		// Hermes takes `tasks` as JSON text too, and an empty `tasks` beside a `goal` as the single-goal form.
 		const tasks = coerced(args.tasks, "array");
 		const texts = Array.isArray(tasks) && tasks.length ? tasks.map(part) : [part(args)];

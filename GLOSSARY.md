@@ -24,7 +24,7 @@ The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
 **Context ref**:
-A qualified ref a delegate's task text cites without working it, because the text marks another item or ticket as the work (its title quoted, or its ref after `task` or `plan item` with a `:` or `=`). The delegate's assignment lists it under "Context only": read it, do not claim, edit or close it.
+A qualified ref a delegate's task text cites without working it, because the text marks another item or ticket as the work (its title quoted, its ref after `task` or `plan item` with a `:` or `=`, or a `Kata task:` line). The delegate's assignment lists it under "Context only": read it, do not claim, edit or close it.
 _Avoid_: secondary target, related issue
 
 **Task marker**:
@@ -43,7 +43,7 @@ What the core remembers of what a session's model already holds: the prompt sect
 _Avoid_: told state, sent record, told ledger
 
 **Hand back**:
-Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays.
+Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays. A `needs-human` or `stuck` flag the delegate or a person set keeps its value and message.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)
 
 **Return**:

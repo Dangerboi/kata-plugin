@@ -122,6 +122,16 @@ test("a refute of a subagent's finding reaches the lead's next todo result from 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("refuted Parser work's comment");
 });
 
+test("an Agent call binds by a description that is exactly an item's title, and by its task: marker over titles it only mentions", async () => {
+	const h = await started();
+	const byPart = await h.spawn({ prompt: "Look through the sources.", description: "Implement parser module" }, "agent-part");
+	const parser = (await issueOf(h, "Implement parser module")).short_id;
+	expect(assignmentOf(tagged(byPart.prompt)).ref).toEndWith(`#${parser}`);
+	const docs = `${assignmentOf(tagged(byPart.prompt)).ref.split("#")[0]}#${(await issueOf(h, "Document the parser output")).short_id}`;
+	const marked = await h.spawn({ prompt: `task: ${docs}\nLeave "Implement parser module" alone.`, description: "Docs" }, "agent-marked");
+	expect(assignmentOf(tagged(marked.prompt)).ref).toBe(docs);
+});
+
 test("an Agent call whose prompt names nothing says so in its own result, naming the item it resembles, and the exit does not say it again", async () => {
 	const h = await started();
 	const launched = await agentCall(h, { prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-spawn-told");

@@ -88,7 +88,7 @@ A delegate is a subagent the lead's `subagent` tool starts. The plugin matches t
 
 A subagent from an external provider (`local: false`) runs its tools outside dsh's pipeline and is never bound. At the lead's turn end the core settles each delegate as for omp: a delegate that closed its issue returns it to the lead, one that ran no tool is rolled back, and one that left its issue open comments, flags it and hands it back with the `needs-review` label.
 
-A `Kata task: <title>` line in a subagent prompt creates or reuses a plan item and assigns it to that subagent when the lead has a plan.
+A `Kata task: <title>` line in a subagent prompt creates or reuses a plan item and assigns it to that subagent when the lead has a plan, whatever other items and refs the prompt mentions.
 
 ## Shell
 

@@ -17,6 +17,10 @@ export function delegateContext(executable: string, name: string, ref: string, t
 const planParentLine = (ref: string) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
 
+export function waitingDelegateContext(name: string, ref: string, inbox?: string): string {
+	return `You are subagent ${name}. Kata issue ${ref} is not this run's to change (it is blocked or waits on a PR, or the session that assigned it was left): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox)}`;
+}
+
 export function untrackedDelegateContext(name: string, options: { inbox?: string; parent?: string } = {}): string {
 	const issue = options.parent ? planParentLine(options.parent) : "you have no Kata issue.";
 	return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;

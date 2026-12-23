@@ -41,6 +41,19 @@ const HAND_BACK_ATTENTION = sentenceMatcher(handBackAttention), HAND_BACK_NOTICE
 export const isHandBackAttention = (text: unknown) => typeof text === "string" && HAND_BACK_ATTENTION.test(text);
 export const handedBackBy = (text: unknown) => typeof text === "string" ? HAND_BACK_ATTENTION.exec(text)?.[1] : undefined;
 export const isHandBackNotice = (text: unknown) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
+// The `stuck` messages the plugin leaves on a Workflow agent's item (see core/workflow-runs.ts).
+const STRANDED = "'s item has open child issues no agent of its run closes (";
+export const strandedAttention = (name: string, refs: readonly string[]) => `${name}${STRANDED}${refs.join(", ")}), so the plugin did not close it.`;
+export const failedRunAttention = (name: string, reason: string) => `${name} failed: ${reason}`;
+export const endedRunAttention = (name: string) => `${name} ended with the session`;
+export const stoppedRunAttention = (name: string, reason?: string) => `${name} was stopped${reason ? `: ${reason}` : ""}`;
+// Whether the plugin wrote this flag message itself: a hand back's sentence or one of those above. A run's sentences read like anyone's words, so they are
+// recognised only with the name of the agent they are about. The stranded one is matched by its start: its list of refs may be cut.
+export function isPluginAttention(text: unknown, name?: string): boolean {
+	if (typeof text !== "string") return false;
+	if (isHandBackAttention(text) || text.includes(STRANDED)) return true;
+	return !!name && (text === endedRunAttention(name) || text === stoppedRunAttention(name) || text.startsWith(`${stoppedRunAttention(name)}: `) || text.startsWith(failedRunAttention(name, "")));
+}
 
 // A handle of a comment as Kata prints it: `c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`. The suffix is six or more characters (Kata starts at 6 and lengthens a handle until it is unique in the project) of Kata's
 // id alphabet (Crockford base32, lowercase: no i, l, o or u; the tail of the comment's ULID) and an issue is four or more of them, so an evidence form
@@ -61,6 +74,8 @@ export function parseAssignment(text: string): { ref: string; teammate: string }
 export const untrackedMarker = (text: string): boolean => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
 
 // The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
+const TASK_LINE = /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m;
 export function taskMarker(text: string): string | undefined {
-	return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
+	return TASK_LINE.exec(text)?.[1];
 }
+export const taskMarkers = (text: string): string[] => [...text.matchAll(new RegExp(TASK_LINE, "gm"))].map(match => match[1]);

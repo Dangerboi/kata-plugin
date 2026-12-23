@@ -8,6 +8,7 @@ import { updatePlanEnabled } from "./codex-config";
 import type { NativePhase } from "../core/native-mirror";
 import { createReadStream } from "node:fs";
 import { mcpVerb } from "../core/mcp";
+import { OPEN } from "../core/status";
 import { quote } from "../core/shell-lex";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -76,9 +77,10 @@ async function spawnTextFor(root: KataCore, ctx: HostContext, taskName: string, 
   try {
     const plan = (await root.todo.apply(ctx, "view", {}, { quiet: true }))?.view;
     const known = !!plan && "phases" in plan && !plan.local && (await root.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan !== undefined;
-    const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
-    // A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.
-    const text = known ? matches ? codexSpawnText(taskName) : trackFreeSpawns() ? `Kata task: ${taskName}` : "" : "";
+    // The view gives a ticket item by its ticket's ref.
+    const matches = (plan && "phases" in plan ? plan.phases : []).flatMap(phase => phase.tasks).filter(item => item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
+    // A closed item is named to no one. A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.
+    const text = known ? matches.length ? codexSpawnText(matches.filter(item => OPEN.has(item.status)).map(item => item.ref)) || taskName : trackFreeSpawns() ? `Kata task: ${taskName}` : "" : "";
     if (startsChild) await root.tools.call(ctx, { startsChild: true });
     return text;
   } catch { return undefined; }

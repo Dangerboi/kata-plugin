@@ -47,6 +47,8 @@ export const LIMITS = {
 	// omp gives the stop hook 30 s.
 	turnSettleMs: 15_000,
 	sessionReadyMs: 5000,
+	// A follow-up's first tool use waits this long for the earlier marks to come off its issue.
+	unmarkWaitMs: 3000,
 	// How long a hook waits for a session's first binding to its plan before it carries on without the plan.
 	planReadyMs: 10_000,
 	// Claude Code's engine raises `turn.complete` while it still shows the agent running, and `waiting` appears once the task is finalized.

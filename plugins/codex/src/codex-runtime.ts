@@ -29,15 +29,12 @@ export type CodexState = FileState & {
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref
-// `<project>#<short_id>` as `<project>_<short_id>` with every other character as `_`. Its last segment, when it is a
-// Kata short id, is added as `#<short_id>` for shared matching after the hook verifies the complete encoded ref.
-const itemShaped = (taskName: string) => new RegExp(`_(${ID_CHAR}{4,26})$`).exec(taskName)?.[1];
+// `<project>#<short_id>` as `<project>_<short_id>` with every other character as `_`.
+const ITEM_SHAPED = new RegExp(`_${ID_CHAR}{4,26}$`);
 // Whether a task_name could name a plan item (it ends in a Kata short id), which is all a spawn can reserve when untracked spawns are off.
-export const mayNameItem = (taskName: string): boolean => !!itemShaped(taskName);
-export function codexSpawnText(taskName: string): string {
-  const id = itemShaped(taskName);
-  return id ? `${taskName} #${id}` : taskName;
-}
+export const mayNameItem = (taskName: string): boolean => ITEM_SHAPED.test(taskName);
+// The text of a spawn whose task_name encodes these refs: each marked as the task, with its project, so no item of another project with the same short id answers for it.
+export const codexSpawnText = (refs: readonly string[]): string => refs.map(ref => `task: ${ref}`).join("\n");
 
 // Codex's settings are variables only, read live.
 export const settings = hostSettings("codex", { variable: name => process.env[name] });
