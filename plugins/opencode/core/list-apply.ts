@@ -6,9 +6,9 @@ import type { TodoResult } from "./core-api";
 import type { ListOp } from "./list-diff";
 import type { PlanItem } from "./plan-copies";
 import type { Planner } from "./plan-lead";
-import { earlierChangesLine } from "./wording";
+import { earlierChangesLine, stayedOpenLine } from "./wording";
 
-export const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
+export const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr, reopened, owner, waits }) => ({ content, status, blocker, ref, pr, reopened, owner, waits })));
 // The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
 const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.view?.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
@@ -59,6 +59,10 @@ export async function applyList<I>(write: ListWrite<I>): Promise<ListWritten> {
 		}
 	}
 	await write.accept(items.map(item => item.content));
+	const listed = new Set(items.map(item => item.content));
+	// Each waiting task is told once, whether or not an earlier list held it.
+	const waiting = planOf(write.result).filter(t => t.waits && !t.owner && !listed.has(t.content) && planner.once(`left-waiting:${t.ref}`));
+	if (waiting.length) stayed.push(stayedOpenLine(waiting.map(t => `${t.ref} ("${t.content}")`)));
 	// A list that ran no core op (it changes nothing, or its only ops were starts held back) returns a view, which carries the owed lines.
 	if (!ran) result = await planner.todo("view", {}, job);
 	// The earlier results' lines go before the last result's own, as the core orders them within one result.

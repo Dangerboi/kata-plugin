@@ -43,7 +43,7 @@ test("Codex says where new steps go when a second claim keeps the first plan par
   expect(told).toContain(s.first);
   expect(told).toContain(s.second);
   expect(told).toContain("update_plan");
-  expect(told).toContain("fresh session");
+  expect(told).toContain(`claim ${s.second} again`);
   // The steps stay where they are, and the notice is not repeated.
   const next = s.plan("Step under first", `Step added later`);
   expect(next).not.toContain("still adds steps");
@@ -77,4 +77,32 @@ test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, 
   expect(told).toContain(s.first);
   expect(told).toContain(s.second);
   expect(await s.claim(s.second)).not.toContain("KATA_REF");
+});
+
+// The lead's one step under the first claimed issue, closed in Kata as the agent closes it.
+async function finishStep(s: Awaited<ReturnType<typeof claimedTwice>>, step: string) {
+  const shown = JSON.parse((await real.run(["show", s.first, "--json"], s.root, undefined, s.env)).stdout);
+  const id = shown.children.find((child: any) => child.title === step).short_id;
+  expect((await real.run(["close", `codextest#${id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed."], s.root, undefined, s.env)).code).toBe(0);
+}
+
+test("Codex moves a finished plan to the claimed issue and says so with the claim's own result", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "move-finished");
+  await s.claim(s.first);
+  s.plan("Step under first");
+  await finishStep(s, "Step under first");
+  expect(await s.claim(s.second)).toContain(`go under ${s.second}`);
+  s.plan("Step under second");
+  const titles = async (ref: string) => JSON.parse((await real.run(["show", ref, "--json"], s.root, undefined, s.env)).stdout).children.map((child: any) => child.title);
+  expect(await titles(s.second)).toEqual(["Step under second"]);
+  expect(await titles(s.first)).toEqual(["Step under first"]);
+});
+
+test("Codex tells the model when a closed parent refuses a step", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "refused-step");
+  await s.claim(s.first);
+  s.plan("Step under first");
+  await finishStep(s, "Step under first");
+  expect((await real.run(["close", s.first, "--wontfix", "--message", "Closed by the test so that every new step is refused under this closed parent."], s.root, undefined, s.env)).code).toBe(0);
+  expect(s.plan("Step after close")).toContain("Kata refused the latest change");
 });

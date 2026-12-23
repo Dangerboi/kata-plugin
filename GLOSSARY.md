@@ -58,6 +58,10 @@ _Avoid_: retire, clean up
 The lead session that started or blocked an open plan task (`todo.session`), which is then a held task for every other session; other lead sessions are refused on the task until it releases it, a fork that replaces it inherits it, or one takes it over.
 _Avoid_: owner (Kata's owner is an actor)
 
+**Somebody else's item**:
+An open item whose issue another actor owns, or another teammate of this actor that this session may not take over from: the plan shows its owner, the lead does not work, close or drop it, and may leave it out of a list.
+_Avoid_: held item (that is another session's, see Holder)
+
 **Release**:
 A lead session giving up the plan tasks it holds when it ends: it shuts down, or switches to another session. A reload does not end it, and a fork that replaces it in the same process inherits its tasks instead. A task whose close is still pending is not released.
 

@@ -1153,18 +1153,45 @@ test("a child's stop queued behind the prompt that resumes its ended lead runs o
 	expect(endedOf(s, l)).toBe(false);
 }, 40_000);
 
-test("a second claim the plan keeps its parent against is told by the next todo_list result, once, and a repeat or failed claim is not", async () => {
+test("a second claim the plan keeps its parent against is told with the claim's result, once, and a repeat or failed claim is not", async () => {
 	const first = `${PROJECT}#${await issue("Hermes plan parent")}`, second = `${PROJECT}#${await issue("Hermes second claim")}`;
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
-	const claim = async (ref: string, exit_code = 0) => { await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: exit_code ? "ERR claim already_claimed" : "claimed", exit_code, error: null }) }); await s.drain(); };
+	const claim = async (ref: string, exit_code = 0) => { const told = await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: exit_code ? "ERR claim already_claimed" : "claimed", exit_code, error: null }) }); await s.drain(); return told ?? ""; };
 	await claim(first);
 	await l.todo(plan(["1", "Step one"]));
 	await claim(first);
-	await claim(second);
-	const told = (await l.todo(plan(["1", "Step one"], ["2", "Step two"]))).result ?? "";
-	expect(told).toContain(`${second} is not the plan parent, which stays ${first}`);
-	await claim(second);
+	const told = await claim(second);
+	expect(told).toContain(`claimed ${second}`);
+	expect(told).toContain(`under ${first}`);
+	expect((await l.todo(plan(["1", "Step one"], ["2", "Step two"]))).result ?? "").not.toContain("is not the plan parent");
+	expect(await claim(second)).not.toContain("still adds");
 	expect((await l.todo(plan(["1", "Step one"], ["2", "Step two"], ["3", "Step three"]))).result ?? "").not.toContain("is not the plan parent");
+});
+
+test("Hermes moves a finished plan to the claimed issue: the same list again recreates nothing, a new step goes under it", async () => {
+	const first = `${PROJECT}#${await issue("Hermes finished parent")}`, second = `${PROJECT}#${await issue("Hermes next parent")}`;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
+	const claim = async (ref: string) => { const told = await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: "claimed", exit_code: 0, error: null }) }); await s.drain(); return told ?? ""; };
+	await claim(first);
+	await l.todo(plan(["1", "Old step"]));
+	await kata(["close", refOf((await show(first)).children[0]), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+	await l.todo(plan(["1", "Old step", "completed"]));
+	expect(await claim(second)).toContain(`go under ${second}`);
+	await l.todo(plan(["1", "Old step", "completed"]));
+	await l.todo(plan(["1", "Old step", "completed"], ["2", "New step"]));
+	expect((await show(second)).children.map((c: any) => c.title)).toEqual(["New step"]);
+});
+
+test("Hermes tells the model of a step Kata refused to create, on the call's result", async () => {
+	const wrapper = kataWrapper(mkdtempSync(path.join(scratch, "refused-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	const s = sidecar({ options: { executable: wrapper.path } }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Step one"]));
+	wrapper.refuse("create*", { code: 1, stderr: "create refused by the test" });
+	const told = await l.todo(plan(["1", "Step one"], ["2", "Refused step"]));
+	expect(told.result).toContain("create refused by the test");
 });

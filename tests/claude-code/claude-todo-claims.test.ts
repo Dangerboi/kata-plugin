@@ -84,7 +84,7 @@ test("Claude tells the lead, on the Bash result of a claim the plan keeps its pa
 	const first = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
 	const told = String(first.context);
 	expect(told).toContain("This session still adds");
-	expect(told).toContain("Start a fresh session and claim");
+	expect(told).toContain(`claim claudetest#${ref} again`);
 	const again = await bash(h, command, () => ({ result: "ok", text: "ok" }));
 	expect(String(again.context ?? "")).not.toContain("still adds");
 	const next = await h.todo({ op: "append", items: ["Second step"] });
@@ -200,8 +200,9 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
 	expect(close.payload.message).toContain(PR);
 	expect(close.payload.message).toContain("Merged one");
+	// The status and the flag are written after the close.
+	await eventually(async () => (await metaOf(merged.short_id))["todo.status"], "completed");
 	const meta = await metaOf(merged.short_id);
-	expect(meta["todo.status"]).toBe("completed");
 	expect(meta["work.attention"]).not.toBe("needs-human");
 	const open = await childNamed(h, "Still open"), closed = await childNamed(h, "Closed unmerged");
 	for (const child of [open, closed]) {
@@ -218,4 +219,17 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	// gh runs on the spawn a hook's end does not cancel, never on the start event's own run.
 	expect(h.background.filter(argv => argv[0] === "gh")).toHaveLength(3);
 	expect(h.calls.filter(c => c.argv[0] === "gh")).toEqual([]);
+});
+
+test("Claude moves a finished plan to the claimed issue, and new items go under it", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Move finished step"] });
+	await h.todo({ op: "rm", task: "Move finished step" });
+	const ref = `claudetest#${await issue("Claimed after the plan")}`;
+	const command = `kata claim ${ref}`;
+	const told = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
+	expect(String(told.context)).toContain(`go under ${ref}`);
+	await h.todo({ op: "append", items: ["Step under the claimed one"] });
+	expect(((await show(ref)).children ?? []).map((c: any) => c.title)).toEqual(["Step under the claimed one"]);
 });

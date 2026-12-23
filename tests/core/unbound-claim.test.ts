@@ -6,7 +6,7 @@ import { delegatesFixture } from "./delegates-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
-const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
+const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf, resume } = delegatesFixture();
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
@@ -124,7 +124,8 @@ test("a proven claim of a second issue after the plan has items names both, once
   const line = await a.core.tools.keptClaim(a.ctx)!;
   expect(line).toContain(`claimed ${second}`);
   expect(line).toContain(`under ${first}`);
-  expect(line).toContain("fresh session");
+  expect(line).toContain("still open");
+  expect(line).toContain(`claim ${second} again`);
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
   await claimResult(a, `kata claim ${second}`);
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
@@ -268,4 +269,124 @@ test("bare claims of one short id from two folders keep two notes: the one that 
   expect(told).toContain(ref);
   expect(told).toContain(`${projectB}#${mine.short_id}`);
   rmSync(folderB, { recursive: true, force: true });
+});
+
+// A plan whose one task was removed: it has had work and nothing is open.
+async function finishedUnder(a: ReturnType<typeof lead>, title: string) {
+  const first = await ticketRef(title);
+  await claim(first);
+  await claimResult(a, `kata claim ${first}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] });
+  return first;
+}
+const claimNext = async (a: ReturnType<typeof lead>, title: string) => {
+  const next = await ticketRef(title);
+  await claim(next);
+  await claimResult(a, `kata claim ${next}`);
+  return { next, line: (await a.core.tools.keptClaim(a.ctx))! };
+};
+const childTitles = async (ref: string) => ((await show(ref)).children ?? []).map((c: any) => c.title);
+
+test("a claim of a second issue on a finished plan moves the plan to it and leaves the old parent as it was", async () => {
+  const a = lead(); await a.view();
+  const first = await finishedUnder(a, "Finished first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  const before = (await show(first)).issue;
+  const { next, line } = await claimNext(a, "Moved to");
+  expect(line).toContain(`go under ${next}`);
+  expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
+  expect(await childTitles(next)).toEqual(["New step"]);
+  expect((await show(first)).issue).toMatchObject({ status: before.status, owner: before.owner });
+});
+
+test("a task waiting on a PR keeps the plan, and the line says so", async () => {
+  const a = lead(); await a.view();
+  const first = await finishedUnder(a, "Parked first");
+  const child = (await show(first)).children[0].qualified_id;
+  for (const [key, value] of [["work.pr_url", "https://github.com/acme/repo/pull/7"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://github.com/acme/repo/pull/7"], ["todo.status", "completed"]]) await kata(["meta", "set", child, key, value, "--json"]);
+  const { next, line } = await claimNext(a, "While parked");
+  expect(line).toContain("on a PR");
+  expect(line).toContain(`claim ${next} again`);
+  expect(await childTitles(next)).toEqual([]);
+});
+
+test("a running delegate keeps a plan that has nothing open", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Delegating first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  await a.delegates.apply(a.started("still-busy", "List the top-level directories of the repository"));
+  const { next, line } = await claimNext(a, "While delegating");
+  expect(line).toContain("subagent is still running");
+  expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
+  expect(await childTitles(next)).toEqual([]);
+});
+
+test("KATA_REF keeps a finished plan where it is", async () => {
+  process.env.KATA_REF = await ticketRef("Fixed parent");
+  try {
+    const a = lead(); await a.view();
+    await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] });
+    await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+    const { next, line } = await claimNext(a, "Claimed under KATA_REF");
+    expect(line).toContain("KATA_REF");
+    expect((await a.core.todo.apply(a.ctx, "append", { items: ["New step"] })).failed).toBeUndefined();
+    expect(await childTitles(next)).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
+});
+
+test("an item somebody else owns does not keep the plan", async () => {
+  const a = lead(); await a.view();
+  const first = await finishedUnder(a, "Shared first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  await kata(["create", "Bob's step", "--parent", first, "--owner", "bob", "--meta", "todo.phase=Tasks", "--force-new", "--json"]);
+  const { next, line } = await claimNext(a, "Past Bob's step");
+  expect(line).toContain(`go under ${next}`);
+  expect(await childTitles(first)).toContain("Bob's step");
+});
+
+test("a claim kept for a new reason is told again", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Kept twice");
+  const { next, line } = await claimNext(a, "Claimed while open");
+  expect(line).toContain("still open");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  await a.delegates.apply(a.started("busy-again", "List the top-level directories of the repository"));
+  await claimResult(a, `kata claim ${next}`);
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain("subagent is still running");
+});
+
+test("a claim of an issue somebody else holds keeps the plan and says why", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Held elsewhere first");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  const held = await ticketRef("Held elsewhere");
+  await kata(["assign", held, "other-actor", "--json"]);
+  await claimResult(a, `kata claim ${held}`);
+  const line = (await a.core.tools.keptClaim(a.ctx))!;
+  expect(line).toContain(`claimed ${held}`);
+  expect(line).toContain("stays under");
+});
+
+test("the moved line outlives the process that made the move", async () => {
+  const a = lead(); await a.view();
+  await finishedUnder(a, "Moved before a restart");
+  await a.core.todo.apply(a.ctx, "rm", { task: "Only step" });
+  const next = await ticketRef("Told after a restart");
+  await claim(next);
+  await claimResult(a, `kata claim ${next}`);
+  await a.core.tools.idle(5000);
+  const b = await resume(a);
+  expect(await b.core.tools.keptClaim(b.ctx)).toContain(`go under ${next}`);
+});
+
+test("a new plan that leaves out a closed item whose delegate still runs is refused before anything is written", async () => {
+  const a = lead();
+  const parent = await a.plan(["Delegated step", "Lead step"]);
+  await a.delegates.apply(a.started("closer", "Delegated step"));
+  await a.delegates.apply({ type: "ranTool", id: "closer" });
+  const child = (await show(parent)).children.find((c: any) => c.title === "Delegated step");
+  await kata(["close", `${parent.split("#")[0]}#${child.short_id}`, "--wontfix", "--message", "Closed by the test as the delegate that still runs closes its own item.", "--teammate", "mate-closer", "--json"]);
+  const before = await childTitles(parent);
+  expect((await a.core.todo.apply(a.ctx, "init", { items: ["Next step"], replace: true })).failed).toBeDefined();
+  expect(await childTitles(parent)).toEqual(before);
 });

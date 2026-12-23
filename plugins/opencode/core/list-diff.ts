@@ -1,8 +1,9 @@
 // Generated from core/list-diff.ts; edit there.
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
-import { proofProblem } from "./model";
+import { itemTicket, proofProblem } from "./model";
+import { QUALIFIED_REF_ONLY } from "./refs";
 import { OPEN, type Status } from "./status";
-import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording } from "./wording";
+import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -32,7 +33,7 @@ const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undef
 	return listCompleteNeedsProof(item.content, problem, item.evidence?.some(e => e.trim()) ? undefined : cited?.(item));
 };
 
-export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined): { ops: ListOp[] } | { refusal: string; problems: string[] } {
+export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined, past: ReadonlyMap<string, boolean> = new Map()): { ops: ListOp[] } | { refusal: string; problems: string[] } {
 	const problems: string[] = [];
 	const known = groupsOf(plan);
 	const seen = new Set<string>();
@@ -69,6 +70,10 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		const all = known.get(item.content);
 
 		if (!all) {
+			// Items of the parent the plan moved from; `true`: left open there, somebody else's. Repeated as pending it stays theirs; started, it is this session's own step.
+			const left = past.get(item.content);
+			if (left === undefined ? false : item.status === "cancelled" || item.status === (left ? "pending" : "completed")) continue;
+			if (left && item.status === "completed") { problems.push(listItemUnissued(item.content)); continue; }
 			if (item.status === "cancelled") { problems.push(listNewItemCancelled(item.content)); continue; }
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
@@ -81,16 +86,31 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		// The item is compared with the copy that stands for it (see representative); its ops reach every open copy, except
 		// copies that share a ref, which todowrite cannot name (see names).
 		const current = representative(all);
+		// An item somebody else holds is theirs: closing, dropping or blocking it is refused, a new start gets the ownership check's refusal, and anything else leaves it as it is.
+		if (OPEN.has(current.status) && current.owner) {
+			if (item.status === "completed" || item.status === "cancelled" || (blocker && current.status !== "blocked")) problems.push(somebodyElseLine(item.content, current.ref, current.owner));
+			else if (item.status === "in_progress" && current.status === "pending") starts.push({ op: "start", task: item.content });
+			continue;
+		}
 		if (!OPEN.has(current.status)) {
 			// Copies closed both ways read back as completed, but dropping an item with a completed copy leaves exactly that mix,
 			// so either closed status is the same item.
 			const mixed = all.some(t => t.status === "completed") && all.some(t => t.status === "abandoned");
 			if (mixed && (item.status === "completed" || item.status === "cancelled")) continue;
-			if (item.status !== LISTED[current.status]) problems.push(listItemAlreadyClosed(item.content, LISTED[current.status], item.status));
+			if (item.status !== LISTED[current.status]) {
+				// A ticket item's ticket is never reopened from here, and a local plan's task has no issue to reopen.
+				const ref = !itemTicket(item.content) && current.ref && QUALIFIED_REF_ONLY.test(current.ref) ? current.ref : undefined;
+				problems.push(listItemAlreadyClosed(item.content, LISTED[current.status], item.status, ref));
+			}
 			continue;
 		}
-		const copies = all.filter(t => OPEN.has(t.status));
-		if (item.status === "completed") { finish(item, copies, all); continue; }
+		const copies = all.filter(t => OPEN.has(t.status) && !t.owner);
+		if (item.status === "completed") {
+			// The proof resent with a reopened task is the one its earlier close already took.
+			if (copies.some(t => t.reopened)) problems.push(listItemReopened(item.content));
+			else finish(item, copies, all);
+			continue;
+		}
 		if (item.status === "cancelled") { cancel(item, copies, all); continue; }
 
 		const ofStatus = (...statuses: Status[]) => copies.filter(t => statuses.includes(t.status));
@@ -115,7 +135,8 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 
 	const reported = new Set<string>();
 	for (const t of plan) {
-		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status)) continue;
+		// One waiting on a PR may be left out: it stays open, and the result names it (see `applyList`).
+		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner || t.waits) continue;
 		reported.add(t.content);
 		problems.push(listItemMissing(t.content, accepted.has(t.content)));
 	}

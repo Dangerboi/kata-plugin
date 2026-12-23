@@ -481,8 +481,11 @@ test("a drop whose wontfix close Kata deferred points at the other close reasons
   expect(text).not.toContain("Kata: closed as wontfix");
 });
 test("a phase drop that closed one task as wontfix and was then refused on the next still points at the other close reasons", async () => {
-  const a = app(); const p = await init(a, ["First", "Second"]);
-  await kata(["meta", "set", await child(p, "Second"), "teammate", "someone-else", "--json"]);
+  let second = "";
+  // The task changes hands once the first close is on its way, after the plan was read.
+  const a = app({ before: async (args: string[]) => { if (args[0] === "close" && second) { const ref = second; second = ""; await kata(["meta", "set", ref, "teammate", "someone-else", "--json"]); } } });
+  const p = await init(a, ["First", "Second"]);
+  second = await child(p, "Second");
   const result = await a.call({ op: "drop", phase: "Tasks", message: "Dropping the phase." });
   expect(result.failed).toBeDefined();
   expect((await issueOf(await child(p, "First"))).closed_reason).toBe("wontfix");
@@ -526,11 +529,11 @@ for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred
   expect(tasksOf(await b.call({ op: "view" })).some(t => t.content === "First")).toBe(outcome !== "interrupted");
 });
 
-test("rejected append preserves a completed automatic parent and its foreign child", async () => {
-  const a = app(); const parent = await init(a, ["Foreign closed"]), ref = await child(parent, "Foreign closed");
+test("rejected append preserves a completed automatic parent and its foreign child that was dropped", async () => {
+  const a = app(); const parent = await init(a, ["Foreign closed", "Finished here"]), ref = await child(parent, "Foreign closed");
   await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
-  await kata(["close", ref, "--done", "--message", message, "--test", "foreign accepted proof", "--json"]);
-  await a.call({ op: "view" });
+  await kata(["close", ref, "--wontfix", "--message", "Another writer set this aside because the work is no longer wanted by anyone here.", "--json"]);
+  expect((await a.call({ ...done, task: "Finished here" })).failed).toBeUndefined();
   const before = await issueOf(parent), childBefore = await issueOf(ref);
   expect(before.status).toBe("closed");
   expect((await a.call({ op: "append", items: ["Foreign closed"] })).failed).toBeDefined();
@@ -573,14 +576,14 @@ test("refused replacement leaves every previous task unchanged", async () => {
   expect(await issueOf(first)).toEqual(before);
   expect(await issueOf(second)).toEqual(foreign);
 });
-test("refused replacement retains a previously promised completion", async () => {
+test("a list that leaves out another actor's task retains a previously promised completion", async () => {
   const closes = throttled(promisedDone);
   const a = app({ before: closes.before });
   const p = await init(a); const first = await child(p, "First"), second = await child(p, "Second");
   expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
   await kata(["claim", second, "--as", "actor-b", "--force", "--json"]);
   const foreign = await issueOf(second);
-  expect((await a.call({ op: "init", items: ["First"] })).failed).toBeDefined();
+  expect((await a.call({ op: "init", items: ["First"] })).failed).toBeUndefined();
   closes.release();
   await resumeAfterRetry(a);
   expect((await issueOf(first)).status).toBe("closed");
@@ -693,7 +696,7 @@ const projectNamed = async (name: string) => (await kata(["projects", "list", "-
 
 test("a repository label keeps apart the names that lose letters, and is never empty", () => {
   expect(repoLabel("My.Repo")).toBe("my.repo");
-  const names = ["cafe", "caf\u00e9", "\u8cc7\u6599", "\u5199\u771f", "\u{1f389}"], labels = names.map(repoLabel);
+  const names = ["cafe", "x", "x\u0302", "caf\u00e9", "\u8cc7\u6599", "\u5199\u771f", "\u{1f389}"], labels = names.map(repoLabel);
   expect(new Set(labels).size).toBe(names.length);
   for (const label of labels) expect(label).toMatch(/^[a-z0-9][a-z0-9._-]*$/);
   // One name however its accent is composed.

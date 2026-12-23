@@ -16,7 +16,8 @@ const texts = (comments: { body: string }[]) => comments.map(c => c.body.replace
 // The line names the delegate, what it did, its issue and the comment of its finding: the issue's ref and the comment's handle suffix.
 function expectFinding(lines: string[], name: string, ref: string, comment: { handle?: string }) {
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toContain(`${name} finished ${ref}`);
+  expect(lines[0]).toContain(`${name} reported on ${ref}`);
+  expect(lines[0]).not.toContain("finished");
   expect(lines[0]).toEndWith(`${ref}:${comment.handle!.replace(/^c:/, "")}`);
 }
 
@@ -451,7 +452,7 @@ test("a delegate with a finding gets the finding line before the untracked lines
   const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" })).text as string;
   const lines = text.split("\n").filter(line => line.includes("its finding is") || line.includes("ran untracked"));
   expect(lines).toHaveLength(3);
-  expect(lines[0]).toContain("om1 finished");
+  expect(lines[0]).toContain("om1 reported on");
   expect(lines[1]).toContain("om1 ran untracked");
   expectGeneric(lines[1]);
   expect(lines[2]).toContain("om2 ran untracked");
@@ -540,7 +541,7 @@ for (const leaveOpen of [false, true]) {
     expect(await reportsOf(parent)).toEqual([]);
     expect(view.issue).toMatchObject({ status: "open", owner: before.owner, metadata: before.metadata });
     const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" })).text as string;
-    expect(text).toContain(`blk-two finished ${ticket}`);
+    expect(text).toContain(`blk-two reported on ${ticket}`);
     await a.scout("blk-two", "A second look: still waiting.");
     expect((await reportsOf(ticket)).at(-1)!.body).toContain("A second look: still waiting.");
     expect((await reportsOf(ticket)).map(c => c.body)).toHaveLength(2);

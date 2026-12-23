@@ -1,10 +1,10 @@
 // Generated from core/delegates.ts; edit there.
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
-import { markerParentClosedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, waitingOnMerge, waitingOnReviewReason, type TodoNotice, type ToolWording } from "./wording";
+import { markerParentClosedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
@@ -1060,14 +1060,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function waits({ metadata }: KataIssue, r: DelegateRecord): boolean {
 		const status = metadata?.[META.status];
 		if (status === "blocked") return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-		return status === "completed" && !!metadata?.[META.prUrl];
+		// A condition someone added after the wait's message keeps it a wait; a task reopened after its merge, whatever its flag then says, is open work.
+		return status === "completed" && metadata?.[META.attention] === "needs-human" && opensAsPrWait(metadata);
 	}
 
 	// A flag someone asked for a person with: not one the plugin wrote, the wait for a PR or the claim-expiry sweep's mark.
 	function ownFlag({ metadata }: KataIssue, r: DelegateRecord): boolean {
 		const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
-		const prWait = !!metadata?.[META.prUrl] && typeof message === "string" && (message.startsWith(waitingOnReviewReason("")) || message.startsWith(waitingOnMerge("")));
-		return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, runName(r)) && message !== CLAIM_EXPIRED && !prWait;
+		return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, runName(r)) && message !== CLAIM_EXPIRED && !ownPrWait(metadata ?? {});
 	}
 
 	// What an issue's close makes untrue of what the plugin wrote while it was open, cleared in one pass, in an order a retry can finish
@@ -1085,6 +1085,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const flagged = meta[META.attention] === "needs-human" || meta[META.attention] === "stuck";
 		if (isPluginAttention(meta[META.attentionMsg])) {
 			if (flagged) set(META.attention, "ok");
+			unset(META.attentionMsg);
+		} else if (ownPrWait(meta)) {
+			// A PR wait that outlived its close (a `kata close` of the agent's own): left on, a reopened issue would still read as waiting on the merge.
+			set(META.attention, "ok");
 			unset(META.attentionMsg);
 		} else if (meta[META.status] === "blocked" && meta[META.attention] === "stuck") {
 			unset(META.attentionMsg);
@@ -1733,7 +1737,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				});
 				return true;
 			};
-			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome });
+			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...(r.reportedOn && sameRef(r.reportedOn.ref, r.finding.ref) ? { report: true as const } : {}) });
 			for (const r of mine) if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure)) out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
 			// The agents of a run are told by the host's run plug-in.
 			for (const r of mine) {

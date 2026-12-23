@@ -384,7 +384,8 @@ for (const [value, message] of [["needs-human", "Which API do I keep?"], ["stuck
 for (const [state, metadata] of [
   ["blocked", [["todo.status", "blocked"], ["work.attention", "stuck"], ["work.attention_msg", "Waiting on the vendor"]]],
   ["parked on a PR", [["todo.status", "blocked"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on review of https://example.test/pr/1"], ["work.pr_url", "https://example.test/pr/1"]]],
-  ["done but for its PR", [["todo.status", "completed"], ["work.pr_url", "https://example.test/pr/2"]]],
+  ["done but for its PR", [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://example.test/pr/2"], ["work.pr_url", "https://example.test/pr/2"]]],
+  ["done but for its PR, with a condition someone added", [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://example.test/pr/2, only after the security sign-off"], ["work.pr_url", "https://example.test/pr/2"]]],
 ] as const) test(`a follow-up to a finished subagent whose item is ${state} leaves the item as it was, though it runs tools, and its report is one comment`, async () => {
   const text = `Build the waiting-${state.replaceAll(" ", "-")} widget`;
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
@@ -457,7 +458,7 @@ test("an answer is added to a waiting item that closed while the subagent answer
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
   const ref = await childRef(parent, text);
   await worked(a, "merged", text, "First pass.");
-  for (const [key, value] of [["todo.status", "completed"], ["work.pr_url", "https://example.test/pr/4"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  for (const [key, value] of [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://example.test/pr/4"], ["work.pr_url", "https://example.test/pr/4"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
   await worked(a, "merged", text, "The answer after the merge.", () => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]));
   expect((await bodies(ref)).join("\n")).toContain("The answer after the merge.");
 });
@@ -558,4 +559,15 @@ test("a question an idle agent asked stays when its next turn works, since a wak
   const { metadata } = (await show(ref)).issue;
   expect(metadata["work.attention"]).toBe("needs-human");
   expect(metadata["work.attention_msg"]).toBe("Which API do I keep?");
+});
+
+test("a follow-up takes up an item reopened after its PR merged, though a person flagged it in words of their own", async () => {
+  const text = "Build the reopened widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "again", text, "First pass.");
+  for (const [key, value] of [["todo.status", "completed"], ["work.pr_url", "https://example.test/pr/5"], ["work.attention", "needs-human"], ["work.attention_msg", "Still broken on the phone"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await a.delegates.apply(a.started("again", text));
+  await a.delegates.apply({ type: "ranTool", id: "again" });
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
 });

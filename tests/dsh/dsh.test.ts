@@ -159,6 +159,20 @@ test("a completed item is refused while its issue is open, and accepted once it 
 	expect(host.todoWrites.get(id)!.at(-1)).toEqual([{ content: "Ship it", status: "completed" }]);
 });
 
+test("a completed item whose task a person reopened is told as reopened before any close command", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Ship it again", "in_progress"], ["Keep open", "pending"]));
+	const task = (await planOf(id)).children.find((c: any) => c.title === "Ship it again");
+	await close(qref(task));
+	expect((await host.callTool(id, "todo_write", todos(["Ship it again", "completed"], ["Keep open", "pending"]))).denied).toBeUndefined();
+	await kata(["reopen", qref(task), "--json"]);
+	const refused = await host.callTool(id, "todo_write", todos(["Ship it again", "completed"], ["Keep open", "pending"]));
+	expect(refused.denied).toContain("was reopened in Kata");
+	expect(refused.denied).toContain("in_progress");
+	expect(refused.denied).not.toContain("is open in Kata as");
+	expect((await host.callTool(id, "todo_write", todos(["Ship it again", "in_progress"], ["Keep open", "pending"]))).denied).toBeUndefined();
+});
+
 test("a list dsh rejects itself writes nothing to Kata", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Twice", "pending"], [" Twice ", "pending"]), () => ({ error: "todos[1].content duplicates \"Twice\"" }));
@@ -252,7 +266,8 @@ test("a claim the plan keeps its parent against is told with the claim's own res
 	const claim = `kata claim ${other} --agent`;
 	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
 	const told = await host.callTool(id, "bash", { command: claim, cwd }, ran);
-	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+\\. Start a fresh session and claim ${other} before the first todo_write to put new todo_write items there\\.`));
+	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+: `));
+	expect(told.text).toContain(`claim ${other} again`);
 	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).not.toContain("still adds");
 	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]));
 	expect(next.text).not.toContain("not the plan parent");
@@ -491,4 +506,58 @@ test("a dsh lead that starts owes the note for a close citing a test it never ra
 	};
 	expect(await noteOf("startup")).toContain("cites test:bun test");
 	expect(await noteOf("resume")).not.toContain("cites test:");
+});
+
+test("an item somebody else holds may be left out, and is refused as completed by its owner's name", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Theirs", "pending"], ["Mine", "pending"]));
+	const [theirs] = (await planOf(id)).children;
+	await kata(["claim", qref(theirs), "--as", "bob", "--force", "--json"]);
+	const before = (await show(qref(theirs))).issue;
+	const refused = await host.callTool(id, "todo_write", todos(["Theirs", "completed"], ["Mine", "pending"]));
+	expect(refused.denied).toContain("owned by bob");
+	expect(refused.denied).not.toContain(`kata close ${qref(theirs)}`);
+	expect((await host.callTool(id, "todo_write", todos(["Mine", "pending"]))).denied).toBeUndefined();
+	expect((await show(qref(theirs))).issue).toEqual(before);
+});
+
+test("a list may leave out a task waiting on a PR: it stays open in Kata and the result names it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Under review", "pending"], ["Mine", "pending"]));
+	const [first, second] = (await planOf(id)).children;
+	const reviewed = first.title === "Under review" ? first : second, ref = qref(reviewed), url = "https://github.com/o/r/pull/9";
+	for (const [key, value] of [["work.pr_url", url], ["work.attention", "needs-human"], ["work.attention_msg", `Waiting on merge of ${url}`], ["todo.status", "completed"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+	const before = (await show(ref)).issue;
+	const sent = await host.callTool(id, "todo_write", todos(["Mine", "in_progress"]));
+	expect(sent.denied).toBeUndefined();
+	expect(JSON.stringify(sent)).toContain("stay open in Kata");
+	expect((await show(ref)).issue).toEqual(before);
+});
+
+test("a claim moves a finished plan: the whole list resent keeps its finished item without a new issue", async () => {
+	const next = `${PROJECT}#${await store.issue("Dsh next parent")}`;
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Old step", "pending"]));
+	const [old] = (await planOf(id)).children;
+	await kata(["close", qref(old), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+	const claim = `kata claim ${next} --agent`;
+	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
+	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).toContain(`go under ${next}`);
+	const moved = await host.callTool(id, "todo_write", todos(["Old step", "completed"], ["New step", "pending"]));
+	expect(moved.denied).toBeUndefined();
+	expect(((await show(next)).children ?? []).map((c: any) => c.title)).toEqual(["New step"]);
+});
+
+test("a task waiting on a PR that no list ever held is named once when a list leaves it out", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Mine", "pending"]));
+	const [parent] = await sessionParents("dsh", id);
+	const url = "https://github.com/o/r/pull/11";
+	const made = await kata(["create", "Waiting elsewhere", "--parent", `${PROJECT}#${parent.short_id}`, "--meta", "todo.phase=Tasks", "--force-new", "--json"]);
+	const ref = `${PROJECT}#${made.issue.short_id}`;
+	for (const [key, value] of [["work.pr_url", url], ["work.attention", "needs-human"], ["work.attention_msg", `Waiting on merge of ${url}`], ["todo.status", "completed"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+	const first = await host.callTool(id, "todo_write", todos(["Mine", "in_progress"]));
+	expect(JSON.stringify(first)).toContain("stay open in Kata");
+	const second = await host.callTool(id, "todo_write", todos(["Mine", "pending"]));
+	expect(JSON.stringify(second)).not.toContain("stay open in Kata");
 });

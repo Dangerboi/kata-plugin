@@ -271,3 +271,183 @@ test("items that cite tickets in one call are told in one line; a ticket the sam
   expect((await ok(a, "append", { items: [`${t3}: fix the parser`, `Write tests for ${t3}`] })).text).not.toContain(" cites ");
   expect((await ok(a, "append", { items: [`Write tests for ${t4}`, `${t4}: fix the lexer`] })).text).not.toContain(" cites ");
 });
+
+const proof = { message: MESSAGE, evidence: EVIDENCE };
+const refused = async (a: Lead, op: string, params: Record<string, unknown>) => {
+  const result = await call(a, op, params);
+  expect(result.failed, result.text).toBeTruthy();
+  return result.text as string;
+};
+const statusOf = async (ref: string) => (await show(ref)).issue.status as string;
+
+test("part of a title acts on nothing and lists the closest titles; the whole title in another case acts", async () => {
+  const a = lead();
+  const parent = await a.plan(["Deploy to production today", "Write the release notes"]);
+  const deploy = (await childOf(parent, "Deploy to production today")).qualified_id;
+  for (const op of ["done", "drop", "rm", "start", "block"]) {
+    const text = await refused(a, op, { task: "Deploy to production", ...proof });
+    expect(text).toContain(`"Deploy to production today" (${deploy})`);
+    expect(text.split("Nothing changed.")[0]).not.toContain("release notes");
+  }
+  expect((await show(deploy)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "in_progress" } });
+  await ok(a, "done", { task: "  deploy TO production   today ", ...proof });
+  expect(await statusOf(deploy)).toBe("closed");
+});
+
+test("items instead of task is refused, naming the argument, and closes nothing; a done that names nothing closes the task in progress", async () => {
+  const a = lead();
+  const parent = await a.plan(["Running one", "Waiting one"]);
+  const running = (await childOf(parent, "Running one")).qualified_id;
+  for (const op of ["done", "drop", "rm", "start", "block"]) expect(await refused(a, op, { items: ["Waiting one"], ...proof })).toContain("`task`");
+  expect(await statusOf(running)).toBe("open");
+  await ok(a, "done", proof);
+  expect(await statusOf(running)).toBe("closed");
+});
+
+test("an op that names its task in another argument is refused and leaves the task in progress open", async () => {
+  const a = lead();
+  const parent = await a.plan(["Running task", "Other task"]);
+  const running = (await childOf(parent, "Running task")).qualified_id;
+  for (const op of ["done", "drop", "block"]) {
+    for (const wrong of [{ content: "Other task" }, { id: "x" }, { ref: running }, { task: "  " }, { items: [] }]) {
+      expect(await refused(a, op, { ...wrong, ...proof })).toContain("`task`");
+    }
+  }
+  expect((await show(running)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "in_progress" } });
+});
+
+test("/todo block takes a title holding -- whole, and a reason after it", async () => {
+  const a = lead();
+  const parent = await a.plan(["Active now", "Run tests -- all of them"]);
+  const [active, titled] = [(await childOf(parent, "Active now")).qualified_id, (await childOf(parent, "Run tests -- all of them")).qualified_id];
+  await a.core.todo.command(a.ctx, "block Run tests -- all of them");
+  expect((await show(titled)).issue.metadata["todo.status"]).toBe("blocked");
+  expect((await show(active)).issue.metadata["todo.status"]).toBe("in_progress");
+  await a.core.todo.command(a.ctx, "unblock Run tests -- all of them");
+  await a.core.todo.command(a.ctx, "block Run tests -- all of them -- waiting on CI");
+  expect((await show(titled)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting on CI" });
+});
+
+test("of two tasks of one title with one open, done, drop and block mean the open one and start and rm ask", async () => {
+  const a = lead();
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Other"] }, { phase: "Ship", items: ["Check it"] }, { phase: "Release", items: ["Check it"] }] }));
+  const copies = (await show(parent)).children.filter((c: { title: string }) => c.title === "Check it") as { qualified_id: string; metadata: Record<string, string> }[];
+  const [build, ship, release] = ["Build", "Ship", "Release"].map(phase => copies.find(c => c.metadata["todo.phase"] === phase)!.qualified_id);
+  await ok(a, "done", { task: "Check it", phase: "Build", ...proof });
+  await ok(a, "done", { task: "Check it", phase: "Ship", ...proof });
+  for (const op of ["start", "rm"]) expect(await refused(a, op, { task: "Check it", ...proof })).toContain(build);
+  await ok(a, "block", { task: "Check it", reason: "Waiting on a reply" });
+  expect((await show(release)).issue.metadata["todo.status"]).toBe("blocked");
+  await ok(a, "done", { task: "Check it", ...proof });
+  expect([await statusOf(ship), await statusOf(release)]).toEqual(["closed", "closed"]);
+});
+
+test("two tasks of one title are refused unqualified and picked by phase or ref, and a phase that does not hold the task is refused", async () => {
+  const a = lead();
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Only build"] }, { phase: "Ship", items: ["Check it"] }] }));
+  const copies = (await show(parent)).children.filter((c: { title: string }) => c.title === "Check it") as { qualified_id: string; metadata: Record<string, string> }[];
+  const [build, ship] = ["Build", "Ship"].map(phase => copies.find(c => c.metadata["todo.phase"] === phase)!.qualified_id);
+  const both = await refused(a, "done", { task: "Check it", ...proof });
+  expect(both).toContain(build);
+  expect(both).toContain(ship);
+  expect(await refused(a, "done", { task: "Only build", phase: "Ship", ...proof })).toContain('"Build"');
+  await ok(a, "done", { task: "Check it", phase: "Ship", ...proof });
+  expect([await statusOf(build), await statusOf(ship)]).toEqual(["open", "closed"]);
+  await ok(a, "done", { task: build.split("#")[1], ...proof });
+  expect(await statusOf(build)).toBe("closed");
+});
+
+test("a ticket item's ref, in each form the plugin prints, names it rather than a title that mentions the ticket", async () => {
+  const ticket = await ticketRef("Ticket named by ref");
+  const a = lead();
+  const parent = await a.plan([`${ticket}: do the work`, `Follow up on ${ticket}`]);
+  const follow = (await childOf(parent, `Follow up on ${ticket}`)).qualified_id;
+  for (const task of [ticket.split("#")[1], `${ticket} do the work`, `"Follow up on ${ticket}" (${follow})`]) await ok(a, "start", { task });
+  await ok(a, "done", { task: ticket, ...proof });
+  expect([await statusOf(ticket), await statusOf(follow)]).toEqual(["closed", "open"]);
+});
+
+test("a block with only a phase needs one task in progress in it", async () => {
+  const a = lead();
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Built here"] }, { phase: "Ship", items: ["Shipped later"] }] }));
+  const built = (await childOf(parent, "Built here")).qualified_id;
+  await refused(a, "block", { phase: "Ship", evidence: ["pr:https://github.com/o/r/pull/1"] });
+  expect((await show(built)).issue.metadata["work.pr_url"]).toBeUndefined();
+  await ok(a, "block", { phase: "Build", reason: "Waiting on a reply" });
+  expect((await show(built)).issue.metadata["todo.status"]).toBe("blocked");
+});
+
+test("/todo block blocks the task it names, with the reason after --", async () => {
+  const a = lead();
+  const parent = await a.plan(["Active now", "Named later"]);
+  const [active, named] = [(await childOf(parent, "Active now")).qualified_id, (await childOf(parent, "Named later")).qualified_id];
+  await a.core.todo.command(a.ctx, "block Named later -- waiting on the vendor");
+  expect((await show(named)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting on the vendor" });
+  expect((await show(active)).issue.metadata["todo.status"]).toBe("in_progress");
+  await a.core.todo.command(a.ctx, "block -- waiting too");
+  expect((await show(active)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting too" });
+});
+
+test("a ticket item for a task of the same plan is refused, naming the task", async () => {
+  const a = lead();
+  const parent = await a.plan(["Already planned"]);
+  const child = (await childOf(parent, "Already planned")).qualified_id;
+  for (const op of ["append", "init"]) expect(await refused(a, op, { items: ["Already planned", `${child}: the same work`] })).toContain('"Already planned"');
+  expect((await a.view()).text).not.toContain("the same work");
+  expect(await children(parent)).toHaveLength(1);
+});
+
+test("in a saved pair of a task and a ticket item for it, finishing one leaves the blocked other open", async () => {
+  // The pair an earlier release let in: the ticket becomes a task of the plan after the item was added.
+  const pair = async (name: string) => {
+    const ticket = await ticketRef(name);
+    const a = lead();
+    const parent = await a.plan([`${ticket}: the action`, "Unrelated"]);
+    await kata(["edit", ticket, "--parent", parent, "--json"]);
+    await kata(["meta", "set", ticket, "todo.phase", "Tasks", "--json"]);
+    await a.view();
+    return { a, ticket, title: (await show(ticket)).issue.title as string };
+  };
+  const first = await pair("Pair finished by its task");
+  await ok(first.a, "block", { task: `${first.ticket}: the action`, reason: "Waiting on review" });
+  await ok(first.a, "done", { task: first.title, ...proof });
+  const view = (await first.a.view()).text;
+  expect(view).toContain(`[x] ${first.title}`);
+  expect(view).toContain(`[!] ${first.ticket}: the action`);
+
+  const second = await pair("Pair finished by its item");
+  await ok(second.a, "block", { task: second.ticket, reason: "Waiting on review" });
+  await ok(second.a, "done", { task: `${second.ticket}: the action`, ...proof });
+  expect((await show(second.ticket)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "blocked" } });
+});
+
+test("a phase drop with takeover leaves a task waiting on a PR untouched", async () => {
+  const parent = await ticketRef("Shared waiting phase");
+  process.env.KATA_REF = parent;
+  try {
+    const a = lead();
+    await a.plan(["Parked step", "Other step"]);
+    await ok(a, "start", { task: "Parked step" });
+    await ok(a, "block", { task: "Parked step", reason: "In review.", evidence: ["pr:https://github.com/acme/repo/pull/7"] });
+    const parked = (await childOf(parent, "Parked step")).short_id;
+    const ref = `${parent.split("#")[0]}#${parked}`, before = await show(ref);
+    const b = lead();
+    await ok(b, "view");
+    await ok(b, "drop", { phase: "Tasks", takeover: true, message: "Dropped by the test: the phase is no longer wanted and nothing of it remains." });
+    const after = await show(ref);
+    expect(after.issue).toEqual(before.issue);
+    expect(after.comments ?? []).toEqual(before.comments ?? []);
+  } finally { delete process.env.KATA_REF; }
+});
+
+test("an init under another parent names the task left waiting on a PR, also one whose title it repeats", async () => {
+  const other = await ticketRef("Another parent");
+  const a = lead();
+  const parent = await a.plan(["Parked twin", "Other step"]);
+  await ok(a, "start", { task: "Parked twin" });
+  await ok(a, "block", { task: "Parked twin", reason: "In review.", evidence: ["pr:https://github.com/acme/repo/pull/8"] });
+  const parked = `${parent.split("#")[0]}#${(await childOf(parent, "Parked twin")).short_id}`;
+  const result = await ok(a, "init", { items: ["Parked twin"], ref: other });
+  expect(result.text).toContain("stay open in Kata");
+  expect(result.text).toContain(parked);
+});

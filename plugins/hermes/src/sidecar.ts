@@ -198,7 +198,7 @@ export function createSidecar(init: Init) {
 			settings,
 			platform: { ...nodePlatform, pid: init.pid },
 			host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
-			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" },
+			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wholeList: true, wording: WORDING, closeParent: "shutdown" },
 		});
 		Object.assign(root, { files, core: files.root, started: new Set(), stopBound: false, fresh: undefined });
 	}
@@ -316,12 +316,15 @@ export function createSidecar(init: Init) {
 		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.
 		if (data.appends === false) return null;
 		// The result's own learning comes first, so a note it owes (a close that cites a test no one saw the session run) rides this result; a slow Kata call leaves it for the next.
-		return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(() => {
+		return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(async () => {
 			const { ctx, core } = pick();
-			const notice = core.tools.inbox(ctx);
+			// What a claim did to the plan comes with the claim's own result.
+			const claim = route.child ? undefined : await core.tools.keptClaim(ctx, deadlineOf(extra));
+			const inbox = core.tools.inbox(ctx);
+			const notice = [inbox, claim].filter(Boolean).join("\n\n");
 			// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
-			if (notice) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
-			return notice ?? null;
+			if (inbox) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
+			return notice || null;
 		});
 	}
 

@@ -167,7 +167,7 @@ test("a result of several lines of notices lists the finding, the untracked line
   await a.delegates.apply({ type: "exited", id: "ord2", outcome: "completed" });
   a.core.todo.tell(a.ctx, "demo:order", "Kata: the demo line.");
   const lines = text(await start(a, "Lead step")).split("\n").filter(l => l.startsWith("Kata:"));
-  const kinds = lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other");
+  const kinds = lines.map(l => l.includes("ord1 reported on") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other");
   expect(kinds.indexOf("finding")).toBe(0);
   expect(kinds).toContain("untracked");
   expect(kinds.lastIndexOf("untracked")).toBeLessThan(kinds.indexOf("demo"));
@@ -175,7 +175,7 @@ test("a result of several lines of notices lists the finding, the untracked line
   await b.scout("ord3", "The layout is flat.");
   b.core.todo.tell(b.ctx, "demo:omp", "Kata: the omp demo line.");
   const notice = (await b.core.todo.result(b.ctx, [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }])).notice ?? "";
-  const native = notice.split("\n").map(l => l.includes("ord3 finished") ? "finding" : l.includes("omp demo line") ? "demo" : "other");
+  const native = notice.split("\n").map(l => l.includes("ord3 reported on") ? "finding" : l.includes("omp demo line") ? "demo" : "other");
   expect(native.indexOf("finding")).toBe(0);
   expect(native.indexOf("demo")).toBeGreaterThan(0);
 });

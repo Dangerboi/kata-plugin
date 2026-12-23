@@ -591,7 +591,14 @@ test("a first list under a ticket that leaves out the ticket's open items is ref
 	const refused = await write(host, id, { ...todos(["A different plan", "pending"]), ref: ticket });
 	expect(refused.status).toBe("error");
 	expect(refused.text).toContain("- [ ] Left by an earlier session");
-	expect(refused.text).toContain("Send the list again");
+	// That session never ended, so it still holds its item.
+	expect(refused.text).toContain("Keep them in the list");
+	expect(refused.text).toContain("send the list with takeover: true");
+	// An ended session releases what it held: the item is then a plain open one.
+	await kata(["meta", "unset", qref((await childrenOf(ticket))[0]!), "todo.session", "--json"]);
+	const released = await write(host, id, { ...todos(["A different plan", "pending"]), ref: ticket });
+	expect(released.status).toBe("error");
+	expect(released.text).toContain("Send the list again");
 	const accepted = await write(host, id, { ...todos(["Left by an earlier session", "pending"], ["A different plan", "pending"]), ref: ticket });
 	expect(accepted.status, accepted.text).toBe("completed");
 	expect((await childrenOf(ticket)).map(c => c.title)).toEqual(["Left by an earlier session", "A different plan"]);
@@ -1083,4 +1090,21 @@ test("/kata refresh in OpenCode before the session's first list binds the sessio
 	const mark = kataCalls().length;
 	expect(await host.command("kata", id, "refresh")).toEqual(["Kata plan refreshed."]);
 	expect(kataCalls().slice(mark).filter(line => /^show\b/.test(line))).toEqual([]);
+});
+
+test("a claim moves a finished plan: the whole list resent keeps its finished item without a new issue or a new close", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Old step", "pending"]));
+	const parent = qref(await parentOf(id));
+	const [old] = await childrenOf(parent);
+	await kata(["close", qref(old!), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+	const next = await ticketRef("OpenCode next parent");
+	await kata(["claim", next, "--json"]);
+	await host.callTool(id, "shell", { command: `kata claim ${next}` }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "claimed" }] }) });
+	const moved = await write(host, id, todos(["Old step", "completed"], ["New step", "pending"]));
+	expect(moved.status, moved.text).toBe("completed");
+	expect((await childrenOf(next)).map(c => c.title)).toEqual(["New step"]);
+	const again = await write(host, id, todos(["New step", "pending"]));
+	expect(again.status, again.text).toBe("completed");
+	expect((await childrenOf(parent)).map(c => c.title)).toEqual(["Old step"]);
 });

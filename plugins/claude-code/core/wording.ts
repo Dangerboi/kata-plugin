@@ -1,4 +1,5 @@
 // Generated from core/wording.ts; edit there.
+import type { Kept } from "./engine-state";
 import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
@@ -174,12 +175,12 @@ const OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it do
 
 export const TODO_PARAMS = {
 	list: "phases for init",
-	task: "verbatim task content or Kata ref",
+	task: "the task's whole title or its Kata ref",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue the plan serves (init)",
 	workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
-	replace: "init: replace a plan that still has open tasks (they close as wontfix)",
+	replace: "init: replace a plan that still has open tasks (they close as wontfix, unless waiting on a PR)",
 	takeover: "start/done/drop/rm/block/unblock: take over tasks a crashed or killed session started",
 	message: "done: the proof; drop/rm: reason; init without ref: title for the automatic parent",
 	body: "init without ref: body for the automatic parent; append of one item: body for that task",
@@ -241,7 +242,7 @@ export type TodoNotice =
 	// A line queued through the lead notice channel (`./lead-notices`), worded by its feature.
 	| { kind: "lead"; line: string }
 	// A settled delegate's finding: the handle of the comment that holds it, for the lead to pass on or read.
-	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
+	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended"; report?: true }
 	// A delegate that failed before it ran a tool or answered: it left no comment, so there is no finding to name. `reason` is the host's own words, else its code.
 	| { kind: "delegate-failed"; name: string; reason: string }
 	// `now`: told at its spawn, while it runs, instead of after it exited.
@@ -255,12 +256,12 @@ export type TodoNotice =
 function claimReason(n: Extract<TodoNotice, { kind: "claim" }>): string | undefined {
 	switch (n.why) {
 		case "fixed": return "KATA_REF fixes it";
-		case "kept": return "a claim sets the parent only of the session's first plan, and this plan already has items";
+		case "kept": return `the plan moves to a claimed issue only once it has nothing open (then claim ${n.ref} again)`;
 		case "unread": return `the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}`;
 		case "folder": return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow)";
 		case "refused": return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
 		case "outage": return "Kata could not be reached to look the issue up";
-		case "pending": return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
+		case "pending": return "the plugin had not finished looking it up";
 	}
 }
 
@@ -280,9 +281,16 @@ export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, word
 	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 
-// The line for a successful claim of `claimed` that the plan, which has had items, does not move to: new items still go under `parent`.
-export const keptClaimLine = (claimed: string, parent: string, w: ToolWording) =>
-	`Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
+// The line for a successful claim of `claimed` that the plan does not move to: `kept` what keeps it under `parent`, and the way on.
+export const keptClaimLine = (claimed: string, parent: string, w: ToolWording, kept: Kept = {}) =>
+	`Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again: ${w.tool} then adds new ${w.advice.tasks} there.`;
+
+// The line for a claim the plan moved to, from `from`.
+export const movedClaimLine = (claimed: string, from: string | undefined, w: ToolWording) =>
+	`Kata: claimed ${claimed}. ${from ? `The plan under ${from}` : "The plan"} had nothing open, so it moved: new ${w.advice.tasks} go under ${claimed}.`;
+
+// The line for a claim of an issue a finished plan would move to and may not take.
+export const unmovedClaimLine = (claimed: string, parent: string | undefined, reason: string) => `Kata: claimed ${claimed}. ${parent ? `The plan stays under ${parent}` : "The plan does not move there"}: ${reason.replace(/\.+$/, "")}.`;
 
 // The same for a claim made while KATA_REF fixes the plan parent.
 export const fixedClaimLine = (claimed: string, parent: string, w: ToolWording) =>
@@ -345,7 +353,9 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
 		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} is held by another actor, teammate or session${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
-		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
+		case "finding": return n.report
+			? `Kata: ${n.name} ${n.outcome === "failed" ? "failed and " : n.outcome === "aborted" ? "was aborted and " : ""}reported on ${n.ref}; its finding is ${n.handle}`
+			: `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
 		case "untracked": {
 			if (n.parent) return `Kata: ${n.parent.ref} is this session's plan parent and can't be delegated (subagent ${n.name} named it); ${n.parent.auto ? "it closes when its children close (or close it yourself)" : "it never closes by itself, so close it yourself"}. Plan the work as an item and delegate that.`;
@@ -488,7 +498,7 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -526,9 +536,9 @@ export const ownership = {
 	changed: (ref: string) => `Kata issue ${ref} changed since the task was selected`,
 	delegated: (ref: string) => `Kata issue ${ref} belongs to a delegate`,
 	closed: (ref: string) => `Kata issue ${ref} is closed or unavailable`,
-	teammate: (ref: string, assigned: string | undefined, own: string | undefined) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}`,
+	teammate: (ref: string, assigned: string | undefined, own: string | undefined, owner?: string) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}${owner ? `, and ${owner} owns it` : ""}`,
 	lost: (ref: string, actor: string) => `Kata issue ${ref} is no longer owned by ${actor}`,
-	notOwned: (ref: string, actor: string, teammate: string | undefined) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
+	notOwned: (ref: string, actor: string, teammate: string | undefined, owner?: string) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}${owner ? `: ${owner} owns it` : ""}`,
 	// Kata's claim writes no teammate, so a session that has one also sets it, as the plugin's own claim does.
 	claimHint: (ref: string, owner: string, teammate?: { key: string; value: string }) => `It is owned by ${owner}. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}${teammate ? ` && kata meta set ${ref} ${teammate.key} ${teammate.value}` : ""}\` first.`,
 	noRevision: (ref: string) => `Kata issue ${ref} has no valid metadata revision`,
@@ -571,14 +581,14 @@ export const explicitParentKeepsLine = (parent: string, project: string) => `The
 export const keptQualifiedParentLine = (parent: string, workspace: string) => `This session now runs outside ${workspace}, but KATA_REF is the short id ${shortIdOf(parent)}, which could name another project's issue there. The plan stays on ${parent}. Set KATA_REF=${parent} to keep it there.`;
 export const closeDroppedLine = (ref: string, reason: string) => `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`;
 export const initDelegatedLine = (refs: string[]) => `init refused: ${refs.length} ${refs.length === 1 ? "task is" : "tasks are"} delegated (${refs.join(", ")}). Wait for ${refs.length === 1 ? "it" : "them"}, or append instead.`;
-export const leavesOutHeldLine = (held: { status: Status; content: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nIf that session crashed or was killed, take them over first (${wording.takeOverFirst}), or keep them in the list.`;
+export const leavesOutHeldLine = (held: { status: Status; content: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nKeep them in the list. Only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
 export const leavesOutOpenLine = (open: { status: Status; content: string }[], wording: ToolWording) => `The new list leaves out open tasks, so nothing changed:\n${open.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\n${wording.leftOut}`;
 export const BODY_NO_AUTO_PARENT = "body is for the automatic parent init creates, and this init creates none (the plan already has a parent, or every item is a ticket item), so nothing changed. Drop body.";
 export const BODY_WITH_REF = "body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.";
 export const BODY_SEVERAL_ITEMS = "body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.";
 export const BODY_TICKET_ITEM = "body is for a task the plugin creates, and a ticket item uses its ticket's issue, so nothing changed. Drop body.";
 export const replayFailedLine = (why: string) => `Kata is reachable again, but the local plan could not be replayed into it: ${why}`;
-export const initTakeoverLine = (wording: ToolWording) => `init does not take tasks over, so nothing changed. Take them over first (${wording.takeOverFirst}), then init.`;
+export const initTakeoverLine = (wording: ToolWording) => `init does not take tasks over, so nothing changed. Run it again without takeover, keeping the tasks another session started in the list; only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
 export const BLANK_NAMES = "Task and phase names must not be blank.";
 export const WORKSPACE_TICKETS_ONLY = "workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.";
 export const workspaceLeavesOpenLine = (project: string, parent: string, left: { status: Status; content: string }[]) => `init with workspace makes a new plan in ${project}, and the open tasks of ${parent} would stay in ${projectOf(parent)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`;
@@ -586,7 +596,7 @@ export const refConflictLine = (ref: unknown, target: string) => `Kata init ref 
 // What to do for new work when the plan's parent is closed.
 const closedParentNewWork = (wording: ToolWording, fromEnv: boolean) => fromEnv
 	? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write."
-	: `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
+	: "claim its issue (`kata claim <ref>`): the plan moves there once it has nothing open.";
 export const closedParentLine = (parent: string, wording: ToolWording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${closedParentNewWork(wording, fromEnv)}`;
 // The advice after a spawn's `Kata task:` line met a closed parent; the line before it says what happened.
 export const spawnParentClosedAdvice = (parent: string, wording: ToolWording, fromEnv = false) => `If the work belongs in ${parent}, reopen it (\`kata reopen ${parent}\`) and spawn the subagent again. Otherwise: ${closedParentNewWork(wording, fromEnv)}`;
@@ -595,8 +605,21 @@ export const ambiguousLocalLine = (content: string) => `Ambiguous local task "${
 export const IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";
 export const mergedHeldLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 export const mergedDelayedLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
+// Why an automatic close on a merged PR did not go ahead, one phrase each.
+export const mergeHold = {
+	closed: "it is already closed",
+	otherPr: (url: unknown) => typeof url === "string" && url ? `it now waits on ${url}` : "it no longer names a PR",
+	attention: (attention: unknown, message: unknown) => `its attention is no longer that PR's wait (${String(attention ?? "unset")}${typeof message === "string" && message ? `: ${message.replace(/\s+/g, " ").slice(0, 200)}` : ""})`,
+	blockers: (refs: readonly string[]) => `open blockers ${refs.join(", ")}`,
+	children: (refs: readonly string[]) => `open child issues ${refs.join(", ")}`,
+};
+// `recheck`: only blockers and children hold it, which the next session start looks at again.
+export const mergedNotClosedLine = (url: string, named: string, why: readonly string[], recheck: boolean) => `Kata: PR ${url} is merged; the plugin did not close ${named}: ${why.join("; ")}. ${recheck ? "Once that is settled, the next session start checks it again." : "The plugin does not close it; close it yourself if it is done."}`;
+// `unwatched`: tickets whose waiting item left the plan, which the plugin then has nothing to close for.
+export const stayedOpenLine = (named: readonly string[], unwatched: readonly string[] = []) => `Waiting on a PR, so they were not closed and stay open in Kata: ${named.join(", ")}.${unwatched.length ? ` The plugin no longer watches ${unwatched.join(", ")}: once the PR is merged, close ${unwatched.length === 1 ? "it" : "them"} yourself.` : ""}`;
+export const bulkWaitingLine = (tasks: readonly { content: string; pr?: string; prUrl?: string }[]) => `This done covers tasks waiting on a PR that is not merged, so nothing changed:\n${tasks.map(t => `- "${t.content}" (${t.pr ?? t.prUrl})`).join("\n")}\nDo not cite other evidence for them. A later session start closes a blocked one once its PR is merged; close one marked done and waiting yourself after the merge. To close one now, name it in done.`;
 export const mergedTicketOpenLine = (url: string, named: string, ticket: string) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
-// `name`: the task as the todo tool takes it (its text; a ticket item's ref is not a name the tool resolves).
+// `name`: the task as the todo tool takes it: its text, which names one item where a ticket's ref can name several.
 const mergedConfirmedAdvice = (wording: ToolWording, url: string, name: string) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
 export const mergedUnconfirmedLine = (url: string, ref: string, wording: ToolWording, name: string) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url, name) ?? mergedConfirmedAdvice(wording, url, name)}`;
 export const mergedClosedLine = (url: string, named: string) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
@@ -606,6 +629,11 @@ export const gaveUpLine = (ref: string, attempts: number, code: string | undefin
 export const dropRefusedLine = (content: string, ref: string, open: string[], held: boolean) => `"${content}" cannot be dropped yet: Kata closes ${ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held ? " Its held done stays; block the item to cancel it." : ""}`;
 export const doneHeldLine = (content: string, ref: string, open: string[]) => `Done for "${content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`;
 export const heldRefusalLine = (t: { content: string; ref: string; holder?: string }, wording: ToolWording) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
+// The same for a list that left the held task out: keeping it listed is the way on, whatever that session does.
+export const heldLeftOutLine = (t: { content: string; ref: string; holder?: string }, wording: ToolWording) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Keep it in your list, under the same title. ${RULES.takeover(wording.takeOverFirst, "")}`;
+// A todo call that would close, drop or start an item somebody else holds.
+export const somebodyElseLine = (content: string, ref: string | undefined, owner: string) => `"${content}"${ref ? ` (${ref})` : ""} is owned by ${owner}, so it is not yours to finish or change. Leave it open in your list, as it was.`;
+export const OWN_TITLE_ADVICE = "If you meant a step of your own, add it under another title.";
 export const listLeavesOutLine = (listed: string, advice: string) => `The new list leaves out tasks that are still open in Kata:\n${listed}\n${advice}`;
 export const listLeavesOutUnlistedLine = (listed: string, advice: string) => `The new list leaves out tasks that are open in Kata but were never in your list:\n${listed}\n${advice}`;
 export const delegatedDoneLine = (content: string, ref: string) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;
@@ -614,6 +642,13 @@ export const delegatedTicketLine = (content: string, ticket: string) => `"${cont
 export const closeTicketFirstLine = (content: string, ticket: string) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
+// A step marked done whose issue Kata refused to create.
+export const noIssueDoneLine = (content: string, why: "create" | "restore" | "setup") => why === "restore"
+	? `"${content}" is still closed as wontfix, so it cannot be completed: Kata refused to restore it. Send it as still open; once its issue is open, close it before marking it done.`
+	: `"${content}" has no Kata issue yet, so it cannot be completed: ${why === "setup" ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
+export const listItemUnissued = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: send it as in_progress first.`;
+// The same for a mirrored list, where only another title makes a step of one's own.
+export const leftItemDoneLine = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: it was left open under the old plan. Leave it as it was; a step of your own takes another title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 
 // A federated spoke's hub that does not answer while the local daemon does: the todo tool does not retry, so it says to call again. The mirror's own lines name the hub and keep their retry wording.
@@ -641,7 +676,11 @@ export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${op
 // The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.
 export const wontfixMessage = (verb: string, parent: string, content: string, ref: string, change: Change) => `${verb} from the todo plan under ${parent}: "${content}" (${ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
 export const noPhaseLine = (phase: string, names: string[]) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
-export const noTaskLine = (ambiguous: boolean, target: string, tasks: Task[]) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}`).join(", ") || "none"}`;
+// `tasks`: every item the name stands for when ambiguous, else the closest titles.
+export const noTaskLine = (ambiguous: boolean, target: string, tasks: Task[]) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}${ambiguous ? ` in phase ${t.phase}` : ""}`).join(", ") || "none"}. ${ambiguous ? "Name one by its ref, or add `phase`." : "Name a task by its whole title or its ref."} Nothing changed.`;
+export const otherPhaseLine = (target: string, phase: string, holding: string[]) => `Task "${target}" is not in phase "${phase}": it is in ${holding.map(name => `"${name}"`).join(", ")}. Nothing changed.`;
+export const misnamedTaskLine = (op: string, given: string, orActive: boolean) => `${op} names its item in \`task\`, not in ${given === "task" ? "a blank one" : `\`${given}\``}, so nothing changed. Name it there${orActive ? ", or leave it out to mean the task in progress" : ""}.`;
+export const planChildTicketLine = (content: string, ticket: string, child: string) => `"${content}" names ${ticket}, which is already the task "${child}" of this plan, so nothing changed. Work that task instead.`;
 export const WORKSPACE_NEEDS_FOLDER = "workspace needs the folder of the repo the work is in, so nothing changed.";
 export const workspaceFixedLine = (fixed: string) => `${fixed} fixes the plan parent, so workspace is not used and nothing changed.`;
 export const lineNotKeptLine = (name: string | undefined, parent: string) => `The line for ${name ?? "a delegate"} did not stay in the body of ${parent}.`;
@@ -698,11 +737,12 @@ export function mirrorStaysLine(list: string, tasks: { content: string; ref?: st
 	const names = tasks.map(t => `"${t.content}"`).join(", "), many = tasks.length > 1;
 	if (removed === "ticket") return `${names} ${many ? "are ticket items" : "is a ticket item"}. Kata refused part of removing ${many ? "them" : "it"} from the plan; ${many ? "the tickets stay" : "the ticket stays"} open and ${many ? "need" : "needs"} no close, and if ${many ? "one was" : "it was"} in progress or blocked, Kata may still show it so.`;
 	if (removed) return `${names} ${many ? "stay" : "stays"} open in Kata; close ${many ? "them" : "it"} there with ${tasks.map(t => `\`${wontfixCommand(String(t.ref))}\``).join(", ")}.`;
-	return `${names} ${many ? "stay" : "stays"} in ${list}. ${many ? "Each is" : "It is"} sent to Kata again only when ${many ? "it" : "that task"} changes in the list.`;
+	// A task with no ref is one Kata refused to create: the next list asks for it again.
+	const again = tasks.every(t => !t.ref) ? "with the next change to the list" : `only when ${many ? "it" : "that task"} changes in the list`;
+	return `${names} ${many ? "stay" : "stays"} in ${list}. ${many ? "Each is" : "It is"} sent to Kata again ${again}.`;
 }
 // The comment on a plan task whose item the host's list marked completed with the issue naming an open PR, and the attention message beside it.
 export const parkedComment = (content: string, list: string, pr: string) => `Todo item done: "${content}"\nMarked completed in ${list}: its work is done here and waits on ${pr}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`;
-export const waitingOnMerge = (pr: string) => `Waiting on merge of ${pr}`;
 // The comment on a ticket whose last item is done: it stays open, and `delegated` says its delegate closes it.
 export const ticketItemDoneNote = (content: string, list: string, delegated: boolean) => `Todo item done: "${content}"\nMarked completed in ${list}: its work is done here. The ticket stays open${delegated ? "." : `; close it ${RULES.ticketClose}.`}`;
 export const ticketItemDoneEarlierNote = (content: string, list: string) => `Todo item done: "${content}"\nMarked completed in ${list}; the ticket stays open while other items of it are open.`;
@@ -710,7 +750,13 @@ export const completedUnclosedFlag = (content: string, list: string) => `"${cont
 export const removedFromListMessage = (list: string) => `removed from ${list}`;
 export const droppedInListMessage = (list: string) => `dropped in ${list}`;
 export const movedLeftFailedLine = (made: string, ref: string, content: string, why: string) => `Kata: the plan moved to ${made}, but closing ${ref} ("${content}") in ${projectOf(ref)} failed (${why}); close it with ${wontfixCommand(ref)}.`;
-export const mergedCloseMessage = (content: string, url: string) => `Merged: ${content} (${url}); the session start found its PR merged`;
+const FOUND_MERGED = "; the session start found its PR merged";
+export const mergedCloseMessage = (content: string, url: string) => `Merged: ${content} (${url})${FOUND_MERGED}`;
+// The PR an owed close was made for on finding it merged, read back from the close as it was saved; undefined: any other close.
+export function mergedCloseUrl(message: string | undefined, evidence: readonly string[]): string | undefined {
+	const url = evidence.length === 1 && evidence[0]!.startsWith("pr:") ? evidence[0]!.slice("pr:".length) : undefined;
+	return url && message?.includes(`(${url})${FOUND_MERGED}`) ? url : undefined;
+}
 export const retireFailedMessage = (old: string, why: string) => `could not retire the empty automatic parent ${old}: ${why}`;
 export const ticketItemDoneComment = (content: string, proof: string, evidence: readonly string[]) => `Todo item done: "${content}"\n${proof}\nEvidence: ${evidence.join(", ")}`;
 export const COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
@@ -722,7 +768,6 @@ export const refGuardRefusal = (kind: "shell" | "write", found: readonly string[
 export const INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
 
 // The blocked reason a task keeps: its PR's review, or the lead's own words, else the plan's tool says it is blocked.
-export const waitingOnReviewReason = (pr: string, reason?: string) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
 export const blockedInPlanReason = (tool: string) => `Blocked in the ${tool} plan.`;
 export const BLOCKED_IN_LOCAL_PLAN = "Blocked in the local plan.";
 // The comment of a plan task's done close: what was said and the evidence cited.
@@ -746,7 +791,10 @@ export const LIST_BLANK_ITEM = "an item has blank content";
 export const listRepeatedItem = (content: string) => `"${content}" appears more than once`;
 export const listSharedTicketItem = (content: string, tool: string) => `"${content}" appears in more than one phase naming the same ticket, so ${tool} cannot change it: ask the user to remove the duplicate item (for example from the session that made it), then send the list again`;
 export const listNewItemCancelled = (content: string) => `"${content}" is new and cannot be cancelled: leave it out instead`;
-export const listItemAlreadyClosed = (content: string, closed: string, sent: string) => `"${content}" is already ${closed} in Kata and cannot be sent as ${sent}`;
+export const listItemAlreadyClosed = (content: string, closed: string, sent: string, ref?: string) => `"${content}" is already ${closed} in Kata and cannot be sent as ${sent}: to do it again, ${ref ? `run \`kata reopen ${ref}\` and send it as in_progress, or ` : ""}send it under a new title`;
+export const listItemReopened = (content: string) => `"${content}" was reopened in Kata after it was finished, so it is not closed again: send it as in_progress, then complete it with a new message and evidence`;
+// dsh's list carries no proof, so a reopened task is finished again by a close in the shell.
+export const listItemReopenedClose = (content: string, ref: string) => `"${content}" was reopened in Kata after it was finished: send it as in_progress, and once it is done again, close it with a new message and evidence (${closeCommand(ref)}) and send it completed`;
 export const listCancelNeedsReason = (content: string) => `"${content}" cannot be cancelled without a reason`;
 export const listCompleteNeedsProof = (content: string, problem: string, cited?: string) => `"${content}" cannot be completed without ${problem}${cited ? `\n  ${cited}` : ""}`;
 export const listBackToPending = (content: string) => `"${content}" is in progress and cannot go back to pending: to pause it, keep it in_progress and set blocker`;

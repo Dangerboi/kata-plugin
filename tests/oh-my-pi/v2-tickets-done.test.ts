@@ -222,14 +222,15 @@ test("a /todo completion gives no line to the model's next call, even when that 
   expect(await todoStatusOf(a)).toBe("completed");
 });
 
-test("done on a ticket's earlier item is not checked against the ticket's holder; its last item is refused with what to do", async () => {
+test("done on either item of a ticket another name took is refused with what to do", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
   const [first, second] = [`v2test#${a}: write the script`, `v2test#${a}: bump the version`];
   await app.call({ op: "init", items: [first, second] });
   await kata(["claim", a, "--as", "someone-else", "--force", "--json"]);
   const early = await app.call({ op: "done", task: first });
-  expect(early.isError, resultText(early)).toBeUndefined();
+  expect(early.isError).toBe(true);
+  expect(resultText(early)).toContain("someone-else");
   const refused = await app.call({ op: "done", task: second });
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toMatch(/[Ll]eave the item open/);

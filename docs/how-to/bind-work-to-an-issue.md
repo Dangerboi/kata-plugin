@@ -24,4 +24,4 @@ A delegate's task binds the plan item or ticket it names by its exact title in q
 
 A delegate whose task names a blocked plan item or ticket item is not bound to it: the item stays as it is, and the delegate's report is posted on the item's issue. Unblock the item first to bind a delegate to it.
 
-A claim binds only the session's first plan, and `KATA_REF` takes precedence. Which shell shapes bind, what a claim does to attention and expiry, and what happens without an explicit parent: see [Claim detection](../reference/oh-my-pi.md#claim-detection).
+A claim binds the session's first plan, and a later claim moves the plan once it has nothing open ([Claim detection](../reference/oh-my-pi.md#claim-detection)); `KATA_REF` takes precedence. Which shell shapes bind, what a claim does to attention and expiry, and what happens without an explicit parent: see [Claim detection](../reference/oh-my-pi.md#claim-detection).

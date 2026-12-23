@@ -1,7 +1,7 @@
 import { diffTodoList, planTail as planTailOf, type ListItem, type ListOp } from "../core/list-diff";
 import { applyList, planOf } from "../core/list-apply";
 import { representative, groupsOf, type PlanItem } from "../core/plan-copies";
-import { closeCommand, listItemMissing, listRefusal, listStays, wontfixCommand } from "../core/wording";
+import { closeCommand, listItemMissing, listItemReopenedClose, listRefusal, listStays, wontfixCommand } from "../core/wording";
 import { itemTicket } from "../core/model";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { OPEN } from "../core/status";
@@ -69,13 +69,15 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 			continue;
 		}
 		const task = representative(group);
+		// Somebody else's item: the shared refusal and diff say what may be done with it.
+		if (task.owner) continue;
 		if (item.status === "pending" && (task.status === "in_progress" || task.status === "blocked")) problems.push(`"${item.content}" is already started in Kata: keep it in_progress and record the wait with kata comment ${task.ref ?? "<ref>"}`);
 		else if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
 		else if (item.status === "completed" && OPEN.has(task.status) && itemTicket(item.content)) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
 	}
 	const told = new Set<string>();
 	if (!refusedByCore) for (const task of plan) {
-		if (listed.has(task.content) || told.has(task.content) || !OPEN.has(task.status)) continue;
+		if (listed.has(task.content) || told.has(task.content) || !OPEN.has(task.status) || task.owner || task.waits) continue;
 		told.add(task.content);
 		problems.push(accepted.has(task.content)
 			? `"${task.content}" is missing from the list: keep it, or drop it in your shell first: ${wontfixCommand(task.ref ?? "<ref>")}`
@@ -115,11 +117,18 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 	const plan = planOf(result);
 	const hasPlan = !!result.view?.parent || plan.length > 0;
 	const accepted = new Set(planner.accepted());
-	const { previous, next } = phasesOf(plan, items);
+	// A task somebody reopened and the list still sends completed: said first, and left out of the checks that would tell the agent to close it.
+	const groups = groupsOf(plan);
+	const reopened = new Map(items.flatMap(item => {
+		const task = item.status === "completed" ? groups.get(item.content)?.find(t => OPEN.has(t.status) && t.reopened && !t.owner) : undefined;
+		return task ? [[item.content, listItemReopenedClose(item.content, task.ref ?? "<ref>")] as const] : [];
+	}));
+	const checked = items.map(item => reopened.has(item.content) ? { ...item, status: "pending" as const } : item);
+	const { previous, next } = phasesOf(plan, checked);
 	const refused = await planner.refusal(previous, next, job);
-	const problems = [...dshProblems(plan, accepted, items, !!result.view?.local, !!refused), ...refused ? [refused] : []];
+	const problems = [...reopened.values(), ...dshProblems(plan, accepted, checked, !!result.view?.local, !!refused), ...refused ? [refused] : []];
 	if (problems.length) return { refusal: listRefusal(problems, planTail(plan)), stage: "check" };
-	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
+	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING, undefined, planner.past());
 	if ("refusal" in diff) return { refusal: listRefusal(diff.problems, planTail(plan)), stage: "check" };
 	return { result, accepted, hasPlan, ops: diff.ops };
 }

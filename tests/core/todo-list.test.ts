@@ -71,10 +71,25 @@ describe("diffTodoList", () => {
 	test("closed items accept only their closed status and ignore extra fields", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "completed" }, { content: "b", status: "abandoned" }];
 		expect(ops(plan, [{ content: "a", status: "completed", message: "x", evidence: [] , blocker: "b" }, { content: "b", status: "cancelled", reason: "r" }])).toEqual([]);
-		expect(refusal(plan, [{ content: "a", status: "pending" }, { content: "b", status: "completed", message: LONG, evidence: ["e"] }]).problems).toEqual([
-			"\"a\" is already completed in Kata and cannot be sent as pending",
-			"\"b\" is already cancelled in Kata and cannot be sent as completed",
-		]);
+		const [a, b] = refusal(plan, [{ content: "a", status: "pending" }, { content: "b", status: "completed", message: LONG, evidence: ["e"] }]).problems;
+		expect(a).toContain("\"a\" is already completed in Kata and cannot be sent as pending");
+		expect(b).toContain("\"b\" is already cancelled in Kata and cannot be sent as completed");
+	});
+
+	test("a finished step sent back as pending is refused with both ways to do it again; a ticket item only with a new title", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "completed", ref: "p#abcd" }, { content: "t#wxyz: ship", status: "completed", ref: "t#wxyz" }];
+		const [plain, ticket] = refusal(plan, [{ content: "a", status: "pending" }, { content: "t#wxyz: ship", status: "pending" }]).problems;
+		expect(plain).toContain("kata reopen p#abcd");
+		expect(plain).toContain("new title");
+		expect(ticket).not.toContain("kata reopen");
+		expect(ticket).toContain("new title");
+	});
+
+	test("a reopened task sent completed is refused, not closed with the resent proof; sent in_progress it starts", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "pending", ref: "p#abcd", reopened: true }];
+		refusedWith(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["test:bun test"] }]).problems, "\"a\"", "reopened", "in_progress");
+		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([{ op: "start", task: "a" }]);
+		expect(ops(plan, [{ content: "a", status: "pending" }])).toEqual([]);
 	});
 
 	test("completing an open item needs evidence and a message; a short message passes the gate and is extended by the core", () => {
@@ -135,6 +150,11 @@ describe("diffTodoList", () => {
 			"\"theirs\" was added to the Kata plan outside this session and is requested work: send it back unchanged",
 		]);
 		expect(r.problems.join()).not.toContain("old");
+	});
+
+	test("a missing item waiting on a PR is no problem: it may be left out", () => {
+		const plan: PlanItem[] = [{ content: "reviewed", status: "blocked", blocker: "Waiting on review", pr: "https://github.com/o/r/pull/9", waits: true }, { content: "kept", status: "pending" }];
+		expect(ops(plan, [{ content: "kept", status: "pending" }], new Set(["reviewed", "kept"]))).toEqual([]);
 	});
 
 	test("refusal text lists every problem and the current plan", () => {
@@ -475,5 +495,43 @@ describe("a blocker with a pr: evidence", () => {
 	test("a blocked item sent with the PR it is parked on, written with a space after pr:, gives no op", () => {
 		const blocker = "review";
 		expect(ops([{ content: "a", status: "blocked", blocker, pr: PR.slice(3) }], [{ content: "a", status: "in_progress", blocker, evidence: [`pr: ${PR.slice(3)}`] }])).toEqual([]);
+	});
+});
+
+describe("diffTodoList with an item somebody else holds", () => {
+	const plan: PlanItem[] = [{ content: "theirs", status: "pending", ref: "p#bbbb", owner: "bob" }, { content: "mine", status: "pending", ref: "p#aaaa" }];
+	const mine: ListItem = { content: "mine", status: "pending" };
+
+	test("completing or cancelling it is refused, naming the owner", () => {
+		for (const theirs of [{ content: "theirs", status: "completed", message: LONG, evidence: ["test:bun test"] }, { content: "theirs", status: "cancelled", reason: "no longer needed" }] satisfies ListItem[])
+			refusedWith(refusal(plan, [theirs, mine]).problems, "owned by bob");
+	});
+
+	test("leaving it out, or sending it as it was, asks for nothing", () => {
+		expect(ops(plan, [mine])).toEqual([]);
+		expect(ops(plan, [{ content: "theirs", status: "pending" }, mine])).toEqual([]);
+	});
+
+	test("sending it in progress asks for the start, which Kata refuses", () => {
+		expect(ops(plan, [{ content: "theirs", status: "in_progress" }, mine])).toEqual([{ op: "start", task: "theirs" }]);
+	});
+});
+
+describe("after the plan moved to another parent", () => {
+	const listed = (content: string, status: NativeStatus): NativeItem => ({ phase: "P", content, status });
+
+	test("a step a new plan repeats gets a step of its own, also when the list says of it what it said before", () => {
+		const append: NativeStep[] = [{ step: "append", phase: "P", content: "b", start: false }];
+		expect(diffNativeList([], new Map([["b", "pending"]]), [listed("b", "pending")], () => true, undefined, undefined, new Set(["b"]))).toEqual(append);
+		expect(diffNativeList([], new Map([["b", "pending"]]), [listed("b", "pending")], () => true)).toEqual([]);
+	});
+
+	test("a title left open at the old parent is ignored while repeated as pending, this session's own once started, and not completed without an issue", () => {
+		const past = new Map([["Run tests", true]]);
+		const sent = (status: ListStatus) => diffList([], none, [{ content: "Run tests", status, message: LONG, evidence: ["test:bun test"] }], { tool: "todowrite" }, undefined, past);
+		expect(sent("pending")).toEqual({ ops: [] });
+		expect(sent("in_progress")).toEqual({ ops: [{ op: "append", items: ["Run tests"] }, { op: "start", task: "Run tests" }] });
+		const completed = sent("completed");
+		expect("problems" in completed && completed.problems[0]).toContain("has no Kata issue here");
 	});
 });

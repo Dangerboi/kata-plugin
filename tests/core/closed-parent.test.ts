@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A plan whose parent was named explicitly (KATA_REF) is never reopened for new work: when that parent is closed, a new plain task is refused before any child is written.
-const { kata, show, reopenings, ticketRef, lead } = delegatesFixture();
+const { kata, show, reopenings, ticketRef, lead, LEAD } = delegatesFixture();
 const closeWith = (ref: string) => kata(["close", ref, "--done", "--message", "Finished and verified in this session, nothing left to do.", "--evidence", "external:checked", "--json"]);
 
 async function finishedPlan() {
@@ -34,7 +34,7 @@ test("new tasks under a closed explicit parent are refused with the way back, an
   await expectUntouched(parent);
 });
 
-test("a second claim does not move the plan: the closed explicit parent still refuses, and the claimed issue gets no child", async () => {
+test("a claim the plugin did not see does not move the plan: the closed explicit parent still refuses, and the claimed issue gets no child", async () => {
   const { a, parent } = await finishedPlan();
   const next = await ticketRef("Follow-up issue");
   await kata(["claim", next, "--json"]);
@@ -43,6 +43,25 @@ test("a second claim does not move the plan: the closed explicit parent still re
   expect(result.text).toContain(`kata reopen ${parent}`);
   expect((await show(next)).children ?? []).toEqual([]);
   await expectUntouched(parent);
+});
+
+test("a claim on a finished plan under a closed explicit parent moves the plan there", async () => {
+  delete process.env.KATA_REF;
+  const parent = await ticketRef("Finished epic"), next = await ticketRef("Next issue");
+  const a = lead();
+  const first = await a.core.todo.apply(a.ctx, "init", { items: ["First step"], ref: parent });
+  expect(first.failed, first.text).toBeUndefined();
+  for (const child of (await show(parent)).children) await closeWith(child.qualified_id);
+  await closeWith(parent);
+  // As the shell route sends the lead's own claim: under its teammate.
+  await kata(["claim", next, "--json"]);
+  await kata(["meta", "set", next, "teammate", LEAD, "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${next}` }, content: "", details: { exitCode: 0 } });
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain(`go under ${next}`);
+  const appended = await a.core.todo.apply(a.ctx, "append", { items: ["Follow-up"] });
+  expect(appended.failed, appended.text).toBeUndefined();
+  expect((await show(next)).children.map((c: any) => c.title)).toEqual(["Follow-up"]);
+  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["First step"]);
 });
 
 test("a ticket-only list under a closed explicit parent is not refused", async () => {

@@ -313,7 +313,7 @@ test("/todo is registered at the session start and answers the omp subcommands f
 	expect(append.text).toContain("Write the guide");
 	const start = await run("start Write the guide");
 	expect(start.text).toContain("[/] Write the guide");
-	const block = await run("block waiting for review");
+	const block = await run("block -- waiting for review");
 	expect(block.text).toContain("waiting for review");
 	expect(shown(await band(h))).toMatch(/Kata plan 0\/2 · 1 blocked/);
 	expect((await run("unblock Write the guide")).text).toContain("[ ] Write the guide");

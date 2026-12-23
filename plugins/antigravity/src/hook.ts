@@ -182,7 +182,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			host: { exec: (...args) => released ? Promise.reject(new Error("the session lock was released")) : execKata(...args) },
 			save: async entries => { state.entries = entries; },
 			settings,
-			options: { mirror: true, wording: WORDING },
+			options: { mirror: true, wholeList: true, wording: WORDING },
 			pendingKeepMs: Number.POSITIVE_INFINITY,
 		});
 		const { root } = file;
