@@ -42,6 +42,12 @@ async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: st
 	return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
 
+// Match delegates' argv budget. Kata accepts bodies on stdin, but close takes only --message.
+function closeText(text: string) {
+	const limit = 8_000;
+	return text.length > limit ? text.slice(0, limit) + "\n\n(cut at " + limit + " characters)" : text;
+}
+
 // The latest reason each task gave, in one record for each step of a pass: a reason is printed when it first appears or
 // changes. A step that gets its list forgets the tasks no longer on it.
 const reported = { copy: new Map<string, string>(), link: new Map<string, string>(), close: new Map<string, string>() };
@@ -68,10 +74,11 @@ export async function mirror() {
 	async function create(task: Task): Promise<KataIssue> {
 		const project = board.projects.find(p => p.id === task.projectId)!;
 		const folder = repos.find(r => r.name === (task.repo ?? project.repo)?.name)?.path;
+		const input = (await detail(task.id)).goal ?? "";
 		const args = ["--force-new", "--idempotency-key", "infinitary-" + task.id, "--label", "infinitary", "--meta", TASK + "=" + task.id,
-			"--body", (await detail(task.id)).goal ?? "", "--", task.title];
+			"--body-stdin", "--", task.title];
 		if (folder && existsSync(folder)) {
-			const bound = await kata.run(NO_JOB, ["create", ...args], folder, { env: { KATA_DEFAULT_PROJECT: "" } }).catch((error: unknown): undefined => {
+			const bound = await kata.run(NO_JOB, ["create", ...args], folder, { input, env: { KATA_DEFAULT_PROJECT: "" } }).catch((error: unknown): undefined => {
 				if (!isKataCode(error, "project_not_initialized")) throw error;
 			});
 			if (bound !== undefined) return JSON.parse(bound).issue;
@@ -80,7 +87,7 @@ export async function mirror() {
 		const name = fallback || project.name.replaceAll("#", "-");
 		if (!fallback) await kata.createProject(NO_JOB, name, cwd);
 		const label = fallback ? ["--label", slug("project " + (slug(project.name) ?? project.id))!] : [];
-		return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
+		return JSON.parse(await kata.run(NO_JOB, ["create", "--project", name, ...label, ...args], cwd, { workspace: false, input })).issue;
 	}
 
 	async function eachTask<T extends { id: string; key: string }>(reasons: Map<string, string>, list: T[], action: (task: T) => Promise<void>) {
@@ -164,7 +171,8 @@ export async function mirror() {
 		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;
 		const issue = await nameTeammate(run, ref, task, shown);
 		async function review(why: string) {
-			await run("comment", ref, "--idempotency-key", "infinitary-review-" + digest(ref, why), "--body", "Infinitary task " + task.key + ": " + why);
+			const input = "Infinitary task " + task.key + ": " + why;
+			await kata.run(NO_JOB, ["comment", ref, "--idempotency-key", "infinitary-review-" + digest(ref, why), "--body-stdin"], cwd, { workspace: false, input });
 			await run(...reviewLabelArgs(ref));
 			console.log("Needs review", task.key, why);
 		}
@@ -174,14 +182,14 @@ export async function mirror() {
 		if (task.status === "dropped") {
 			const reason = [task.closedReason, note, task.replacedBy && "replaced by " + task.replacedBy].filter(Boolean).join(", ");
 			args = ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message",
-				"Infinitary dropped task " + task.key + ". Work on this task was discontinued for the recorded reason: " + reason];
+				"Infinitary dropped task " + task.key + ". Work on this task was discontinued for the recorded reason: " + closeText(reason)];
 		} else {
 			const evidence = (task.delivery?.pullRequests ?? []).flatMap(pr => pr.merged && pr.url ? ["pr:" + pr.url] : []);
 			const noteIsResult = task.closedReason === "finished" && (task.firstmate || (task.children.total > 0 && !task.assignee));
 			const result = task.closedReason !== "superseded" && (task.outcome?.trim() || (noteIsResult && note));
 			if (!result && !evidence.length) return review("No merged pull request or result was recorded.");
 			if (!evidence.length) evidence.push("external:Infinitary task " + task.key);
-			const message = proofMessage({ message: "Infinitary completed task " + task.key + ": " + (result || task.title), evidence });
+			const message = proofMessage({ message: "Infinitary completed task " + task.key + ": " + closeText(result || task.title), evidence });
 			args = doneCloseArgs(ref, issue.revision, message, evidence);
 		}
 		const teammate = teammateOf(issue);

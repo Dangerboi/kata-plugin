@@ -469,3 +469,23 @@ mirrorTest("a throttled child defers the parent without review, and a returning 
     errors.mockRestore();
   }
 }, 30_000);
+
+mirrorTest("copies the whole long goal", async () => {
+  // With argv and the environment this exceeds macOS ARG_MAX, but the request still fits Kata's 1 MiB.
+  const goal = "g".repeat(1_045_000);
+  task("goal", { goal });
+  board();
+  await mirror();
+  expect((await issue("goal")).body === goal).toBe(true);
+});
+
+mirrorTest("cuts a long outcome visibly and retains evidence", async () => {
+  task("result", { status: "done", outcome: "abc".repeat(400_000) });
+  board();
+  await mirror();
+  const result = await issue("result");
+  expect(result.status).toBe("closed");
+  const [close] = await store.closesOf(result.short_id);
+  expect(close.payload.message).toContain("(cut at ");
+  expect(close.payload.evidence).toEqual([{ type: "external", account: "Infinitary task INF-result" }]);
+});
