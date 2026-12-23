@@ -86,7 +86,7 @@ export const TODO_ADVICE: ToolAdvice = {
 };
 
 // The clause a host whose delegates read a `Kata task: <title>` line in the spawn text gives a spawn whose item is held.
-const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has, in place of any "task:" line`;
+const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has and with no issue ref in it, in place of any "task:" line`;
 
 // What the hosts with a list of their own (no ops) word the same way: a spawn's `Kata task:` line, the agent's `kata claim` read as the plan parent,
 // and child issues made with `kata create`. A host overrides what its own tool changes, and gives the rest of `ToolWording`.

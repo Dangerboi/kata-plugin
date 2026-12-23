@@ -271,9 +271,10 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (main) { await core.session.inboxReady(); if (!ownMarker?.inbox) exportParent(ctx); }
 		bindings[BINDING] = JSON.parse(JSON.stringify(ownMarker ?? parentMarker(ctx)));
 		const texts: string[] = [];
-		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task, description: typeof p.label === "string" ? p.label : undefined }));
+		// The child matches its prompt alone, so nothing else (a label) may reserve.
+		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task }));
 		else if (event.input.workflow === "parallel" && isRecord(event.input.args) && Array.isArray(event.input.args.tasks)) {
-			for (const task of event.input.args.tasks) if (isRecord(task) && typeof task.task === "string") texts.push(spawnText({ prompt: task.task, description: typeof task.label === "string" ? task.label : undefined }));
+			for (const task of event.input.args.tasks) if (isRecord(task) && typeof task.task === "string") texts.push(spawnText({ prompt: task.task }));
 		}
 		const refused = await reserve(texts);
 		if (!refused && main && texts.length) reservedCalls.add(event.toolCallId);
@@ -335,7 +336,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (childParent() && current) void core.delegates.used(current.id);
+		if (childParent() && current) await core.delegates.used(current.id);
 		const guarded = guardCall(event.toolName, event.input);
 		const refused = guarded && await core.tools.refGuard(ctx, guarded);
 		if (refused) return { block: true, reason: refused };

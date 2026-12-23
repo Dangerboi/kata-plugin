@@ -204,7 +204,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	};
 	// `id` is the call's, not the agent's session: the archive id comes with the second start, which has the agent's own session id.
 	await waitFor($, rt, rt.core.delegates.start({ ...host, archiveId: undefined }), await within(spend, ENGINE_MS));
-	if (e.permissionMode === "auto") rt.bound?.autoMode.add(id);
+	if (e.permissionMode === "auto") ctx.held.autoMode.add(id);
 	let note: string | undefined;
 	try {
 		note = await assignmentNote($, rt, ctx.held, id, await within(spend, ENGINE_MS));

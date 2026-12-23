@@ -313,7 +313,7 @@ test("one marker decides: titles and refs beside it neither bind nor block, held
     expect(resolve(text)).toMatchObject({ ref: "p#cccc" });
   // A new title and a closed item's are decided by the marker too: nothing is bound, so the line makes or reports its own item.
   for (const text of ['Kata task: Second review\nReview "Triage the inbox" (p#aaaa).', 'Kata task: Ship it\nUnlike "Review the docs".', 'task: p#dddd. Unlike "Review the docs".'])
-    expect(resolve(text)).toEqual({});
+    expect(resolve(text).ref).toBeUndefined();
 });
 
 test("the refusal of a held item is lifted by following it: a Kata task line with a new title", () => {
@@ -322,7 +322,9 @@ test("the refusal of a held item is lifted by following it: a Kata task line wit
   const resolve = (text: string) => resolveSpawn(text, { tasks }, taken, P, "The task", TODO_WORDING);
   expect(refusal(() => resolve("Review p#aaaa")).message).toContain('"Kata task: <title>"');
   expect(refusal(() => resolve('Review "Triage the inbox"')).message).toContain('"Kata task: <title>"');
-  expect(resolve("Review p#aaaa\nKata task: Review of the triage")).toEqual({});
+  expect(refusal(() => resolve("Review p#aaaa")).message).toContain("no issue ref");
+  // The new item's agent is told that the issue it cites is another's.
+  expect(resolve("Review p#aaaa\nKata task: Review of the triage")).toEqual({ context: ["p#aaaa"] });
 });
 
 test("a part of the spawn that is exactly a title or ref binds it, however short, and the task's own fields outrank its context", () => {
@@ -331,9 +333,41 @@ test("a part of the spawn that is exactly a title or ref binds it, however short
     expect(spawn(tasks, parts.join(PART))).toMatchObject({ ref: "p#aaaa" });
   expect(spawn(tasks, `Parser${CONTEXT_PART}Leave "Review the docs" alone.`)).toMatchObject({ ref: "p#aaaa" });
   expect(spawn(tasks, `Work "Parser" first${CONTEXT_PART}Lexer`)).toMatchObject({ ref: "p#aaaa" });
-  expect(spawn(tasks, `Look around.${CONTEXT_PART}Work "Lexer".`)).toMatchObject({ ref: "p#eeee" });
   expect(refusal(() => spawn(tasks, ["Parser", "Lexer"].join(PART))).targets).toEqual(["p#aaaa", "p#eeee"]);
   expect(spawn(tasks, ["Look at the parser.", "Survey"].join(PART))).toEqual({});
+});
+
+test("a goal decides with everything it has, and its context binds only by a marker when the goal names nothing", () => {
+  const tasks = [task("p#aaaa", "Write docs"), task("p#cccc", "Fix logout")];
+  const goal = (own: string, context: string) => spawn(tasks, `${own}${CONTEXT_PART}${context}`);
+  for (const own of ["Write docs.", "Read the code; write docs, then stop"])
+    expect(goal(own, 'Leave "Fix logout" alone.')).toMatchObject({ ref: "p#aaaa" });
+  for (const context of ["task: p#cccc", "Kata task: Fix logout", "Parent task: p#epic"])
+    expect(goal("Write docs", context)).toMatchObject({ ref: "p#aaaa" });
+  for (const context of ['Leave "Fix logout" alone.', "p#cccc", "Fix logout"])
+    expect(goal("Do the Write docs item", context)).toEqual({});
+  expect(goal("Look around.", "task: p#cccc")).toMatchObject({ ref: "p#cccc" });
+  // Without a context field, two words inside a longer text name nothing.
+  expect(spawn(tasks, "Read the code, write docs, then stop")).toEqual({});
+});
+
+test("an exact description or name is refused when the prompt names another item", () => {
+  const tasks = [task("p#aaaa", "Review"), task("p#cccc", "Write the parser")];
+  for (const prompt of ['Check "Write the parser"', "Check p#cccc"])
+    expect(refusal(() => spawn(tasks, [prompt, "Review"].join(PART))).targets?.sort()).toEqual(["p#aaaa", "p#cccc"]);
+  expect(spawn(tasks, ['Check "Review"', "review"].join(PART))).toMatchObject({ ref: "p#aaaa" });
+});
+
+test("a short id marks a ticket item and a closed item as a qualified ref does, and a ref of no registered project starts a title", () => {
+  const tasks = [task("item:x", "p#tttt: ship it", "pending", { ticket: "p#tttt" }), task("p#cccc", "Review the docs"), task("p#dddd", "Ship it", "completed")];
+  expect(spawn(tasks, 'task: #tttt. Unlike "Review the docs".')).toMatchObject({ ref: "p#tttt", ticket: true });
+  expect(spawn(tasks, 'task: #dddd. Unlike "Review the docs".')).toEqual({});
+  expect(spawn(tasks, 'Kata task: acme#1234 crash\nUnlike "Review the docs".').ref).toBeUndefined();
+});
+
+test("a shorter overlapping title named by its own ref is a second target", () => {
+  const tasks = [task("p#aaaa", "Write tests"), task("p#cccc", "Write tests for parser edge cases")];
+  expect(refusal(() => spawn(tasks, "p#aaaa and Write tests for parser edge cases")).targets).toEqual(["p#aaaa", "p#cccc"]);
 });
 
 test("CJK and guillemet quotes name a title", () => {

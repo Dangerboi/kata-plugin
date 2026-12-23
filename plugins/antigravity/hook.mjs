@@ -37,6 +37,7 @@ var LIMITS = {
   delegateBindMs: OMP_HANDLER_BUDGET_MS - DELEGATE_PROMPT_MS - 3000,
   turnSettleMs: 15000,
   sessionReadyMs: 5000,
+  unmarkWaitMs: 3000,
   planReadyMs: 1e4,
   agentSettleMs: 1000,
   attentionStartMs: 1e4,
@@ -913,7 +914,7 @@ var TODO_ADVICE = {
   tasks: "todo tasks",
   nextCall: "todo call"
 };
-var OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has, in place of any "task:" line`;
+var OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has and with no issue ref in it, in place of any "task:" line`;
 var OWN_LIST_WORDING = {
   ownItem: OWN_ITEM,
   feedsClaims: true,
@@ -6030,7 +6031,7 @@ When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ ch
 var planParentLine = (ref) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
 function waitingDelegateContext(name, ref, inbox) {
-  return `You are subagent ${name}. Kata issue ${ref} waits (blocked, or on a PR): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox)}`;
+  return `You are subagent ${name}. Kata issue ${ref} is not this run's to change (it is blocked or waits on a PR, or the session that assigned it was left): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox)}`;
 }
 function untrackedDelegateContext(name, options = {}) {
   const issue = options.parent ? planParentLine(options.parent) : "you have no Kata issue.";
@@ -6081,7 +6082,7 @@ function namedTasks(tasks, text, parent, former) {
   const cited = (ref) => citesIssue(text, ref);
   const named = tasks.filter((t) => OPEN.has(t.status) && !isParent(t.ticket, parent) && !(t.ticket && former?.has(t.ticket)) && (titled(t.content) || !!t.ticket && quotesTitle(text, itemTitle(t)) || cited(t.ref) || !!t.ticket && cited(t.ticket) || namesShortId(text, t)));
   const byTitle = named.filter((t) => titled(t.content));
-  return named.filter((t) => quotesTitle(text, t.content) || !byTitle.some((other) => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
+  return named.filter((t) => quotesTitle(text, t.content) || cited(t.ref) || namesShortId(text, t) || !byTitle.some((other) => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
 }
 function namedTargets(tasks, text, projects, parent, former) {
   return { tasks: namedTasks(tasks, text, parent, former), tickets: qualifiedRefs(text, projects).filter((ref) => !isParent(ref, parent) && !former?.has(ref) && !tasks.some((t) => isIssue(ref, t.ref) || OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket))) };
@@ -6102,9 +6103,17 @@ var keyOf = (t) => t.ticket ?? t.ref;
 var UNBOUND = "\x00";
 function markedKeys(text, open, tasks, projects, skip) {
   const keys = new Set;
+  const marksShort = (ref) => marks(text, `#?${escapeRegExp(shortIdOf(ref))}(?![\\w-])`);
   for (const t of open)
-    if (marksIssue(text, t.ref) || !!t.ticket && marksIssue(text, t.ticket) || marks(text, `#?${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`))
+    if (marksIssue(text, t.ref) || marksShort(t.ref) || !!t.ticket && (marksIssue(text, t.ticket) || marksShort(t.ticket)))
       keys.add(keyOf(t));
+  for (const t of tasks)
+    if (!OPEN.has(t.status)) {
+      if (t.ticket && !skip(t.ticket) && marksShort(t.ticket))
+        keys.add(t.ticket);
+      else if (!t.ticket && marksShort(t.ref))
+        keys.add(UNBOUND + t.ref);
+    }
   for (const ref of qualifiedRefs(text, projects)) {
     if (!marksRef(text, ref) || skip(ref))
       continue;
@@ -6112,7 +6121,8 @@ function markedKeys(text, open, tasks, projects, skip) {
     keys.add(item ? keyOf(item) : tasks.some((t) => isIssue(ref, t.ref)) ? UNBOUND + ref : ref);
   }
   for (const value of taskMarkers(text)) {
-    if (new RegExp(`^[*_\`\\s]*(?:${QUALIFIED_REF})`, "u").test(value))
+    const lead = new RegExp(`^[*_\`\\s]*(${QUALIFIED_REF})`, "u").exec(value)?.[1];
+    if (lead && projects.has(projectOf(lead)))
       continue;
     const wanted = value.replace(new RegExp(`^[*_\\s]*${OPENING}?|${CLOSING}?[*_\\s]*$`, "g"), "").trim().toLowerCase();
     const same = (s) => s.trim().toLowerCase() === wanted;
@@ -6131,13 +6141,11 @@ function pickMarkerItem(title, tasks, held) {
   const closed = tasks.find((t) => !OPEN.has(t.status) && same(t));
   return closed ? { kind: closed.waiting ? "waiting" : "closed", task: closed } : { kind: "bind" };
 }
-function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set, shares) {
+var CLAUSE_END = /[.!?;:,](?=\s|$)|[\n()\u3002\uff01\uff1f\uff1b\uff1a\uff0c\u3001]|\s[\u2013\u2014-]\s/;
+function spawnTargets(text, plan, projects, ignore = new Set) {
   const open = plan.tasks.filter((t) => OPEN.has(t.status) && !isParent(t.ticket, plan.parent) && !(t.ticket && plan.former?.has(t.ticket)));
-  const mentioned = (segment) => {
-    const parts = segment.split(PART).map((part) => part.trim().toLowerCase());
-    const exact = open.filter((t) => [t.content, itemTitle(t), t.ref, t.ticket].some((name) => !!name && parts.includes(name.trim().toLowerCase())));
-    if (exact.length)
-      return { tasks: exact, tickets: [] };
+  const calledBy = (names) => open.filter((t) => [t.content, itemTitle(t), t.ref, t.ticket].some((name) => !!name && names.includes(name.trim().toLowerCase())));
+  const read = (segment) => {
     let { tasks: named, tickets: others } = namedTargets(plan.tasks, segment, projects, plan.parent, plan.former);
     if (ignore.size)
       others = others.filter((ref) => !ignore.has(ref));
@@ -6152,28 +6160,32 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
     }
     return { tasks: named, tickets: others };
   };
-  const segments = text.split(CONTEXT_PART);
+  const [own, context] = text.split(CONTEXT_PART);
+  const mentioned = () => {
+    const parts = own.split(PART).map((part) => part.trim().toLowerCase());
+    const exact = calledBy(parts);
+    const prompt = calledBy(parts.slice(0, 1));
+    if (prompt.length)
+      return { tasks: exact, tickets: [] };
+    const { tasks, tickets } = read(exact.length ? own.split(PART)[0] : own);
+    const clauses = context === undefined ? [] : calledBy(own.split(CLAUSE_END).map((clause) => clause.trim().toLowerCase()));
+    return { tasks: [...new Set([...exact, ...tasks, ...clauses])], tickets };
+  };
   const skip = (ref) => isParent(ref, plan.parent) || !!plan.former?.has(ref) || ignore.has(ref);
-  let marked = new Set;
-  for (const segment of segments)
-    if ((marked = markedKeys(segment, open, plan.tasks, projects, skip)).size)
-      break;
-  let named = [], others = [];
-  if (marked.size === 1) {
-    const [key] = marked;
-    named = open.filter((t) => keyOf(t) === key);
-    if (!named.length && !key.startsWith(UNBOUND))
-      others = [key];
-  } else {
-    const bound = [...marked].filter((key) => !key.startsWith(UNBOUND));
-    if (bound.length > 1)
-      throw AMBIGUOUS(spawn, bound);
-    for (const segment of segments) {
-      ({ tasks: named, tickets: others } = mentioned(segment));
-      if (named.length || others.length)
-        break;
-    }
-  }
+  const decided = (marked) => {
+    const tickets = [...marked].filter((key) => !key.startsWith(UNBOUND));
+    return { tasks: open.filter((t) => marked.has(keyOf(t))), tickets: tickets.filter((key) => !open.some((t) => keyOf(t) === key)) };
+  };
+  const marked = markedKeys(own, open, plan.tasks, projects, skip);
+  if (marked.size === 1 || [...marked].filter((key) => !key.startsWith(UNBOUND)).length > 1)
+    return decided(marked);
+  const named = mentioned();
+  if (context === undefined || marked.size || named.tasks.length || named.tickets.length)
+    return named;
+  return decided(markedKeys(context, open, plan.tasks, projects, skip));
+}
+function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set, shares) {
+  const { tasks: named, tickets: others } = spawnTargets(text, plan, projects, ignore);
   const targets = [...new Set([...named.map(keyOf), ...others])];
   if (targets.length > 1)
     throw AMBIGUOUS(spawn, targets);
@@ -6185,7 +6197,7 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
   if (!ticket) {
     const task = named[0];
     if (!task)
-      return {};
+      return taskMarker(text) === undefined ? {} : contextOf("");
     if (!task.holder && shares?.(task.ref))
       return task.status === "blocked" ? plan.local ? {} : { blocked: { ref: task.ref } } : { shares: task.ref, title: task.content, ...contextOf(task.ref) };
     if (taken.has(task.ref) || task.delegated)
@@ -6293,7 +6305,8 @@ function createDelegates(env) {
     });
     return r && nameOf(r);
   };
-  const tookRef = (ref) => env.store.records().some((r) => !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool && !r.followUp));
+  const tookRef = (ref) => env.store.records().some((r) => !r.waitsOn && !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool && !r.followUp));
+  const runName = (r) => r.run === undefined ? undefined : nameOf(r);
   const save = (job, r) => {
     env.store.put(r);
     env.persist(job);
@@ -6482,8 +6495,8 @@ function createDelegates(env) {
     r.state = "untracked";
   }
   async function unnamedBy(job, r, src, projects) {
-    const named = namedTargets(src.tasks, r.text, projects, src.parent, src.former);
-    if (named.tasks.length || named.tickets.some((ref) => !missing.has(ref)))
+    const named = spawnTargets(r.text, src, projects, missing);
+    if (named.tasks.length || named.tickets.length)
       return;
     if (src.parent && marksParent(r.text, src.parent) && env.workflow?.claims(r) !== "make") {
       r.parentNamed = { ref: src.parent, auto: !!src.auto };
@@ -6564,7 +6577,7 @@ function createDelegates(env) {
     const wanted = title.trim().toLowerCase();
     const closedOf = (ref) => {
       r.contextRefs = [ref];
-      env.notices.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead);
+      env.notices.tell(`marker-closed:${ref}:${r.id}`, markerClosedLine(name, title, ref), lead);
       return;
     };
     const takenOf = (ref) => {
@@ -6711,7 +6724,7 @@ function createDelegates(env) {
       r.state = "assigned";
       return;
     }
-    if (r.followUp && waits(issue)) {
+    if (r.followUp && waits(issue, r)) {
       r.ref = ref;
       r.waitsOn = { ref, workspace: cwd };
       r.state = "untracked";
@@ -6750,6 +6763,7 @@ function createDelegates(env) {
       issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
     r.ref = ref;
     r.state = "assigned";
+    r.reportedOn = undefined;
     await unmark(job, r);
   }
   async function tellFolder(r) {
@@ -6919,7 +6933,7 @@ function createDelegates(env) {
     }
     if (!quiet) {
       await env.kata.run(job, reviewLabelArgs(ref), cwd);
-      const to = env.inbox.kept(r.leadInbox) ?? env.inbox.derived() ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+      const to = env.inbox.kept(r.leadInbox) ?? (env.store.left?.().includes(r) ? undefined : env.inbox.derived()) ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
       const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited, ref)];
       if (!noReplace)
         await env.kata.run(job, notify, cwd);
@@ -6957,19 +6971,21 @@ function createDelegates(env) {
       return to && isHandBackNotice(held?.message) ? [{ to, from: held.from }] : [];
     });
   }
-  async function clearHandBack(job, ref, cwd, issue, name) {
-    const meta = issue.metadata ?? {};
-    const marked = isPluginAttention(meta[META.attentionMsg], name), notices = handBackNotices(meta);
-    if (!marked && !notices.length)
+  async function clearHandBack(job, r, ref, cwd, issue) {
+    const meta = issue.metadata ?? {}, before = r.restore?.meta;
+    const flag = meta[META.attention], message = meta[META.attentionMsg];
+    const earlier = !before || before[META.attention] === flag && before[META.attentionMsg] === message;
+    const flagged = earlier && (flag === "needs-human" || flag === "stuck");
+    const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
+    if (!flagged && !marked && !notices.length)
       return;
     let current = issue;
     if (hasLabel(issue, NEEDS_REVIEW))
       current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
-    if (marked) {
-      if (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck")
-        current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
+    if (flagged)
+      current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
+    if (flagged || marked)
       await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
-    }
     for (const { to, from } of notices)
       await clearSlot(job, ref, cwd, to, from);
   }
@@ -6979,15 +6995,21 @@ function createDelegates(env) {
     try {
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
-        await clearHandBack(job, r.ref, r.binding.workspace, issue, nameOf(r));
+        await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
     } catch (error) {
       env.debug(error);
     }
   }
-  const waits = ({ metadata }) => metadata?.[META.status] === "blocked" || metadata?.[META.status] === "completed" && !!metadata[META.prUrl];
-  function ownFlag({ metadata }, name) {
+  function waits({ metadata }, r) {
+    const status = metadata?.[META.status];
+    if (status === "blocked")
+      return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
+    return !!metadata?.[META.prUrl] && (status === "completed" || status === "pending");
+  }
+  function ownFlag({ metadata }, r) {
     const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
-    return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, name) && message !== CLAIM_EXPIRED && !(typeof message === "string" && (message.startsWith(waitingOnReviewReason("")) || message.startsWith(waitingOnMerge(""))));
+    const prWait = !!metadata?.[META.prUrl] && typeof message === "string" && (message.startsWith(waitingOnReviewReason("")) || message.startsWith(waitingOnMerge("")));
+    return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, runName(r)) && message !== CLAIM_EXPIRED && !prWait;
   }
   async function clearMarks(job, ref, cwd, issue, { revision = issue.revision, outcome, release = false } = {}) {
     if (issue.status !== "closed")
@@ -7139,7 +7161,7 @@ ${r.report}`;
     if (r.waitsOn)
       return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, true);
     if (r.reportedOn && r.followUp)
-      return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
+      return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited);
     const where = await reportPlace(job, r);
     if (!where)
       throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
@@ -7182,7 +7204,7 @@ ${newer}` : cut(r.held);
       r.report = `Failed: ${r.failure.reason}`;
     foldHeld();
     const exited = r.exited ?? "ended";
-    if (r.state === "untracked" || !ref)
+    if (r.state === "untracked" || !ref || !r.binding && !!r.report && !!env.store.left && r.leadSessionId !== env.sessionId())
       return settleUntracked(job, r, exited);
     const settled = () => {
       r.state = "settled";
@@ -7207,7 +7229,8 @@ ${newer}` : cut(r.held);
       env.plan.patchItem(ref, issue);
       env.workflow?.closed(r);
       const mine = (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate);
-      const unanswered = !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && mine.length > 0 && !mine.some((c) => ownComment(c, r.teammate));
+      const found = r.finding ? mine.findIndex((c) => c.uid === r.finding.uid) : -1;
+      const unanswered = !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
       if (unanswered)
         await reportOn(job, r, ref, cwd, "after a follow-up", exited);
       if (holding(r, issue))
@@ -7296,7 +7319,7 @@ ${newer}` : cut(r.held);
     const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
     if (!decision)
       return false;
-    if (ownFlag(decision, nameOf(r)))
+    if (ownFlag(decision, r))
       return true;
     const written = await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, decision);
     await env.guard.work(job, ref, META.attention, value, cwd, written);
@@ -7411,7 +7434,7 @@ ${newer}` : cut(r.held);
     else {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -7571,7 +7594,9 @@ ${newer}` : cut(r.held);
     if (!r || r.ranTool)
       return Promise.resolve();
     const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
-    return r.followUp ? done : Promise.resolve();
+    return r.followUp ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {
+      return;
+    }) : Promise.resolve();
   }
   Object.assign(ports, { save, holders: taken, source: (job, r) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
   function assignment(ctx) {
@@ -7879,7 +7904,7 @@ ${newer}` : cut(r.held);
       if (!r)
         return `Kata assignment unavailable; the lead must assign this delegate an issue before it uses ${env.wording.tool}.`;
       if (r.waitsOn)
-        return `Kata issue ${r.waitsOn.ref} waits (blocked, or on a PR), so this follow-up changes nothing on it and has no todo list.`;
+        return `This follow-up changes nothing on Kata issue ${r.waitsOn.ref} (it is blocked or waits on a PR, or the session that assigned it was left), so it has no todo list.`;
       if (isUntracked(r))
         return `Subagent ${nameOf(r)} matched no plan item or ticket, so it has no Kata issue and no todo list.`;
       const tracked = env.workflow?.noTodo(r);
@@ -11538,6 +11563,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     inFolder: (delegate) => learning.noteDelegateFolder(delegate),
     debug,
     label: labels.request,
+    bounded,
     clock: now,
     httpTimeout: () => setting("KATA_HTTP_TIMEOUT")
   });

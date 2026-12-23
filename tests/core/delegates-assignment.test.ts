@@ -637,6 +637,26 @@ test("a Kata task line naming a closed item runs untracked with that item as con
   expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
 });
 
+test("every spawn whose Kata task line names a closed item is told", async () => {
+  const a = lead(); await a.plan(["Build the omicron widget", "Lead step"]);
+  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the omicron widget", message: MESSAGE, evidence: EVIDENCE })).failed).toBeUndefined();
+  for (const name of ["first", "second"]) {
+    await a.delegates.apply(a.started(name, "Kata task: Build the omicron widget"));
+    const told = ((await a.view()).text as string).split("\n").filter(l => l.includes("is closed"));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain(`subagent ${name}`);
+  }
+});
+
+test("a spawn that marks a closed item and quotes an open one is told it ran untracked", async () => {
+  const a = lead(); const parent = await a.plan(["Build the pi widget", "Lead step"]);
+  const closed = await childRef(parent, "Build the pi widget");
+  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the pi widget", message: MESSAGE, evidence: EVIDENCE })).failed).toBeUndefined();
+  await a.delegates.apply(a.started("quiet", `task: ${closed}. Unlike "Lead step".`));
+  await a.delegates.apply({ type: "exited", id: "quiet", outcome: "completed" });
+  expect((await a.view()).text as string).toContain("quiet ran untracked");
+});
+
 test("a run that already made the capped number of items by Kata task lines runs the next marker spawn untracked", async () => {
   const a = lead(); const parent = await a.plan(["Lead step"]);
   const records = Array.from({ length: RUN_CAP }, (_, i) => ({ id: `cap-${i}`, sessionId: `cap-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cap-${i}`, state: "settled", run: "wf_cap", madeItem: { title: `T${i}`, phase: "P" }, exited: "completed" }));

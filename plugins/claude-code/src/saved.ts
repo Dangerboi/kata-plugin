@@ -44,8 +44,10 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 		...log,
 		// The session is live again after `end`.
 		reopen() {
+			if (endedAt === undefined && !deleted) return;
 			endedAt = undefined;
 			deleted = false;
+			void log.flush();
 		},
 		async end(owed: boolean) {
 			endedAt = await now();

@@ -76,7 +76,11 @@ async function create($: EngineInterface): Promise<Runtime> {
 					rt.left.delete(ctx.held.id);
 					for (const [id, record] of back?.records ?? []) if (running(record)) ctx.held.records.set(id, record);
 					rt.bound = ctx.held;
+					// A switch queued ahead of this one may have ended this session's record, through the writer it shares.
+					ctx.held.writer.reopen();
 					if (!before) return;
+					// A left session whose agents have all settled has nothing more to take.
+					for (const [id, session] of rt.left) if ([...session.records.values()].every(record => describe(record).settled)) rt.left.delete(id);
 					const unfinished = [...before.records.values()].some(record => !describe(record).settled);
 					if (unfinished) rt.left.set(before.id, before);
 					void before.writer.end(owed || unfinished).catch(rt.debug);
@@ -187,8 +191,9 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	}
 	rt.todoGone.reset();
 	await rt.todoGone.seed();
-	// A session that was left keeps its one writer, so a settle still writing to it is not overwritten.
-	const kept = rt.left.get(id);
+	// A session that was left keeps its one writer, so a settle still writing to it is not overwritten. So does the one the core has
+	// not switched away from yet (its switch is still queued behind a slow Kata).
+	const kept = rt.left.get(id) ?? (rt.bound?.id === id ? rt.bound : undefined);
 	await kept?.writer.settled();
 	const own = kept ? undefined : await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot through the header). In a running process the source is the session the process held;
@@ -209,7 +214,6 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 		workflowNames: kept?.workflowNames ?? new Map(),
 		autoMode: kept?.autoMode ?? new Set(),
 	};
-	kept?.writer.reopen();
 	const ctx = (rt.latest = contextOf($, rt, session));
 	await bindWith($, rt, ctx, startup, resumed !== undefined ? Promise.resolve(resumed) : startup ? startedWithRows($, rt) : Promise.resolve(undefined), id);
 	await rememberOrigin($, id).catch(rt.debug);

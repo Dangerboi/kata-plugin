@@ -1,7 +1,7 @@
 // Generated from core/spawn-match.ts; edit there.
 import { heldMessage, itemTicket, type Plan, type Task } from "./model";
 import { OPEN } from "./status";
-import { taskMarkers } from "./delegate-text";
+import { taskMarker, taskMarkers } from "./delegate-text";
 import type { Resemblance } from "./delegate-record";
 import type { ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, QUALIFIED_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
@@ -51,14 +51,14 @@ export function namesTitle(text: string, title: string): boolean {
 // after a marker, since a bare id can be an ordinary word ("test"), or for a
 // ticket item its ticket's qualified ref, unless that ticket is the plan
 // `parent`, which is no work target. A title inside a longer title the text
-// names yields to the longer one, unless it is quoted on its own; a task named only by a ref shadows nothing.
+// names yields to the longer one, unless it is quoted on its own or also named by its own ref or short id; a task named only by a ref shadows nothing.
 export function namedTasks(tasks: Task[], text: string, parent?: string, former?: ReadonlySet<string>): Task[] {
 	const titled = (title: string) => namesTitle(text, title);
 	const cited = (ref: string) => citesIssue(text, ref);
 	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && !(t.ticket && former?.has(t.ticket)) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && cited(t.ticket)) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
-	return named.filter(t => quotesTitle(text, t.content) || !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
+	return named.filter(t => quotesTitle(text, t.content) || cited(t.ref) || namesShortId(text, t) || !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
 }
 
 // Everything a delegation prompt names: plan tasks, and qualified refs that are
@@ -92,15 +92,22 @@ const UNBOUND = "\0";
 // What a text's `Kata task:` lines and `task:` / `plan item:` refs point at, among the `open` items and, for a ref that is in no plan item, the tickets.
 function markedKeys(text: string, open: Task[], tasks: readonly Task[], projects: ReadonlySet<string>, skip: (ref: string) => boolean): Set<string> {
 	const keys = new Set<string>();
-	for (const t of open) if (marksIssue(text, t.ref) || (!!t.ticket && marksIssue(text, t.ticket)) || marks(text, `#?${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`)) keys.add(keyOf(t));
+	const marksShort = (ref: string) => marks(text, `#?${escapeRegExp(shortIdOf(ref))}(?![\\w-])`);
+	for (const t of open) if (marksIssue(text, t.ref) || marksShort(t.ref) || (!!t.ticket && (marksIssue(text, t.ticket) || marksShort(t.ticket)))) keys.add(keyOf(t));
+	// A closed item's short id marks it as its qualified ref does: its ticket is still a ticket, a plain item binds nothing.
+	for (const t of tasks) if (!OPEN.has(t.status)) {
+		if (t.ticket && !skip(t.ticket) && marksShort(t.ticket)) keys.add(t.ticket);
+		else if (!t.ticket && marksShort(t.ref)) keys.add(UNBOUND + t.ref);
+	}
 	for (const ref of qualifiedRefs(text, projects)) {
 		if (!marksRef(text, ref) || skip(ref)) continue;
 		const item = open.find(t => isIssue(ref, t.ref) || (!!t.ticket && isIssue(ref, t.ticket)));
 		keys.add(item ? keyOf(item) : tasks.some(t => isIssue(ref, t.ref)) ? UNBOUND + ref : ref);
 	}
 	for (const value of taskMarkers(text)) {
-		// A ref was read above.
-		if (new RegExp(`^[*_\`\\s]*(?:${QUALIFIED_REF})`, "u").test(value)) continue;
+		// A ref of a registered project was read above; any other look-alike starts a title.
+		const lead = new RegExp(`^[*_\`\\s]*(${QUALIFIED_REF})`, "u").exec(value)?.[1];
+		if (lead && projects.has(projectOf(lead))) continue;
 		const wanted = value.replace(new RegExp(`^[*_\\s]*${OPENING}?|${CLOSING}?[*_\\s]*$`, "g"), "").trim().toLowerCase();
 		const same = (s: string) => s.trim().toLowerCase() === wanted;
 		const item = open.find(t => !t.ticket && same(itemTitle(t))) ?? open.find(t => same(t.content) || same(itemTitle(t)) || same(t.ref) || same(shortIdOf(t.ref)));
@@ -126,15 +133,14 @@ export function pickMarkerItem(title: string, tasks: readonly Task[], held: { ha
 	return closed ? { kind: closed.waiting ? "waiting" : "closed", task: closed } : { kind: "bind" };
 }
 
-// The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
-// `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-// In order: one marker decides, and every other title and ref is context; else a part of the spawn that is exactly an item's title or ref; else what the text mentions.
-export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), shares?: (ref: string) => boolean): Resolved {
+const CLAUSE_END = /[.!?;:,](?=\s|$)|[\n()\u3002\uff01\uff1f\uff1b\uff1a\uff0c\u3001]|\s[\u2013\u2014-]\s/;
+// The plan items and tickets a spawn's text works. In order: one marker decides, and every other title and ref is context; else a part of the spawn that is exactly an item's
+// title or ref, which the prompt (the first part) may not contradict; else what the text mentions. A text with a shared context is a goal and its context: the goal decides with
+// all of these, plus a title that is a whole sentence or clause of it, and only when it names nothing does a marker in the context bind.
+export function spawnTargets(text: string, plan: Pick<Plan, "tasks" | "parent"> & { former?: ReadonlySet<string> }, projects: ReadonlySet<string>, ignore: ReadonlySet<string> = new Set()): { tasks: Task[]; tickets: string[] } {
 	const open = plan.tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, plan.parent) && !(t.ticket && plan.former?.has(t.ticket)));
-	const mentioned = (segment: string): { tasks: Task[]; tickets: string[] } => {
-		const parts = segment.split(PART).map(part => part.trim().toLowerCase());
-		const exact = open.filter(t => [t.content, itemTitle(t), t.ref, t.ticket].some(name => !!name && parts.includes(name.trim().toLowerCase())));
-		if (exact.length) return { tasks: exact, tickets: [] };
+	const calledBy = (names: string[]) => open.filter(t => [t.content, itemTitle(t), t.ref, t.ticket].some(name => !!name && names.includes(name.trim().toLowerCase())));
+	const read = (segment: string): { tasks: Task[]; tickets: string[] } => {
 		let { tasks: named, tickets: others } = namedTargets(plan.tasks, segment, projects, plan.parent, plan.former);
 		if (ignore.size) others = others.filter(ref => !ignore.has(ref));
 		// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
@@ -149,24 +155,33 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 		}
 		return { tasks: named, tickets: others };
 	};
-	// The task's own fields outrank the context it shares.
-	const segments = text.split(CONTEXT_PART);
+	const [own, context] = text.split(CONTEXT_PART);
+	const mentioned = (): { tasks: Task[]; tickets: string[] } => {
+		const parts = own.split(PART).map(part => part.trim().toLowerCase());
+		const exact = calledBy(parts);
+		const prompt = calledBy(parts.slice(0, 1));
+		if (prompt.length) return { tasks: exact, tickets: [] };
+		const { tasks, tickets } = read(exact.length ? own.split(PART)[0] : own);
+		const clauses = context === undefined ? [] : calledBy(own.split(CLAUSE_END).map(clause => clause.trim().toLowerCase()));
+		return { tasks: [...new Set([...exact, ...tasks, ...clauses])], tickets };
+	};
 	const skip = (ref: string) => isParent(ref, plan.parent) || !!plan.former?.has(ref) || ignore.has(ref);
-	let marked = new Set<string>();
-	for (const segment of segments) if ((marked = markedKeys(segment, open, plan.tasks, projects, skip)).size) break;
-	let named: Task[] = [], others: string[] = [];
-	if (marked.size === 1) {
-		const [key] = marked;
-		named = open.filter(t => keyOf(t) === key);
-		if (!named.length && !key.startsWith(UNBOUND)) others = [key];
-	} else {
-		const bound = [...marked].filter(key => !key.startsWith(UNBOUND));
-		if (bound.length > 1) throw AMBIGUOUS(spawn, bound);
-		for (const segment of segments) {
-			({ tasks: named, tickets: others } = mentioned(segment));
-			if (named.length || others.length) break;
-		}
-	}
+	const decided = (marked: Set<string>) => {
+		const tickets = [...marked].filter(key => !key.startsWith(UNBOUND));
+		return { tasks: open.filter(t => marked.has(keyOf(t))), tickets: tickets.filter(key => !open.some(t => keyOf(t) === key)) };
+	};
+	const marked = markedKeys(own, open, plan.tasks, projects, skip);
+	// Two markers or more that bind are that many targets; titles no item has leave the decision to the mentions.
+	if (marked.size === 1 || [...marked].filter(key => !key.startsWith(UNBOUND)).length > 1) return decided(marked);
+	const named = mentioned();
+	if (context === undefined || marked.size || named.tasks.length || named.tickets.length) return named;
+	return decided(markedKeys(context, open, plan.tasks, projects, skip));
+}
+
+// The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
+// `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), shares?: (ref: string) => boolean): Resolved {
+	const { tasks: named, tickets: others } = spawnTargets(text, plan, projects, ignore);
 	const targets = [...new Set([...named.map(keyOf), ...others])];
 	if (targets.length > 1) throw AMBIGUOUS(spawn, targets);
 	const contextOf = (key: string): { context?: string[] } => {
@@ -177,7 +192,8 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	if (!ticket) {
 		// At most one plain task is named here (two would be two targets).
 		const task = named[0];
-		if (!task) return {};
+		// A `Kata task:` line may still make an item of its own, whose delegate is told the cited refs are context.
+		if (!task) return taskMarker(text) === undefined ? {} : contextOf("");
 		// An agent of the holder's own group works an issue of the item instead.
 		// A blocked item takes no one: its agent runs untracked and reports on it.
 		if (!task.holder && shares?.(task.ref)) return task.status === "blocked" ? (plan.local ? {} : { blocked: { ref: task.ref } }) : { shares: task.ref, title: task.content, ...contextOf(task.ref) };

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { runtime } from "../../plugins/claude-code/src/lead";
 import { entering, KEYS, pausedClock, PROJECT, savedSessions } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
@@ -502,4 +503,112 @@ test("an agent still running when its session is resumed in the same process is 
 	expect(issue.metadata["todo.status"]).toBe("pending");
 	expect(issue.metadata["work.attention_msg"]).toContain("completed without closing");
 	expect((await fixture.reportsOn(first)).join("\n")).toContain("Parser written after the return.");
+}, 30_000);
+
+test("an agent of a session that was left that goes on after it settled writes nothing on its item and adds its answer as a comment", async () => {
+	const h = await started();
+	const [first] = await spawnTwo(h);
+	await clear(h);
+	await h.agentTurn("agent-first", "Partial, first-pass.", { reason: "error" });
+	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
+	await fixture.kata(["meta", "set", first, "todo.status", "blocked", "--json"]);
+	await fixture.kata(["label", "rm", first, "needs-review", "--json"]);
+	const look = async () => { const { issue } = await show(first); return { metadata: issue.metadata, labels: await labelsOf(first) }; };
+	const before = await look();
+	await h.turnStart("agent-first");
+	await h.agentCall("agent-first", "Read");
+	await h.agentTurn("agent-first", "The answer, second-pass.");
+	await eventually(async () => (await fixture.reportsOn(first)).join("\n").includes("second-pass"), true);
+	expect(await look()).toEqual(before);
+}, 30_000);
+
+test("an agent of the old session ending after /clear leaves a live plan in the new one as it is, also when it has no item", async () => {
+	const h = await started();
+	const old = h.state.session;
+	await h.spawn({ prompt: "Survey the build scripts", description: "Survey" }, "agent-loose");
+	await clear(h);
+	const fresh = h.state.session;
+	await h.todo({ op: "init", items: ["Plan of the new session"] });
+	const [parent] = await sessionParents("claude", fresh, true);
+	const look = async () => { const view = await show(parent.qualified_id); return [view.issue.revision, (view.comments ?? []).length, (view.children as any[]).map(c => c.revision)]; };
+	const before = await look();
+	await h.agentTurn("agent-loose", "Surveyed, report-loose.");
+	await eventually(async () => (await planReports(h, old)).join("\n").includes("report-loose"), true);
+	expect(await look()).toEqual(before);
+}, 30_000);
+
+test("an agent that ends after a /resume to another session settles in the session it was started in", async () => {
+	const store = new Map<string, unknown>();
+	const other = host({ store });
+	await other.start();
+	await other.todo({ op: "init", items: ["Plan of the other session"] });
+	const x = other.state.session;
+	await other.end("clear");
+	const h = await started({ store });
+	const [first] = await spawnTwo(h);
+	await resume(h, x);
+	await h.agentTurn("agent-first", "Parser written after the resume elsewhere.");
+	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
+	expect((await fixture.reportsOn(first)).join("\n")).toContain("resume elsewhere");
+	expect(savedSessions(store).hasText(x, "resume elsewhere")).toBe(false);
+}, 30_000);
+
+test("reports that arrived during an outage, of an agent with an item and of one without, are settled when the same process resumes their session", async () => {
+	let down = false;
+	const h = await started({ before: async argv => down && ["show", "comment", "meta", "label", "notify"].includes(argv[1]!) ? daemonUnavailable() : undefined });
+	const old = h.state.session;
+	const [first] = await spawnTwo(h);
+	await h.spawn({ prompt: "Survey the build scripts", description: "Survey" }, "agent-loose");
+	await clear(h);
+	down = true;
+	await h.agentTurn("agent-first", "Parser written during the outage.");
+	await h.agentTurn("agent-loose", "Surveyed during the outage, report-loose.");
+	down = false;
+	await resume(h, old);
+	await h.idle();
+	await eventually(async () => (await fixture.reportsOn(first)).join("\n").includes("during the outage"), true);
+	await eventually(async () => (await planReports(h, old)).join("\n").includes("report-loose"), true);
+}, 30_000);
+
+test("a spawn that named an item when a switch overtook it has its report kept on the live session's parent", async () => {
+	const gate = holdNext();
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	gate.arm();
+	const spawning = h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-overtaken");
+	await gate.entered;
+	h.state.session = crypto.randomUUID();
+	const { result: viewing } = await entering(() => h.todo({ op: "view" }));
+	gate.release();
+	await spawning;
+	await viewing;
+	await h.agentCall("agent-overtaken", "Read");
+	await h.agentTurn("agent-overtaken", "Parser written, overtaken-report.");
+	await eventually(async () => (await planReports(h)).join("\n").includes("overtaken-report"), true);
+}, 30_000);
+
+test("switching away and back while Kata is slow leaves the session's saved record live, and settled left sessions are dropped", async () => {
+	const store = new Map<string, unknown>();
+	const gate = holdNext();
+	const h = await started({ store, before: gate.before });
+	const a = h.state.session;
+	const [first] = await spawnTwo(h);
+	gate.arm();
+	h.state.session = crypto.randomUUID();
+	const { result: away } = await entering(() => h.todo({ op: "view" }));
+	await gate.entered;
+	h.state.session = a;
+	const { result: back } = await entering(() => h.todo({ op: "view" }));
+	gate.release();
+	await Promise.all([away, back]);
+	await h.idle();
+	await eventually(async () => savedSessions(store).isEnded(a), false);
+	await clear(h);
+	expect(runtime()!.left.size).toBe(1);
+	for (const agent of ["agent-first", "agent-second"]) await h.agentTurn(agent, "Done.");
+	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
+	await h.idle();
+	await clear(h);
+	expect(runtime()!.left.size).toBe(0);
 }, 30_000);

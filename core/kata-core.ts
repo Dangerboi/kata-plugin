@@ -406,7 +406,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A delegate that begins arms the verdict cursor (see `./verdicts`), so a verdict on its comments is never missed.
 		began: () => verdicts.arm(),
 		inFolder: delegate => learning.noteDelegateFolder(delegate),
-		debug, label: labels.request,
+		debug, label: labels.request, bounded,
 		clock: now,
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});

@@ -9,7 +9,7 @@ import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext, waitingDelegateContext } from "./delegate-context";
-import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
+import { Refusal, resemblanceOpen, resemblingItem, resolveSpawn, spawnTargets, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
 import { namesPlanParent } from "./plan-parent";
 import { slotAddress, slotOf } from "./inbox";
 import { claimWait, kataWait, LIMITS } from "./limits";
@@ -182,6 +182,8 @@ interface DelegatesEnv {
 	// Whether `ctx` is the lead's own main session, which the lines and waits of a run belong to.
 	isLead(ctx: unknown): boolean;
 	debug(error: unknown): void;
+	// Waits for `promise` at most `ms`; it runs on.
+	bounded(promise: Promise<unknown>, ms: number): Promise<unknown>;
 	// Asks that AgentsView session `archiveId` be labelled with issue `ref`, in the background (see core/agentsview.ts).
 	label(archiveId: string, ref: string): void;
 }
@@ -397,7 +399,8 @@ export interface AgentView {
 
 export const spawnText = ({ prompt, description, name, context }: { prompt?: string; description?: string; name?: string; context?: string }) => {
 	const own = [prompt, description, name].filter(Boolean).join(PART);
-	return context ? `${own}${CONTEXT_PART}${context}` : own;
+	// A context, even an empty one, marks the rest as a goal (see `spawnTargets`).
+	return context === undefined || !(own || context) ? own : `${own}${CONTEXT_PART}${context}`;
 };
 
 const REPORT_LIMIT = LIMITS.reportChars;
@@ -442,7 +445,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const holdsRef = (ref: string) => unfinished().some(r => { const held = refOf(r); return !r.waitsOn && !!held && sameRef(held, ref); });
 	const LIVE: ReadonlySet<DelegateState> = new Set(["started", "assigned"]);
 	const liveHolder = (ref: string) => { const r = env.store.records().find(r => { const held = refOf(r); return LIVE.has(r.state) && !!held && sameRef(held, ref); }); return r && nameOf(r); };
-	const tookRef = (ref: string) => env.store.records().some(r => !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool && !r.followUp));
+	const tookRef = (ref: string) => env.store.records().some(r => !r.waitsOn && !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool && !r.followUp));
+	// A run's `stuck` sentences (see `isPluginAttention`) are written for Workflow agents alone: any other agent's words stay its own.
+	const runName = (r: DelegateRecord) => r.run === undefined ? undefined : nameOf(r);
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
 	const undecided = (r: DelegateRecord) => !r.exited && (r.state === "started" || r.state === "failed");
@@ -611,8 +616,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// What a text that named no plan item or ticket is told as: undefined when it did name one, or the plan parent (a ref or its quoted title; its report goes there anyway),
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
-		const named = namedTargets(src.tasks, r.text, projects, src.parent, src.former);
-		if (named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
+		const named = spawnTargets(r.text, src, projects, missing);
+		if (named.tasks.length || named.tickets.length) return undefined;
 		// An agent the run plug-in makes an item for gets one of its own; decide tells the lead for it.
 		if (src.parent && marksParent(r.text, src.parent) && env.workflow?.claims(r) !== "make") {
 			r.parentNamed = { ref: src.parent, auto: !!src.auto };
@@ -684,7 +689,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return undefined;
 		}
 		const wanted = title.trim().toLowerCase();
-		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead); return undefined; };
+		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-closed:${ref}:${r.id}`, markerClosedLine(name, title, ref), lead); return undefined; };
 		const takenOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-taken:${ref}`, markerTakenLine(name, title, ref), lead); return undefined; };
 		// An item an agent of this agent's own group holds is shared: this agent works an issue under it (made by decide).
 		const sharedOf = (ref: string) => { env.workflow!.share(r, ref, title); r.markerTold = undefined; return ref; };
@@ -779,7 +784,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const ref = planned, cwd = binding.workspace;
 		let issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
-		if (r.followUp && waits(issue)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
+		if (r.followUp && waits(issue, r)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
 		const before = r.restore ?? capture(issue);
 		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.
@@ -809,6 +814,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
+		// A switch away while the agent had no item yet noted a parent for its report (`leave`): it has its item now.
+		r.reportedOn = undefined;
 		await unmark(job, r);
 	}
 
@@ -989,7 +996,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (rebase) { env.held.rebase(ref, wrote); env.persist(job); }
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			const to = env.inbox.kept(r.leadInbox) ?? env.inbox.derived() ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+			// The derived address is the live session's, which a left session's delegate is not to write to.
+			const to = env.inbox.kept(r.leadInbox) ?? (env.store.left?.().includes(r) ? undefined : env.inbox.derived()) ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
 			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
 			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
 			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.
@@ -1022,38 +1030,45 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		});
 	}
 
-	// A delegate that takes its issue back from a hand back clears what the plugin marked: the review label, the plugin's flag and its
-	// message (a flag a person or Kata set stays), and the lead's notify slot. `name`: the delegate's.
-	async function clearHandBack(job: Job, ref: string, cwd: string, issue: KataIssue, name: string) {
-		const meta = issue.metadata ?? {};
-		const marked = isPluginAttention(meta[META.attentionMsg], name), notices = handBackNotices(meta);
-		if (!marked && !notices.length) return;
+	// A later run that works takes off what was there when it began: the review label, the flag and its message, and the lead's notify
+	// slot of a hand back. A flag the run has set itself since stays.
+	async function clearHandBack(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
+		const meta = issue.metadata ?? {}, before = r.restore?.meta;
+		const flag = meta[META.attention], message = meta[META.attentionMsg];
+		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
+		const flagged = earlier && (flag === "needs-human" || flag === "stuck");
+		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
+		if (!flagged && !marked && !notices.length) return;
 		// Kata after 0.24 bumps the revision on a label write, so the flag writes below are guarded by the revision the label write shows.
 		let current = issue;
 		if (hasLabel(issue, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
-		if (marked) {
-			if (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
-			await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
-		}
+		if (flagged) current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
+		if (flagged || marked) await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
 		for (const { to, from } of notices) await clearSlot(job, ref, cwd, to, from);
 	}
 
-	// A follow-up takes the hand back's marks off once it has done new work (run a tool): one that runs nothing leaves them as they are.
+	// A follow-up takes the marks off once it has done new work (run a tool): one that runs nothing leaves them as they are.
 	async function unmark(job: Job, r: DelegateRecord) {
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
-			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r.ref, r.binding.workspace, issue, nameOf(r));
+			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
 		} catch (error) { env.debug(error); }
 	}
 
-	// An item that waits: blocked, or done but for the merge of its PR. A follow-up writes nothing on it.
-	const waits = ({ metadata }: KataIssue) => metadata?.[META.status] === "blocked" || (metadata?.[META.status] === "completed" && !!metadata[META.prUrl]);
+	// An item that waits: blocked, or left open for a PR that is not merged (done but for the merge, or handed back). A follow-up
+	// writes nothing on it. A block the plugin left on a run that failed or stopped is no wait: that agent takes its item up again.
+	function waits({ metadata }: KataIssue, r: DelegateRecord): boolean {
+		const status = metadata?.[META.status];
+		if (status === "blocked") return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
+		return !!metadata?.[META.prUrl] && (status === "completed" || status === "pending");
+	}
 
 	// A flag someone asked for a person with: not one the plugin wrote, the wait for a PR or the claim-expiry sweep's mark.
-	function ownFlag({ metadata }: KataIssue, name: string): boolean {
+	function ownFlag({ metadata }: KataIssue, r: DelegateRecord): boolean {
 		const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
-		return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, name) && message !== CLAIM_EXPIRED && !(typeof message === "string" && (message.startsWith(waitingOnReviewReason("")) || message.startsWith(waitingOnMerge(""))));
+		const prWait = !!metadata?.[META.prUrl] && typeof message === "string" && (message.startsWith(waitingOnReviewReason("")) || message.startsWith(waitingOnMerge("")));
+		return (flag === "needs-human" || flag === "stuck") && !isPluginAttention(message, runName(r)) && message !== CLAIM_EXPIRED && !prWait;
 	}
 
 	// What an issue's close makes untrue of what the plugin wrote while it was open, cleared in one pass, in an order a retry can finish
@@ -1198,7 +1213,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
 		if (r.waitsOn) return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, true);
-		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
+		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited);
 		const where = await reportPlace(job, r);
 		if (!where) throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };
@@ -1237,7 +1252,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		foldHeld();
 		// What exit this settle is for: a wake that lands while it waits on Kata clears the record's, which is the next run's.
 		const exited = r.exited ?? "ended";
-		if (r.state === "untracked" || !ref) return settleUntracked(job, r, exited);
+		// A spawn a switch overtook reserved an item it was never bound to: its report is kept as an untracked run's.
+		if (r.state === "untracked" || !ref || (!r.binding && !!r.report && !!env.store.left && r.leadSessionId !== env.sessionId())) return settleUntracked(job, r, exited);
 		const settled = () => { r.state = "settled"; save(job, r); };
 		if (!r.binding) return settled();
 		const cwd = r.binding.workspace;
@@ -1256,10 +1272,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (issue.status === "closed") {
 			env.plan.patchItem(ref, issue);
 			env.workflow?.closed(r);
-			// Closed while this later run held it, with no comment of the delegate's own: what was posted before (a question, say) is not
-			// the answer it closed on, so this run's report is added.
+			// Closed while this later run held it, with no comment of the delegate's own in it: what was posted before (a question, say) is
+			// not the answer it closed on, so this run's report is added.
 			const mine = (shown.comments ?? []).filter(c => c.teammate === r.teammate && !!r.teammate);
-			const unanswered = !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && mine.length > 0 && !mine.some(c => ownComment(c, r.teammate));
+			// Its own comment since the last finding is its word on the close; an older one (a question it posted itself) is not.
+			const found = r.finding ? mine.findIndex(c => c.uid === r.finding!.uid) : -1;
+			const unanswered = !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some(c => ownComment(c, r.teammate));
 			if (unanswered) await reportOn(job, r, ref, cwd, "after a follow-up", exited);
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it
@@ -1349,7 +1367,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function flagForSettle(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue, value: string, message: string): Promise<boolean> {
 		const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		if (!decision) return false;
-		if (ownFlag(decision, nameOf(r))) return true;
+		if (ownFlag(decision, r)) return true;
 		// The message first: a flag without it, left by a write cut short, would read as the delegate's own.
 		const written = await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, decision);
 		await env.guard.work(job, ref, META.attention, value, cwd, written);
@@ -1436,7 +1454,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		else {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
+			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
+					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
+					: { state: "started", restore: undefined, error: undefined });
 			} else fresh(event, r);
 			save(job, r);
 		}
@@ -1552,8 +1573,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const r = resolve(delegate);
 		if (!r || r.ranTool) return Promise.resolve();
 		const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
-		// A follow-up's first tool use waits for the hand back's marks to come off, ahead of what that tool writes.
-		return r.followUp ? done : Promise.resolve();
+		// A follow-up's first tool use waits for the marks to come off, ahead of what that tool writes; a slow Kata holds the tool only so
+		// long, and the marks still come off after it (only those the run began with, see `clearHandBack`).
+		return r.followUp ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => undefined) : Promise.resolve();
 	}
 
 	Object.assign(ports, { save, holders: taken, source: (job: Job, r: DelegateRecord) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
@@ -1767,7 +1789,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		unassigned(ctx) {
 			const r = env.store.of(ctx);
 			if (!r) return `Kata assignment unavailable; the lead must assign this delegate an issue before it uses ${env.wording.tool}.`;
-			if (r.waitsOn) return `Kata issue ${r.waitsOn.ref} waits (blocked, or on a PR), so this follow-up changes nothing on it and has no todo list.`;
+			if (r.waitsOn) return `This follow-up changes nothing on Kata issue ${r.waitsOn.ref} (it is blocked or waits on a PR, or the session that assigned it was left), so it has no todo list.`;
 			if (isUntracked(r)) return `Subagent ${nameOf(r)} matched no plan item or ticket, so it has no Kata issue and no todo list.`;
 			const tracked = env.workflow?.noTodo(r);
 			if (tracked) return tracked;
