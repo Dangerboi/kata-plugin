@@ -54,6 +54,15 @@ for (const surface of SURFACES) {
 		await ui.unmount();
 	});
 
+	test(`a plan whose tasks are all closed leaves the row to the engine on ${surface}`, async ($, on) => {
+		const finished = copy(VIEW);
+		for (const task of finished.phases[0].tasks) task.status = "completed";
+		standing(on, [["plan", finished]]);
+		const ui = await $.ui.mount({ ...band, props } as any);
+		expect(await ui.find({ type: "Text", text: /Kata plan/ })).toBeUndefined();
+		await ui.unmount();
+	});
+
 	test(`with no plan, or a survey, the band leaves the row to the engine on ${surface}`, async ($, on) => {
 		standing(on, []);
 		const ui = await $.ui.mount({ ...band, props } as any);

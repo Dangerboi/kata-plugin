@@ -268,7 +268,9 @@ export function fileStore(dir: string): FileStore {
 		sessions: async () => (await readdir(dir).catch(() => [] as string[])).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)),
 		pruneSessions(current, now = Date.now()) {
 			const own = path.basename(fileOf(current));
-			return this.prune({ now, keep: name => name === own || name.startsWith(`${own}.`), expired: (_name, age) => age > SESSION_KEEP_DAYS * 86_400_000 });
+			const keepMs = SESSION_KEEP_DAYS * 86_400_000;
+			// `minAgeMs`: a session resumed and saved after its age was read keeps its file.
+			return this.prune({ now, keep: name => name === own || name.startsWith(`${own}.`), expired: (_name, age) => age > keepMs, minAgeMs: keepMs });
 		},
 		async prune({ now = Date.now(), keep, held, expired, minAgeMs = 0 }) {
 			const removed: string[] = [];

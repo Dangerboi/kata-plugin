@@ -26,7 +26,7 @@ Or `claude plugin marketplace add Dangerboi/kata-plugin` and `claude plugin inst
 - Adds the current plan to each prompt as hidden context, and keeps the model working at the end of a turn while a task is still open.
 - Gives each `Agent` subagent, Workflow agent or teammate the plan item or ticket its task names, and settles it when the agent exits.
 - Keeps a session's plan across `/resume`, `/clear` and `/branch`, and finishes what a session left open when it is resumed.
-- Draws a plan band above the prompt, a checklist card under each `todo` call (each task's ref links to its Kata issue when Kata serves its web UI), `#` ticket completion in the prompt and a `/todo` command. When Claude Code stops providing `todo` mid-session, the band says so and the model is told to finish the plan with the `kata` CLI.
+- Draws a plan band above the prompt while the plan has open tasks, a checklist card under each `todo` call (each task's ref links to its Kata issue when Kata serves its web UI), `#` ticket completion in the prompt and a `/todo` command. When Claude Code stops providing `todo` mid-session, the band says so and the model is told to finish the plan with the `kata` CLI.
 - Delivers Kata inbox requests to the main session as they arrive.
 - Gives a subagent its own inbox (`<actor>/<teammate>`) at spawn and on its tool results, when the lead has a session address: `KATA_INBOX_USER`, or with it unset and the `sessionInbox` switch on, `<actor>/cc-<folder>-<id6>` (or `<actor>/<KATA_TEAMMATE>`) once Kata's daemon names the actor.
 

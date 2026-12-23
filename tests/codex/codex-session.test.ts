@@ -172,6 +172,14 @@ test("only the hooks that can carry context get a context limit, and a compactio
   expect(hooks.PostCompact[0].hooks[0].command).toBe('sh "$PLUGIN_ROOT/src/run.sh" hook');
 });
 
+test("every Codex hook says in a few words what it does", () => {
+  const hooks = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../../plugins/codex/hooks/hooks.json"), "utf8")).hooks as Record<string, { hooks: { statusMessage?: string }[] }[]>;
+  for (const [event, groups] of Object.entries(hooks)) for (const hook of groups.flatMap(group => group.hooks)) {
+    expect(hook.statusMessage, event).toContain("Kata");
+    expect(hook.statusMessage!.split(" ").length, event).toBeLessThanOrEqual(5);
+  }
+});
+
 test("an answer larger than a pipe buffer arrives whole", { timeout: 40000 }, () => {
   const marker = "END-OF-TITLE";
   const f = planFixture("large-lead", true, ["A".repeat(150_000) + marker, "Write the docs"]);

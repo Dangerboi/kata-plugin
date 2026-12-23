@@ -210,6 +210,17 @@ test("the contract is injected once even when something already put it in the pr
   expect(prompt.split("<kata_todo>")).toHaveLength(2);
 });
 
+test("a prompt section that only opens like the contract does not stand in for it", async () => {
+  const dir = repo("contractrepo");
+  expect((await run(["init", "--project", "contractrepo"], dir)).code).toBe(0);
+  const app = host({ cwd: dir });
+  await app.event("session_start");
+  const first = await app.event("before_agent_start", { systemPrompt: ["base"] });
+  const contract = /<kata_contract>\n([\s\S]*?)\n<\/kata_contract>/.exec(first.systemPrompt.join("\n"))![1];
+  const again = await app.event("before_agent_start", { systemPrompt: ["base", `An older note: ${contract.slice(0, 80)}`] });
+  expect(again.systemPrompt.join("\n")).toContain(`<kata_contract>\n${contract}\n</kata_contract>`);
+});
+
 test("a failed contract fetch adds a stub only when the prompt has no contract already", async () => {
   const dir = repo("contractrepo");
   expect((await run(["init", "--project", "contractrepo"], dir)).code).toBe(0);

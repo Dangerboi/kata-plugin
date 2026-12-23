@@ -155,7 +155,7 @@ test("an unrelated slow ticket read does not hold the band at delegate exits", a
 	const { ref, teammate } = assignments[2];
 	await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", teammate, "--json"]);
 	await h.agentTurn("wf-slow-2", "Done.");
-	await eventually(async () => shown(await band(h)).includes("Kata plan 3/3"), true);
+	await eventually(async () => shown(await band(h)).includes("Kata plan"), false);
 });
 
 test("a ticket delegate closing its ticket completes every matching item", async () => {
@@ -251,7 +251,7 @@ test("a slow plan write does not hold the lead's todo result", async () => {
 		expect(await cardText(h, "slow-plan-card")).toContain("Write the parser");
 		await h.todo({ op: "done", task: "Test the parser", message: MESSAGE, evidence: EVIDENCE });
 	} finally { release(); }
-	await eventually(async () => shown(await band(h)).includes("Kata plan 2/2"), true);
+	await eventually(async () => shown(await band(h)).includes("Kata plan"), false);
 });
 
 test("the card counts done tasks only, as the band does: a dropped task is not done", async () => {

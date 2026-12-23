@@ -136,6 +136,16 @@ test("pruneSessions removes what the keep days outdated and spares the current s
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("pruneSessions keeps a file that is young again when it comes to remove it", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    writeFileSync(path.join(dir, "resumed.json"), "{}");
+    // The clock the first look judges by is ahead, so it finds the file outdated; the look before the removal finds it just written.
+    expect(await store.pruneSessions("a", Date.now() + (SESSION_KEEP_DAYS + 1) * 86_400_000)).toEqual([]);
+    expect(existsSync(path.join(dir, "resumed.json"))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 const waiterMarkers = (dir: string) => readdirSync(dir).filter(name => name.includes(".lock.waiter-"));
 const plant = (store: ReturnType<typeof fileStore>, dir: string, pid: number, stamp: number, tag = "planted") => {
   const file = path.join(dir, `${path.basename(store.lockOf("s"))}.waiter-${pid}-${tag}`);

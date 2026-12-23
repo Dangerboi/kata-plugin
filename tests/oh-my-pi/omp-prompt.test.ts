@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
+import { promptReplay } from "../../plugins/oh-my-pi/src/prompt-replay";
 import { eventually, holdKata } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { daemonUnavailable } from "../support/kata-errors";
@@ -282,4 +283,20 @@ test("omp's prompt shows a reordered todo list in its new order", async () => {
   expect(text.indexOf("Deploy fixture")).toBeGreaterThan(-1);
   expect(text.indexOf("Deploy fixture")).toBeLessThan(text.indexOf("Backup fixture"));
   await app.event("session_shutdown");
+});
+
+test("once the last request delivered as a separate message clears, the model is told none stands", () => {
+  const branch: any[] = [];
+  const replay = promptReplay({ delivered: () => {} });
+  const turn = (sections: { inbox: string; inboxTold?: true }) => {
+    const message = replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, sections, false)?.message;
+    if (message) branch.push({ type: "custom_message", ...message });
+    return message?.content;
+  };
+  turn({ inbox: "request-a" });
+  expect(turn({ inbox: "", inboxTold: true })).toContain("separate messages still stand");
+  const cleared = turn({ inbox: "" });
+  expect(cleared).toContain("separate message");
+  expect(cleared).not.toContain("still stand");
+  expect(turn({ inbox: "" })).toBeUndefined();
 });
