@@ -761,18 +761,25 @@ test("a failed read plans nowhere and the next call chooses the folder's project
   failing = false;
   expect(await projectOfPlan(a)).toBe("localflaky");
 });
-test("a repository with a remote keeps off a folder's marked project, and a marked folder keeps its own once it has a remote", async () => {
-  const withRemote = (folder: string[], remote: string) => {
-    const dir = path.join(root, ...folder);
-    mkdirSync(dir, { recursive: true });
-    expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
-    expect(Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", remote]).exitCode).toBe(0);
-  };
+test("a repository with a remote reads and marks nothing of folders' projects, and takes the name Kata gives, marked or not", async () => {
   expect(await projectIn("plain", "localweb")).toBe("localweb");
-  withRemote(["cloned", "clone"], "https://github.com/co/localweb.git");
-  expect(await projectIn("cloned", "clone")).toBe("co-localweb");
-  withRemote(["plain", "localweb"], "https://github.com/co/elsewise.git");
-  expect(await projectIn("plain", "localweb")).toBe("localweb");
+  const dir = path.join(root, "cloned", "clone");
+  mkdirSync(dir, { recursive: true });
+  expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
+  expect(Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/co/localweb.git"]).exitCode).toBe(0);
+  const a = at(["cloned", "clone"]);
+  await a.call({ op: "view" });
+  expect(a.calls.filter(args => args[0] === "projects")).toEqual([]);
+  expect(await projectOfPlan(a)).toBe("localweb");
+  expect(a.calls.filter(args => args[0] === "projects" && args[1] !== "list").map(args => args[1])).toEqual(["create"]);
+});
+test("a plan recorded in a subfolder since deleted is still the repository's", async () => {
+  const repo = path.join(root, "kept", "localdel");
+  mkdirSync(repo, { recursive: true });
+  expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+  await text(["projects", "create", "localdel"]);
+  await issue("Old plan", { project: "localdel", meta: [`omp.workspace=${path.join(repo, "gone")}`] });
+  expect(await projectIn("kept", "localdel")).toBe("localdel");
 });
 test("the old name is not taken from a project attached to another folder, and a moved folder's plans stay the old project's", async () => {
   const bound = path.join(root, "owner", "localbound"), old = path.join(root, "guest", "localbound");
@@ -784,12 +791,13 @@ test("the old name is not taken from a project attached to another folder, and a
   await issue("Plan from another machine", { project: "localafar", meta: ["omp.workspace=/not/on/this/machine/localafar"] });
   expect(await projectIn("hub", "localafar")).toBe("hub-localafar");
 });
-test("the status before the first plan names no project marked for another folder", async () => {
-  await projectIn("status", "one", "localweb-status");
-  const a = at(["status", "two", "localweb-status"]);
-  const view = await a.core.session.view(a.ctx);
-  expect(view.ownProject).toBe(true);
-  expect(view.project).toBeUndefined();
+test("the status before a local folder's first plan says the project is chosen then, and names it once it is", async () => {
+  const before = at(["status", "проект-status"]);
+  const unchosen = await before.core.session.view(before.ctx);
+  expect([unchosen.chosenLater, unchosen.project]).toEqual([true, undefined]);
+  const project = await projectIn("status", "проект-status");
+  const after = at(["status", "проект-status"]);
+  expect((await after.core.session.view(after.ctx)).project).toBe(project);
 });
 // Writes a mark on the project the plugin is about to mark, between its list and its write.
 function markedMeanwhile(folder: (root: string) => string) {

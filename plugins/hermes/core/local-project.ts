@@ -1,7 +1,6 @@
 // Generated from core/local-project.ts; edit there.
 // The project of a folder without a git remote (Kata 0.28.0 and later). The plugin attaches no alias, so Kata itself remembers the
-// folder: the project whose metadata names it is its project, whatever the project is called. The mark stays the folder's when its
-// repository gains a remote, and keeps other repositories off the project.
+// folder: the project whose metadata names it is its project, whatever the project is called.
 import { canonicalPath } from "./canonical-path";
 import { FOLDER_KEY, isKataCode, meetsMinimum, type Job, type Kata, type Project } from "./kata-cli";
 import { LIMITS } from "./limits";
@@ -42,16 +41,16 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 	const markedIn = (held: readonly Project[], root: string) => held.find(p => p.folder === root)?.name;
 	const options = { timeout: LIMITS.projectCreateMs, workspace: false };
 
-	// Each host records the folder a plan was made in on its parent issue (`<host>.workspace`). One that is not here (gone, or on another
-	// machine that shares the daemon) is another folder's; only a repository's subfolders are the repository.
+	// Each host records the folder a plan was made in on its parent issue (`<host>.workspace`). Only a repository's subfolders are the
+	// repository, deleted ones too; any other folder, gone or on another machine that shares the daemon, is another's.
 	async function planOwner(job: Job, name: string, folder: LocalFolder, cwd: string): Promise<"here" | "elsewhere" | undefined> {
 		const issues: KataIssue[] = JSON.parse(await kata.run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, options)).issues ?? [];
 		const recorded = new Set(issues.flatMap(issue => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
 		let elsewhere = false;
 		for (const file of recorded) {
-			const at = await platform.realpath(path.resolve(cwd, file)).catch(() => undefined);
-			const rel = at === undefined ? undefined : path.relative(folder.root, at);
-			if (rel !== undefined && (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)))) return "here";
+			const written = path.resolve(cwd, file);
+			const rel = path.relative(folder.root, await platform.realpath(written).catch(() => written));
+			if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel))) return "here";
 			elsewhere = true;
 		}
 		return elsewhere ? "elsewhere" : undefined;
@@ -77,19 +76,7 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 			const written = alias ? alias.slice("local://".length) : path.resolve(cwd);
 			return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
 		},
-		// The root of the repository `cwd` is in, or the folder itself: what a mark names.
-		async root(cwd: string): Promise<string> {
-			const folder = await canonicalPath(platform, cwd, cwd);
-			for (let at = folder; ; at = path.dirname(at)) {
-				if (await platform.realpath(path.join(at, ".git")).then(() => true, () => false)) return at;
-				if (path.dirname(at) === at) return folder;
-			}
-		},
-		// `own`: the project marked for `root`. `taken`: the project `name` is marked for another folder.
-		async marks(job: Job, root: string, name: string | undefined, cwd: string): Promise<{ own: string | undefined; taken: boolean }> {
-			const held = await fresh(job, cwd), own = markedIn(held, root);
-			return { own, taken: held.some(p => p.name === name && p.folder !== undefined && p.folder !== root) };
-		},
+		marked: async (job: Job, folder: LocalFolder, cwd: string) => markedIn(await fresh(job, cwd), folder.root),
 		// The folder's project, chosen and marked when none is yet: `before`, then Kata's names in order. Kata's revision guard lets only
 		// one folder mark a project. Any failed read or write is thrown: a guessed name could be another folder's project.
 		async take(job: Job, folder: LocalFolder, before: string, cwd: string): Promise<string> {

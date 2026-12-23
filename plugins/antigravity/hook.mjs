@@ -1706,7 +1706,7 @@ function createKata(env) {
           if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
             return;
           const project = held.find((p) => p.name === name);
-          if (!project || project.folder === undefined && !(await aliases(job, project, cwd)).length)
+          if (!project || !(await aliases(job, project, cwd)).length)
             return name;
         }
       } catch (error) {
@@ -4363,8 +4363,8 @@ function createSessionView(e) {
       outage: state.outage,
       outageKind,
       ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {},
-      project: parent ? projectOf(parent) : target.own ? undefined : target.project ?? await e.workspaceProject(ctx.cwd),
-      ...target?.own ? { ownProject: true } : {},
+      project: parent ? projectOf(parent) : target.unchosen ? undefined : target.project ?? await e.workspaceProject(ctx.cwd),
+      ...target?.unchosen ? { chosenLater: true } : {},
       actor: identity.who,
       actorError: identity.error,
       actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who,
@@ -8489,11 +8489,9 @@ function localProjects({ kata, platform }) {
     const recorded = new Set(issues.flatMap((issue) => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
     let elsewhere = false;
     for (const file of recorded) {
-      const at = await platform.realpath(path.resolve(cwd, file)).catch(() => {
-        return;
-      });
-      const rel = at === undefined ? undefined : path.relative(folder.root, at);
-      if (rel !== undefined && (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel))))
+      const written = path.resolve(cwd, file);
+      const rel = path.relative(folder.root, await platform.realpath(written).catch(() => written));
+      if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)))
         return "here";
       elsewhere = true;
     }
@@ -8517,19 +8515,7 @@ function localProjects({ kata, platform }) {
       const written = alias ? alias.slice("local://".length) : path.resolve(cwd);
       return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
     },
-    async root(cwd) {
-      const folder = await canonicalPath(platform, cwd, cwd);
-      for (let at = folder;; at = path.dirname(at)) {
-        if (await platform.realpath(path.join(at, ".git")).then(() => true, () => false))
-          return at;
-        if (path.dirname(at) === at)
-          return folder;
-      }
-    },
-    async marks(job, root, name, cwd) {
-      const held = await fresh(job, cwd), own = markedIn(held, root);
-      return { own, taken: held.some((p) => p.name === name && p.folder !== undefined && p.folder !== root) };
-    },
+    marked: async (job, folder, cwd) => markedIn(await fresh(job, cwd), folder.root),
     async take(job, folder, before, cwd) {
       let held = await fresh(job, cwd);
       const owners = new Map;
@@ -11071,7 +11057,7 @@ function repoName(path, data, cwd) {
 function inferredName(path, data, cwd, readable) {
   if (typeof data.named === "string")
     return data.named;
-  if (typeof data.project === "string" && data.project) {
+  if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
     if (QUALIFIED_REF_ONLY.test(`${data.project}#0000`))
       return data.project;
     if (readable)
@@ -11760,29 +11746,16 @@ ${task.content}` : task.ref || task.content;
   }
   async function withInitName(job, cwd, refusal) {
     const alias = typeof refusal.alias === "string" ? refusal.alias : undefined;
-    const remote = alias !== undefined && !alias.startsWith("local://");
-    if (refusal.project && !remote)
-      return refusal;
-    const marking = !setting("KATA_DEFAULT_PROJECT")?.trim() && folders.supported();
-    if (remote) {
-      const supplied = refusal.project ? inferredName(path, refusal, cwd, marking) : undefined;
-      const marks = marking ? await folders.marks(job, await folders.root(cwd), supplied, cwd) : undefined;
-      if (marks?.own)
-        return { ...refusal, named: marks.own };
-      if (refusal.project && !marks?.taken)
+    if (alias !== undefined && !alias.startsWith("local://")) {
+      if (refusal.project)
         return refusal;
       const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
-      if (project)
-        return { ...refusal, project };
-      if (marks?.taken)
-        throw new Error(`Kata project ${supplied} belongs to another folder and no other name is free: run \`kata init --project <name>\` in the folder.`);
-      return refusal;
+      return project ? { ...refusal, project } : refusal;
     }
-    if (!marking)
+    if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported())
       return refusal;
     const local = await folders.locate(alias, cwd);
-    const { own, taken } = await folders.marks(job, local.root, inferredName(path, refusal, cwd, true), cwd);
-    return { ...refusal, local, named: own, taken };
+    return { ...refusal, local, named: await folders.marked(job, local, cwd) };
   }
   function probe(job, cwd) {
     if (state.scope !== "unknown" && state.scope !== "down")
@@ -11834,7 +11807,7 @@ ${task.content}` : task.ref || task.content;
     const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
     if (configured)
       return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
-    return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, own: !!state.refusal.taken && !state.refusal.named };
+    return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
   }
   async function destination(job, cwd) {
     const target = candidate(cwd), { refusal } = state;
