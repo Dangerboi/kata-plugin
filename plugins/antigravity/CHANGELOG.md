@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent that goes on while its earlier end is still being settled in Kata takes its issue up again once that is done, and the report of the run that goes on is no longer lost.
+- The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added

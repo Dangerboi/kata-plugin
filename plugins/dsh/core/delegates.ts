@@ -309,8 +309,8 @@ export interface Delegates {
 	// Takes back the records a past run of this lead saved, those not already in memory. A finished one is back at once, for a
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
 	// caller does not wait for Kata.
-	// `live`: ids of delegates whose runs are still going (a host that loads the plugin again under running children): their records stay
-	// as they were, not exited, so nothing is settled for them.
+	// `live`: ids of delegates whose runs are still going (a host that loads the plugin again under running children): their records come
+	// back without an exit of this run, so nothing is settled for it; an exit saved with one is an earlier run's, settled before the record is woken.
 	restore(records: SavedDelegate[], within: Job, live?: ReadonlySet<string>): void;
 	// The session is ending: every teammate still idle exits as ended, so the settle that follows hands back what it holds.
 	endTeammates(job: Job): void;
@@ -1699,11 +1699,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await wakeSettled(resolve(delegate), within);
 			const r = resolve(delegate);
 			if (!r?.exited) return;
-			// In the queue, behind the settle of the exit it takes back.
-			await track(assigning, r, env.serial(async queued => {
+			// In the queue, behind the settle of the exit it takes back. The settle of an idle turn's exit leaves the delegate its issue, and an end that comes after this is queued on it (`queuedExit`); any other settle
+			// can finish the record, so the run that goes on starts it again, and its end waits for that as for every wake.
+			const idle = idleTeammate(r) && !r.queuedExit;
+			await track(idle ? assigning : waking, r, env.serial(async queued => {
 				// An id is looked up again in the queue, as the settle it waited for may have moved the live session on.
 				const now = typeof delegate === "string" ? env.store.get(delegate) : r;
-				if (!now || FINAL.has(now.state)) return;
+				if (!now) return;
+				if (FINAL.has(now.state)) { if (!idle && now.exited && resumable(now)) await wake(queued, startedOf(now, ""), now); return; }
 				await takeBackExit(queued, now);
 				if (undecided(now)) await assign(queued, now);
 			}, within).catch(env.debug));
@@ -1737,7 +1740,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		running: () => env.store.records().some(r => !r.exited),
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
-		owes: () => unfinished().some(r => r.binding || r.reportedOn || unposted(r)),
+		owes: () => unfinished().some(r => r.binding || r.reportedOn || r.held || unposted(r)),
 		reportsOnParent(id, report, failed) {
 			const r = env.store.get(id);
 			if (!r || FINAL.has(r.state) || r.refused || (r.state !== "untracked" && refOf(r))) return false;
@@ -1751,8 +1754,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (lost.length) env.began();
 			// Put back without a save of their own: the lead's next save writes what its entries do not already hold.
 			for (const r of lost) if (FINAL.has(r.state)) env.store.put(back(r));
-			// A run that is still going is put back as it is, with no settle: its own end comes later.
-			for (const r of lost) if (!FINAL.has(r.state) && live?.has(r.id)) env.store.put(back(r));
+			// A run that is still going is put back with no settle: its own end comes later. An exit saved with it is an earlier run's, which the lead continued: that exit is settled first
+			// (a settle cut off half way finishes under the same keys), then the record is woken. The end of the run that goes on waits for that.
+			for (const saved of lost) if (live?.has(saved.id)) {
+				const r = FINAL.has(saved.state) ? env.store.get(saved.id) as DelegateRecord : back(saved);
+				if (!FINAL.has(r.state)) env.store.put(r);
+				if (!r.exited || idleTeammate(r) || (FINAL.has(r.state) && !resumable(r))) continue;
+				void track(waking, r, env.serial(async job => {
+					if (!FINAL.has(r.state)) await env.plan.drain(job);
+					if (!FINAL.has(r.state) || resumable(r)) await wake(job, startedOf(r, ""), r);
+				}, within).catch(env.debug));
+			}
 			const unsettled = lost.filter(r => !FINAL.has(r.state) && !live?.has(r.id));
 			if (unsettled.length) void env.serial(async job => {
 				for (const r of unsettled) if (!env.store.get(r.id)) save(job, back(r));

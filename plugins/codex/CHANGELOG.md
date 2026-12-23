@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added

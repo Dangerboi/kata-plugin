@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
+
 ## [3.3.0] - 2026-12-20
 
 ### Added
