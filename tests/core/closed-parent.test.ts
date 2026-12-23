@@ -54,7 +54,8 @@ test("a claim on a finished plan under a closed explicit parent moves the plan t
   for (const child of (await show(parent)).children) await closeWith(child.qualified_id);
   await closeWith(parent);
   // As the shell route sends the lead's own claim: under its teammate.
-  await kata(["claim", next, "--teammate", LEAD, "--json"]);
+  await kata(["claim", next, "--json"]);
+  await kata(["meta", "set", next, "teammate", LEAD, "--json"]);
   await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${next}` }, content: "", details: { exitCode: 0 } });
   expect(await a.core.tools.keptClaim(a.ctx)).toContain(`go under ${next}`);
   const appended = await a.core.todo.apply(a.ctx, "append", { items: ["Follow-up"] });
