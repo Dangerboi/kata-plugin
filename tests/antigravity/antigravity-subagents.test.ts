@@ -236,3 +236,27 @@ test("an untracked child's final report lands on the plan parent from its own St
     expect(existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").not.toContain("no plan parent");
   } finally { delete process.env.KATA_ANTIGRAVITY_DEBUG; }
 });
+
+test("a subagent that works again on an ordinary item clears its attention flags while it works", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  await (await spawning(lead, COUNT_FILES)).bind(child);
+  await child.event("SessionStart");
+  await firstTurn(child);
+  await shell(child, "ls").pre();
+  await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop(false));
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+  await firstTurn(child, 1);
+  await shell(child, "ls").pre();
+  const working = (await show(ref)).issue;
+  expect(working.metadata["work.attention"]).toBe("ok");
+  expect(working.metadata["work.attention_msg"]).toBeUndefined();
+  expect(working.metadata["todo.status"]).toBe("in_progress");
+  expect(working.metadata[DELEGATE.subagent]).toBeDefined();
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+});

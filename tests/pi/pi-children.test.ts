@@ -1055,6 +1055,13 @@ test("a lead hands pi-subagents children its marker in the call's options, in ar
   expect(status).toEqual({ action: "status" });
 });
 
+test("a pi-subagents label that is a plan item's title reserves nothing: the child matches its task alone", async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Labelled subagent task", "Other subagent task"]);
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "label-1", input: { agent: "worker", task: "Look around.", label: "Labelled subagent task" } }))?.block).toBeUndefined();
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "label-2", input: { agent: "worker", task: "Complete Labelled subagent task" } }))?.block).toBeUndefined();
+});
+
 test("a lead refuses a pi-subagents call whose task names a plan item an earlier running call holds, and lets it through once released", async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   await lead.init(["Held subagent task", "Free subagent task"]);

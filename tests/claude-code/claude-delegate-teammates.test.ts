@@ -130,6 +130,8 @@ test("a delegate that takes its issue back after a hand back clears the review l
 	expect(issue.metadata["work.attention"]).toBe("needs-human");
 	expect(await labelsOf(ref)).toContain("needs-review");
 	await h.turnStart("agent-clear");
+	expect(await labelsOf(ref)).toContain("needs-review");
+	await h.agentCall("agent-clear", "Read");
 	const back = await show(ref);
 	expect(back.issue.metadata.teammate).toBe(teammate);
 	expect(back.issue.metadata["work.attention"]).toBe("ok");

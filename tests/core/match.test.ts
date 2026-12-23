@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { itemTicket, type Task } from "../../core/model";
 import { type Status } from "../../core/status";
-import { TODO_WORDING } from "../../core/wording";
+import { markerClosedLine, TODO_WORDING } from "../../core/wording";
+import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
 import { projectOfToml } from "../../core/kata-toml";
 import { citesIssue, qualifiedRefs } from "../../core/refs";
-import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../../core/spawn-match";
+import { CONTEXT_PART, namedTargets, namedTasks, PART, Refusal, resolveSpawn, taskPosition, type Held } from "../../core/spawn-match";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
 const NONE: ReadonlySet<string> = new Set();
@@ -284,9 +285,9 @@ test("a plan parent marked with task: or plan item: is no target, only a plan pa
 
 test("an item named by an unquoted short id (after a marker) beside an explicit target is still a second target", () => {
   const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
-  for (const text of ["task: p#aaaa. Also kata issue cccc", 'Work "Triage the inbox"; see issue cccc', "task: p#aaaa and #cccc"])
-    expect(refusal(() => spawn(tasks, text)).targets).toEqual(["p#aaaa", "p#cccc"]);
-  expect(spawn(tasks, "task: p#aaaa. Mind the cccc style.")).toMatchObject({ ref: "p#aaaa" });
+  expect(refusal(() => spawn(tasks, 'Work "Triage the inbox"; see issue cccc')).targets).toEqual(["p#aaaa", "p#cccc"]);
+  for (const text of ["task: p#aaaa. Also kata issue cccc", "task: p#aaaa and #cccc", "task: p#aaaa. Mind the cccc style."])
+    expect(spawn(tasks, text)).toMatchObject({ ref: "p#aaaa" });
 });
 
 test("the target written twice, or by title and ref, is not its own context", () => {
@@ -296,12 +297,101 @@ test("the target written twice, or by title and ref, is not its own context", ()
 
 test("two explicit targets, or several refs with none marked, are refused and the advice says how to mark one", () => {
   const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
-  for (const text of ['"Triage the inbox" and "Review the docs"', "task: p#aaaa task: p#cccc", '"Triage the inbox" and task: p#cccc', "p#aaaa and p#cccc", "p#aaaa and p#bbbb"]) {
+  for (const text of ['"Triage the inbox" and "Review the docs"', "task: p#aaaa task: p#cccc", "p#aaaa and p#cccc", "p#aaaa and p#bbbb"]) {
     const refused = refusal(() => spawn(tasks, text));
     expect(refused.message).toContain("names more than one ticket or plan item");
     expect(refused.message).toContain("one ticket per task");
     expect(refused.message).toContain('"task: <ref>"');
   }
+});
+
+test("one marker decides: titles and refs beside it neither bind nor block, held or closed", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs"), task("p#dddd", "Ship it", "completed")];
+  const taken: Held = new Map([["p#aaaa", undefined]]);
+  const resolve = (text: string) => resolveSpawn(text, { tasks }, taken, P, "The task", TODO_WORDING);
+  for (const text of ['task: p#cccc. Do not touch "Triage the inbox", p#aaaa or "Ship it".', 'Kata task: Review the docs\nDo not touch "Triage the inbox".', "Kata task: p#cccc\nSee p#aaaa."])
+    expect(resolve(text)).toMatchObject({ ref: "p#cccc" });
+  // A new title and a closed item's are decided by the marker too: nothing is bound, so the line makes or reports its own item.
+  for (const text of ['Kata task: Second review\nReview "Triage the inbox" (p#aaaa).', 'Kata task: Ship it\nUnlike "Review the docs".', 'task: p#dddd. Unlike "Review the docs".'])
+    expect(resolve(text).ref).toBeUndefined();
+});
+
+test("the refusal of a held item is lifted by following it: a Kata task line with a new title", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const taken: Held = new Map([["p#aaaa", undefined]]);
+  const resolve = (text: string) => resolveSpawn(text, { tasks }, taken, P, "The task", TODO_WORDING);
+  expect(refusal(() => resolve("Review p#aaaa")).message).toContain('"Kata task: <title>"');
+  expect(refusal(() => resolve('Review "Triage the inbox"')).message).toContain('"Kata task: <title>"');
+  expect(refusal(() => resolve("Review p#aaaa")).message).toContain("no issue ref");
+  // The new item's agent is told that the issue it cites is another's.
+  expect(resolve("Review p#aaaa\nKata task: Review of the triage")).toEqual({ context: ["p#aaaa"] });
+});
+
+test("a part of the spawn that is exactly a title or ref binds it, however short, and the task's own fields outrank its context", () => {
+  const tasks = [task("p#aaaa", "Parser"), task("p#cccc", "Review the docs"), task("p#eeee", "Lexer")];
+  for (const parts of [["Parser"], ["Look around the code.", "parser"], ["Look around the code.", "p#aaaa"]])
+    expect(spawn(tasks, parts.join(PART))).toMatchObject({ ref: "p#aaaa" });
+  expect(spawn(tasks, `Parser${CONTEXT_PART}Leave "Review the docs" alone.`)).toMatchObject({ ref: "p#aaaa" });
+  expect(spawn(tasks, `Work "Parser" first${CONTEXT_PART}Lexer`)).toMatchObject({ ref: "p#aaaa" });
+  expect(refusal(() => spawn(tasks, ["Parser", "Lexer"].join(PART))).targets).toEqual(["p#aaaa", "p#eeee"]);
+  expect(spawn(tasks, ["Look at the parser.", "Survey"].join(PART))).toEqual({});
+});
+
+test("a goal decides with everything it has, and its context binds only by a marker when the goal names nothing", () => {
+  const tasks = [task("p#aaaa", "Write docs"), task("p#cccc", "Fix logout")];
+  const goal = (own: string, context: string) => spawn(tasks, `${own}${CONTEXT_PART}${context}`);
+  for (const own of ["Write docs.", "Read the code; write docs, then stop"])
+    expect(goal(own, 'Leave "Fix logout" alone.')).toMatchObject({ ref: "p#aaaa" });
+  for (const context of ["task: p#cccc", "Kata task: Fix logout", "Parent task: p#epic"])
+    expect(goal("Write docs", context)).toMatchObject({ ref: "p#aaaa" });
+  for (const context of ['Leave "Fix logout" alone.', "p#cccc", "Fix logout"])
+    expect(goal("Do the Write docs item", context)).toEqual({});
+  expect(goal("Look around.", "task: p#cccc")).toMatchObject({ ref: "p#cccc" });
+  // Without a context field, two words inside a longer text name nothing.
+  expect(spawn(tasks, "Read the code, write docs, then stop")).toEqual({});
+});
+
+test("an exact description or name is refused when the prompt names another item", () => {
+  const tasks = [task("p#aaaa", "Review"), task("p#cccc", "Write the parser")];
+  for (const prompt of ['Check "Write the parser"', "Check p#cccc"])
+    expect(refusal(() => spawn(tasks, [prompt, "Review"].join(PART))).targets?.sort()).toEqual(["p#aaaa", "p#cccc"]);
+  expect(spawn(tasks, ['Check "Review"', "review"].join(PART))).toMatchObject({ ref: "p#aaaa" });
+});
+
+test("a short id marks a ticket item and a closed item as a qualified ref does, and a ref of no registered project starts a title", () => {
+  const tasks = [task("item:x", "p#tttt: ship it", "pending", { ticket: "p#tttt" }), task("p#cccc", "Review the docs"), task("p#dddd", "Ship it", "completed")];
+  expect(spawn(tasks, 'task: #tttt. Unlike "Review the docs".')).toMatchObject({ ref: "p#tttt", ticket: true });
+  expect(spawn(tasks, 'task: #dddd. Unlike "Review the docs".')).toEqual({});
+  expect(spawn(tasks, 'Kata task: acme#1234 crash\nUnlike "Review the docs".').ref).toBeUndefined();
+});
+
+test("a shorter overlapping title named by its own ref is a second target", () => {
+  const tasks = [task("p#aaaa", "Write tests"), task("p#cccc", "Write tests for parser edge cases")];
+  expect(refusal(() => spawn(tasks, "p#aaaa and Write tests for parser edge cases")).targets).toEqual(["p#aaaa", "p#cccc"]);
+});
+
+test("CJK and guillemet quotes name a title", () => {
+  const tasks = [task("p#aaaa", "Parser")];
+  for (const text of ["「Parser」を直す", "『Parser』", "Corrige « Parser » stp", "Behebe »Parser« bitte", "修复《Parser》"])
+    expect(spawn(tasks, text)).toMatchObject({ ref: "p#aaaa" });
+});
+
+test("two overlapping titles each quoted or marked on their own are refused", () => {
+  const tasks = [task("p#aaaa", "Write tests"), task("p#cccc", "Write tests for parser edge cases")];
+  for (const text of ['Do "Write tests" and "Write tests for parser edge cases"', "Kata task: Write tests\nKata task: Write tests for parser edge cases", "task: p#aaaa\nKata task: Write tests for parser edge cases"])
+    expect(refusal(() => spawn(tasks, text)).targets).toEqual(["p#aaaa", "p#cccc"]);
+  expect(spawn(tasks, 'Do "Write tests for parser edge cases"')).toMatchObject({ ref: "p#cccc" });
+});
+
+test("a Codex task_name's marked ref is its own project's ticket item, not another project's item with the same short id", () => {
+  const tasks = [task("item:x", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" }), task("other#aaaa", "Review the docs")];
+  expect(resolveSpawn(codexSpawnText(["p#aaaa"]), { tasks }, FREE, new Set(["p", "other"]), "The task", TODO_WORDING)).toEqual({ ref: "p#aaaa", ticket: true, title: "write the parser" });
+});
+
+test("the line for a role name whose item is closed names the task_name that works it after a reopen", () => {
+  const line = markerClosedLine("reader", "reviewer", "kata-plugin#ab12");
+  expect(line).toContain("kata reopen kata-plugin#ab12");
+  expect(line).toContain("`kata_plugin_ab12`");
 });
 
 test("an item named by unquoted title beside an explicit target is still a second target", () => {

@@ -95,6 +95,11 @@ test("an agent that fails or is stopped after working leaves its item blocked an
 		expect((shown.comments ?? []).some((c: any) => c.body.startsWith("Report from subagent"))).toBe(true);
 	}
 	expect(await view(h)).not.toContain("finding");
+	// The plugin's own block is no wait: the agent that goes on takes its item up again and finishes it.
+	await h.spawn({ prompt: "Go on", resume: { agentId: "wf-f1" } }, "wf-f1");
+	await h.agentCall("wf-f1", "Read");
+	await h.agentTurn("wf-f1", "Done after the retry.");
+	await eventually(async () => (await itemOfLabel(h, "read:fail")).status, "closed");
 });
 
 test("an agent that ran no tool and said nothing, or whose spawn another hook denied, has its item closed as wontfix", async () => {

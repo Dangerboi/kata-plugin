@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "../support/kata-fixture";
+import { EVIDENCE, expectRejection, finishes, holdKata, memoryDelegateStore, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 import { settled } from "./delegates-findings-helpers";
+import { strandedAttention } from "../../core/delegate-text";
+import { NO_JOB } from "../../core/kata-cli";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
@@ -336,4 +338,224 @@ test("a delegate with a very long name that exits without closing is handed back
   const metadata = (await show(ref)).issue.metadata;
   expect(metadata["work.attention"]).toBe("ok");
   expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+// A run of `name` on `text` that used a tool and ended without closing its issue.
+async function worked(a: ReturnType<typeof lead>, name: string, text: string, report: string, during?: () => Promise<unknown>) {
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  await during?.();
+  await a.delegates.apply({ type: "reported", id: name, text: report });
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+}
+const bodies = async (ref: string) => ((await show(ref)).comments ?? []).map((c: { body: string }) => c.body) as string[];
+
+for (const [value, message] of [["needs-human", "Which API do I keep?"], ["stuck", "The fixture server never starts."], ["needs-human", undefined]] as const) test(`a ${value} flag the subagent set itself${message ? "" : " with no message"} survives the hand back, which still adds the comment, label and notice`, async () => {
+  const text = `Build the own-${value}-${message ? "said" : "bare"} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "own", text, "I need an answer first.", async () => {
+    await kata(["meta", "set", ref, "work.attention", value, "--json"]);
+    if (message) await kata(["meta", "set", ref, "work.attention_msg", message, "--json"]);
+  });
+  const view = await show(ref);
+  expect(view.issue.metadata["work.attention"]).toBe(value);
+  expect(view.issue.metadata["work.attention_msg"]).toBe(message);
+  expect(labels(view)).toContain("needs-review");
+  expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toHaveLength(1);
+  expect((await bodies(ref)).join("\n")).toContain("I need an answer first.");
+  // A look that runs nothing leaves the question; a later run that works answers it, also once the lead cleared the notice.
+  await a.delegates.apply(a.started("own", text));
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe(value);
+  for (const key of Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))) await kata(["notify", ref, "--to", key.slice("notify.".length), "--clear", "--json"]);
+  await a.delegates.apply({ type: "ranTool", id: "own" });
+  const working = await show(ref);
+  expect(labels(working)).not.toContain("needs-review");
+  expect(working.issue.metadata["work.attention"]).toBe("ok");
+  expect(working.issue.metadata["work.attention_msg"]).toBeUndefined();
+  // A flag this run sets is its own question and is kept by its hand back.
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "A second question.", "--json"]);
+  await a.delegates.apply({ type: "ranTool", id: "own" });
+  await a.delegates.apply({ type: "exited", id: "own", outcome: "completed" });
+  expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe("A second question.");
+});
+
+for (const [state, metadata] of [
+  ["blocked", [["todo.status", "blocked"], ["work.attention", "stuck"], ["work.attention_msg", "Waiting on the vendor"]]],
+  ["parked on a PR", [["todo.status", "blocked"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on review of https://example.test/pr/1"], ["work.pr_url", "https://example.test/pr/1"]]],
+  ["done but for its PR", [["todo.status", "completed"], ["work.pr_url", "https://example.test/pr/2"]]],
+] as const) test(`a follow-up to a finished subagent whose item is ${state} leaves the item as it was, though it runs tools, and its report is one comment`, async () => {
+  const text = `Build the waiting-${state.replaceAll(" ", "-")} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "asked", text, "First pass.");
+  for (const [key, value] of metadata) await kata(["meta", "set", ref, key, value, "--json"]);
+  const look = async () => { const view = await show(ref), { issue } = view; return { status: issue.status, owner: issue.owner, labels: labels(view), metadata: issue.metadata }; };
+  const before = await look(), comments = (await bodies(ref)).length;
+  await worked(a, "asked", text, "The answer to your question.", async () => expect(await look()).toEqual(before));
+  expect(await look()).toEqual(before);
+  const added = (await bodies(ref)).slice(comments);
+  expect(added).toHaveLength(1);
+  expect(added[0]).toContain("The answer to your question.");
+  // The wait over, a further follow-up takes the item up again.
+  for (const [key, value] of [["todo.status", "pending"], ["work.attention", "ok"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await a.delegates.apply(a.started("asked", text));
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a finished subagent that closes its item on a follow-up without a comment adds its report, after the question that was all the issue held", async () => {
+  const text = "Build the asked-closer widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "closer", text, "Which folder do I count?");
+  await worked(a, "closer", text, "Counted the second folder: 3 files.", () => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-closer", "--json"]));
+  const view = await show(ref);
+  expect(view.issue.status).toBe("closed");
+  expect((await bodies(ref)).filter(body => body.includes("Counted the second folder"))).toHaveLength(1);
+  expect(view.issue.metadata[DELEGATE.subagent]).toBeUndefined();
+});
+
+test("the plugin's stuck flag for open child issues is no question of the subagent's: a follow-up that works clears it", async () => {
+  const text = "Build the stranded widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "stranded", text, "First pass.");
+  await kata(["meta", "set", ref, "work.attention", "stuck", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", strandedAttention("stranded", ["delegates-test#ab12"]), "--json"]);
+  await a.delegates.apply(a.started("stranded", text));
+  await a.delegates.apply({ type: "ranTool", id: "stranded" });
+  const { metadata } = (await show(ref)).issue;
+  expect(metadata["work.attention"]).toBe("ok");
+  expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+test("a subagent's own message is not taken for a run's or a PR wait's sentence", async () => {
+  const text = "Build the tests widget";
+  for (const [index, message] of ["tests failed: which database do I use?", "Waiting on review of my plan: is it right?"].entries()) {
+    const a = lead(); const parent = await a.plan([`${text} ${index}`, "Lead step"]);
+    const ref = await childRef(parent, `${text} ${index}`);
+    await worked(a, "tests", `${text} ${index}`, "Asked.", async () => {
+      await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+      await kata(["meta", "set", ref, "work.attention_msg", message, "--json"]);
+    });
+    expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe(message);
+  }
+});
+
+for (const [name, first] of [["left no report", ""], ["posted its question itself", "comment"]] as const) test(`a finished subagent that ${name} and closes its item on a follow-up without a comment adds that run's report`, async () => {
+  const text = `Build the closer-${first || "silent"} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "quiet", text, "", first ? () => kata(["comment", ref, "--body", "Which folder do I count?", "--teammate", "mate-quiet", "--json"]) : undefined);
+  await worked(a, "quiet", text, "Counted the second folder: 3 files.", () => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-quiet", "--json"]));
+  expect((await bodies(ref)).filter(body => body.includes("Counted the second folder"))).toHaveLength(1);
+});
+
+test("an answer is added to a waiting item that closed while the subagent answered", async () => {
+  const text = "Build the merged widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "merged", text, "First pass.");
+  for (const [key, value] of [["todo.status", "completed"], ["work.pr_url", "https://example.test/pr/4"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await worked(a, "merged", text, "The answer after the merge.", () => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]));
+  expect((await bodies(ref)).join("\n")).toContain("The answer after the merge.");
+});
+
+test("a follow-up's first tool use is held only so long by a slow Kata, and the marks still come off afterwards", async () => {
+  const text = "Build the slow widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "slow", text, "First pass.");
+  await a.delegates.apply(a.started("slow", text));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = async args => { if (args[0] === "label" && args[1] === "rm") await gate; };
+  await a.delegates.used("slow");
+  expect(labels(await show(ref))).toContain("needs-review");
+  release();
+  fault.holding = undefined;
+  await a.core.tools.idle(10_000);
+  expect(labels(await show(ref))).not.toContain("needs-review");
+}, 20_000);
+
+test("a waiting ticket a finished subagent was only asked about is not counted as taken by it", async () => {
+  const text = "Build the asked-only widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "askedonly", text, "First pass.");
+  for (const [key, value] of [["todo.status", "blocked"], ["work.attention_msg", "Waiting on the vendor"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await worked(a, "askedonly", text, "The answer.");
+  expect((a.delegates as any).tookRef(ref)).toBe(false);
+});
+
+test("an agent not yet assigned when its plan was left takes its item up again on a later follow-up", async () => {
+  const text = "Build the late widget";
+  const a = lead(undefined, undefined, undefined, Object.assign(memoryDelegateStore(), { left: () => [] }));
+  const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  fault.unreachable = () => true;
+  await a.delegates.apply(a.started("late", text));
+  (a.delegates as any).leave(NO_JOB);
+  fault.unreachable = undefined;
+  await a.delegates.retryAssignment("late", { wake: false });
+  await a.delegates.apply({ type: "ranTool", id: "late" });
+  await a.delegates.apply({ type: "exited", id: "late", outcome: "completed" });
+  await a.delegates.apply(a.started("late", text));
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a subagent asked about a waiting item while its plan is left takes the item up once the wait is over", async () => {
+  const text = "Build the left-waiting widget";
+  const a = lead(undefined, undefined, undefined, Object.assign(memoryDelegateStore(), { left: () => [] }));
+  const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "leftwait", text, "First pass.");
+  for (const [key, value] of [["todo.status", "blocked"], ["work.attention_msg", "Waiting on the vendor"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await worked(a, "leftwait", text, "The answer.", async () => (a.delegates as any).leave(NO_JOB));
+  await kata(["meta", "set", ref, "todo.status", "pending", "--json"]);
+  await a.delegates.apply(a.started("leftwait", text));
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+test("the same answer given again later about a waiting item is a comment of its own", async () => {
+  const text = "Build the twice widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "twice", text, "First pass.");
+  for (const [key, value] of [["todo.status", "blocked"], ["work.attention_msg", "Waiting on the vendor"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  // Said again right after itself it could be a retry of the same post, and stays one comment, as a reply does.
+  for (const answer of ["Still failing.", "One check left.", "Still failing."]) await worked(a, "twice", text, answer);
+  expect((await bodies(ref)).filter(body => body.includes("Still failing."))).toHaveLength(2);
+});
+
+test("the review label comes off at the first tool use also when the lead already answered the question and cleared the notice", async () => {
+  const text = "Build the answered widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "answered", text, "Asked.", async () => {
+    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+    await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
+  });
+  for (const key of Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))) await kata(["notify", ref, "--to", key.slice("notify.".length), "--clear", "--json"]);
+  await kata(["meta", "set", ref, "work.attention", "ok", "--json"]);
+  await a.delegates.apply(a.started("answered", text));
+  await a.delegates.apply({ type: "ranTool", id: "answered" });
+  expect(labels(await show(ref))).not.toContain("needs-review");
+});
+
+test("a question an idle agent asked stays when its next turn works, since a wake does not say it was answered", async () => {
+  const text = "Build the idle-asker widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("idler", text));
+  await a.delegates.apply({ type: "ranTool", id: "idler" });
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
+  await a.delegates.apply({ type: "exited", id: "idler", outcome: "completed", waiting: true });
+  await a.delegates.woken("idler");
+  await a.delegates.used("idler");
+  const { metadata } = (await show(ref)).issue;
+  expect(metadata["work.attention"]).toBe("needs-human");
+  expect(metadata["work.attention_msg"]).toBe("Which API do I keep?");
 });

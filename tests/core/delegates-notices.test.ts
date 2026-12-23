@@ -179,6 +179,26 @@ test("the lead's own done on a handed-back item clears the hand-back's flag, mes
   expect(labels(view)).not.toContain("needs-review");
 });
 
+test("a follow-up that runs no tool keeps the hand back's marks; one that works takes them off and an end without a close puts them back", async () => {
+  const text = "Build the hb2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  const marks = async () => { const view = await show(ref); return { review: labels(view).includes("needs-review"), notices: Object.keys(view.issue.metadata).filter(k => k.startsWith("notify.")).length, attention: view.issue.metadata["work.attention"] }; };
+  const marked = { review: true, notices: 1, attention: "needs-human" };
+  await a.delegates.apply(a.started("hb2", text));
+  await a.delegates.apply({ type: "ranTool", id: "hb2" });
+  await a.delegates.apply({ type: "exited", id: "hb2", outcome: "completed" });
+  await a.delegates.apply(a.started("hb2", text));
+  expect(await marks()).toEqual(marked);
+  await a.delegates.apply({ type: "exited", id: "hb2", outcome: "completed" });
+  expect(await marks()).toEqual(marked);
+  await a.delegates.apply(a.started("hb2", text));
+  await a.delegates.apply({ type: "ranTool", id: "hb2" });
+  expect(await marks()).toEqual({ review: false, notices: 0, attention: "ok" });
+  await a.delegates.apply({ type: "exited", id: "hb2", outcome: "completed" });
+  expect(await marks()).toEqual(marked);
+});
+
 // Hand-back clears pass `--if-from <the sender the slot was read with>`: a slot another sender filled since survives.
 // Kata 0.24.0 has no `kata notify --if-from`: the plugin falls back to the plain clear there, which empties any slot.
 let ifFrom: Promise<boolean> | undefined;
