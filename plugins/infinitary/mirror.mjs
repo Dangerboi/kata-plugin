@@ -888,7 +888,63 @@ async function nameTeammate(run, ref, task, issue) {
     return issue;
   return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
-var reported = { copy: new Map, link: new Map, close: new Map };
+function closeText(text) {
+  const limit = 8000;
+  return text.length > limit ? text.slice(0, limit) + `
+
+(cut at ` + limit + " characters)" : text;
+}
+var stopsPass = (error) => isUnusable(error) || isKataCode(error, "sibling_throttle") || isKataCode(error, "revision_conflict");
+function closePlan(closing, issues, mirrored) {
+  const children = new Map([...closing.keys()].map((id) => [id, new Set]));
+  function link(parent, child) {
+    const ref = issues.get(child)?.parent?.qualified_id;
+    if (!ref || mirrored.has(ref))
+      children.get(parent)?.add(child);
+  }
+  for (const [id, issue] of issues) {
+    const parent = issue.parent && mirrored.get(issue.parent.qualified_id);
+    if (parent)
+      children.get(parent)?.add(id);
+  }
+  for (const task of closing.values()) {
+    if (task.parentId)
+      link(task.parentId, task.id);
+    for (const part of task.parts ?? [])
+      link(task.id, part.id);
+  }
+  function descendants(id) {
+    const found = new Set(children.get(id));
+    for (const child of found) {
+      for (const next of children.get(child) ?? [])
+        found.add(next);
+    }
+    return found;
+  }
+  const pending = new Set(closing.keys());
+  const order = [];
+  function visit(id) {
+    if (!pending.delete(id))
+      return;
+    for (const child of children.get(id)) {
+      if (!pending.has(child))
+        continue;
+      const held = issues.get(child).parent?.qualified_id === issues.get(id).qualified_id;
+      if (held || !descendants(child).has(id))
+        visit(child);
+    }
+    order.push(closing.get(id));
+  }
+  for (const id of pending)
+    visit(id);
+  return { order, descendants };
+}
+var reported = {
+  copy: new Map,
+  link: new Map,
+  detail: new Map,
+  close: new Map
+};
 async function mirror() {
   const cwd = process.cwd();
   const kata = createKata({
@@ -923,6 +979,7 @@ async function mirror() {
   async function create(task) {
     const project = board.projects.find((p) => p.id === task.projectId);
     const folder = repos.find((r) => r.name === (task.repo ?? project.repo)?.name)?.path;
+    const input = (await detail(task.id)).goal ?? "";
     const args = [
       "--force-new",
       "--idempotency-key",
@@ -931,13 +988,12 @@ async function mirror() {
       "infinitary",
       "--meta",
       TASK + "=" + task.id,
-      "--body",
-      (await detail(task.id)).goal ?? "",
+      "--body-stdin",
       "--",
       task.title
     ];
     if (folder && existsSync(folder)) {
-      const bound = await kata.run(NO_JOB, ["create", ...args], folder, { env: { KATA_DEFAULT_PROJECT: "" } }).catch((error) => {
+      const bound = await kata.run(NO_JOB, ["create", ...args], folder, { input, env: { KATA_DEFAULT_PROJECT: "" } }).catch((error) => {
         if (!isKataCode(error, "project_not_initialized"))
           throw error;
       });
@@ -949,7 +1005,7 @@ async function mirror() {
     if (!fallback)
       await kata.createProject(NO_JOB, name, cwd);
     const label = fallback ? ["--label", slug("project " + (slug(project.name) ?? project.id))] : [];
-    return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
+    return JSON.parse(await kata.run(NO_JOB, ["create", "--project", name, ...label, ...args], cwd, { workspace: false, input })).issue;
   }
   async function eachTask(reasons, list, action) {
     const ids = new Set(list.map((task) => task.id));
@@ -961,7 +1017,7 @@ async function mirror() {
         await action(task);
         reasons.delete(task.id);
       } catch (error) {
-        if (isUnusable(error))
+        if (stopsPass(error))
           throw error;
         const reason = reasonOf(error);
         if (reasons.get(task.id) !== reason)
@@ -987,7 +1043,7 @@ async function mirror() {
     }
   });
   const refOf = (id) => issues.get(id)?.qualified_id;
-  const mirrored = new Set([...issues.values()].map((issue) => issue.qualified_id));
+  const mirrored = new Map([...issues].map(([id, issue]) => [issue.qualified_id, id]));
   const onBoard = new Set(board.tasks.map((t) => refOf(t.id)));
   await eachTask(reported.link, tasks, async (task) => {
     const issue = issues.get(task.id);
@@ -1021,30 +1077,26 @@ async function mirror() {
     console.log("Claimed", task.key, name);
   });
   const closing = new Map;
-  await eachTask(reported.close, [...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
+  await eachTask(reported.detail, [...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
     if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW) || running.has(key))
       return;
     const task = await detail(key);
     if (!active(task))
       closing.set(key, task);
   });
-  const parts = new Set([...closing.values()].flatMap((task) => (task.parts ?? []).map((part) => part.id + " " + task.id)));
-  const held = (id, parent) => issues.get(id)?.parent?.qualified_id === refOf(parent);
-  const isChild = (id, parent) => held(id, parent) || mirrored.has(issues.get(id)?.parent?.qualified_id ?? refOf(parent)) && parts.has(id + " " + parent);
-  for (const id of deferred)
-    for (const parent of closing.keys())
-      if (isChild(id, parent)) {
-        closing.delete(parent);
-        deferred.add(parent);
-      }
-  async function settle(task) {
+  const { order, descendants } = closePlan(closing, issues, mirrored);
+  await eachTask(reported.close, order, async (task) => {
+    for (const child of descendants(task.id))
+      if (deferred.has(child))
+        return;
     const ref = issues.get(task.id).qualified_id;
     const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
     if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW))
       return;
     const issue = await nameTeammate(run, ref, task, shown);
     async function review(why) {
-      await run("comment", ref, "--idempotency-key", "infinitary-review-" + digest(ref, why), "--body", "Infinitary task " + task.key + ": " + why);
+      const input = "Infinitary task " + task.key + ": " + why;
+      await kata.run(NO_JOB, ["comment", ref, "--idempotency-key", "infinitary-review-" + digest(ref, why), "--body-stdin"], cwd, { workspace: false, input });
       await run(...reviewLabelArgs(ref));
       console.log("Needs review", task.key, why);
     }
@@ -1061,7 +1113,7 @@ async function mirror() {
         "--if-match",
         String(issue.revision),
         "--message",
-        "Infinitary dropped task " + task.key + ". Work on this task was discontinued for the recorded reason: " + reason
+        "Infinitary dropped task " + task.key + ". Work on this task was discontinued for the recorded reason: " + closeText(reason)
       ];
     } else {
       const evidence = (task.delivery?.pullRequests ?? []).flatMap((pr) => pr.merged && pr.url ? ["pr:" + pr.url] : []);
@@ -1071,7 +1123,7 @@ async function mirror() {
         return review("No merged pull request or result was recorded.");
       if (!evidence.length)
         evidence.push("external:Infinitary task " + task.key);
-      const message = proofMessage({ message: "Infinitary completed task " + task.key + ": " + (result || task.title), evidence });
+      const message = proofMessage({ message: "Infinitary completed task " + task.key + ": " + closeText(result || task.title), evidence });
       args = doneCloseArgs(ref, issue.revision, message, evidence);
     }
     const teammate = teammateOf(issue);
@@ -1081,18 +1133,11 @@ async function mirror() {
       await run(...args, ...teammate ? ["--teammate", teammate] : []);
       console.log("Closed", task.key, ref);
     } catch (error) {
-      if (isUnusable(error) || isKataCode(error, "sibling_throttle") || isKataCode(error, "revision_conflict"))
+      if (stopsPass(error))
         throw error;
       await review(reasonOf(error));
     }
-  }
-  while (closing.size) {
-    const left = [...closing.values()];
-    const childless = (child) => left.find((task) => !left.some((other) => child(other.id, task.id)));
-    const next = childless(isChild) ?? childless(held);
-    closing.delete(next.id);
-    await settle(next);
-  }
+  });
 }
 
 // src/main.ts
