@@ -12920,6 +12920,9 @@ ${task.content}` : task.ref || task.content;
     const exact = tasks.filter((t) => byRef(t, name) || titled(t));
     if (exact.length)
       return exact;
+    const text = tasks.filter((t) => t.ticket !== undefined && spaced(itemTicket(t.content)?.action ?? "") === spaced(name));
+    if (text.length)
+      return text;
     const pinned = async (ref) => QUALIFIED_REF_ONLY.test(ref) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => {
       return;
     }) : undefined;

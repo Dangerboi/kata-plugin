@@ -1780,6 +1780,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const titled = (t: Task) => verbatim ? printed(t).includes(name) : printed(t).some(form => spaced(form) === spaced(name));
 		const exact = tasks.filter(t => byRef(t, name) || titled(t));
 		if (exact.length) return exact;
+		// A ticket item is also named by its text alone, without the ref it is written with.
+		const text = tasks.filter(t => t.ticket !== undefined && spaced(itemTicket(t.content)?.action ?? "") === spaced(name));
+		if (text.length) return text;
 		// A short id is only unique per project: compare what a ref names now, never its short id alone.
 		const pinned = async (ref: string) => QUALIFIED_REF_ONLY.test(ref) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => undefined) : undefined;
 		// `<ref>: <text>` as a ticket item is written, `<ref> <text>` as a reminder row, `<title> (<ref>)` and `"<title>" (<ref>)` as a refusal lists it.

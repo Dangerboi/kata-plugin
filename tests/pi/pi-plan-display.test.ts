@@ -127,6 +127,7 @@ test("the header and the widget count the items a delegate holds, and neither a 
   const parked = (await child("Parked on its PR")).short_id, closed = await child("Closed by its delegate");
   await kata(["meta", "set", parked, "todo.status", "completed", "--json"]);
   await kata(["meta", "set", parked, "work.pr_url", PR, "--json"]);
+  await kata(["meta", "set", parked, "work.attention", "needs-human", "--json"]);
   await kata(["close", closed.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${closed.short_id}`, "--json"]);
   const view = text(await app.call({ op: "view" }));
   expect(view).toContain("2/4 done, 1 delegated");
