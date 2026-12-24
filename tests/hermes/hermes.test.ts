@@ -541,9 +541,9 @@ test("a prompt whose wait for the reminder ran out reads the plan no second time
 
 test("a ticket of a project with a space in its name stays one item when reworded", async () => {
 	const dir = mkdtempSync(path.join(scratch, "spaced-"));
-	await kata(["init", "--project", "My App", "--json"], dir);
+	await kata(["init", "--project", "Late App", "--json"], dir);
 	const created = await kata(["create", "Spaced ticket", "--json"], dir);
-	const ref = `My App#${created.issue.short_id}`;
+	const ref = `Late App#${created.issue.short_id}`;
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Fix the login`]));
