@@ -12935,6 +12935,7 @@ function createAttention(deps) {
   let hookOwnsRef = false;
   let current;
   let departing;
+  let handed;
   const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
   const env = () => ({ KATA_SESSION_ID: launcher });
   const wait = (limit) => kataWait(limit, deps.httpTimeout());
@@ -13088,7 +13089,7 @@ function createAttention(deps) {
       }
     },
     async startParent(job, parent, cwd) {
-      const session = current;
+      const session = current ?? handed;
       if (!session?.harness)
         return "skipped";
       starting(session, parent, 1);
@@ -13126,7 +13127,7 @@ function createAttention(deps) {
       }
     },
     handOver() {
-      const session = current;
+      const session = handed = current;
       current = undefined;
       if (session)
         session.kept = true;

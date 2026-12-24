@@ -58,6 +58,8 @@ export function createAttention(deps: AttentionDeps) {
 	let hookOwnsRef = false;
 	let current: Session | undefined;
 	let departing: Session | undefined;
+	// The session `handOver` gave to the next instance: a claim's step still queued here starts its attention on it, and that instance ends it.
+	let handed: Session | undefined;
 	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
@@ -181,7 +183,7 @@ export function createAttention(deps: AttentionDeps) {
 		// "failed" includes a timeout after Kata wrote ok. Kata's start would reset any `stuck` or `needs-human` to ok, Kata's own session-ended flag included, so those issues
 		// are skipped; `kata meta set <ref> work.attention ok` clears the flag and starts attention. A repeat start with the same attention session changes nothing.
 		async startParent(job: Job, parent: string, cwd: string): Promise<ParentStart> {
-			const session = current;
+			const session = current ?? handed;
 			if (!session?.harness) return "skipped";
 			starting(session, parent, 1);
 			try {
@@ -213,7 +215,7 @@ export function createAttention(deps: AttentionDeps) {
 
 		// Nothing ends: the next instance takes the session as it is (`takeOver`).
 		handOver(): KeptAttention | undefined {
-			const session = current;
+			const session = handed = current;
 			current = undefined;
 			if (session) session.kept = true;
 			return session;

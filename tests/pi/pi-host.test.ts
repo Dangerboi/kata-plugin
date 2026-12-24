@@ -6,7 +6,7 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { LIMITS } from "../../plugins/pi/core/limits";
-import { eventually, finishes, holdKata, withBound } from "../support/kata-fixture";
+import { eventually, finishes, holdKata, holdNext, withBound } from "../support/kata-fixture";
 import { PR_BLOCK } from "../support/open-pr";
 import { expectRules } from "../support/rules";
 import { piFixture } from "./pi-fixture";
@@ -791,6 +791,27 @@ for (const reason of ["reload", "fork"]) test(`with KATA_PI_ATTENTION on, a pi /
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim pitest#${ticket}` }, isError: false, details: { exitCode: 0 } });
   await app.event("session_shutdown", { reason });
   const modes = (of: any) => pluginAttention(of).filter(([, ref]: string[]) => ref.endsWith(ticket)).map(([mode]: string[]) => mode);
+  expect(modes(app)).toEqual(["start"]);
+  const next = await host({ nativeOrder: "native-first", cwd: realpathSync(cwd) }); await next.event("session_start", { reason });
+  await next.event("session_shutdown", { reason: "quit" });
+  expect(modes(next)).toEqual(["end"]);
+}));
+
+for (const reason of ["reload", "fork"]) test(`with KATA_PI_ATTENTION on, a pi /${reason} while a claim is still being taken up keeps its attention start, and the next instance ends it`, () => withAttentionSwitch(async () => {
+  const ticket = await issue(`Pi ticket claimed right before ${reason}`);
+  delete process.env.KATA_REF;
+  globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
+  const slow = holdNext(args => args.includes("show") && args.some(arg => arg.endsWith(ticket)));
+  const app = await host({ nativeOrder: "native-first", cwd: realpathSync(cwd), before: slow.before }); await app.event("session_start", { reason: "startup" });
+  await kata(["claim", ticket, "--json"]);
+  slow.arm();
+  // The result's hook gives the claim's step up after its bound; the step stays queued behind the held read.
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim pitest#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  await slow.entered;
+  const leaving = app.event("session_shutdown", { reason });
+  slow.release();
+  await leaving;
+  const modes = (of: { calls: string[][] }) => pluginAttention(of).filter(([, ref]: string[]) => ref.endsWith(ticket)).map(([mode]: string[]) => mode);
   expect(modes(app)).toEqual(["start"]);
   const next = await host({ nativeOrder: "native-first", cwd: realpathSync(cwd) }); await next.event("session_start", { reason });
   await next.event("session_shutdown", { reason: "quit" });
