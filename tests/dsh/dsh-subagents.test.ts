@@ -8,7 +8,7 @@ import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 import { dshFixture, todos } from "./dsh-fixture";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
-const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close } = dshFixture();
+const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close, kataBehind } = dshFixture();
 
 test("a subagent binds through dsh's catalog, gets its assignment, and is handed back from subagent/end", async () => {
 	const { host, id } = await startLead();
@@ -390,5 +390,23 @@ test("a new subagent's start ends the earlier review: its question is kept and a
 	await host.turnStopping(id);
 	const started = await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"]));
 	expect(started.text).not.toContain("hand-back");
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a question another teammate already kept in a comment does not refuse the start", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	const { childId } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name: "counter" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "ls" });
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which folder do you mean?", "--json"]);
+	await host.endSubagent(id, childId!, "completed", "Asked.");
+	await host.turnStopping(id);
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	kataBehind.refuse("comment*", { code: 6, stderr: '{"error":{"kind":"confirm","code":"idempotency_mismatch","message":"idempotency key reused with a different request","exit_code":6}}\n' });
+	await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"]));
+	kataBehind.refuse(undefined);
 	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
 });

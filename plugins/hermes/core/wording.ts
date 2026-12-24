@@ -715,7 +715,7 @@ export const APPEND_NEEDS_ITEMS = "append needs items.";
 export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
 export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
 export const phaseOrderUnsavedLine = (why: string) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links keep the old order; send the list again.`;
-export const linkRefusedLine = (ref: string, why: string) => `A phase link of ${ref} was refused (${why.replace(/\.+$/, "")}) and is not retried.`;
+export const linkRefusedLine = (ref: string, more: number, why: string) => `A phase link of ${ref}${more ? ` (and ${more} more)` : ""} was refused (${why.replace(/\.+$/, "")}) and is not retried until the plugin restarts.`;
 export const blockedFirstLine = (content: string) => `"${content}" is blocked; unblock it first.`;
 export const sentBackLine = (names: string) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
 

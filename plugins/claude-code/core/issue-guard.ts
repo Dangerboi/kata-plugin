@@ -272,8 +272,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const asked = issue.metadata?.[META.attentionMsg];
 		if (issue.metadata?.[META.handedBack] === undefined || typeof asked !== "string" || !asked || isPluginAttention(asked)) return;
 		try { await kata.run(job, ["comment", ref, "--idempotency-key", `${deps.namespace}-handback-question:${digest(ref, asked)}`, "--body", handBackQuestionComment(asked)], cwd); }
-		// A closed issue takes no comment, and its close leaves the question on it.
-		catch (error) { if (!isKataCode(error, "issue_closed")) throw error; }
+		// The key is the question's: a mismatch is another teammate's copy of it, already kept.
+		catch (error) { if (!isKataCode(error, "idempotency_mismatch")) throw error; }
 	}
 
 	async function endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask = true): Promise<KataIssue> {

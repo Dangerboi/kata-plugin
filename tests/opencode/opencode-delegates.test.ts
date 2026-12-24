@@ -707,6 +707,22 @@ test("a block on a handed-back item keeps the subagent's question in a comment b
 	expect((await commentsOf(ref)).join("\n")).toContain("Which grammar do you mean?");
 });
 
+test("completing a handed-back item removes its review label once", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const running = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	await host.context(running.child.id);
+	await useTool(host, running.child);
+	await finish(host, running.child, async () => "Left it open.");
+	await eventually(async () => (await item(id, "Implement parser module")).metadata["opencode.subagent_id"], undefined);
+	const ref = qref(await item(id, "Implement parser module"));
+	const removals = () => kataCalls().filter(call => call.startsWith("label rm") && call.includes(ref.split("#")[1]!)).length;
+	const before = removals();
+	await write(host, id, todos({ content: "Implement parser module", status: "completed", message: "Implemented the parser and verified it with the unit tests.", evidence: ["test:bun test"] }));
+	expect((await show(ref)).issue.status).toBe("closed");
+	expect(removals() - before).toBe(1);
+});
+
 test("a spawn that would delegate a ticket other open items name is told the way out in todowrite's words", async () => {
 	const ticket = await ticketRef("Ticket two items work", { body: "Worked by two plan items." });
 	const { host, id } = await startLead();

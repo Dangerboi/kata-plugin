@@ -490,6 +490,84 @@ test("a link Kata refuses is told once and not retried, and does not stop the ot
 	expect(linkWrites(calls)).toEqual([]);
 });
 
+const refusal = (code: string) => ({ code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: code, code, message: `${code} refused`, exit_code: 1 } }) });
+
+test("a link refused for a passing reason is tried again by the next rebuild", async () => {
+	for (const code of ["internal", "federation_offline", "claim_required"]) {
+		const a = lead();
+		await ok(a, "init", phases(["A", [`${code} a`]], ["B", [`${code} b`]]));
+		fault.refuse = args => args[0] === "edit" ? refusal(code) : undefined;
+		const first = await ok(a, "append", { phase: "A", items: [`${code} a2`] });
+		expect(first.text).not.toContain("was refused");
+		fault.refuse = undefined;
+		await ok(a, "start", { task: `${code} a2` });
+		expect(await blockers(`${code} b`)).toEqual(await refs(`${code} a`, `${code} a2`));
+	}
+});
+
+test("several refused links are one line to the lead", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Lines a"]], ["B", ["Lines b1", "Lines b2", "Lines b3"]]));
+	fault.failing = args => args[0] === "edit";
+	const result = await ok(a, "append", { phase: "A", items: ["Lines a2"] });
+	expect(result.text.match(/was refused/g)).toHaveLength(1);
+});
+
+test("an inserted phase is not linked backwards when the order cannot be saved", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Back a"]], ["C", ["Back c"]]));
+	fault.failing = args => args[0] === "meta" && args.includes("todo.phases");
+	await ok(a, "init", phases(["A", ["Back a"]], ["B", ["Back b"]], ["C", ["Back c"]]));
+	expect(await blockers("Back b")).toEqual(await refs("Back a"));
+});
+
+test("unblocking a left-out task links it in the same call, and restarting a closed one drops its mark", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Again a"]], ["B", ["Again x", "Again y"]]));
+	for (const task of ["Again x", "Again y"]) await ok(a, "block", { task, evidence: ["pr:https://github.com/o/r/pull/4"] });
+	await ok(a, "init", { ...phases(["A", ["Again a2"]], ["B", ["Again z"]]), replace: true });
+	await ok(a, "unblock", { task: "Again x" });
+	expect(await blockers("Again x")).toContain((await refs("Again a2"))[0]);
+	const y = (await refs("Again y"))[0]!;
+	await kata(["close", y, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--json"]);
+	await ok(a, "start", { task: "Again y" });
+	expect((await show(y)).issue.metadata["todo.left_out"]).toBeUndefined();
+});
+
+test("phases reordered while the plan is local keep that order once it replays into a parent with tasks", async () => {
+	const parent = await ticketRef("Replayed order parent");
+	process.env.KATA_REF = parent;
+	const a = lead();
+	await ok(a, "init", phases(["Y", ["Replayed ry"]], ["X", ["Replayed rx"]]));
+	await ok(a, "init", phases(["X", ["Replayed rx"]], ["Y", ["Replayed ry"]]));
+	delete process.env.KATA_REF;
+	const b = lead();
+	fault.unreachable = () => true;
+	await call(b, "init", phases(["Y", ["Replayed ly"]], ["X", ["Replayed lx"]]));
+	fault.unreachable = undefined;
+	process.env.KATA_REF = parent;
+	await ok(b, "append", { phase: "X", items: ["Replayed lx2"] });
+	expect(await blockers("Replayed lx")).toEqual(await refs("Replayed ly"));
+	expect(await blockers("Replayed ly")).toEqual([]);
+});
+
+test("a task whose removal is only delayed is not marked left out", async () => {
+	const a = lead();
+	await ok(a, "init", { items: ["Delayed x", "Delayed y"] });
+	fault.throttled = args => args[0] === "close";
+	const calls = recordCalls();
+	await call(a, "init", { items: ["Delayed y"], replace: true });
+	expect(calls.filter(c => c[0] === "meta" && c.includes("todo.left_out"))).toEqual([]);
+});
+
+test("a mirrored pass over a one-phase list reads the plan no more than its steps do", async () => {
+	const { core, ctx } = native();
+	await core.todo.mirror(ctx, list(["A", { "Lean a": "pending", "Lean b": "pending" }]));
+	const calls = recordCalls();
+	await core.todo.mirror(ctx, list(["A", { "Lean a": "in_progress", "Lean b": "pending" }]));
+	expect(calls.filter(c => c[0] === "show")).toHaveLength(2);
+});
+
 test("a removal still owed after a restart blocks nothing a rebuild links", async () => {
   const a = lead();
   await ok(a, "init", phases(["A", ["Owed rm a"]], ["B", ["Owed rm b"]]));

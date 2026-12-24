@@ -1382,4 +1382,10 @@ test("an owed close of a ticket deleted meanwhile is given up, told and no longe
   for (let i = 0; i < 4; i++) texts.push((await a.call({ op: "view" })).text);
   expect(texts.join("\n")).toContain("could not be posted");
   expect(a.entries.filter(e => e.customType === snapshotEntry("omp")).at(-1).data.pendingCloses).toBeUndefined();
+  expect(tasksOf(await a.call({ op: "view" })).map(t => t.status)).toEqual(["completed"]);
+  // The ticket takes no more writes, so nothing about the item may need one.
+  for (const call of [{ op: "drop", task: item, message: "The ticket is gone." }, { op: "init", items: ["Fresh"], replace: true }]) {
+    const result = await a.call(call);
+    expect(result.failed, result.text).toBeUndefined();
+  }
 });

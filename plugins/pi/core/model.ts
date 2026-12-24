@@ -245,7 +245,8 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				holder: owner ? undefined : rule.holder(c),
 				owner,
 				marked: typeof meta[SESSION_KEY] === "string" && meta[SESSION_KEY] !== "",
-				leftOut: c.status !== "closed" && meta[META.leftOut] ? true as const : undefined,
+				// Read on a closed task too: a start that reopens it clears the mark.
+				leftOut: meta[META.leftOut] ? true as const : undefined,
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
 				review: hasLabel(c, NEEDS_REVIEW),
 				handedBack: status === "pending" ? handedBackOf(c) : undefined,
