@@ -11,6 +11,9 @@ const FILE_HOOK_SETTLE_MS = 10_000;
 // How long a saved session is kept after its last event (the hosts that run a process per event), or after it ended (dsh), and a subagent's end no lead has read.
 export const SESSION_KEEP_DAYS = 30;
 
+// How long a saved session is kept after its last event: the hosts that run a process per event prune what is older, and dsh and OpenCode an ended one that no work keeps.
+export const SESSION_KEEP_DAYS = 30;
+
 export const LIMITS = {
 	boundMs: 250,
 	// How long a kept claim's line waits for the pin that qualifies a bare id.

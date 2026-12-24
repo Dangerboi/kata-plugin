@@ -309,14 +309,27 @@ export const fixedClaimLine = (claimed: string, parent: string, w: ToolWording) 
 
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;
-// The line for a new plan task that repeats open issues outside the plan. Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
-export function lookalikeLine(task: { ref: string; content: string }, alike: { ref: string; title: string }[]): string {
-	const quoted = (title: string) => {
-		const text = title.replace(/\s+/g, " ").trim();
-		return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${text.slice(0, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
-	};
-	const named = alike.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quoted(a.title)})`).join(", ");
-	return `Kata: new task ${task.ref} (${quoted(task.content)}) looks like open issue${alike.length > 1 ? "s" : ""} ${named}; if it is the same work, name that issue as a ticket item (\`${alike[0].ref}: <action>\`) instead.`;
+// Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
+const quotedTitle = (title: string) => {
+	const text = title.replace(/\s+/g, " ").trim();
+	return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${text.slice(0, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
+};
+const namedIssues = (issues: { ref: string; title: string }[]) => issues.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quotedTitle(a.title)})`).join(", ");
+// An issue Kata found alike a new one.
+export type Lookalike = { ref: string; title: string; status: "open" | "closed" };
+// The line for a new plan task, or `kind`, that repeats issues outside the plan: open ones, and closed ones of the same title.
+export function lookalikeLine(made: { ref: string; content: string }, alike: Lookalike[], kind = "new task"): string {
+	const open = alike.filter(a => a.status === "open"), closed = alike.filter(a => a.status === "closed");
+	const subject = `Kata: ${kind} ${made.ref} (${quotedTitle(made.content)})`;
+	const ended = `closed issue${closed.length > 1 ? "s" : ""} ${namedIssues(closed)}`;
+	if (!open.length) return `${subject} has the title of ${ended}; read it for earlier work.`;
+	const line = `${subject} looks like open issue${open.length > 1 ? "s" : ""} ${namedIssues(open)}; if it is the same work, name that issue as a ticket item (\`${open[0].ref}: <action>\`) instead.`;
+	return closed.length ? `${line} Same title as ${ended}.` : line;
+}
+// The line for the open sub-issues of a plan parent that are no plan items.
+export function openSubissuesLine(parent: string, open: { ref: string; title: string }[]): string {
+	const more = open.length - LOOKALIKES_NAMED;
+	return `Kata: open sub-issues of ${parent} outside the plan: ${namedIssues(open)}${more > 0 ? `, and ${more} more` : ""}. To work one, name it as a ticket item (\`${open[0].ref}: <action>\`).`;
 }
 
 // The line of a native host's todo result whose mirror pass had not answered by the wait's end, for a list that adds a task.
@@ -476,7 +489,16 @@ const whyDropped = (change: Change) => change.message || change.reason || "no lo
 const reasonSentence = (change: Change) => whyDropped(change).replace(/(?<![.!?\u3002\uff01\uff1f])$/u, ".");
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
 export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${reasonSentence(change)} The ticket stays open.`;
-export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it. ${wording.refresh}`;
+export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording, name?: string) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it.${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
+// A list change that would take out an item a subagent works.
+export const delegatedKeepLine = (content: string, ref: string, name?: string) => `"${content}" (${ref}) is worked by ${name ? `subagent ${name}` : "a subagent"}: keep it in the list, not cancelled, until that finishes.`;
+// Issues a person changed in Kata under a plan or a host's list.
+export const deletedItemLine = (content: string, ref: string) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
+export const deletedTicketLine = (content: string, ticket: string) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
+export const remadeItemLine = (content: string, ref: string, deleted: string) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
+export const renamedInKataLine = (from: string, to: string, ref: string, anothers = false) => `"${from}" is "${to}" in Kata now (${ref})${anothers ? `, the title of another step: keep listing it as "${from}"` : ": the list may take that title"}.`;
+export const sameIssueLine = (from: string, to: string, ref: string) => `"${from}" and "${to}" are one issue in Kata (${ref}): list it once, as "${to}", and word a different step differently.`;
+export const movedDoneLine = (content: string, ref: string, noTest = false) => `${closeFirstLine(content, ref, undefined, noTest)} It was moved out of this plan, so you may also drop it from the list.`;
 
 // `order`: a host's own list, by content. Within a phase the tasks it lists take the places the phase gives its listed tasks, in the list's order; the others keep their places.
 export function phasesOf(tasks: Task[], order: readonly string[] = []): { name: string; tasks: Task[] }[] {
@@ -627,6 +649,10 @@ export const initTakeoverLine = (wording: ToolWording) => `init does not take ta
 export const BLANK_NAMES = "Task and phase names must not be blank.";
 export const WORKSPACE_TICKETS_ONLY = "workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.";
 export const workspaceLeavesOpenLine = (project: string, parent: string, left: { status: Status; content: string }[]) => `init with workspace makes a new plan in ${project}, and the open tasks of ${parent} would stay in ${projectOf(parent)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`;
+export const refLeavesOpenLine = (ref: string, parent: string, left: { status: Status; content: string }[]) => `init with ref plans under ${ref}, and the open tasks of ${parent} would stay there, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`;
+export const unreadClaimLine = (word: string) => `Kata: the plugin could not read which ticket \`kata claim ${word}\` claimed, so the plan did not move. Claim it by its full ref (\`kata claim <project>#<id>\`), or name it in the plan: \`<project>#<id>: <action>\`.`;
+export const workspaceNotFolderLine = (folder: string) => `The workspace ${folder} is a file, not a folder, so nothing changed.`;
+export const workspaceMissingLine = (folder: string) => `The workspace folder ${folder} does not exist, so nothing changed.`;
 export const refConflictLine = (ref: unknown, target: string) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
 // What to do for new work when the plan's parent is closed.
 const closedParentNewWork = (wording: ToolWording, fromEnv: boolean) => fromEnv
@@ -706,6 +732,8 @@ export const listItemUnissued = (content: string) => `"${content}" has no Kata i
 // The same for a mirrored list, where only another title makes a step of one's own.
 export const leftItemDoneLine = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: it was left open under the old plan. Leave it as it was; a step of your own takes another title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
+// The same where finished steps the list no longer holds may be the one sent, reworded: only their own titles keep their issues.
+export const retitledDoneLine = (content: string, titles: readonly string[], list: string) => `"${content}" is not in ${list}. A finished step keeps its title: send ${titles.map(title => `"${title}"`).join(" or ")} as completed. Only a different step is added as pending first.`;
 
 // A federated spoke's hub that does not answer while the local daemon does: the todo tool does not retry, so it says to call again. The mirror's own lines name the hub and keep their retry wording.
 export const HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
@@ -857,6 +885,7 @@ export const listStays = (agent: string) => ({
 	unstarted: (task: string) => `"${task}" stays pending: your ${agent} had it, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
 	skipped: (wrote: boolean) => `${wrote ? "The rest of the list was written. " : ""}Point each item above at an open ticket of yours, drop its ref to make it a plain item, or leave it out.`,
 });
+export const listItemGone = (content: string) => `Kata: "${content}" has no issue in this plan any more (deleted, moved or renamed in Kata), so nothing was written for it. Leave it out; add it again in a later list only for a new issue.`;
 export const listPlanTail = (plan: string) => `The current Kata plan is below. Send it again with your changes applied on top:\n${plan}`;
 export const LIST_BLANK_ITEM = "an item has blank content";
 export const listRepeatedItem = (content: string) => `"${content}" appears more than once`;

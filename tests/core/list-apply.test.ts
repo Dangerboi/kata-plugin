@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { applyList, type ListWrite } from "../../core/list-apply";
+import { diffTodoList } from "../../core/list-diff";
 import type { TodoResult } from "../../core/core-api";
 import { NO_JOB } from "../../core/kata-cli";
 import type { ListHold, Planner } from "../../core/plan-lead";
@@ -114,3 +115,19 @@ test("a failed op returns what the earlier results said, the plan, and stores wh
   }
   expect(stored).toEqual([["kept", "B"]]);
 });
+
+test("an item whose issue left the plan is named in the result", async () => {
+  const done = await applyList(write({ planner: planner([]), result: result("plan"), ops: [], gone: ["B"] }));
+  expect(done.ok && done.text).toContain('"B" has no issue in this plan any more');
+  expect(done.ok && done.text).toContain("renamed");
+});
+
+test("an append leaves its items not taken before it writes, so the next list makes the rest", async () => {
+  const stored: string[][] = [];
+  const killed = planner([]);
+  killed.todo = async () => { throw new Error("killed"); };
+  await expect(applyList(write({ planner: killed, result: result("plan"), accepted: new Set(["A", "B"]), ops: [{ op: "append", items: ["A", "B"] }], accept: async contents => { stored.push(contents); } }))).rejects.toThrow("killed");
+  const retry = diffTodoList([{ content: "A", status: "pending" }], new Set(stored.at(-1)), [{ content: "A", status: "pending" }, { content: "B", status: "pending" }], { tool: "todowrite" }, undefined, new Map(), true);
+  expect(retry).toEqual({ ops: [{ op: "append", items: ["B"] }] });
+});
+

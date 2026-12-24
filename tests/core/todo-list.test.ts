@@ -604,3 +604,25 @@ describe("after the plan moved to another parent", () => {
 		expect("problems" in completed && completed.problems[0]).toContain("has no Kata issue here");
 	});
 });
+
+describe("diffTodoList with an issue that left the plan", () => {
+	const tracked = (incoming: ListItem[], accepted: ReadonlySet<string>) => diffList([], accepted, incoming, { tool: "todowrite" }, undefined, new Map(), true);
+
+	for (const status of ["pending", "in_progress", "completed"] as const) {
+		test(`an accepted item resent ${status} is not made again`, () => {
+			expect(tracked([{ content: "a", status, message: LONG, evidence: ["test:bun test"] }], new Set(["a"]))).toEqual({ ops: [], gone: ["a"] });
+		});
+	}
+
+	test("the same text added anew is appended", () => {
+		expect(tracked([{ content: "a", status: "pending" }], none)).toEqual({ ops: [{ op: "append", items: ["a"] }] });
+	});
+
+	for (const [name, incoming] of [["cancelled", [{ content: "a", status: "cancelled", reason: "not needed" }]], ["left out", []]] as const) {
+		test(`an item a subagent works is refused when ${name}`, () => {
+			const result = refusal([{ content: "a", status: "in_progress", ref: "demo#a", delegate: "alpha" }], [...incoming]);
+			refusedWith(result.problems, "subagent alpha");
+		});
+	}
+});
+

@@ -633,3 +633,11 @@ test("a ticket dsh cannot use is named, and the rest of the list is written", as
 	const { children } = await planOf(id);
 	expect(children.map((c: any) => [c.title, c.metadata?.["todo.status"]])).toEqual([["Usable", "in_progress"]]);
 });
+
+test("a claim whose ref the plugin cannot read is said with the next todo_write result, once", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "bash", { command: `kata claim "$ref"`, cwd }, async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: "" }));
+	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
+	expect(next.text).toContain("could not read which ticket `kata claim $ref` claimed");
+	expect((await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]))).text).not.toContain("kata claim $ref");
+});

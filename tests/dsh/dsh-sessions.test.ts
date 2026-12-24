@@ -576,8 +576,9 @@ test("at an exit dsh unloads the app's fiber, with its agents still listed: ever
 	await host.callTool(id, "todo_write", todos(["Closed before the exit", "completed"]));
 	await finish(host);
 	expect(await statusOf(qref(parent))).toBe("closed");
-	// Nothing owed and nothing left to resume: no record is left for the next start to finish.
-	expect(savedLeads(storage).size).toBe(0);
+	// Nothing owed: the record stays only for a resume, ended and not marked as ending, so no start ends it again.
+	expect(savedLeads(storage).get(id)).toMatchObject({ ended: true });
+	expect(savedLeads(storage).get(id)).not.toHaveProperty("ending");
 });
 
 test("the sweep leaves a session alone that this process resumes", async () => {
@@ -634,3 +635,44 @@ test("an untracked subagent the lead saved nothing of keeps its report when it e
 	await second.turnStopping(first.id);
 	expect(await poll(async () => (await commentsOf(qref(parent))).join("\n"), text => text.includes("UNSAVED-SCOUT-REPORT"), 15_000)).toContain("UNSAVED-SCOUT-REPORT");
 }, 60_000);
+
+test("a session resumed after everything was done keeps its claimed issue, its finished items and the parent the plugin closed", async () => {
+	const ref = `${PROJECT}#${await store.issue("Claimed epic for a resume")}`;
+	await kata(["claim", ref, "--json"]);
+	for (const claimed of [ref, undefined]) {
+		const storage = new Map<string, Map<string, unknown>>();
+		const { host, id } = await startLead({ ref: claimed, liveInbox: false }, storage);
+		const item = `Finished before the resume ${claimed ? "claimed" : "automatic"}`;
+		await host.callTool(id, "todo_write", todos([item, "pending"]));
+		const parent = claimed ?? qref((await planOf(id)).parent);
+		await close(qref((await show(parent)).children.find((c: any) => c.title === item)));
+		await host.callTool(id, "todo_write", todos([item, "completed"]));
+		await finish(host);
+		const again = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+		hosts.push(again);
+		await again.start(dsh);
+		await again.createLead(id, "resume");
+		expect((await again.callTool(id, "todo_write", todos([item, "completed"], [`${item}, followed up`, "pending"]))).denied).toBeUndefined();
+		expect((await show(parent)).issue.status).toBe("open");
+		expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual([item, `${item}, followed up`]);
+		await finish(again);
+	}
+});
+
+test("a start removes finished records past their keep time, five of them, and never one with open work", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Still open", "pending"]));
+	host.dispose(id);
+	await finish(host);
+	const records = savedLeads(storage), open = records.get(id) as Record<string, unknown>;
+	expect(open.endedAt).toBeUndefined();
+	const longAgo = Date.now() - 40 * 86_400_000;
+	for (let n = 0; n < 6; n++) records.set(`old-${n}`, { directory: cwd, entries: [], accepted: {}, ended: true, endedAt: longAgo });
+	const again = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(again);
+	await again.start(dsh);
+	await again.createLead(`other-${id}`, "startup");
+	expect(await until(() => [...savedLeads(storage).keys()].filter(key => key.startsWith("old-")).length === 1)).toBe(true);
+	expect(savedLeads(storage).has(id)).toBe(true);
+});

@@ -616,20 +616,18 @@ test("worker guard receives projects learned by its lead from list output", asyn
   });
 }, 20_000);
 
-test("an omp list item added after a resume on a closed automatic parent goes under a new open parent, and the closed one stays closed", async () => {
+test("an omp list item added after a resume on the automatic parent the plugin closed reopens that parent", async () => {
   const app = host(); await app.event("session_start");
   const old = await app.init(["Earlier step"]);
   expect((await app.done("Earlier step")).isError).toBeUndefined();
   await app.event("session_stop");
   await eventually(async () => (await show(old)).issue.status, "closed");
-  const reason = (await show(old)).issue.closed_reason;
   const next = host({ sid: app.sid, entries: app.entries }); await next.event("session_start");
-  const fresh = await next.init(["Brand new step"]);
-  expect(fresh).not.toBe(old);
-  expect((await show(fresh)).issue.status).toBe("open");
-  expect((await show(fresh)).children.map((c: any) => c.title)).toEqual(["Brand new step"]);
-  expect((await show(old)).issue).toMatchObject({ status: "closed", closed_reason: reason });
-  expect((await sessionParents(app.sid, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, fresh].sort());
+  const parent = await next.init(["Brand new step"]);
+  expect(parent).toBe(old);
+  expect((await show(old)).issue.status).toBe("open");
+  expect((await show(old)).children.map((c: any) => c.title).sort()).toEqual(["Brand new step", "Earlier step"]);
+  expect((await sessionParents(app.sid, true)).map((p: any) => p.qualified_id)).toEqual([old]);
 });
 
 test("omp's session start asks gh about its waiting tasks, at most the limit and once, and nothing when no task waits", async () => {

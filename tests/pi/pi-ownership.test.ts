@@ -129,3 +129,11 @@ test("slash command start reports ownership failure without attention writes", a
   expect(app.texts.some(text => /not owned|belongs to teammate/.test(text))).toBe(true);
   expect((await issueOf(ref)).metadata["work.attention"]).toBe("stuck");
 });
+
+test("a claim whose ref the plugin cannot read is said with the next todo result, once", async () => {
+  const app = await piHost();
+  await app.event("session_start", { reason: "startup" });
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim "$ref"` }, content: [{ type: "text", text: "" }], isError: false });
+  expect((await app.call({ op: "view" })).content[0].text).toContain("could not read which ticket `kata claim $ref` claimed");
+  expect((await app.call({ op: "view" })).content[0].text).not.toContain("kata claim $ref");
+});

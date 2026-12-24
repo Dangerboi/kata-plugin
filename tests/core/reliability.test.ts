@@ -466,11 +466,15 @@ test("drop with superseded-by closes the task as superseded, and done with an au
 });
 test("matching qualified init resolves a short explicit binding in its pinned workspace", async () => {
   const origin = app(); const parent = await init(origin), short = parent.split("#")[1];
-  const bound = app({ ref: short }); await init(bound);
-  bound.ctx.cwd = outside;
-  const result = await bound.call({ op: "init", ref: parent, items: ["First", "Second"] });
-  expect(result.failed, result.text).toBeUndefined();
-  expect(planParent(result)).toBe(parent);
+  // omp takes KATA_REF from the process, not from its settings.
+  process.env.KATA_REF = short;
+  try {
+    const bound = app(); await init(bound);
+    bound.ctx.cwd = outside;
+    const result = await bound.call({ op: "init", ref: parent, items: ["First", "Second"] });
+    expect(result.failed, result.text).toBeUndefined();
+    expect(planParent(result)).toBe(parent);
+  } finally { delete process.env.KATA_REF; }
 });
 test("a drop whose wontfix close Kata deferred points at the other close reasons without saying it closed", async () => {
   const a = app({ before: (args: string[]) => args[0] === "close" ? siblingThrottle() : undefined });

@@ -1,4 +1,4 @@
-import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
+import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -6,12 +6,10 @@ import { addNotice, markEnding, pruneRecords, recordStart, sameIssue, settleEnds
 import { kataWait } from "../core/limits";
 import { updatePlanEnabled } from "./codex-config";
 import type { NativePhase } from "../core/native-mirror";
-import { createReadStream } from "node:fs";
 import { mcpVerb } from "../core/mcp";
 import { OPEN } from "../core/status";
 import { quote } from "../core/shell-lex";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { supplierOf, unclearText } from "../core/agent-hook";
 import type { KataCore } from "../core/core-api";
 import type { HostContext } from "../core/host-types";
@@ -56,20 +54,6 @@ const render = (answer: Record<string, unknown> | undefined): string | undefined
 const inputOf = asObject(event.tool_input);
 // A lead spawn's child is `/root/<task_name>` (Codex's AgentPath::ROOT).
 const leadSpawnPath = (taskName: string) => `/root/${taskName}`;
-// The child's own rollout exists when SubagentStart runs; its first line (`session_meta`) names the spawn that made it, the child's own id and its parent's. Unreadable: nothing, and the child is untracked.
-type RolloutMeta = { id?: string; parent?: string; path?: string; sessionMeta: boolean };
-async function rolloutMeta(file: unknown): Promise<RolloutMeta | undefined> {
-  if (typeof file !== "string" || !file) return undefined;
-  const lines = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
-  try {
-    for await (const line of lines) {
-      const first = JSON.parse(line), payload = first?.payload;
-      const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
-      return { sessionMeta: first?.type === "session_meta", id: text(payload?.id), parent: text(payload?.parent_thread_id), path: text(payload?.source?.subagent?.thread_spawn?.agent_path) };
-    }
-  } catch { /* unreadable */ } finally { lines.close(); }
-  return undefined;
-}
 // The plan item a spawn's task_name names, as the text its child starts with: the item's ref, a `Kata task:` line for a name that names none (unless untracked spawns are off), or empty when Kata
 // could not give the plan or the child gets no item. Undefined when reading the plan failed. `startsChild`: the spawn's own hook, which tells the core a child starts.
 async function spawnTextFor(root: KataCore, ctx: HostContext, taskName: string, startsChild: boolean): Promise<string | undefined> {

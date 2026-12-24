@@ -17,11 +17,14 @@ export interface SessionStorage {
 	// Cleared when the session is seen alive again.
 	ended(leadID: string): Promise<boolean>;
 	setEnded(leadID: string, ended: boolean): Promise<void>;
+	// When the lead ended with no work left, kept only for a resume: a setup removes the session `SESSION_KEEP_DAYS` later.
+	endedAt(leadID: string): Promise<number | undefined>;
+	setEndedAt(leadID: string, at: number | undefined): Promise<void>;
 	clear(sessionID: string): Promise<void>;
 }
 
 const PREFIX = "session/";
-type Part = "entries" | "accepted" | "ended";
+type Part = "entries" | "accepted" | "ended" | "endedAt";
 type Row = { key: string; value: unknown };
 interface KeyValue {
 	get(key: string): Promise<unknown>;
@@ -59,6 +62,8 @@ export function sessionStorage(storage: KeyValue, directory: string): SessionSto
 		accept: (sessionID, contents) => storage.set(key(sessionID, "accepted"), contents),
 		ended: async leadID => !!await storage.get(key(leadID, "ended")),
 		setEnded: (leadID, ended) => ended ? storage.set(key(leadID, "ended"), true) : storage.remove(key(leadID, "ended")),
+		endedAt: async leadID => { const at = await storage.get(key(leadID, "endedAt")); return typeof at === "number" ? at : undefined; },
+		setEndedAt: (leadID, at) => at === undefined ? storage.remove(key(leadID, "endedAt")) : storage.set(key(leadID, "endedAt"), at),
 		async clear(sessionID) {
 			for (const row of await scan(`${PREFIX}${sessionID}/`)) await storage.remove(row.key);
 		},

@@ -7,7 +7,7 @@ import { LIMITS } from "../../core/limits";
 import { statusText } from "../../core/session-status";
 
 // A lead's bind restores the saved snapshot and parent before it asks Kata anything; a bind that fails keeps the last good snapshot.
-const { show, fault, lead, deleteIssue, PROJECT, ticketRef, sessionParents, reportsOf, reopenings, resume } = delegatesFixture();
+const { kata, show, fault, lead, deleteIssue, PROJECT, ticketRef, sessionParents, reportsOf, reopenings, resume } = delegatesFixture();
 const snapshots = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp"));
 const lastPlan = (entries: any[]) => snapshots(entries).at(-1).data.plan;
 const refuseShow = () => { fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined; };
@@ -141,18 +141,19 @@ test("an automatic parent deleted while the bind step is pending ends that step:
   expect(lastPlan(b.entries)?.parent).toBeUndefined();
 });
 
-// A resumed lead whose automatic parent holds only an untracked report and closed when its session ended.
+// A lead whose automatic parent holds only an untracked report and was closed by a person.
 async function closedLead() {
   const a = lead(); await a.view();
   await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
-  await a.core.session.shutdown(a.ctx);
   const [old] = await sessionParents("omp", a.id, true);
-  expect((await show(old.qualified_id)).issue.status).toBe("closed");
+  // A person closes it before the session ends: a resume leaves it closed, unlike one the plugin closed.
+  await kata(["close", old.qualified_id, "--wontfix", "--message", "Closed by hand in this test, so the parent counts as closed by a person.", "--json"]);
+  await a.core.session.shutdown(a.ctx);
   return { a, old: old.qualified_id as string };
 }
 const openParents = async (id: string) => (await sessionParents("omp", id, true)).filter((i: any) => i.status === "open").map((i: any) => i.qualified_id);
 
-test("a child start while the bind is pending runs the Kata step first: a closed automatic parent stays closed and the child gets a new one", async () => {
+test("a child start while the bind is pending runs the Kata step first: an automatic parent a person closed stays closed and the child gets a new one", async () => {
   const { a, old } = await closedLead();
   const b = lead({ entries: a.entries, id: a.id });
   refuseShow();
@@ -278,7 +279,7 @@ test("a fork's parent from its source is held while Kata is down", async () => {
   expect((await b.view()).view?.parent).toBe(parent);
 });
 
-test("a closed automatic parent held while Kata is down is left closed when Kata answers", async () => {
+test("an automatic parent a person closed, held while Kata is down, is left closed when Kata answers", async () => {
   const { a, old } = await closedLead();
   const b = lead({ entries: a.entries, id: a.id });
   refuseShow();
@@ -299,7 +300,7 @@ test("a parent set while the bind step is pending ends that step: the next call 
   const bare = parent.split("#").at(-1)!;
   fault.refuse = args => args[0] === "show" && args.some(arg => arg === parent || arg === bare) ? daemonUnavailable() : undefined;
   await b.view().catch(() => {});
-  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, items: ["Next"] });
+  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, replace: true, items: ["Next"] });
   expect(result.failed, result.text).toBeFalsy();
   expect(lastPlan(b.entries)).toMatchObject({ parent: other });
   fault.refuse = undefined;
@@ -480,7 +481,7 @@ test("a held step that ends because the plan took another parent no longer shows
   await b.view().catch(() => {});
   expect((await b.core.session.view(b.ctx)).hubOutage).toBeDefined();
   fault.refuse = undefined;
-  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, items: ["Next"] });
+  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, replace: true, items: ["Next"] });
   expect(result.failed, result.text).toBeFalsy();
   fault.refuse = args => args[0] === "show" && args.includes(parent) ? federationOffline() : undefined;
   expect((await b.core.session.view(b.ctx)).hubOutage).toBeUndefined();

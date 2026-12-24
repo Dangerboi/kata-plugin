@@ -288,7 +288,7 @@ test("a session id that changes without a start (resume, clear) rebinds the core
 	expect((await h.todo({ op: "view" })).result).toContain("Old session task");
 });
 
-test("the end of the process closes the finished plan's parent and forgets the session", async () => {
+test("the end of the process closes the finished plan's parent and keeps the session for a resume", async () => {
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Last task"] });
@@ -296,7 +296,7 @@ test("the end of the process closes the finished plan's parent and forgets the s
 	const parent = await parentOf(h.state.session);
 	await h.end("prompt_input_exit");
 	expect((await show(parent.short_id)).issue.status).toBe("closed");
-	expect(savedSessions(h.store).has(h.state.session)).toBe(false);
+	expect(savedSessions(h.store).isEnded(h.state.session)).toBe(true);
 });
 
 test("start prunes a session past its keep time, ended or still running, and keeps recent ones and an ended one that still owes work", async () => {

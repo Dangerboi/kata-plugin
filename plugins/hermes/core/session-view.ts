@@ -24,6 +24,7 @@ interface SessionViewEngine {
 	probe(job: Job, cwd: string): Promise<boolean>;
 	askKata(job: Job, cwd: string): Promise<Asked>;
 	wentDown(error: unknown): void;
+	linked(): void;
 	// Runs the held Kata step again at once (see `retryKata`).
 	retryHeld(ctx: HostContext): Promise<unknown>;
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
@@ -53,6 +54,7 @@ export function createSessionView(e: SessionViewEngine) {
 			const asked = await askKata(NO_JOB, cwd);
 			if (asked.kind === "down") wentDown(asked.error);
 			else if (asked.kind === "other") debug(asked.error);
+			else if (asked.kind === "ok") e.linked();
 		} catch (error) { debug(error); }
 	}
 	const noAddress = ({ none, unconfirmed }: SessionView["inbox"]): InboxView => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });

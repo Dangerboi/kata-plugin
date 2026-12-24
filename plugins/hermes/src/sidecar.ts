@@ -9,6 +9,7 @@ import { findKataToml } from "../core/kata-toml";
 import type { GuardCall } from "../core/ref-guard";
 import { isRecord } from "../core/status";
 import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
+import { itemTicket } from "../core/refs";
 import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
 import { inboxSection, PLAN_CLEARED, type Unsent } from "../core/session-ledger";
 import { INBOX_EMPTY } from "../core/wording";
@@ -21,7 +22,7 @@ import type { AttentionDecision } from "../core/attention";
 import { answerKataCommand, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { WORDING } from "./host-wording";
 import { PLUGIN_VERSION } from "../core/version";
-import { applyWrite, coerced, phasesOf, renamesOf, resultList, titlesOf, type HermesList } from "./todo";
+import { applyWrite, coerced, headingsOf, phasesOf, renamesOf, resultList, titlesOf, type HermesList, mergeOf, replacedBy } from "./todo";
 
 // One sidecar serves one Hermes plugin instance (one profile home): every session of that Hermes process, lead or child. A lead is a root with its own core;
 // its children's events run on that core's delegate cores. A root's events run in order, roots side by side, and its state is saved after each event so a restarted sidecar resumes it.
@@ -40,11 +41,12 @@ const NO_HOOKS: KataHooks = { contract: false, attention: false };
 type Data = Record<string, unknown>;
 
 // What a root saves beside the shared file-backed state: `compacted` (history compressed, so the next prompt repeats the contract), `ended` (the last event was its end, so the CLI's `/new` finalize-then-reset ends once),
-// `lists` (each todo_list as Hermes last returned it, under "lead" or the child's subagent id).
-type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList>; /** By subagent id, the start id of the Hermes process that runs it. */ runs?: Record<string, string> };
+// `lists` (each todo_list as Hermes last returned it, under "lead" or the child's subagent id), `ran` (a tool of the lead ran since its
+// last prompt), `remind` (a reminder is due: its text is built by the prompt that carries it).
+type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList>; /** By subagent id, the start id of the Hermes process that runs it. */ runs?: Record<string, string>; ran?: true; remind?: true };
 // One per session id while it has events, so all share one queue. An ended root leaves memory once nothing waits behind its end; loaded again, it has no core until the resuming prompt builds one in `files` (a halted core cannot run again).
 // `cwd`: the lead's latest event's folder, where an end Hermes gives no folder for (the drain at exit) runs. `oneshot`: a finite run, so its exit ends the session. `stored`: false after a failed write.
-type Root = { id: string; /** The lead's first prompt in this core said Hermes had no earlier turns in the session (`is_first_turn`): a session started here, not resumed. */ fresh?: boolean; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks; /** The session file's time as this process last wrote it, and when another last did. */ wrote?: number; written?: number };
+type Root = { id: string; /** The lead's first prompt in this core said Hermes had no earlier turns in the session (`is_first_turn`): a session started here, not resumed. */ fresh?: boolean; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks; /** The session file's time as this process last wrote it, and when another last did. */ wrote?: number; written?: number; /** A prompt's `stop` that is still running. */ reminding?: Promise<{ text?: string }> };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
 // `at`: when it was written, for a route whose root left no file to age by (a session its surface setting leaves untracked).
 type Route = { root: string; child?: string; surface?: Surface; at?: number };
@@ -210,7 +212,7 @@ export function createSidecar(init: Init) {
 		const known = roots.get(id);
 		if (known) { known.oneshot = extra.oneshot === true; return known; }
 		const kept = stored(id);
-		const saved: Saved = { entries: kept?.entries ?? [], delegates: kept?.delegates ?? [], ...(kept?.ledger ? { ledger: kept.ledger } : {}), ...(kept?.owed ? { owed: kept.owed } : {}), surface: kept?.surface ?? extra.surface, compacted: kept?.compacted ?? false, ended: kept?.ended === true, lists: kept?.lists ?? {}, ...(kept?.runs ? { runs: kept.runs } : {}) };
+		const saved: Saved = { entries: kept?.entries ?? [], delegates: kept?.delegates ?? [], ...(kept?.ledger ? { ledger: kept.ledger } : {}), ...(kept?.owed ? { owed: kept.owed } : {}), surface: kept?.surface ?? extra.surface, compacted: kept?.compacted ?? false, ended: kept?.ended === true, lists: kept?.lists ?? {}, ...(kept?.runs ? { runs: kept.runs } : {}), ...(kept?.ran ? { ran: kept.ran } : {}), ...(kept?.remind ? { remind: kept.remind } : {}) };
 		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: kept !== undefined, hooks: NO_HOOKS } as Root;
 		// An ended session gets its core only if a prompt resumes it.
 		if (!saved.ended) build(root);
@@ -360,22 +362,39 @@ export function createSidecar(init: Init) {
 		release(root);
 		// A Hermes process that went after this root was loaded leaves its runs to this prompt.
 		if (freeGone(root)) await core.session.settle(ctx).catch(debug);
+		delete root.saved.ran;
+		const wait = () => Math.max(0, Math.min(LIMITS.sessionReadyMs, deadline - Date.now()));
+		// A `stop` an earlier prompt gave up on counts its reminder when it ends: it ends before this prompt counts anew, or this one asks for none.
+		if (root.reminding) await waitAtMost(root.reminding, wait(), debug, nodePlatform);
+		const busy = !!root.reminding;
 		core.session.input(request);
+		// Both read the plan from Kata again, so what was closed between turns is neither shown as open nor asked for.
+		// Boxed: a `stop` that found nothing to remind of is told apart from one that did not answer in time.
+		const asked = root.saved.remind && !unplanned(root);
+		if (asked && !busy) root.reminding = core.session.stop(ctx, []).then(text => ({ text })).finally(() => { root.reminding = undefined; });
+		const stopped = asked && !busy ? await waitAtMost(root.reminding!, wait(), debug, nodePlatform) : undefined;
+		const reminder = stopped?.text;
+		// Nothing to remind of in a plan that was read: none stays due.
+		// A `stop` that ran out of time leaves none for a second read: the answer would come too late for the shim.
+		if (!reminder && (stopped || !asked) && await waitAtMost(core.session.refreshPlan(ctx), wait(), debug, nodePlatform) && stopped) delete root.saved.remind;
 		const { sections } = await core.session.beforePrompt(ctx, { contract: !root.hooks.contract || root.saved.compacted, inbox: true });
 		// The startup check reports through `ui.notify`, which owes the line to this prompt.
 		await core.session.startupNotice(ctx, {}).catch(debug);
 		const view = await core.todo.view(ctx);
+		// Reading the lines uses them up, so they wait with the owed notices until an answer carries them.
+		if (view) root.files.owed.owe(view, undefined, true);
 		const owed = root.files.owed.due();
 		// A notice that did not go (the budget left it out, or the answer came too late) waits for the next prompt.
 		const answer = given(ledger.unsent(root.id, [
 			...owed.lines,
+			{ text: reminder ?? "", mark: () => { delete root.saved.remind; } },
 			{ name: "contract", text: sections.contract },
 			{ name: "rules", text: unplanned(root) ? undefined : sections.todoRules },
 			inboxSection(sections),
 			{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED },
-			{ name: "notice", text: view },
 		], PROMPT_BUDGET), deadline);
-		if (answer) root.saved.compacted = false;
+		// After a compaction the contract stays due until Kata's own text has gone, not the stub for a failed read.
+		if (answer && !sections.contractStub && ledger.holds(root.id, "contract")) root.saved.compacted = false;
 		if (answer?.context.includes(INBOX_EMPTY)) core.tools.delivered(ctx, "");
 		return answer;
 	}
@@ -406,6 +425,7 @@ export function createSidecar(init: Init) {
 		const pick = () => ({ ctx: ctxOf(root, extra.cwd, route.child), core: route.child ? root.core.delegate(route.child) : root.core });
 		const learned = queued(root, async () => {
 			const { ctx, core } = pick();
+			if (!route.child) root.saved.ran = true;
 			if (event && "mcp" in event) root.core.mcp.learn(tool, event);
 			await core.tools.result(ctx, event);
 		}).catch(debug);
@@ -426,13 +446,16 @@ export function createSidecar(init: Init) {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
 		await core.tools.result(ctx, {});
+		if (!child) root.saved.ran = true;
 		let added: string[] = [];
 		// A read, or the same result again, changes nothing. A lower revision is Hermes's store starting over (a restored session): it is mirrored.
 		if (parsed && !unplanned(root) && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
-			const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf(parsed.items, titles);
-			const renames = renamesOf(list.titles, titles);
-			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: { ...list.retired, ...Object.fromEntries(renames.map(rename => [rename.from, rename.id])) } };
-			await core.todo.mirror(ctx, phases, { renames });
+			const titles = titlesOf(parsed.items, list.items, list.titles, list.retired);
+			const headings = headingsOf(parsed.items, list.headings ?? headingsOf(list.items)), phases = phasesOf(parsed.items, titles, headings);
+			const renames = renamesOf(list.titles, titles, mergeOf(isRecord(data.args) ? data.args : {}), list.retired);
+			const replaced = replacedBy(list.titles, titles, renames);
+			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, headings, retired: { ...list.retired, ...Object.fromEntries(renames.map(rename => [rename.from, rename.id])) } };
+			await core.todo.mirror(ctx, phases, { renames: [...renames, ...replaced.map(from => ({ from }))] });
 			// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
 			const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
 			// Too late for this result: what the mirror did is owed to the lead's next prompt. A child has no such prompt section, so its lines are lost.
@@ -500,13 +523,21 @@ export function createSidecar(init: Init) {
 		const next = applyWrite(list.items, args);
 		if (!next) return null;
 		const titles = titlesOf(next, list.items, list.titles, list.retired);
-		for (const { from, to } of renamesOf(list.titles, titles)) for (const id of Object.keys(titles)) if (titles[id] === to) titles[id] = from;
-		const previous = phasesOf(list.items, list.titles), upcoming = phasesOf(next, titles);
+		const renames = renamesOf(list.titles, titles, mergeOf(args), list.retired);
+		// Items that took another's id: a refusal that names the old title says how to do what was meant.
+		const taken = Object.entries(titles).flatMap(([id, to]) => id !== "?" && Object.hasOwn(list.titles, id) && list.titles[id] !== to && !renames.some(rename => rename.id === id) && !Object.values(titles).includes(list.titles[id]) ? [{ from: list.titles[id], to }] : []);
+		for (const { from, to } of renames) for (const id of Object.keys(titles)) if (titles[id] === to) titles[id] = from;
+		const headings = list.headings ?? headingsOf(list.items);
+		const previous = phasesOf(list.items, list.titles, headings), upcoming = phasesOf(next, titles, headingsOf(next, headings));
 		// An open item that gets subtasks would become a heading, and its issue would close.
-		const headed = next.find(item => item.status !== "completed" && item.status !== "cancelled" && next.some(other => other.parent === item.id) && !list.items.some(other => other.parent === item.id) && list.items.some(old => old.id === item.id));
+		const headed = next.find(item => item.status !== "completed" && item.status !== "cancelled" && next.some(other => other.parent === item.id) && !Object.hasOwn(headings, item.id) && list.items.some(old => old.id === item.id));
 		if (headed) return block(`"${list.titles[headed.id] ?? headed.content}" is an open task: an item other items name as parent is a phase heading, and its issue would close. Put the subtasks under a new heading item, or complete or cancel it first.`);
 		const refusal = await core.todo.listRefusal(ctx, previous, upcoming);
-		return refusal ? block(refusal) : null;
+		if (!refusal) return null;
+		const how = taken.flatMap(({ from, to }) => itemTicket(from) || !refusal.includes(`"${from}"`) ? []
+			: itemTicket(to) ? [`"${from}" has its own issue, so its id cannot take a ticket. Keep it, or mark it cancelled (closes as wontfix) and add "${to}" under a new id.`]
+			: [`To reword "${from}", write it under its id with merge: true.`]);
+		return block([refusal, ...how].join("\n"));
 	}
 
 	// A lead's delegate_task spawn: refused when core refuses it (a task another session holds), else its tasks are reserved for its
@@ -535,7 +566,8 @@ export function createSidecar(init: Init) {
 		if (root.saved.surface === "cron") return shutdown(root, extra.cwd);
 		if (!data.completed || data.interrupted) { await core.session.settle(ctx); return; }
 		const reminder = await core.session.stop(ctx, [{ role: "assistant", content: str(data.assistant_response) }]);
-		if (reminder) root.files.owed.owe(reminder, undefined, true);
+		// Only that it is due is kept: the next prompt builds the text from Kata as it is then.
+		if (reminder && root.saved.ran) root.saved.remind = true;
 	}
 
 	// The session is over: its Kata work settles and its automatic parent closes. Once only: a second end queued behind the first finds it ended.

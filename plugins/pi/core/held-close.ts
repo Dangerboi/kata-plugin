@@ -1,6 +1,6 @@
 // Generated from core/held-close.ts; edit there.
 import type { Job } from "./kata-cli";
-import { delegateKeys, digest, editedSince, META, teammateOf, type KataIssue, type KataShow } from "./model";
+import { renameRefs, delegateKeys, digest, editedSince, META, teammateOf, type KataIssue, type KataShow } from "./model";
 import { qualifiedRef } from "./refs";
 import { closeDroppedLine, heldStuckNote } from "./wording";
 import type { RunEngine } from "./core-api";
@@ -59,6 +59,8 @@ export interface HeldCloses {
 	heldBy(ref: string): string | undefined;
 	entries(): [string, HeldClose][];
 	cancel(ref: string): boolean;
+	// A project was renamed in Kata: the held closes follow their refs.
+	rename(moved: (ref: string) => string): void;
 	// Cancels the hold because its item changed (`reason` says how) and tells the lead; false when `ref` had none.
 	drop(ref: string, reason: string): boolean;
 	// The holder handed the item back itself: the hold now stands on the status and teammate that hand back wrote (the identity of the agent that took it up stays what it was).
@@ -104,6 +106,11 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		heldBy: (ref: string) => holds.get(ref)?.holder,
 		entries: () => [...holds.entries()],
 		cancel: (ref: string) => holds.delete(ref),
+		rename(moved) {
+			const entries = [...holds];
+			holds.clear();
+			for (const [ref, held] of entries) holds.set(moved(ref), renameRefs(held, moved));
+		},
 		drop(ref: string, reason: string): boolean {
 			if (!holds.delete(ref)) return false;
 			deps.tell(`close-dropped:${ref}`, closeDroppedLine(ref, reason));

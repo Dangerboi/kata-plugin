@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
 import { EVIDENCE, MESSAGE, planParent } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, phase links, look-alike lines, close wording, bodies and cited tickets.
 // The hosts only pass these through; each keeps one test that its adapter does.
@@ -97,6 +98,22 @@ test("a new task that repeats an open backlog issue is created and the result na
 const alike = (result: { text: string }) => result.text.split("\n").filter(line => line.includes("looks like open issue"));
 const seed = async (title: string) => `${PROJECT}#${(await kata(["create", title, "--force-new", "--json"])).issue.short_id}`;
 const recordCalls = () => { const calls: string[][] = []; fault.holding = async args => { calls.push(args); }; return calls; };
+const relatedOf = async (ref: string) => JSON.stringify((await show(ref)).links ?? []);
+const short = (ref: string) => ref.split("#")[1];
+// The duplicate refusal as Kata before 0.28.0 words it: candidates with no status, labels or metadata.
+const olderRefusals = () => {
+  fault.rewrite = (_args, out) => {
+    for (const stream of ["stdout", "stderr"] as const) {
+      let body: any;
+      try { body = JSON.parse((out[stream] ?? "").trim().split("\n").pop()); } catch { continue; }
+      const list = body?.error?.data?.candidates;
+      if (!list) continue;
+      body.error.data.candidates = list.map(({ uid, short_id, qualified_id, title, score }: any) => ({ uid, short_id, qualified_id, title, score }));
+      return { ...out, [stream]: JSON.stringify(body) };
+    }
+    return out;
+  };
+};
 
 test("a look-alike line names the new task, the open issue and the ticket-item way out; two outside look-alikes share one line", async () => {
   const backlog = await seed("Fix login race"), first = await seed("Rotate signing keys nightly"), second = await seed("Rotate signing keys nightly");
@@ -111,13 +128,88 @@ test("a look-alike line names the new task, the open issue and the ticket-item w
   expect(both[0]).toContain(second);
 });
 
-test("a title that matches the plan parent, a ticket the plan names as an item, or a closed issue raises no line", async () => {
-  const ticket = await seed("Harden webhook retries"), closed = await seed("Retire the legacy exporter");
-  await kata(["close", closed.split("#")[1], "--wontfix", "--message", "Not needed any more because the team replaced the legacy exporter with a new one", "--json"]);
+test("a title that matches the plan parent or a ticket the plan names as an item raises no line", async () => {
+  const ticket = await seed("Harden webhook retries");
   const a = lead();
-  const made = await ok(a, "init", { message: "Migrate billing exports", items: [`${ticket}: wire it up`, "Harden webhook retries", "Retire the legacy exporter"] });
+  const made = await ok(a, "init", { message: "Migrate billing exports", items: [`${ticket}: wire it up`, "Harden webhook retries"] });
   expect(alike(made)).toEqual([]);
   expect(alike(await ok(a, "append", { items: ["Migrate billing exports"] }))).toEqual([]);
+});
+
+test.skipIf(!testKataMeets("0.28.0"))("from Kata's 0.28.0 refusal the new item is linked to the open look-alike and names a closed one of the same title, with no read of either", async () => {
+  const open = await seed("Prune orphaned upload chunks"), closed = await seed("Prune orphaned upload chunks");
+  await kata(["close", short(closed), "--wontfix", "--message", "Not needed any more because the uploads are pruned by the storage service itself", "--json"]);
+  const calls = recordCalls(), a = lead();
+  const result = await ok(a, "init", { items: ["Prune orphaned upload chunks"] });
+  const [line] = alike(result);
+  expect(line).toContain(`open issue ${open}`);
+  expect(line).toContain(`closed issue ${closed}`);
+  expect(calls.filter(args => args[0] === "show" && (args.includes(open) || args.includes(closed)))).toEqual([]);
+  const item = await childOf(planParent(result), "Prune orphaned upload chunks");
+  expect(await relatedOf(item.qualified_id)).toContain(short(open));
+  expect(await relatedOf(item.qualified_id)).not.toContain(short(closed));
+});
+
+test("from an older Kata's refusal the look-alike is read, linked to the new item and named", async () => {
+  const open = await seed("Rotate the audit signing certificate");
+  olderRefusals();
+  const calls = recordCalls();
+  const result = await ok(lead(), "init", { items: ["Rotate the audit signing certificate"] });
+  expect(alike(result)[0]).toContain(open);
+  expect(calls.filter(args => args[0] === "show" && args.includes(open))).toHaveLength(1);
+  const item = await childOf(planParent(result), "Rotate the audit signing certificate");
+  expect(await relatedOf(item.qualified_id)).toContain(short(open));
+});
+
+test("a linked create whose answer is lost is made once, and its replay tells the lead once", async () => {
+  const open = await seed("Throttle the webhook fan-out");
+  let lost = false;
+  fault.rewrite = (args, out) => args[0] === "create" && args.includes("--related") && !lost ? (lost = true, { code: 1, stdout: "", stderr: "the answer was lost", killed: false }) : out;
+  const a = lead();
+  const result = await ok(a, "init", { items: ["Throttle the webhook fan-out"] });
+  expect(lost).toBe(true);
+  expect(alike(result)).toHaveLength(1);
+  const items = (await children(planParent(result))).filter(c => c.title === "Throttle the webhook fan-out");
+  expect(items).toHaveLength(1);
+  expect(await relatedOf(items[0]!.qualified_id)).toContain(short(open));
+  expect(alike(await ok(a, "view"))).toEqual([]);
+});
+
+test("an item a spawn makes is linked to its look-alike, and the lead's next result names it", async () => {
+  const open = await seed("Index the archive by tenant");
+  const a = lead();
+  const parent = await a.plan(["Unrelated first step"]);
+  await a.delegates.apply(a.started("scout", "Kata task: Index the archive by tenant\nAdd the index."));
+  await a.delegate("scout").assignment();
+  const [line] = alike(await ok(a, "view"));
+  expect(line).toContain(open);
+  expect(await relatedOf((await childOf(parent, "Index the archive by tenant")).qualified_id)).toContain(short(open));
+});
+
+test.skipIf(!testKataMeets("0.28.0"))("the parent an init's message titles is linked to its look-alike and says so", async () => {
+  const open = await seed("Move the billing cron to the queue");
+  const result = await ok(lead(), "init", { message: "Move the billing cron to the queue", items: ["Zinc lantern step"] });
+  const [line] = alike(result);
+  expect(line).toStartWith("Kata: new plan parent ");
+  expect(line).toContain(open);
+  expect(await relatedOf(planParent(result))).toContain(short(open));
+});
+
+test("an epic's hand-made sub-issues are named once and not loaded, and an item repeating one is told like any look-alike", async () => {
+  const epic = await ticketRef("Overhaul the ingest epic");
+  const subs: string[] = [];
+  for (const title of ["Ingest parser rewrite", "Ingest retry budget", "Ingest dead-letter queue", "Ingest metrics dashboard", "Ingest schema registry"])
+    subs.push(`${PROJECT}#${(await kata(["create", title, "--parent", short(epic), "--force-new", "--json"])).issue.short_id}`);
+  const a = lead();
+  const result = await ok(a, "init", { ref: epic, items: [`${subs[0]}: rewrite it`, "Ingest retry budget"] });
+  const [named] = result.text.split("\n").filter(l => l.includes("open sub-issues of"));
+  // Four are outside the plan (the ticket item's is in it): three named, one counted.
+  expect(named).toContain("and 1 more");
+  expect(named).not.toContain(subs[0]);
+  expect(alike(result)[0]).toContain(subs[1]);
+  const view = (await ok(a, "view")).text;
+  expect(view).not.toContain("open sub-issues of");
+  expect(view).not.toContain("Ingest dead-letter queue");
 });
 
 test("another session's plan task raises no line, and a replay of a plan in another session returns the existing task with no line", async () => {
@@ -147,6 +239,7 @@ test("a plan task with no look-alike costs one create call without --force-new, 
 
 test("a look-alike whose read fails raises no line and the task is still created; a retry that fails is the create's error with no line", async () => {
   const backlog = await seed("Compact the event log");
+  olderRefusals();
   fault.failing = args => args[0] === "show" && args.includes(backlog);
   const a = lead();
   const result = await ok(a, "init", { items: ["Compact the event log"] });
@@ -447,7 +540,17 @@ test("an init under another parent names the task left waiting on a PR, also one
   await ok(a, "start", { task: "Parked twin" });
   await ok(a, "block", { task: "Parked twin", reason: "In review.", evidence: ["pr:https://github.com/acme/repo/pull/8"] });
   const parked = `${parent.split("#")[0]}#${(await childOf(parent, "Parked twin")).short_id}`;
-  const result = await ok(a, "init", { items: ["Parked twin"], ref: other });
+  const result = await ok(a, "init", { items: ["Parked twin"], ref: other, replace: true });
   expect(result.text).toContain("stay open in Kata");
   expect(result.text).toContain(parked);
+});
+
+test("/todo ref on an epic names its hand-made sub-issues with the next plan change", async () => {
+  const epic = await ticketRef("Pinned ingest epic");
+  const sub = `${PROJECT}#${(await kata(["create", "Pinned parser rewrite", "--parent", short(epic), "--force-new", "--json"])).issue.short_id}`;
+  const a = lead();
+  await a.core.todo.command(a.ctx, `ref ${epic}`);
+  const result = await ok(a, "init", { items: ["A step of its own"] });
+  const [named] = result.text.split("\n").filter(l => l.includes("open sub-issues of"));
+  expect(named).toContain(sub);
 });

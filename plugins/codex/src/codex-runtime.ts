@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import type { KataCore } from "../core/core-api";
 import { LIMITS } from "../core/limits";
 import { dataRoot as dataRootOf, fileCore, fileStore, safeId, type FileState, type FileStore, type Lock } from "../core/file-session";
@@ -154,6 +156,29 @@ export const recovery: { child?: RecoverChild; text?: RecoverText } = {};
 
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 
+// A session's rollout exists when its hooks run; its first line (`session_meta`) names its own id, the spawn that made a child and its parent, and the session a fork was made from. Unreadable: nothing.
+type RolloutMeta = { id?: string; parent?: string; path?: string; forkOf?: string; sessionMeta: boolean };
+export async function rolloutMeta(file: unknown): Promise<RolloutMeta | undefined> {
+  if (typeof file !== "string" || !file) return undefined;
+  const lines = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const first = JSON.parse(line), payload = first?.payload;
+      const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+      return { sessionMeta: first?.type === "session_meta", id: text(payload?.id), parent: text(payload?.parent_thread_id), path: text(payload?.source?.subagent?.thread_spawn?.agent_path), forkOf: text(payload?.forked_from_id) };
+    }
+  } catch { /* unreadable */ } finally { lines.close(); }
+  return undefined;
+}
+// A lead's fork with no state of its own starts from what its source saved: the core's entries and the list `update_plan` last sent. The source's records, queued lines and pending spawns stay its own.
+// A subagent's rollout names a source too, so only a lead reads it.
+async function forkedState(store: FileStore, rollout: unknown): Promise<Partial<CodexState>> {
+  const forkOf = (await rolloutMeta(rollout))?.forkOf;
+  if (!forkOf) return {};
+  const { value } = await store.load<CodexState>(forkOf, { aside: false }).catch(() => ({ value: undefined }));
+  return value ? { forkOf, entries: value.entries, plans: value.plans } : {};
+}
+
 // The one place a child's stop is applied, for the stop's own hook and for a spilled one: `turn` is the stop's `turn_id`, `rollout` the child's own rollout.
 // A stop whose turn was taken in already changes nothing. One for a record that finished starts that record over as its next turn's start would (that start was missed); one for a run that is going on
 // under a different turn is the earlier turn's report, kept to be posted ahead of that run's own, and the run is not ended by it; any other ends the run.
@@ -186,9 +211,9 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     inStage("load");
     const loaded = await store.load<CodexState>(id);
     if (loaded.moved) notes.push(`kata-codex: the saved state of session ${id} could not be read; it was moved to ${loaded.moved} and the session starts again.\n`);
-    const state: CodexState = { ...fresh(), ...loaded.value };
-    const cwd = event.cwd || process.cwd();
     const agent = typeof event.agent_id === "string" ? event.agent_id : undefined;
+    const state: CodexState = { ...fresh(), ...loaded.value ?? (agent ? {} : await forkedState(store, event.transcript_path)) };
+    const cwd = event.cwd || process.cwd();
     const file = fileCore({
       state,
       save: async entries => { state.entries = entries; await lock.save(() => captured()); },

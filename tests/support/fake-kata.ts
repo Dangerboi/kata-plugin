@@ -19,7 +19,7 @@ const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const VERBS: Record<string, [least: number, most: number, flags?: string]> = {
   version: [0, 0], daemon: [1, 1], init: [0, 0], whoami: [0, 0], projects: [1, 2], show: [1, 1], status: [1, 1], label: [3, 3],
   list: [0, 0, "status= sort= limit= meta= label="],
-  create: [0, 1, "force-new idempotency-key= body= meta= label= parent="],
+  create: [0, 1, "force-new idempotency-key= body= meta= label= parent= related="],
   claim: [1, 1, "if-unowned ttl="],
   unassign: [1, 1, "expect-owner="],
   comment: [1, 1, "body= teammate= reply= idempotency-key="],
@@ -175,7 +175,7 @@ export function fakeKata() {
       case "create": {
         const title = after[0] ?? rest[0]!, key = one("idempotency-key");
         // A repeated idempotency key answers with the issue it made, unless the request differs.
-        const fingerprint = JSON.stringify([title, one("body"), one("parent"), all("meta"), all("label")]);
+        const fingerprint = JSON.stringify([title, one("body"), one("parent"), all("meta"), all("label"), all("related")]);
         const replay = key !== undefined && issues.find(i => i.key === key);
         if (replay && one("project") !== undefined && one("project") !== replay.project) break;
         if (replay) {

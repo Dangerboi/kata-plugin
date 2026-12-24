@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import type { DelegateEvent } from "../../core/delegates";
 import { finishedEntry, snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, holdKata, MESSAGE, planParent } from "../support/kata-fixture";
@@ -7,7 +9,7 @@ import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, childRef, ticketRef, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { PROJECT, cwd, issue, kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, childRef, ticketRef, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
 
 // The entries a lead that died while Kata was still answering its delegate's start at `call` would have left: copied at the moment that call is held, the start then let go on.
 async function diedAt(a: ReturnType<typeof lead>, event: DelegateEvent, call: (args: string[]) => boolean) {
@@ -288,9 +290,18 @@ async function closedLead() {
   expect((await show(old.qualified_id)).issue.status).toBe("closed");
   return { a, old: old.qualified_id as string };
 }
+// The same, but a person closed the parent before the session ended.
+async function personClosedLead() {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  const [old] = await sessionParents("omp", a.id, true);
+  await kata(["close", old.qualified_id, "--wontfix", "--message", "Closed by hand in this test, so the parent counts as closed by a person.", "--json"]);
+  await a.core.session.shutdown(a.ctx);
+  return { a, old: old.qualified_id as string };
+}
 
-test("a plan task after a resume or a reload on a closed automatic parent goes under a new open one, and the closed one keeps its close", async () => {
-  const { a, old } = await closedLead();
+test("a plan task after a resume or a reload on an automatic parent a person closed goes under a new open one, and the closed one keeps its close", async () => {
+  const { a, old } = await personClosedLead();
   const reason = (await show(old)).issue.closed_reason;
   const b = await resume(a);
   const parent = await b.plan(["Next step"]);
@@ -301,8 +312,8 @@ test("a plan task after a resume or a reload on a closed automatic parent goes u
   expect((await show(old)).issue).toMatchObject({ status: "closed", closed_reason: reason });
 });
 
-test("an append after a resume on a closed automatic parent starts the new parent as an init does", async () => {
-  const { a, old } = await closedLead();
+test("an append after a resume on an automatic parent a person closed starts the new parent as an init does", async () => {
+  const { a, old } = await personClosedLead();
   const b = await resume(a);
   const result = await b.core.todo.apply(b.ctx, "append", { items: ["Appended step"] });
   expect(result.failed, result.text).toBeUndefined();
@@ -312,14 +323,14 @@ test("an append after a resume on a closed automatic parent starts the new paren
   expect(await reopenings(old)).toBe(0);
 });
 
-test("a deleted automatic parent and a closed one both start a new parent after a resume, and neither comes back", async () => {
+test("a deleted automatic parent and one a person closed both start a new parent after a resume, and neither comes back", async () => {
   const gone = lead(); await gone.view();
   const deleted = await gone.plan(["Deleted plan"]);
   await deleteIssue(deleted);
   const afterDelete = await (await resume(gone)).plan(["After the delete"]);
   expect(afterDelete).not.toBe(deleted);
   expect((await show(afterDelete)).issue.status).toBe("open");
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const afterClose = await (await resume(a)).plan(["After the close"]);
   expect(afterClose).not.toBe(old);
   expect((await show(afterClose)).issue.status).toBe("open");
@@ -327,7 +338,7 @@ test("a deleted automatic parent and a closed one both start a new parent after 
 });
 
 test("resuming twice before any work makes no new automatic parent; the work then makes exactly one", async () => {
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const b = await resume(a), c = await resume(b);
   expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id)).toEqual([old]);
   const parent = await c.plan(["First work"]);
@@ -345,8 +356,8 @@ test("a running session reopens its own closed automatic parent for a plan task"
   expect(await reopenings(old)).toBe(1);
 });
 
-test("a fork made in a new process of a session whose automatic parent is closed leaves it closed and starts a new automatic parent", async () => {
-  const { a, old } = await closedLead();
+test("a fork made in a new process of a session whose automatic parent a person closed leaves it closed and starts its own", async () => {
+  const { a, old } = await personClosedLead();
   const f = await resume(a, { fork: true });
   const parent = await f.plan(["Fork work"]);
   expect(parent).not.toBe(old);
@@ -362,8 +373,8 @@ test("a spawn that delegates a ticket does not reopen a closed automatic parent"
   expect(await reopenings(old)).toBe(before);
 });
 
-test("a rebind after a resume on a closed automatic parent (/tree) does not bring the closed parent back", async () => {
-  const { a, old } = await closedLead();
+test("a rebind (/tree) after a resume does not bring back an automatic parent a person closed", async () => {
+  const { a, old } = await personClosedLead();
   const b = await resume(a);
   await b.core.session.start(b.ctx);
   const parent = await b.plan(["After the tree move"]);
@@ -373,8 +384,8 @@ test("a rebind after a resume on a closed automatic parent (/tree) does not brin
   expect((await show(old)).issue.status).toBe("closed");
 });
 
-test("a /tree to a point before the resume keeps the session ended: the next plan task starts a new parent", async () => {
-  const { a, old } = await closedLead();
+test("a /tree to before the resume keeps a parent a person closed closed: the next plan task starts a new one", async () => {
+  const { a, old } = await personClosedLead();
   const before = a.entries.length;
   const b = await resume(a);
   b.entries.splice(before);
@@ -384,8 +395,8 @@ test("a /tree to a point before the resume keeps the session ended: the next pla
   expect(await reopenings(old)).toBe(0);
 });
 
-test("an append after two resumes on a closed automatic parent starts the new parent", async () => {
-  const { a, old } = await closedLead();
+test("an append after two resumes on an automatic parent a person closed starts the new parent", async () => {
+  const { a, old } = await personClosedLead();
   const c = await resume(await resume(a));
   const result = await c.core.todo.apply(c.ctx, "append", { items: ["Appended after two resumes"] });
   expect(result.failed, result.text).toBeUndefined();
@@ -395,17 +406,16 @@ test("an append after two resumes on a closed automatic parent starts the new pa
   expect(await reopenings(old)).toBe(0);
 });
 
-test("a fork made in another process of a resumed session that has done no work leaves the closed parent closed and starts a new one", async () => {
+test("a fork of a resumed session reopens the automatic parent the plugin closed, and makes no second one", async () => {
   const { a, old } = await closedLead();
   const b = await resume(a);
   const f = await resume(b, { fork: true });
-  const parent = await f.plan(["Fork work after a resume"]);
-  expect(parent).not.toBe(old);
-  expect((await show(old)).issue.status).toBe("closed");
-  expect(await reopenings(old)).toBe(0);
+  expect(await f.plan(["Fork work after a resume"])).toBe(old);
+  expect(await reopenings(old)).toBe(1);
+  expect(await sessionParents("omp", a.id, true)).toHaveLength(1);
 });
 
-test("a fork made in the resumed session's own process leaves the closed parent closed and starts a new one", async () => {
+test("a fork made in the resumed session's own process reopens the source's parent the plugin closed", async () => {
   const { a, old } = await closedLead();
   const b = await resume(a);
   const forkId = `${a.id}-fork`;
@@ -413,12 +423,12 @@ test("a fork made in the resumed session's own process leaves the closed parent 
   await b.core.session.start(forkCtx);
   const result = await b.core.todo.apply(forkCtx, "init", { items: ["Fork work"] });
   expect(result.failed, result.text).toBeUndefined();
-  expect(planParent(result)).not.toBe(old);
-  expect(await reopenings(old)).toBe(0);
+  expect(planParent(result)).toBe(old);
+  expect(await reopenings(old)).toBe(1);
 });
 
 test("a parent the session made after the resume and then closed is reopened after a /tree, as in a running session", async () => {
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const b = await resume(a);
   await b.scout("chi-scout", "tests only.");
   await b.core.session.shutdown(b.ctx);
@@ -430,7 +440,7 @@ test("a parent the session made after the resume and then closed is reopened aft
 });
 
 test("a /tree to before the resume binds the session's open parent made since", async () => {
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const before = a.entries.length;
   const b = await resume(a);
   const made = await b.plan(["Open task on the new parent"]);
@@ -443,7 +453,7 @@ test("a /tree to before the resume binds the session's open parent made since", 
 });
 
 test("a /tree to before the resume reopens the closed parent the session made since, and an in-process fork from there shares the source's open one", async () => {
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const before = a.entries.length;
   const b = await resume(a);
   await b.scout("psi-scout", "tests only.");
@@ -462,7 +472,7 @@ test("a /tree to before the resume reopens the closed parent the session made si
 });
 
 test("a resume from a branch point whose stored parent is the first one, with a closed second parent since, starts a new parent and does not reopen the second", async () => {
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const before = a.entries.length;
   const b = await resume(a);
   await b.scout("omega-scout", "tests only.");
@@ -489,7 +499,7 @@ test("a fork that made its own parent keeps it after a /tree to the fork point",
 });
 
 test("a /tree after resuming from before a closed second parent starts a new parent: a parent an earlier process made is not reopened", async () => {
-  const { a, old } = await closedLead();
+  const { a, old } = await personClosedLead();
   const before = a.entries.length;
   const b = await resume(a);
   await b.scout("tau-scout", "tests only.");
@@ -628,4 +638,138 @@ test("a delegate that never ran a tool and is restored as aborted does not have 
   const view = await show(ref);
   expect(view.comments ?? []).toHaveLength(0);
   expect(view.issue.metadata["opencode.subagent_id"] ?? view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("new work after a resume reopens the automatic parent the plugin closed, and makes no second one", async () => {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  await a.core.session.shutdown(a.ctx);
+  const [old] = await sessionParents("omp", a.id, true);
+  const b = await resume(await resume(a));
+  expect(await b.plan(["Follow-up after the resume"])).toBe(old.qualified_id);
+  expect((await show(old.qualified_id)).issue.status).toBe("open");
+  expect((await sessionParents("omp", a.id, true))).toHaveLength(1);
+});
+
+test("a /tree after a resume reopens the automatic parent the plugin closed, once, for new work", async () => {
+  const { a, old } = await closedLead();
+  const before = a.entries.length;
+  const b = await resume(a);
+  b.entries.splice(before);
+  await b.core.session.start(b.ctx);
+  expect(await b.plan(["After the tree move"])).toBe(old);
+  expect(await reopenings(old)).toBe(1);
+  expect(await sessionParents("omp", a.id, true)).toHaveLength(1);
+});
+
+test("a parent a fork closed is reopened by its source, which makes no second one", async () => {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  const [old] = await sessionParents("omp", a.id, true);
+  const f = await resume(a, { fork: true });
+  await f.view();
+  await f.core.session.shutdown(f.ctx);
+  expect((await show(old.qualified_id)).issue.status).toBe("closed");
+  const b = await resume(a);
+  expect(await b.plan(["Back in the source"])).toBe(old.qualified_id);
+  expect(await sessionParents("omp", a.id, true)).toHaveLength(1);
+});
+
+test("the plugin's close of a parent is still its own when everything after the close is cut off", async () => {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  const [old] = await sessionParents("omp", a.id, true);
+  let closed = false;
+  fault.failing = args => { if (closed) return true; closed = args[0] === "close"; return false; };
+  await a.core.session.shutdown(a.ctx);
+  fault.failing = undefined;
+  expect((await show(old.qualified_id)).issue.status).toBe("closed");
+  const b = await resume(a);
+  expect(await b.plan(["After the cut-off close"])).toBe(old.qualified_id);
+});
+
+test("a project renamed in Kata keeps the parent the plugin closed, and the report of a running delegate", async () => {
+  const gone = lead(); await gone.view();
+  await gone.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  await gone.core.session.shutdown(gone.ctx);
+  const [old] = await sessionParents("omp", gone.id, true);
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the upsilon widget");
+  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"));
+  await a.delegates.apply({ type: "ranTool", id: "upsilon" });
+  const renamed = `${PROJECT}-moved`, toml = path.join(cwd, ".kata.toml"), before = readFileSync(toml, "utf8");
+  const now = (was: string) => `${renamed}#${was.split("#")[1]}`;
+  await kata(["projects", "rename", PROJECT, renamed, "--json"]);
+  try {
+    writeFileSync(toml, before.replace(PROJECT, renamed));
+    await a.view();
+    await a.delegates.apply({ type: "reported", id: "upsilon", text: "Built the upsilon widget." });
+    await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "completed" });
+    expect((await reportsOf(now(ref))).map(c => c.body).join("\n")).toContain("Built the upsilon widget.");
+    const b = await resume(gone);
+    expect(await b.plan(["After the rename"])).toBe(now(old.qualified_id));
+  } finally {
+    await kata(["projects", "rename", renamed, PROJECT, "--json"]);
+    writeFileSync(toml, before);
+  }
+});
+
+test("a fork that ends does not flag the parent while the source's mark is on an open task", async () => {
+  const a = lead(); const parent = await a.plan(["Source keeps working", "Another step"]);
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Source keeps working" })).failed).toBeFalsy();
+  const f = await resume(a, { fork: true });
+  await f.view();
+  await f.core.session.shutdown(f.ctx);
+  expect(labels(await show(parent))).not.toContain("needs-review");
+});
+
+test("a step deleted while the session was away leaves with a line after the resume", async () => {
+  const a = lead(); const parent = await a.plan(["Deleted while away", "Lead step"]);
+  await deleteIssue(await childRef(parent, "Deleted while away"));
+  const b = await resume(a);
+  expect((await b.core.todo.apply(b.ctx, "view", {})).text).toContain("Deleted while away");
+});
+
+test("a parent a person closed after the plugin's own close never happened stays closed", async () => {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  const [old] = await sessionParents("omp", a.id, true);
+  let cut = false;
+  fault.failing = args => cut ||= args[0] === "close";
+  await a.core.session.shutdown(a.ctx);
+  fault.failing = undefined;
+  expect((await show(old.qualified_id)).issue.status).toBe("open");
+  await kata(["close", old.qualified_id, "--wontfix", "--message", "Closed by hand in this test, so the parent counts as closed by a person.", "--json"]);
+  const b = await resume(a);
+  expect(await b.plan(["After the person's close"])).not.toBe(old.qualified_id);
+  expect((await show(old.qualified_id)).issue.status).toBe("closed");
+});
+
+test("an outage while the close is read holds the parent for a retry, and the read is bounded", async () => {
+  const { a, old } = await closedLead();
+  const reads: string[][] = [];
+  fault.holding = async args => { if (args[0] === "audit") reads.push(args); };
+  fault.unreachable = args => args[0] === "audit";
+  const b = await resume(a);
+  await b.view().catch(() => {});
+  fault.unreachable = undefined;
+  expect(await b.plan(["After the outage"])).toBe(old);
+  expect(reads[0]).toContain("--until");
+});
+
+test("a parent the plugin closed and a person then moved to another project is still reopened", async () => {
+  const { a, old } = await closedLead();
+  const target = "delegates-moved-to";
+  await kata(["projects", "create", target, "--json"]);
+  await kata(["move", old, target, "--json"]);
+  const b = await resume(a);
+  expect(await b.plan(["After the move"])).toBe(`${target}#${old.split("#")[1]}`);
+});
+
+test("a purge that hides the close event leaves the plugin's close message to say whose it was", async () => {
+  const { a, old } = await closedLead();
+  const doomed = `${PROJECT}#${await issue("Purged after the close")}`;
+  await kata(["purge", doomed, "--force", "--confirm", `PURGE ${doomed}`, "--json"]);
+  const b = await resume(a);
+  expect(await b.plan(["After the purge"])).toBe(old);
 });

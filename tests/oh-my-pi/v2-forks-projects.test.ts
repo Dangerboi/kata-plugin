@@ -388,3 +388,14 @@ test("two sessions creating the same plan task at once end with one issue, and t
   expect(made).toHaveLength(1);
   expect((await show(`v2test#${made[0].short_id}`)).issue.priority).toBe(2);
 }));
+
+test("a second fork from the same point keeps the plan, whose entries name neither the fork nor its direct source", async () => {
+  const source = host(); await source.event("session_start"); const parent = await source.init(["Twice alpha"]);
+  const first = await forkWithList(source, "id");
+  const second = host({ entries: structuredClone(source.entries), header: { parentSession: first.sid } });
+  await second.event("session_start");
+  await second.edit(source.list());
+  expect((await second.call({ op: "append", items: ["Twice beta"] })).isError).toBeUndefined();
+  expect(await sessionParents(second.sid)).toEqual([]);
+  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Twice alpha", "Twice beta"]);
+});

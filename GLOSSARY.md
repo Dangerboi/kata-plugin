@@ -92,7 +92,7 @@ The issue a plan's plan tasks are children of: Kata's parent, either an automati
 _Avoid_: binding
 
 **Automatic parent**:
-A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or, once the session ends, as wontfix with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
+A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or, once the session ends, as wontfix with no child at all when it holds an untracked delegate's report comment. A resume or a fork binds the one the plugin closed (Kata's close event says so), and the next plan task reopens it. One somebody else closed stays closed: the next plan task or untracked delegate's report starts a new one.
 _Avoid_: auto parent, session parent, session issue
 
 **Explicit parent**:

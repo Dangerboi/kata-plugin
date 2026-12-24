@@ -37,7 +37,7 @@ export function settlementStore(prefix: string, project: string) {
         return (await store.show(ref)).issue;
       },
       clock: () => 0, timer: () => () => {}, due: () => {}, delegatesRunning: () => false, itemsOpen: () => false,
-      performTask: async () => {}, performTicket: async () => {}, performHeld: async () => {}, dropped: () => {}, ticketDropped: async () => {}, flag: async () => {}, debug: () => {},
+      performTask: async () => {}, performTicket: async () => {}, performHeld: async () => {}, session: () => "settle-session", dropped: () => {}, ticketDropped: async () => {}, flag: async () => {}, debug: () => {},
       ...rest,
     });
   }

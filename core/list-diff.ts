@@ -3,7 +3,7 @@ import { proofProblem, citedClose, docbankSelector, waitingOnReviewReason, parke
 import { isStructuredRef } from "./refs";
 import { messageOf } from "./platform";
 import { OPEN, type Status } from "./status";
-import { delegatedDoneLine, delegatedTicketLine, EMPTY_DOCBANK, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
+import { delegatedDoneLine, delegatedTicketLine, EMPTY_DOCBANK, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine, delegatedKeepLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -35,11 +35,14 @@ const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undef
 	return listCompleteNeedsProof(item.content, problem, item.evidence?.some(e => e.trim()) ? undefined : cited?.(item));
 };
 
-export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined, past: ReadonlyMap<string, boolean> = new Map()): { ops: ListOp[] } | { refusal: string; problems: string[] } {
+export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined, past: ReadonlyMap<string, boolean> = new Map(), tracked = false): { ops: ListOp[]; gone?: string[] } | { refusal: string; problems: string[] } {
 	const problems: string[] = [];
 	const known = groupsOf(plan);
 	const seen = new Set<string>();
 	const appended: string[] = [], closes: ListOp[] = [], unblocks: ListOp[] = [], blocks: ListOp[] = [], starts: ListOp[] = [];
+	// Accepted before and resent while the plan no longer holds it: its issue was deleted or moved away, so nothing is written for it.
+	// Left out of one list and added again, it is new.
+	const gone: string[] = [];
 
 	// Names the ops for these copies. Core cannot resolve a shared content, so each copy is named by its ref; copies sharing one ref
 	// (ticket items expose the ticket's) cannot be told apart, so a list that needs an op for them is refused.
@@ -105,6 +108,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			const left = past.get(item.content);
 			if (left === undefined ? false : item.status === "cancelled" || item.status === (left ? "pending" : "completed")) continue;
 			if (left && item.status === "completed") { problems.push(listItemUnissued(item.content)); continue; }
+			if (tracked && left === undefined && accepted.has(item.content)) { gone.push(item.content); continue; }
 			if (item.status === "cancelled") { problems.push(listNewItemCancelled(item.content)); continue; }
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
@@ -135,6 +139,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			}
 			continue;
 		}
+		if (item.status === "cancelled" && current.delegate) { problems.push(delegatedKeepLine(item.content, current.ref!, current.delegate)); continue; }
 		const copies = all.filter(t => OPEN.has(t.status) && !t.owner);
 		if (item.status === "completed" && item.onPr) {
 			for (const task of names(item, copies.filter(t => t.prUrl && (t.status === "blocked" || !t.waits)), all)) closes.push({ op: "park", task });
@@ -165,7 +170,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		// One waiting on a PR may be left out: it stays open, and the result names it (see `applyList`).
 		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner || t.waits) continue;
 		reported.add(t.content);
-		problems.push(listItemMissing(t.content, accepted.has(t.content)));
+		problems.push(t.delegate ? delegatedKeepLine(t.content, t.ref!, t.delegate) : listItemMissing(t.content, accepted.has(t.content)));
 	}
 
 	// What the core would refuse part way through: a change of a task a subagent holds. A ticket item's start stays pending instead (see `applyList`).
@@ -181,5 +186,5 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	if (problems.length) {
 		return { refusal: listRefusal(problems, planTail(plan)), problems };
 	}
-	return { ops: [...(appended.length ? [{ op: "append", items: appended } as ListOp] : []), ...closes, ...unblocks, ...blocks, ...starts] };
+	return { ops: [...(appended.length ? [{ op: "append", items: appended } as ListOp] : []), ...closes, ...unblocks, ...blocks, ...starts], ...(gone.length ? { gone } : {}) };
 }

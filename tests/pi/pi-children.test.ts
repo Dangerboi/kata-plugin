@@ -579,6 +579,9 @@ test("a pi child started before the resumed lead plans makes a new automatic par
   const old = await lead.init(["Closed before the resume"]);
   expect((await lead.call({ op: "done", task: "Closed before the resume", message, evidence })).isError).toBeUndefined();
   expect((await show(old)).issue.status).toBe("closed");
+  // Closed again by hand: a parent somebody closed, which a resume leaves closed.
+  await kata(["reopen", old, "--json"]);
+  await kata(["close", old, "--wontfix", "--message", "Closed by hand in this test so that the parent counts as closed by a person.", "--json"]);
   leaveChild();
   const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)) });
   await resumed.event("session_start", { reason: "resume" });

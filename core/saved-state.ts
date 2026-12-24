@@ -131,13 +131,18 @@ export function savedParent(branch: readonly any[], namespace: string, owner: st
 export const holdsWork = (snapshot: Partial<Snapshot> | undefined, owing = false): boolean =>
 	owing || owes(snapshot) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => OPEN.has(task.status));
 
-// The snapshot of the session whose entries `branch` holds, else of the session it was forked from (`source`: told by the host, and only for a lead).
+// What a session that may come back needs even with nothing open or owed: a parent somebody named, and the finished items a list sent again repeats.
+export const resumesWork = (snapshot: Partial<Snapshot> | undefined): boolean =>
+	(!!snapshot?.plan?.parent && !snapshot.plan.auto) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => !OPEN.has(task.status));
+
+// The snapshot of the session whose entries `branch` holds. A fork (`source`: told by the host, and only for a lead) with none of its own takes the newest one on the branch:
+// a fork of a fork holds the entries of an earlier ancestor, not of its direct source.
 // `accept`: which snapshots count (see `onBranch`).
 export function branchSnapshot(branch: readonly unknown[], namespace: string, id: string | undefined, fork: { lead: boolean; source(): string | undefined }, accept: (data: Snapshot) => boolean = () => true): { snapshot?: Snapshot; source?: string } {
 	const own = id ? savedSnapshot(branch, namespace, id, accept) : undefined;
 	if (own || !id || !fork.lead) return { snapshot: own };
 	const source = fork.source();
-	return { snapshot: source ? savedSnapshot(branch, namespace, source, accept) : undefined, source };
+	return { snapshot: source ? savedSnapshot(branch, namespace, undefined, accept) : undefined, source };
 }
 // A native host's snapshot belongs to the branch its mirror memory was made on: it counts only while that branch's last entry is still on `branch`.
 export const onBranch = (branch: readonly any[]) => (data: Snapshot) => data.native?.leaf === undefined || branch.some(entry => entry?.id === data.native!.leaf);

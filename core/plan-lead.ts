@@ -95,6 +95,8 @@ interface PlanLeadInit<P> {
 	abandoned?(): boolean;
 	// Whether the lead's session had a life before this process (a resume): false only for a session the host knows starts empty. Absent: resumed.
 	resumed?: boolean;
+	// The session the lead's was forked from, on a host that names it.
+	forkOf?: string;
 	// A delegate record was stored or updated.
 	recorded?(record: StoredDelegate): void;
 	platform: Platform;
@@ -127,7 +129,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		abandoned: init.abandoned,
 		wording: init.wording,
 	});
-	const contextOf = (sessionID: string): HostContext => hostContext({ cwd: directory, id: sessionID, entries, delegate: sessionID === id ? undefined : sessionID });
+	const contextOf = (sessionID: string): HostContext => hostContext({ cwd: directory, id: sessionID, entries, delegate: sessionID === id ? undefined : sessionID, header: () => init.forkOf && sessionID === id ? { parentSession: init.forkOf } : undefined });
 	const holdsEntry = entryName(init.settings.host, "list-holds");
 	const savedHolds = [...entries()].reverse().find(entry => entry.customType === holdsEntry)?.data as Record<string, Record<string, ListHold>> | undefined;
 	const holds = new Map(Object.entries(savedHolds ?? {}).map(([session, items]) => [session, new Map(Object.entries(items))]));

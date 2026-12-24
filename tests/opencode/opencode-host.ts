@@ -36,6 +36,8 @@ interface OpenCodeHostOptions {
 export interface FakeSession {
 	id: string;
 	parentID?: string;
+	/** What `session.get` reports of the session this one was forked from. */
+	fork?: { sessionID: string };
 	title?: string;
 	location: { directory: string };
 	messages: any[];
@@ -51,6 +53,7 @@ export interface FakeSession {
 interface CreateSessionInput {
 	id?: string;
 	parentID?: string;
+	fork?: { sessionID: string };
 	title?: string;
 	messages?: any[];
 }
@@ -230,6 +233,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 		...(session.parentID === undefined ? {} : { parentID: session.parentID }),
 		time: { created: session.created, updated: session.created, ...(session.archived === undefined ? {} : { archived: session.archived }) },
 		...(session.title === undefined ? {} : { title: session.title }),
+		...(session.fork === undefined ? {} : { fork: session.fork }),
 		location: { directory: session.location.directory },
 	});
 
@@ -449,6 +453,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			const session: FakeSession = {
 				id: input.id ?? nextID("ses"),
 				...(input.parentID === undefined ? {} : { parentID: input.parentID }),
+				...(input.fork === undefined ? {} : { fork: input.fork }),
 				...(input.title === undefined ? {} : { title: input.title }),
 				location: { directory },
 				messages: clone(input.messages ?? []),

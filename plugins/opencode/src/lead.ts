@@ -1,6 +1,7 @@
 import { waitAtMost } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 import { sessionIdOf, type SavedEntry } from "../core/host-types";
+import { resumesWork, savedSnapshot } from "../core/saved-state";
 import { PLUGIN_VERSION } from "../core/version";
 import { entryLog } from "../core/host-session";
 import { createPlanLead, type KataExec, type PlanLead } from "../core/plan-lead";
@@ -20,7 +21,7 @@ export type Fate = "alive" | "archived" | "gone" | "unknown";
 // Modules call `core` directly with the session's context; the lead keeps only what outlives a call: its lifecycle, delegate records and spawn reservations.
 export interface Lead extends PlanLead {
 	// The session ended (deleted or archived): frees every reservation, drains, releases the tasks it holds (one whose close still waits keeps its hold), closes the automatic parent when its work is done.
-	// With nothing left to keep it forgets its saved state and returns true; while the core says to keep it (see `session.end`) it stays saved as ended and returns false, and ends again when its core saves a change and OpenCode still says ended, and at the next setup.
+	// With nothing left to keep it forgets its saved state and returns true (one a resume needs stays saved, and it returns false); while the core says to keep it (see `session.end`) it stays saved as ended and returns false, and ends again when its core saves a change and OpenCode still says ended, and at the next setup.
 	// `resumable`: false for a deleted session, which can never come back and so keeps only what it owes; an archived one also keeps open plan tasks.
 	end(resumable?: boolean): Promise<boolean>;
 	// What OpenCode says of the session now decides whether it ended. One it no longer holds ended (finished like `end()`), seen or not. An archived one ended only when saved as ended, since a session can run after its archive.
@@ -39,6 +40,8 @@ interface LeadDeps {
 	abandoned(): boolean;
 	storage: SessionStorage;
 	entries?: SavedEntry[];
+	// The session this one was forked from: its plan is this one's until it saves its own.
+	forkOf?: string;
 	debug(error: unknown): void;
 	fate(): Promise<Fate>;
 	forget(): void;
@@ -76,7 +79,7 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 
 	const plan = createPlanLead({
-		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, minimumKata: OPENCODE_KATA_MINIMUM, wording: WORDING, exec: deps.exec, platform: nodePlatform, abandoned: deps.abandoned,
+		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, minimumKata: OPENCODE_KATA_MINIMUM, wording: WORDING, exec: deps.exec, platform: nodePlatform, abandoned: deps.abandoned, forkOf: deps.forkOf,
 		host: { transcript: ctx => sessionIdOf(ctx) ?? id, appendEntry },
 		entries: () => log.entries, settled: () => log.settled(), debug,
 	});
@@ -106,11 +109,14 @@ export function createLead(deps: LeadDeps): Lead {
 			state = { kind: "ended" };
 			log.freeze();
 			// A lead whose log is frozen saves nothing more: it is forgotten even when a clear fails, so the session gets a new one.
+			// An archived session may come back to what it finished: saved, but not as ended, so no setup ends it again. A later delete still clears it.
+			const resumes = resumable && resumesWork(savedSnapshot(log.entries, deps.settings.host));
 			try {
 				for (const sessionID of records.keys()) await storage.clear(sessionID);
-				await storage.clear(id);
+				if (resumes) { await storage.setEnded(id, false); await storage.setEndedAt(id, Date.now()); }
+				else await storage.clear(id);
 			} finally { deps.forget(); }
-			return true;
+			return !resumes;
 		})().finally(() => {
 			ending = undefined;
 			if (state.kind === "owing" && state.changed) kick();
@@ -139,6 +145,7 @@ export function createLead(deps: LeadDeps): Lead {
 		if (state.kind === "ended" || (state.kind === "live" && state.flagged === false)) return;
 		if (state.kind === "owing") state = { kind: "live" };
 		if (await storage.ended(id)) await storage.setEnded(id, false);
+		if (await storage.endedAt(id) !== undefined) await storage.setEndedAt(id, undefined);
 		if (state.kind === "live") state.flagged = false;
 	}
 

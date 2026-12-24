@@ -109,7 +109,7 @@ export function notices(host: Host): string[] {
 			line({ kind: "untracked", name: DELEGATES[2], parent: { ref: PARENT, auto: true } }),
 		] : []),
 		line({ kind: "claim", ref: ref("z9y8"), parent: PARENT, why: "kept" }),
-		w.lookalikeLine({ ref: ITEMS[4].ref, content: ITEMS[4].content }, [{ ref: ref("x7w6"), title: "Changelog for the retry fix" }]),
+		w.lookalikeLine({ ref: ITEMS[4].ref, content: ITEMS[4].content }, [{ ref: ref("x7w6"), title: "Changelog for the retry fix", status: "open" }]),
 		w.WONTFIX_OPTION,
 		...(host === "omp" ? [w.REFS_PENDING] : []),
 	];

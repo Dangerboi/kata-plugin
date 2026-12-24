@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { digest, editedSince, endedParentAttention, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, oursToChange, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { digest, editedSince, endedParentAttention, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, renameRefs, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, oursToChange, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
 import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
@@ -58,6 +58,8 @@ interface SettlementDeps {
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
 	flag(job: Job, ref: string, cwd: string, error: unknown): Promise<void>;
 	debug(error: unknown): void;
+	// The session this core runs now.
+	session(): string | undefined;
 }
 
 interface Settlement {
@@ -82,7 +84,7 @@ interface Settlement {
 	dropPlan(parent: string): void;
 	hasPlanCloses(parent: string): boolean;
 	// The plan parent moved: its automatic parent's close and its plan tasks' pending closes follow it.
-	renamePlan(old: string, current: string): void;
+	renamePlan(moved: (ref: string) => string): void;
 	// The core's local plan retries on this timer too.
 	schedule(): void;
 	halt(): void;
@@ -336,10 +338,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// The session ends with tasks open, delegates still running or not: they die with it, so the parent is marked for a person.
 				const open = children.filter(c => c.status !== "closed");
 				if (ending && open.length) {
-					// A parent taken over between sessions is left unmarked while another of them holds an open task.
-					const shared = initial.issue.metadata?.[keys.shared];
-					const others = typeof shared === "string" ? [String(initial.issue.metadata?.[keys.session]), ...shared.split(",")].filter(session => session !== binding.sessionId) : [];
-					if (open.some(c => others.includes(String(c.metadata?.[SESSION_KEY])))) { parentDone.add(parent); continue; }
+					// A parent several sessions share is left unmarked while an open task carries another session's mark: a lead releases its own as it ends.
+					if (open.some(c => { const holder = c.metadata?.[SESSION_KEY]; return typeof holder === "string" && !!holder && holder !== deps.session(); })) { parentDone.add(parent); continue; }
 					try { await markEnded(job, binding, initial, open); parentDone.add(parent); }
 					catch (error) { debug(error); if (!isUnusable(error)) parentDone.add(parent); }
 					continue;
@@ -514,11 +514,16 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			for (const [ref, pending] of retries) if (pending.parent === parent) dropTask(ref);
 		},
 		hasPlanCloses: parent => [...retries.values()].some(pending => pending.parent === parent),
-		renamePlan(old, current) {
-			const marker = autoParents.get(old);
-			autoParents.delete(old);
-			if (marker) autoParents.set(current, { ...marker, parent: current });
-			for (const pending of retries.values()) if (pending.parent === old) pending.parent = current;
+		renamePlan(moved) {
+			const rekey = <V>(map: Map<string, V>) => {
+				const entries = [...map];
+				map.clear();
+				for (const [ref, value] of entries) map.set(moved(ref), renameRefs(value, moved));
+			};
+			rekey(autoParents); rekey(retries); rekey(pendingCloses); rekey(throttled);
+			deps.held.rename(moved);
+			prune();
+			if (retries.size || throttled.size) schedule();
 		},
 		schedule,
 		// Never throws. A running delegate pauses only the automatic-parent audit.

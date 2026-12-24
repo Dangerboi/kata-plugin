@@ -146,3 +146,21 @@ test("Codex says what dropping a ticket step in progress left on its ticket", { 
   expect(issue.owner).toBeTruthy();
   expect(issue.metadata["todo.status"]).toBe("pending");
 });
+
+test("Codex says with the next plan update that a claim it could not read the ref of did not move the plan, once", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "unread-claim");
+  const call = { tool_use_id: "exec-unread", tool_input: { command: `kata claim "$ref"` } };
+  s.run(E.bashPre(call));
+  s.run(E.bashPost({ ...call, tool_response: "" }));
+  expect(s.plan("First step")).toContain("could not read which ticket `kata claim $ref` claimed");
+  expect(s.plan("First step", "Second step")).not.toContain("kata claim $ref");
+});
+
+test("Codex takes a spelled claim's success line also when the same command shows the issue", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "claim-and-show");
+  const claimed = await real.run(["claim", s.first], s.root, undefined, s.env);
+  const call = { tool_use_id: "exec-shown", tool_input: { command: `kata claim ${s.first} && kata show ${s.first}` } };
+  s.run(E.bashPre(call));
+  s.run(E.bashPost({ ...call, tool_response: claimed.stdout }));
+  expect(s.plan("First step")).toContain(s.first);
+});

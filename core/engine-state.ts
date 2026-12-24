@@ -15,7 +15,7 @@ import { confirmationRequiredNeutralLine, type TodoNotice } from "./wording";
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
 // What keeps a plan from moving to a claimed issue (`why`, and `next`: what ends it), and whether its parent is closed.
 export type Kept = { why?: string; next?: string; closed?: true };
-export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; outage?: true; outcome?: "kept" | "refused"; reason?: string;
+export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; /** The command's own word for a ref taken from Kata's answer. */ word?: string; outage?: true; outcome?: "kept" | "refused"; reason?: string;
 	// The claim's own step is still deciding whether the plan moves; `kept` what it found keeping the plan.
 	deciding?: true; kept?: Kept };
 
@@ -69,14 +69,12 @@ export type SessionState = {
 	// Tickets of the plan's items that need no more reads this session: seen closed and tidied, or seen open once none of their items is open. A new item for the ticket removes it.
 	tidied: Set<string>;
 	native: NativeMemory;
-	// The plan parent's issue uid as the last read of it gave it, with the ref it was read under: a ref names an issue only within its project, the uid names it everywhere.
-	parentUid?: { ref: string; uid: string };
 };
 
 export const newState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, hubOutage: undefined, boundAgent: undefined, sessionTeammate: undefined, leadTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
 	plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), deletedParent: undefined, scope: "unknown", refusal: undefined, outage: "", outageKind: undefined,
-	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined), parentUid: undefined,
+	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
 });
 
 export type Memory = {

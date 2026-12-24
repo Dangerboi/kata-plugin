@@ -308,3 +308,18 @@ test("a fresh process that reads the plan and finds another parent than the reco
   expect((await core.todo.recovery.recover(ctx, 5000)).line).toBeUndefined();
   expect(core.todo.recovery.saved()).toBeUndefined();
 });
+
+test("a replay says which repeated step has no issue while its finished namesake is still in the plan", async () => {
+  let failing = false;
+  const step = title("Repeated");
+  const { core, ctx } = session(real => (file, args, opts) => failing && args[0] === "create" && args.includes(step) ? Promise.resolve({ code: 1, stdout: "", stderr: "create refused by the test", killed: false }) : real(file, args, opts), true);
+  await core.todo.mirror(ctx, list({ [step]: "pending" }));
+  await closeTask(step);
+  await core.todo.mirror(ctx, list({ [step]: "completed" }));
+  const repeated = list({ [step]: "pending" });
+  core.todo.recovery.begin(repeated);
+  failing = true;
+  await core.todo.mirror(ctx, repeated);
+  expect((await core.todo.recovery.recover(ctx, 20000)).line).toContain(step);
+});
+

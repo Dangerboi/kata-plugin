@@ -1,4 +1,5 @@
 import { isRecord } from "../core/status";
+import { itemTicket, sameRef } from "../core/refs";
 import type { NativePhase, NativeRename, NativeStatus } from "../core/native-mirror";
 
 // Hermes's `todo_list` (tools/todo_tool.py) against the Kata plan: pure, no Kata and no I/O. An item is keyed by its id, Kata's mirror by
@@ -8,7 +9,7 @@ type HermesStatus = "pending" | "in_progress" | "completed" | "cancelled";
 export type HermesItem = { id: string; content: string; status: HermesStatus; parent?: string };
 // The list as Hermes last returned it, its revision, and the title each item's id has in Kata.
 // `retired`: titles a rename left behind, with the id that left them; no item takes one again, as Kata keys a task's issue by its first title.
-export type HermesList = { items: HermesItem[]; revision: number; titles: Record<string, string>; retired?: Record<string, string> };
+export type HermesList = { items: HermesItem[]; revision: number; titles: Record<string, string>; retired?: Record<string, string>; headings?: Record<string, string> };
 
 const STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "completed", "cancelled"]);
 // Hermes's caps (tools/todo_tool.py): items past the 256th are dropped, content past 4,000 characters is cut with a marker.
@@ -69,13 +70,16 @@ function dedupe(todos: unknown[]): unknown[] {
 	return [...last.values()].sort((a, b) => a - b).map(at => todos[at]);
 }
 
+// Whether a `todo_list` call merges by id; otherwise it replaces the list.
+export const mergeOf = (args: { merge?: unknown }): boolean => truthy(coerced(args.merge, "boolean"));
+
 // The list a `todo_list` call leaves, as Hermes's TodoStore.write builds it: undefined for a read (no `todos`) or a write Hermes rejects.
 // It skips Hermes's dangling-parent drop and in_progress reorder: the mirror reads the list Hermes returns, so this serves only the checks before the call.
 export function applyWrite(previous: readonly HermesItem[], args: { todos?: unknown; merge?: unknown }): HermesItem[] | undefined {
 	const given = coerced(args.todos, "array");
 	if (!Array.isArray(given)) return undefined;
 	const todos = dedupe(given);
-	if (!truthy(coerced(args.merge, "boolean"))) {
+	if (!mergeOf(args)) {
 		const items = todos.map(validated);
 		return items.some(item => !item) ? undefined : settled(items as HermesItem[]);
 	}
@@ -117,27 +121,33 @@ export function resultList(result: unknown): { items: HermesItem[]; revision: nu
 export function titlesOf(items: readonly HermesItem[], previous: readonly HermesItem[] = [], previousTitles: Readonly<Record<string, string>> = {}, retired: Readonly<Record<string, string>> = {}): Record<string, string> {
 	// Ids and titles are any text, `constructor` included: no prototype to read through.
 	const titles: Record<string, string> = Object.create(null), taken = new Set<string>();
-	const free = (title: string) => !taken.has(title) && !Object.hasOwn(retired, title);
+	// The id that left a title may take it back while its item is still listed: an older list restored means the same item.
+	const free = (title: string, id: string) => !taken.has(title) && (!Object.hasOwn(retired, title) || (retired[title] === id && Object.hasOwn(previousTitles, id)));
 	const before = new Map(previous.map(item => [item.id, item.content]));
 	for (const item of items) {
 		const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
-		if (kept && free(kept)) { titles[item.id] = kept; taken.add(kept); }
+		if (kept && free(kept, item.id)) { titles[item.id] = kept; taken.add(kept); }
 	}
 	for (const item of items) {
 		if (titles[item.id]) continue;
 		let title = item.content;
-		for (let n = 1; !free(title); n++) title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
+		for (let n = 1; !free(title, item.id); n++) title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
 		titles[item.id] = title;
 		taken.add(title);
 	}
 	return titles;
 }
 
-// The plan Kata mirrors: an item another item names as its parent is a phase heading, not a task; every other item is a task, under the
+// The phase headings of a list, id to content: each item another names as its parent, and each that was one in `before` under the same id and content, though its last child is gone.
+export function headingsOf(items: readonly HermesItem[], before: Readonly<Record<string, string>> = {}): Record<string, string> {
+	const parents = new Set(items.map(item => item.parent));
+	return Object.fromEntries(items.flatMap(item => parents.has(item.id) || (Object.hasOwn(before, item.id) && before[item.id] === item.content) ? [[item.id, item.content] as const] : []));
+}
+
+// The plan Kata mirrors: a phase heading (see `headingsOf`) is not a task; every other item is a task, under the
 // content of its top-level ancestor (or "Plan"). Phases keep the order they first appear in.
-export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<string, string>>): NativePhase[] {
+export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<string, string>>, headings = headingsOf(items)): NativePhase[] {
 	const byId = new Map(items.map(item => [item.id, item]));
-	const headings = new Set(items.flatMap(item => item.parent && byId.has(item.parent) ? [item.parent] : []));
 	const topOf = (item: HermesItem) => {
 		const seen = new Set<string>();
 		let node = item;
@@ -146,7 +156,7 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 	};
 	const phases: NativePhase[] = [];
 	for (const item of items) {
-		if (headings.has(item.id)) continue;
+		if (Object.hasOwn(headings, item.id)) continue;
 		const top = topOf(item), name = top === item ? "Plan" : top.content;
 		let phase = phases.find(p => p.name === name);
 		if (!phase) phases.push(phase = { name, tasks: [] });
@@ -155,9 +165,30 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 	return phases;
 }
 
-// The titles that changed for an id both lists hold (a missing id, `?`, names no item). A title that still names an item of the new
-// list, or that another item held before, is no rename: the list was renumbered, and each title keeps its issue.
-export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>): (NativeRename & { id: string })[] {
+const COMMON = new Set("the and for with from into onto that this then than when via per its are was not but all any".split(" "));
+const significant = (title: string) => new Set((title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(word => !COMMON.has(word)));
+// Whether a title that changed under its id still means the same item. A ticket ref is the item's identity; other items are the same
+// when the call merges by id, or when the two titles share at least half of their significant words (3 or more letters or digits).
+function sameItem(from: string, to: string, merge: boolean): boolean {
+	const before = itemTicket(from), after = itemTicket(to);
+	if (before || after) return !!before && !!after && sameRef(before.ref, after.ref);
+	if (merge) return true;
+	const a = significant(from), b = significant(to), shared = [...a].filter(word => b.has(word)).length;
+	return shared > 0 && shared * 4 >= a.size + b.size;
+}
+
+// The titles renamed under an id both lists hold (a missing id, `?`, names no item). A title that still names an item of the new
+// list, or that another item held before, is no rename: the list was renumbered, and each title keeps its issue. Neither is a title
+// that no longer means the same item: the old one counts as left out. A title the id had before (`retired`) is still that item.
+export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>, merge: boolean, retired: Readonly<Record<string, string>> = {}): (NativeRename & { id: string; to: string })[] {
 	const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
-	return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
+	return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) && (retired[to] === id || sameItem(previous[id], to, merge)) ? [{ id, from: previous[id], to }] : []);
+}
+
+// When a write gave some id to another item, every plain title it left out: the mirror closes none of their issues. Kata's check refuses
+// such a write while an issue is open, so what gets this far was already closed or somebody else's, or Kata could not be read.
+export function replacedBy(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>, renames: readonly NativeRename[]): string[] {
+	const now = new Set(Object.values(next)), renamed = new Set(renames.map(rename => rename.from));
+	const left = Object.entries(previous).filter(([, title]) => !now.has(title) && !renamed.has(title));
+	return left.some(([id]) => id !== "?" && Object.hasOwn(next, id)) ? left.flatMap(([, title]) => itemTicket(title) ? [] : [title]) : [];
 }
