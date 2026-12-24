@@ -847,6 +847,8 @@ test("with KATA_PI_ATTENTION on, a pi /reload before the first bind is done ends
   expect(ticketModes(app, ticket)).toEqual(["start"]);
   const next = await host({ sid: app.sid, entries: app.entries }); await next.event("session_start", { reason: "reload" });
   await next.event("session_shutdown", { reason: "quit" });
+  // Handed over, not started again from the restored parent.
+  expect(ticketModes(next, ticket)).toEqual(["end"]);
   expect(await attentionOf(ticket)).toBe("needs-human");
 }));
 
@@ -870,25 +872,39 @@ test("with KATA_PI_ATTENTION on, a second pi /reload while the first one still b
   expect(await attentionOf(ticket)).toBe("needs-human");
 }));
 
-test("with KATA_PI_ATTENTION on, a claim's step that outlives the shutdown's wait and the next session leaves no attention behind", () => withAttentionSwitch(shortened(LIMITS, "shutdownMs", 200, async () => {
-  const ticket = await issue("Pi ticket whose claim step comes too late");
+for (const [step, calls, left] of [["read", (args: string[]) => args.includes("show"), []], ["start", (args: string[]) => args.includes("attention-native") && args.includes("start"), ["start", "end"]]] as const) test(`with KATA_PI_ATTENTION on, a claim whose ${step} outlives the shutdown's wait and the next session leaves no attention behind`, () => withAttentionSwitch(async () => {
+  const ticket = await issue(`Pi ticket whose claim comes too late at its ${step}`);
   withoutAdapter();
-  const slow = holdNext(args => args.includes("show") && args.some(arg => arg.endsWith(ticket)));
+  const slow = holdNext(args => calls(args) && args.some(arg => arg.endsWith(ticket)));
   const app = await host({ before: slow.before }); await app.event("session_start", { reason: "startup" });
   await app.init(["Open work of its own"]);
   const claimed = await claims(app, ticket);
   slow.arm();
   await claimed();
   await slow.entered;
-  await app.event("session_shutdown", { reason: "reload" });
+  await shortened(LIMITS, "shutdownMs", 200, () => app.event("session_shutdown", { reason: "reload" }))();
   const next = await host({ sid: app.sid, entries: app.entries }); await next.event("session_start", { reason: "reload" });
   await next.event("session_shutdown", { reason: "quit" });
   slow.release();
   // Answered once the old instance's queue, the claim's step included, is drained.
   await app.call({ op: "view" });
-  expect(ticketModes(app, ticket)).toEqual([]);
+  expect(ticketModes(app, ticket)).toEqual([...left]);
   expect(await attentionOf(ticket)).not.toBe("ok");
-})));
+}));
+
+test("with KATA_PI_ATTENTION on, a claim behind a bind that outlives the shutdown's wait starts no attention nobody would end", () => withAttentionSwitch(async () => {
+  const ticket = await issue("Pi ticket claimed behind a bind that comes too late");
+  withoutAdapter();
+  let binding = true;
+  const slow = holdKata(() => binding);
+  const app = await host({ before: slow.before }); await app.event("session_start", { reason: "startup" });
+  await slow.entered;
+  await (await claims(app, ticket))();
+  await shortened(LIMITS, "shutdownMs", 200, () => app.event("session_shutdown", { reason: "reload" }))();
+  binding = false; slow.release();
+  await app.call({ op: "view" });
+  expect(ticketModes(app, ticket)).toEqual([]);
+}));
 
 test("with KATA_PI_ATTENTION on, a child session writes no attention", () => withAttentionSwitch(async () => {
   const ref = await issue("Pi lead whose child stays off attention");

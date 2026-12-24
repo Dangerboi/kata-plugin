@@ -35,7 +35,7 @@ interface AttentionDeps {
 // (or a delegate's, see `claimedGuard`), so a ticket taken over or left unowned is left as it is.
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
-// `ended`: its ends have run. It sits on the map because that is what a session, the instance it was handed to and a fork share.
+// `ended`: its ends have begun, or nobody is left to run them, so nothing more starts on it. It sits on the map because that is what a session, the instance it was handed to and a fork share.
 type Attended = Map<string, Entry> & { ended?: true };
 type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
@@ -61,6 +61,8 @@ export function createAttention(deps: AttentionDeps) {
 	let departing: Session | undefined;
 	// `handOver` was called: the next instance ends what this one attends, and the jobs still queued here end nothing.
 	let leaving = false;
+	// `abandon` was called: a session made from now on would be handed to nobody.
+	let late = false;
 	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
@@ -141,7 +143,8 @@ export function createAttention(deps: AttentionDeps) {
 		async enter(job: Job, next: AttentionStart, startParent: () => Promise<ParentStart>): Promise<void> {
 			let previous = current;
 			// The same session after a reload: it goes on as it is.
-			if (previous?.id === next.id) { previous.kept = leaving; return; }
+			if (previous?.id === next.id) { if (!leaving) previous.kept = false; return; }
+			if (late) return;
 			// A fork ends nothing: it takes what the source attends, and ends it with its own.
 			const kept = previous?.kept ? previous.attended : undefined;
 			// The source's own start on its ref is ended too, by the fork: nothing else is left that would.
@@ -156,7 +159,7 @@ export function createAttention(deps: AttentionDeps) {
 			if (!harness) {
 				const forked = current;
 				current = undefined;
-				if (kept && forked) await endAttended(job, forked);
+				if (kept && forked && !leaving) await endAttended(job, forked);
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
@@ -193,15 +196,16 @@ export function createAttention(deps: AttentionDeps) {
 				const flag = issue.metadata?.[META.attention];
 				// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
 				if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(issue))) return "skipped";
-				// A step that outlived the shutdown's wait: the next instance ended the session meanwhile, and nothing would end this start.
+				// A step that outlived the shutdown's wait: nothing would end this start.
 				if (session.attended.ended) return "skipped";
 				// Recorded first: a start that times out after Kata wrote ok must still be ended.
 				const guard = ownedOf(parent, cwd, issue, session.id);
 				const held = session.attended.get(parent) ?? { cwd, sessions: new Set<string>(), guard, harness: session.harness };
 				held.guard = guard;
 				held.sessions.add(session.id); session.attended.set(parent, held);
-				await hook(job, "start", session.id, parent, cwd, session.harness);
-				if (session.attended.ended) await hook(job, "end", session.id, parent, cwd, session.harness);
+				// Ended while the start ran, which may have applied even if it timed out: the end that ran before it is repeated.
+				try { await hook(job, "start", session.id, parent, cwd, session.harness); }
+				finally { if (session.attended.ended) await hook(job, "end", session.id, parent, cwd, session.harness).catch(deps.log); }
 				return "started";
 			} catch (err) {
 				deps.log(err);
@@ -226,6 +230,12 @@ export function createAttention(deps: AttentionDeps) {
 		},
 
 		takeOver(session: KeptAttention) { current = session; },
+
+		// The host stopped waiting for the shutdown that hands over: what was not handed over by now never is, so this instance starts nothing more on it.
+		abandon() {
+			late = true;
+			if (current && !current.kept) current.attended.ended = true;
+		},
 
 		release(): (job: Job) => Promise<void> {
 			if (leaving) return async () => {};

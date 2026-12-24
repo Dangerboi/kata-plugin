@@ -12936,6 +12936,7 @@ function createAttention(deps) {
   let current;
   let departing;
   let leaving = false;
+  let late = false;
   const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
   const env = () => ({ KATA_SESSION_ID: launcher });
   const wait = (limit) => kataWait(limit, deps.httpTimeout());
@@ -13030,9 +13031,12 @@ function createAttention(deps) {
     async enter(job, next, startParent) {
       let previous = current;
       if (previous?.id === next.id) {
-        previous.kept = leaving;
+        if (!leaving)
+          previous.kept = false;
         return;
       }
+      if (late)
+        return;
       const kept = previous?.kept ? previous.attended : undefined;
       if (kept && previous?.ref && previous.guard && previous.harness) {
         const { ref, cwd, guard: { show, owner, teammates }, id } = previous;
@@ -13050,7 +13054,7 @@ function createAttention(deps) {
       if (!harness) {
         const forked = current;
         current = undefined;
-        if (kept && forked)
+        if (kept && forked && !leaving)
           await endAttended(job, forked);
         if (previous) {
           await endAttended(job, previous);
@@ -13106,9 +13110,12 @@ function createAttention(deps) {
         held.guard = guard;
         held.sessions.add(session.id);
         session.attended.set(parent, held);
-        await hook(job, "start", session.id, parent, cwd, session.harness);
-        if (session.attended.ended)
-          await hook(job, "end", session.id, parent, cwd, session.harness);
+        try {
+          await hook(job, "start", session.id, parent, cwd, session.harness);
+        } finally {
+          if (session.attended.ended)
+            await hook(job, "end", session.id, parent, cwd, session.harness).catch(deps.log);
+        }
         return "started";
       } catch (err) {
         deps.log(err);
@@ -13139,6 +13146,11 @@ function createAttention(deps) {
     },
     takeOver(session) {
       current = session;
+    },
+    abandon() {
+      late = true;
+      if (current && !current.kept)
+        current.attended.ended = true;
     },
     release() {
       if (leaving)
@@ -18294,6 +18306,8 @@ ${planText}` : planText;
         await reason.delegate?.settle();
     })(), reason.kind === "end" && reason.delegate ? LIMITS.delegateShutdownMs : LIMITS.shutdownMs);
     waiting = false;
+    if (main(ctx) && reason.keepAttention)
+      attention.abandon();
   }
   const sessionView = createSessionView({
     state,

@@ -4532,6 +4532,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (reason.kind === "end") await reason.delegate?.settle();
 		})(), reason.kind === "end" && reason.delegate ? LIMITS.delegateShutdownMs : LIMITS.shutdownMs);
 		waiting = false;
+		if (main(ctx) && reason.keepAttention) attention.abandon();
 	}
 
 	const sessionView = createSessionView({ state, touched: () => touched, currentId: () => currentId, platform, kata, attention, attentionRead: () => attentionRead, inbox: box, debug, probe, askKata, wentDown, linked, actor,
