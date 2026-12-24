@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { eventually } from "../support/kata-fixture";
+import { eventually, MISSING_ID } from "../support/kata-fixture";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { v2Fixture } from "./v2-fixture";
 import { OMP_KEYS } from "../support/host-keys";
@@ -365,7 +365,7 @@ const keyRefused = (code: string, data: object) => ({ code: 5, stdout: "", stder
 
 for (const [name, refusal] of [
   ["a deleted key", keyRefused("idempotency_deleted", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZZ" })],
-  ["a mismatch that names an issue Kata no longer shows", keyRefused("idempotency_mismatch", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZY", qualified_id: "v2test#zzzz" })],
+  ["a mismatch that names an issue Kata no longer shows", keyRefused("idempotency_mismatch", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZY", qualified_id: `v2test#${MISSING_ID}` })],
 ] as const) {
   test(`a plan task whose key was refused as ${name} is not adopted: the create fails and shows Kata's message`, async () => {
     const title = `Deleted adoption ${unique()}`;

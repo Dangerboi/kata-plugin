@@ -1,7 +1,7 @@
 // Generated from core/ref-guard.ts; edit there.
 import { commandContext, commandSegments, foldDir, foldDirs, GIT_VALUE_OPTIONS, links, segmentFolders } from "./shell-lex";
 import { join as sameFile } from "./posix-path";
-import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
+import { hashRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused.
 
@@ -208,10 +208,11 @@ export interface RefGuardCall {
 }
 
 // The known refs `body` names: a qualified ref of a known project (`README.md#tasks` and a hashline tag look the same but name none),
-// or a known short id on its own (the `namedTasks` boundary).
+// or a known short id on its own (the `namedTasks` boundary), bare or as `#<id>`.
 function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly string[]): string[] {
 	const found = qualifiedRefs(body, projects);
-	for (const id of shortIds) if (wholeRef(id).test(body)) found.push(id);
+	// An all-digit `#1234` is GitHub's.
+	for (const id of shortIds) if (wholeRef(id).test(body) || !/^\d+$/.test(id) && hashRef(id).test(body)) found.push(id);
 	return found;
 }
 

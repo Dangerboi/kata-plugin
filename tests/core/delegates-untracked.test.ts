@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { fakeKata } from "../support/fake-kata";
-import { kataStore, MESSAGE, START_BUDGET, startDaemon } from "../support/kata-fixture";
+import { kataStore, MESSAGE, MISSING_ID, START_BUDGET, startDaemon } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 import { notInitialized } from "../support/kata-errors";
 import type { Delegates } from "../../core/delegates";
@@ -764,7 +764,7 @@ async function calls(store: Store) {
   await call("status", child);
   await call("show", child);
   await call("show", parent);
-  await call("show", "delegates-test#zzzz");
+  await call("show", `delegates-test#${MISSING_ID}`);
   await call("show", "nowhere#zzzz");
   await call("close", parent, "--wontfix", "--message", "no longer needed: dropped from the plan before anything at all was built");
   await call("label", "add", child, "needs-review");

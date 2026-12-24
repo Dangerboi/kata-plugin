@@ -1,7 +1,8 @@
 import { kataWait, LIMITS } from "./limits";
 import { type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
-import { projectOf } from "./refs";
+import { asksList, NO_NAMES, projectOf, type Names } from "./refs";
+import { TEAMMATE_NAME } from "./settings";
 
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
 // hint,message,exit_code,data}}) and its documented exit code are kept so callers
@@ -14,6 +15,7 @@ export class KataError extends Error {
 		killed?: boolean;
 		notRun?: boolean; // Kata never ran: missing executable
 		detail?: string; // what Kata (or its output) said of the failure, without the plugin's own words around it
+		check?: string; // the message's last words, naming the configured value behind the failure
 	}) { super(message); }
 	get code() { return this.info.code; }
 	get unusable() { return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7); }
@@ -26,11 +28,33 @@ class KataAbandoned extends KataError {
 export class KataFrozen extends KataAbandoned {
 	constructor() { super("kata write not started: the host has saved its state and is ending"); }
 }
+// Kata's error envelope of a failed call. Kata may print warning lines (e.g. a skipped transcript) before it: it is always the last line.
+export const envelopeOf = (result: { stdout?: string; stderr?: string }): { code?: string; message?: string; data?: unknown } | undefined =>
+	[result.stdout, result.stderr].map(text => { try { return JSON.parse((text ?? "").trim().split("\n").pop() ?? "").error; } catch { return undefined; } }).find(e => e && typeof e === "object");
+
+// A value the user set that Kata is given: the name they set it under, and the value.
+type Configured = { name: string; value: string };
+export type ConfiguredValues = { ref?: Configured; project?: Configured; teammate?: Configured };
+
+// Which configured value a refused call was refused for, read from the call and Kata's error code, never from its wording.
+function blamed({ ref, project, teammate }: ConfiguredValues, args: string[], exit: number, code: string | undefined, data: Record<string, unknown> | undefined): Configured | undefined {
+	const flag = args.indexOf("--teammate");
+	// Exit 3 is Kata's validation error.
+	if (exit === 3 && teammate && !TEAMMATE_NAME.test(teammate.value) && (flag < 0 || args[flag + 1] === teammate.value)) return teammate;
+	if (ref && args.includes(ref.value) && (code === "issue_not_found" || code === "project_not_initialized" || (exit === 3 && args[0] === "show"))) return ref;
+	return project && code === "project_not_initialized" && data?.project === project.value ? project : undefined;
+}
+
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
-export const reasonOf = (error: unknown, max = 200): string => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
+// A reason on one line, cut to `max` characters of Kata's words; the `check` naming a configured value is kept whole after them.
+export const reasonOf = (error: unknown, max = 200, text: string = messageOf(error)): string => {
+	const check = kataErrorOf(error)?.info.check ?? "";
+	const words = check && text.endsWith(check) ? text.slice(0, -check.length) : text;
+	return Array.from(words.replace(/\s+/g, " ").trim()).slice(0, max).join("") + check;
+};
 // Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
 export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable"; };
 // A federated spoke whose hub cannot be reached while the local daemon answers: the plan stays where it is. Only Kata 0.27 exits 7 for it; 0.24-0.26 returned exit 1, which stays a plain failure.
@@ -89,6 +113,13 @@ export interface Kata {
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
 	// An unreadable list is empty, so no ref in prose is taken for a ticket.
 	projectNames(job: Job, cwd: string): Promise<Set<string>>;
+	// Reads the project list when one of `names` is a project only if it says so (see `asksList`) and the held list lacks it, at most once
+	// per operation. Rejects when the list cannot be read. The wait is short, and its own: it holds the session's queue.
+	learnNames(job: Job, names: readonly (string | undefined)[], cwd: string): Promise<void>;
+	// The names this client's reads of the project list gave this session.
+	names(): Names;
+	// Drops the held list: a project was made, renamed or merged.
+	forgetProjects(): void;
 	// The issue's current qualified ref: its project is the one it lives in now, not the one `ref` (what Kata was asked) names.
 	qualify(job: Job, issue: KataIssue, cwd: string, ref?: string): Promise<string>;
 	pin(job: Job, ref: string, cwd: string): Promise<string>;
@@ -136,10 +167,19 @@ export function createKata(env: {
 	// The session the registered-project list was read for: a new one reads it again.
 	session(): string | undefined;
 	debug(error: unknown): void;
+	// Asked when a call fails, so the error can name the setting behind it.
+	configured?(): ConfiguredValues;
 	// Asked before every call starts; true refuses it with KataAbandoned. A call already running is not interrupted.
 	abandoned?(): boolean;
 }): Kata {
-	let registered: { id?: string; list: Promise<Project[]> } | undefined;
+	// The held list: `list` once its read answered.
+	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
+	let registered: Registered | undefined;
+	let forgotten = 0, listReads = 0, heardRead = 0;
+	// What the list reads of a session named (see `Names`).
+	let heard: Names & { id?: string } = { ...NO_NAMES };
+	// The read each operation made for a name the held list lacked: one, whatever its items.
+	const nameReads = new WeakMap<object, Promise<Project[]>>();
 	let frozen = false, refused = 0, started = 0;
 	async function operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T> {
 		if (from.reads?.open) return fn(from);
@@ -187,15 +227,17 @@ export function createKata(env: {
 			throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
 		}
 		if (result.code !== 0 || result.killed) {
-			// Kata may print warning lines (e.g. a skipped transcript) before the envelope, which is always the last line.
-			const envelope = [result.stdout, result.stderr].map(text => { try { return JSON.parse((text ?? "").trim().split("\n").pop() ?? "").error; } catch { return undefined; } }).find(e => e && typeof e === "object");
+			const envelope = envelopeOf(result);
+			const data = envelope?.data && typeof envelope.data === "object" ? envelope.data as Record<string, unknown> : undefined;
 			const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" ");
 			// A host that fails to spawn reports a bare failure with no output at all; Kata always says something.
 			// Some hosts (pi's exec) report a spawn failure as exit 1 with the error text on stderr; Kata itself never prints a bare errno name.
 			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
-			if (envelope?.code === "project_not_initialized") registered = undefined;
-			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
+			if (envelope?.code === "project_not_initialized") forgetProjects();
+			const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
+			const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
+			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
 		}
 		return result.stdout;
 	}
@@ -228,14 +270,32 @@ export function createKata(env: {
 
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));
 
+	async function readProjects(job: Job, cwd: string, timeout?: number): Promise<Project[]> {
+		const id = env.session(), started = ++listReads, before = forgotten;
+		const out = await run(job, ["projects", "list"], cwd, { timeout });
+		const list: Project[] = (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
+		// A read that answers after a later one is older news.
+		if (id === env.session() && started > heardRead) {
+			heardRead = started;
+			const listed = new Set(list.map(p => p.name));
+			heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+			if (before === forgotten) registered = { id, pending: Promise.resolve(list), list };
+		}
+		return list;
+	}
+
+	function forgetProjects(): void {
+		registered = undefined;
+		forgotten++;
+	}
+
 	function projects(job: Job, cwd: string, fresh = false): Promise<Project[]> {
-		if (fresh || registered?.id !== env.session()) registered = undefined;
-		const entry: NonNullable<typeof registered> = registered ??= {
-			id: env.session(),
-			list: run(job, ["projects", "list"], cwd).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] })))
-				.catch(error => { if (registered === entry) registered = undefined; throw error; }),
-		};
-		return entry.list;
+		if (fresh) forgetProjects();
+		else if (registered?.id !== env.session()) registered = undefined;
+		if (registered) return registered.pending;
+		const entry: Registered = registered = { id: env.session(), pending: readProjects(job, cwd) };
+		entry.pending.then(list => { entry.list = list; }, () => { if (registered === entry) registered = undefined; });
+		return entry.pending;
 	}
 
 	// A project name the list lacks means the project was renamed since it was read.
@@ -263,7 +323,22 @@ export function createKata(env: {
 		freeze() { frozen = true; },
 		refused: () => refused,
 		started: () => started,
-		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
+		// The read the operation made for a plan item serves it: a failed one is not asked again.
+		projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
+		names: () => heard.id === env.session() ? heard : NO_NAMES,
+		forgetProjects,
+		async learnNames(job, names, cwd) {
+			const wanted = names.filter((name): name is string => name !== undefined && asksList(name));
+			if (!wanted.length) return;
+			const held = registered?.id === env.session() ? registered?.list : undefined;
+			if (held && wanted.every(name => held.some(p => p.name === name))) return;
+			let reading = job.reads && nameReads.get(job.reads);
+			if (!reading) {
+				reading = readProjects(job, cwd, LIMITS.parentReadMs);
+				if (job.reads) nameReads.set(job.reads, reading);
+			}
+			await reading;
+		},
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async initName(job, cwd, identity) {
 			const version = release?.version;
@@ -283,7 +358,7 @@ export function createKata(env: {
 			return undefined;
 		},
 		async createProject(job, name, cwd) {
-			registered = undefined;
+			forgetProjects();
 			return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
 		},
 	};

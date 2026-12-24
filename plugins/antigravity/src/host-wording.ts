@@ -1,4 +1,5 @@
 import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, RULES, wontfixCommand, type ToolWording } from "../core/wording";
+import { shellRef } from "../core/refs";
 
 // A task.md line is `[ ]`, `[/]` or `[x]`, with no done, drop, block or ref operation, so the advice names Kata commands for a close, a wontfix, a wait.
 const KEEP_OR_WONTFIX = `Keep them in task.md, or close each with \`${wontfixCommand("<ref>")}\` first, then write task.md again.`;
@@ -13,7 +14,7 @@ export const WORDING: ToolWording = {
 	leftOut: KEEP_OR_WONTFIX,
 	retryTakeover: "ask the user to take the issue over, then write task.md again",
 	takeOverFirst: "ask the user to take the issue over before delegating it",
-	bind: ref => `the bare \`kata claim ${ref}\``,
+	bind: ref => `the bare \`kata claim ${shellRef(ref)}\``,
 	planIn: folder => `start the next session in ${folder}`,
 	advice: {
 		dropFirst: KEEP_OR_WONTFIX,

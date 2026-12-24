@@ -244,6 +244,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		},
 		/** dsh compacted the session's history: the `compaction/end` event its compaction appends, with `error` when the compaction failed. */
 		async compact(sessionId: string, error?: unknown) { await emit("session/event", { id: sessionId }, { type: "compaction/end", seq: sessionEvents.length, time: Date.now(), data: { compactionId: "c", ...(error === undefined ? {} : { error }) } }); },
+		/** dsh appends the model's answer to the session. */
+		async says(agentId: string, text: string) { await emit("session/event", { id: agentId }, { type: "assistant/message", seq: sessionEvents.length, time: Date.now(), data: { turn: 1, step: 1, message: { role: "assistant", content: [{ type: "text", text }] } } }); },
 		async turnStopping(agentId: string) { await emit("agent/turn-stopping", { agent: agentOf(agentId), turn: 1, signal: new AbortController().signal }); },
 		/** `agent/disposed` is not awaited by dsh; the plugin's own teardown is. */
 		dispose(agentId: string) { gone.add(agentId); void emit("agent/disposed", { agent: agentOf(agentId) }).catch(error => errors.push(error)); },

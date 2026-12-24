@@ -4,7 +4,15 @@ import type { KataCore, PromptSections } from "../core/core-api";
 import { PROMPT_TAGS, tagged } from "../core/wording";
 
 const PROMPT_MESSAGE = "kata-prompt";
-type Details = { inbox: string; plan: string };
+// `apart`: requests delivered to the model as separate messages still stand, as far as it knows.
+type Details = { inbox: string; plan: string; apart?: boolean };
+
+// The first line of a request the live inbox delivers as a message of its own (`deliveryText` in core/inbox.ts).
+const DELIVERED = /^Message from [^\n]*, sent to you through kata:/;
+function delivery(entry: any): boolean {
+	const content = entry.type === "custom_message" ? entry.content : entry.type === "message" && entry.message?.role === "user" ? entry.message.content : undefined;
+	return DELIVERED.test(typeof content === "string" ? content : Array.isArray(content) ? content.map((part: any) => part?.text ?? "").join("") : "");
+}
 
 // The hidden message that brings the model's plan up to date.
 export const planMessage = (plan: string) => tagged("todo", `Current plan; it replaces earlier plan messages.\n${plan}`);
@@ -20,17 +28,20 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 	// Only committed messages count: omp can retry or discard a hook result. Compaction and /clear can change context, so
 	// replay after crossing either boundary. /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
 	function told(ctx: any): { previous: Details; crossed: boolean } {
-		let previous: Details = { inbox: "", plan: "" }, crossed = false, at = -1;
+		let previous: Details = { inbox: "", plan: "" }, crossed = false, at = -1, delivered = false;
 		const branch = ctx.sessionManager?.getBranch?.() ?? [];
 		const carried = planShown.get(ctx.agent?.id), results = new Set<string>();
 		for (let i = branch.length - 1; i >= 0; i--) {
 			const entry = branch[i];
 			if (carried && entry.type === "message" && entry.message?.role === "toolResult" && typeof entry.message.toolCallId === "string") results.add(entry.message.toolCallId);
 			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
+			delivered ||= delivery(entry);
 			if (entry.type === "custom_message" && entry.customType === PROMPT_MESSAGE && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
 				previous = entry.details; at = i; break;
 			}
 		}
+		// A request delivered since the last snapshot stands, whether or not a prompt has said so: its withdrawal is still to be told.
+		if (delivered) previous = { ...previous, apart: true };
 		const shown = toolShown.get(ctx.agent?.id);
 		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
 		const read = carried?.filter(r => results.has(r.toolCallId)).pop();
@@ -62,7 +73,7 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			// Something else (an earlier injection, another installer) may already carry the contract.
 			// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
 			const stub = sections.contractStub && base.some((s: string) => s.includes(`<${PROMPT_TAGS.contract}>`));
-			if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
+			if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.trim()))) out.push(tagged("contract", sections.contract));
 			if (sections.assignment) out.push(tagged("assignment", sections.assignment));
 			if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
 
@@ -72,15 +83,20 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			const plan = useTodo ? sections.plan ?? previous.plan : "";
 			const updates: string[] = [];
 			const send = (current: string, last: string) => current !== last || (crossed && !!current);
-			// Requests the live inbox delivered to the model as separate messages are not in the section, and they still stand.
-			const apart = sections.inboxTold ? " Requests delivered to you as separate messages still stand." : "";
-			if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox section messages${sections.inboxTold ? "; requests delivered to you as separate messages still stand" : ""}):\n${inbox}`)
-				: sections.inboxTold ? `The Kata inbox section no longer lists any request.${apart}`
-				: "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
+			// Requests the live inbox delivered to the model as separate messages are not in the section, and they still stand. Once the last
+			// one clears, the model is told so, though the section itself may not have changed.
+			const stands = !!sections.inboxTold, known = sections.inbox !== undefined;
+			const withdrawn = !!previous.apart && known && !stands;
+			const inboxDue = withdrawn || send(inbox, previous.inbox);
+			if (inboxDue) updates.push(inbox
+				? tagged("inbox", `Current Kata inbox (replaces earlier inbox section messages${stands ? "; requests delivered to you as separate messages still stand" : withdrawn ? "; no request delivered to you as a separate message stands beyond those listed here" : ""}):\n${inbox}`)
+				: stands ? "The Kata inbox section no longer lists any request. Requests delivered to you as separate messages still stand."
+				: `The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.${withdrawn ? " No request delivered to you as a separate message stands either." : ""}`);
 			if (send(plan, previous.plan)) updates.push(plan ? planMessage(plan) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
 			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);
-			const details: Details = { inbox, plan };
+			const apart = inboxDue && (stands || known) ? stands : !!previous.apart;
+			const details: Details = { inbox, plan, ...(apart ? { apart } : {}) };
 			const message = updates.length ? { customType: PROMPT_MESSAGE, content: updates.join("\n\n"), display: false, attribution: "agent", details } : undefined;
 			if (!out.length && !message) return;
 			return { ...(out.length ? { systemPrompt: [...base, out.join("\n\n")] } : {}), ...(message ? { message } : {}) };

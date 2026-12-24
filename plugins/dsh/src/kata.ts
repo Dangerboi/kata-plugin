@@ -221,14 +221,17 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		contracts.delete(lead.id);
 		catalog.delete(lead.id);
 		turns.delete(lead.id);
+		answers.delete(lead.id);
 		leave(lead, "end");
 	});
 
+	// The last answer of each lead: the reminder does not follow one that asks the user something.
+	const answers = new Map<string, unknown>();
 	ctx.on("agent/turn-stopping", guarded("settle", async ({ agent, signal }: Parameters<Events["agent/turn-stopping"]>[0]) => {
 		const role = roleOf(agent.id);
 		if (role.kind === "lead") {
 			await role.lead.settle();
-			const text = await role.lead.core.session.stop(role.lead.contextOf(agent.id), [], { signal });
+			const text = await role.lead.core.session.stop(role.lead.contextOf(agent.id), answers.has(agent.id) ? [answers.get(agent.id)] : [], { signal });
 			if (text) agent.steer(kataMessage(text, "Kata reminder"));
 		}
 	}, () => undefined));
@@ -421,6 +424,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 
 	ctx.on("session/event", (session, event) => {
 		if (!session?.id) return;
+		if (event.type === "assistant/message") { if (leads.has(session.id)) answers.set(session.id, event.data.message); return; }
 		if (event.type === "tool/call") { const role = roleOf(session.id); if (role.kind === "child") role.child.sent = undefined; return; }
 		// dsh's compaction replaces the session's history after this event (`compaction/end`): the model no longer holds what the plugin
 		// told it. A lead is told its plan again at its next step; a subagent that holds an issue, its assignment. A subagent's

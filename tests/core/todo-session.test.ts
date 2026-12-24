@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { ConfirmationRequired } from "../../core/engine-state";
 import { linkedKeptNote } from "../../core/wording";
 import { LIMITS } from "../../core/limits";
-import { daemonUnavailable, revisionConflict, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, internalFailure, revisionConflict, siblingThrottle } from "../support/kata-errors";
 import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // The lead's `todo` tool at the core: Docbank evidence, the reads an op costs and the revision guard against another writer, the shell record a refused done names, and the stop reminder.
-const { lead, show, kata, fault, childRef, closesOf } = delegatesFixture();
+const { lead, resume, show, kata, fault, childRef, closesOf, ticketRef } = delegatesFixture();
 
 type Lead = ReturnType<typeof lead>;
 const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params);
@@ -99,6 +99,7 @@ test("a second link that fails leaves the task open, carries Kata's code and nam
   const done = await call(a, "done", { task: "Two files", message: MESSAGE, evidence: ["docbank:/a.pdf", "docbank:/missing.pdf"] });
   expect(done.failed).toBeTruthy();
   expect(done.text).toContain("docbank_not_found");
+  expect(done.text).toContain("inside Docbank");
   expect(done.text).toContain("no such Docbank file");
   expect(done.text).toContain(`attachment:${attachmentIdOf("/a.pdf")}`);
   expect(closeCalls(calls, ref)).toEqual([]);
@@ -420,4 +421,149 @@ test("a task closed, reopened and closed again with the same Docbank file links 
   await done();
   expect(link.links).toHaveLength(2);
   expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a block's message is the reason when no reason is given", async () => {
+  const a = lead();
+  const parent = await a.plan(["Wait for the vendor"]);
+  await ok(a, "block", { task: "Wait for the vendor", message: "Waiting on the vendor's reply." });
+  expect((await show(await childRef(parent, "Wait for the vendor"))).issue.metadata["work.attention_msg"]).toBe("Waiting on the vendor's reply.");
+});
+
+test("a ticket in a project registered mid-session is worked, not copied, and keeps that reading after a rename", async () => {
+  const a = lead();
+  await a.plan(["Before the project"]);
+  await kata(["projects", "create", "Late App", "--json"]);
+  const ref = await ticketRef("Fix the late bug", { project: "Late App" });
+  await ok(a, "append", { items: [`${ref}: fix it (${ref})`] });
+  await ok(a, "start", { task: `${ref} fix it` });
+  expect((await show(ref)).issue.status).toBe("open");
+  expect((await show(ref)).issue.metadata["todo.status"]).toBeDefined();
+  await kata(["projects", "rename", "Late App", "Renamed App", "--json"]);
+  const b = await resume(a);
+  const view = await ok(b, "append", { items: [`${ref}: fix it`] });
+  expect((view.view?.phases ?? []).flatMap(p => p.tasks).filter(task => task.content.endsWith("fix it"))).toHaveLength(1);
+});
+
+test("a claim of a ticket in a project the session never listed binds the plan", async () => {
+  const a = lead();
+  await a.core.session.start(a.ctx);
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Claimed work", { project: "Claim App" });
+  await kata(["claim", ref, "--json"]);
+  // Kata's claim writes no teammate, and a lead that has one adopts only an issue that names it.
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim '${ref}'`, cwd: a.ctx.cwd }, content: `OK claim ${ref}`, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(await a.plan(["Sub step"])).toBe(ref);
+});
+
+test("an item whose project name cannot be checked is refused by name and creates nothing", async () => {
+  const a = lead();
+  const parent = await a.plan(["Listed first"]);
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
+  const result = await call(a, "append", { items: ["Unchecked App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("Unchecked App#ab12");
+  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Listed first"]);
+});
+
+// Only the project list cannot be read: every probe answers.
+const listUnreachable = () => { fault.refuse = args => args[0] === "projects" && args[1] === "list" ? daemonUnavailable() : undefined; };
+const issuesNamed = async (text: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title.includes(text));
+
+test("an append under a parent makes no issue of a step it could not read", async () => {
+  const a = lead();
+  const parent = await a.plan(["Own step"]);
+  listUnreachable();
+  const result = await call(a, "append", { items: ["Claim App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Own step"]);
+});
+
+test("a ticket item of several lines does not title the automatic parent", async () => {
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Titled elsewhere", { project: "Claim App" });
+  const parent = await lead().plan([`${ref}: fix it\nsee the log`, "Write docs"]);
+  expect((await show(parent)).issue.title).toBe("Todo plan: Write docs");
+});
+
+test("a body for an item that is a ticket once the local plan is replayed is refused", async () => {
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Bodiless", { project: "Claim App" });
+  const b = lead();
+  fault.unreachable = () => true;
+  await ok(b, "init", { items: ["Local step"] });
+  fault.unreachable = undefined;
+  const result = await call(b, "append", { items: [`${ref}: fix it`], body: "Lost otherwise" });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("ticket item");
+});
+
+test("a spawn's task line that cannot be read makes no issue", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? internalFailure("list refused") : undefined;
+  await a.delegates.apply(a.started("nu", "Kata task: Claim App#ef56: fix it"));
+  expect(await issuesNamed("Claim App#ef56")).toHaveLength(0);
+});
+
+test("a replay keeps the local plan when a step still cannot be read", async () => {
+  const a = lead();
+  fault.unreachable = () => true;
+  await ok(a, "init", { items: ["Claim App#cd34: fix it"] });
+  fault.unreachable = undefined;
+  listUnreachable();
+  const result = await call(a, "append", { items: ["Later step"] });
+  expect(result.failed).toBeTruthy();
+  expect(await issuesNamed("Claim App#cd34")).toHaveLength(0);
+});
+
+test("a first plan makes no parent for a step it could not read", async () => {
+  const a = lead();
+  await a.core.session.start(a.ctx);
+  listUnreachable();
+  const result = await call(a, "init", { items: ["Claim App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("Claim App#ab12");
+  fault.refuse = undefined;
+  expect((await a.view()).view?.parent).toBeUndefined();
+});
+
+test("a claim kept beside the plan is a ref the guard knows", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Claimed beside", { project: "Claim App" });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim '${ref}'`, cwd: a.ctx.cwd }, content: `OK claim ${ref}`, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(await a.core.tools.refGuard(a.ctx, { shell: { command: `git commit -m "fix ${ref}"`, cwd: a.ctx.cwd } })).toContain(ref);
+});
+
+test("a step taken as plain while Kata was down is its ticket at the replay", async () => {
+  // The project takes its name only after the local plan is made, so nothing in this process can have listed it.
+  await kata(["projects", "create", "Replay Source", "--json"]);
+  const made = await ticketRef("Fix while down", { project: "Replay Source" });
+  const ref = `Replay App#${made.split("#")[1]}`;
+  const a = lead();
+  fault.unreachable = () => true;
+  await ok(a, "init", { items: [`${ref}: fix it`, "Plain step"] });
+  fault.unreachable = undefined;
+  await kata(["projects", "rename", "Replay Source", "Replay App", "--json"]);
+  const view = await a.view();
+  expect((await show(view.view!.parent!)).children.map((c: any) => c.title)).toEqual(["Plain step"]);
+  expect((view.view?.phases ?? []).flatMap(p => p.tasks).map(task => task.content)).toContain(`${ref}: fix it`);
+});
+
+test("a resumed session refuses a project name it listed before and Kata no longer does", async () => {
+  await kata(["projects", "create", "Late App", "--json"]);
+  const a = lead();
+  await a.plan(["Before the rename"]);
+  // An unknown name reads the list, which lists the project no item of the plan uses.
+  await ok(a, "append", { items: ["Unchecked App#ab12: note it"] });
+  await kata(["projects", "rename", "Late App", "Replay Source", "--json"]);
+  const b = await resume(a);
+  const result = await call(b, "append", { items: ["Late App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain('Kata lists no project "Late App"');
 });

@@ -1,6 +1,6 @@
 // Generated from core/model.ts; edit there.
 import { handedBackBy } from "./delegate-text";
-import { qualifiedRef, qualifiedRefs, QUALIFIED_REF, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
+import { isStructuredRef, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY } from "./refs";
 import { type Status } from "./status";
 import { sha256Hex } from "./sha256";
 
@@ -270,18 +270,17 @@ export const lastText = (contents: readonly unknown[]): string | undefined => co
 export function outputRefs(text: string): { lines: string[]; refs: string[] } {
 	const lines: string[] = [];
 	for (const row of text.split("\n")) {
-		try { const issue = JSON.parse(row)?.issue; const ref = issue?.qualified_id || issue?.short_id; if (typeof ref === "string" && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) lines.push(ref); } catch { /* not JSON */ }
+		try { const issue = JSON.parse(row)?.issue; const ref = issue?.qualified_id || issue?.short_id; if (typeof ref === "string" && (isStructuredRef(ref) || SHORT_ID_ONLY.test(ref))) lines.push(ref); } catch { /* not JSON */ }
 		const match = /^OK (?:show|create|next|claim) (?:issue=)?(\S+)/.exec(row.trim());
-		if (match && (QUALIFIED_REF_ONLY.test(match[1]) || SHORT_ID_ONLY.test(match[1]))) lines.push(match[1]);
+		if (match && (isStructuredRef(match[1]) || SHORT_ID_ONLY.test(match[1]))) lines.push(match[1]);
 	}
 	return { lines, refs: qualifiedRefs(text) };
 }
 
-// A bare short id, a ref inside the text, or a prefix with no action is no name.
-export function itemTicket(content: string): { ref: string; action: string } | undefined {
-	const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u").exec(content.trim());
-	return match ? { ref: match[1], action: match[2] } : undefined;
-}
+// A question mark of any script, with whatever closes a quote, bracket or Markdown mark around it. Greek writes `;`, taken only after a Greek letter.
+const CLOSERS = /[\s\p{Pe}\p{Pf}\p{Pi}"'`*_~\uff02]+$/u;
+const QUESTION = /(?:[?\u061f\u037e\u1367\u2047\u2048\u2049\u2e2e\ufe16\ufe56\uff1f\u203d]|\p{Script=Greek};)$/u;
+export const endsInQuestion = (text: string): boolean => QUESTION.test(text.replace(CLOSERS, ""));
 
 // Valid for Kata labels and safe inside a project#id ref.
 export function slug(text: string | undefined, keepCase = false): string | undefined {

@@ -8,9 +8,9 @@ import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
-import { digest, hasLabel, itemTicket, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, SESSION_PARENT_LABEL, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
+import { digest, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, SESSION_PARENT_LABEL, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
-import { hasRef, projectOf } from "./refs";
+import { hasRef, projectOf, type Reading } from "./refs";
 import { WORKING, type Status } from "./status";
 import type { TODO_OPS } from "./todo-tool";
 import { BODY_NO_AUTO_PARENT, endedParentAttention, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, planParentBody, replacedByPlanMessage, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine } from "./wording";
@@ -33,16 +33,21 @@ export type Candidate = { short_id: string; qualified_id: string; title: string;
 export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; candidates?: Candidate[] };
 
 export const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
-// Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue).
-export const needsParent = (contents: string[]) => contents.some(content => !itemTicket(content));
+// Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue, and a refused one gets none).
+export const needsParent = (contents: string[], readingOf: (content: string) => Reading | undefined) => contents.some(content => { const reading = readingOf(content); return !reading || !!reading.unread; });
 export const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 // A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 export const TICKET: Who = { ticket: true };
 
+// The items a parent is asked for.
+const requested = (request: ParentRequest): string[] => [...(request.list ?? []).flatMap(p => p.items ?? []), ...(request.items ?? [])];
+
 // The first line of the request's first plan task that is no ticket item (a ticket item names its own issue).
-export function firstTaskTitle(request: Pick<ParentRequest, "list" | "items" | "task">): string | undefined {
+export function firstTaskTitle(request: Pick<ParentRequest, "list" | "items" | "task">, readingOf: (content: string) => Reading | undefined): string | undefined {
 	const contents = [...(request.list ?? []).flatMap(p => p.items ?? []), ...(request.items ?? []), ...(request.task ? [request.task] : [])];
-	return contents.map(content => content.split(/\r?\n/).map(line => line.trim()).find(Boolean)).find(line => line && !itemTicket(line));
+	// A reading is of the whole item.
+	const first = contents.find(content => content.trim() && !readingOf(content));
+	return first?.split(/\r?\n/).map(line => line.trim()).find(Boolean);
 }
 // What an automatic parent is titled when nothing else names it: the host and a short id of the session.
 export const sessionTitle = (namespace: string, sessionId: string) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;
@@ -59,7 +64,7 @@ export interface OwnPlanOps {
 	clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue>;
 	settleTicket(job: Job, task: Task, cwd: string, keepAttention?: boolean): Promise<void>;
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
-	parentTitle(request: ParentRequest, sessionId: string, sessionName?: string): string;
+	parentTitle(job: Job, request: ParentRequest, sessionId: string, sessionName?: string): string;
 	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
 	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean, request?: ParentRequest): Promise<void>;
 	ensureParent(job: Job, request: ParentRequest, ctx: HostContext): Promise<string | undefined>;
@@ -81,6 +86,10 @@ export interface EnginePlanOps {
 
 // What `createPlanOps` takes from the engine: its session state and the reads and writes its parent operations are made of.
 export interface PlanOpsDeps {
+	// The plan item's reading: the one it was saved with, else what the operation read.
+	readingOf(job: Job, content: string): Reading | undefined;
+	// Throws for an item the list was not read for, which no issue may be made for.
+	refuseUnread(job: Job, contents: readonly string[]): void;
 	namespace: string;
 	state: SessionState;
 	memory(): Memory;
@@ -153,8 +162,10 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	}
 
 	// The lead's message, the host's session name, the first plan task, the first line of the first request, then the host and a short id of the session; never `tasks`.
-	const parentTitle = (request: ParentRequest, sessionId: string, sessionName?: string) =>
-		(request.message?.trim() || sessionName?.trim() || (firstTaskTitle(request) && `Todo plan: ${firstTaskTitle(request)}`) || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+	const parentTitle = (job: Job, request: ParentRequest, sessionId: string, sessionName?: string) => {
+		const first = firstTaskTitle(request, content => d.readingOf(job, content));
+		return (request.message?.trim() || sessionName?.trim() || (first && `Todo plan: ${first}`) || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+	};
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
@@ -189,7 +200,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			if (!hasLabel(decision, SESSION_PARENT_LABEL)) await kata.run(job, ["label", "add", ref, SESSION_PARENT_LABEL], cwd);
 			if (OLD_FALLBACK_TITLE.test(decision.title)) {
 				const id = d.currentId();
-				const better = id ? parentTitle({ ...request, list: [...(request?.list ?? []), { phase: "", items: state.plan.tasks.filter(t => !t.ticket).map(t => t.content) }], message: undefined }, id, d.sessionName()) : undefined;
+				const better = id ? parentTitle(job, { ...request, list: [...(request?.list ?? []), { phase: "", items: state.plan.tasks.filter(t => !t.ticket).map(t => t.content) }], message: undefined }, id, d.sessionName()) : undefined;
 				if (better && better !== decision.title) await kata.run(job, ["edit", ref, "--title", better], cwd);
 			}
 		} catch (error) { debug(error); }
@@ -219,6 +230,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			session: () => d.probedSession(job, ctx),
 		});
 		if (choice.parent && givenBody(request.body) !== undefined) throw new Error(BODY_NO_AUTO_PARENT);
+		// Refused before the plan takes another parent and its own items are removed; a local plan takes the items as they are.
+		if (choice.provenance !== "down") d.refuseUnread(job, requested(request));
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
 			state.requestedRef = choice.parent;
 			try { await d.adopt(job, choice.parent, ctx); }
@@ -244,9 +257,10 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// `workspace` named, whose project is `moved.project`.
 	// `beforeBind`: runs once the parent exists and before the plan takes it, while the plan is still the one the session had.
 	async function newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined> {
+		d.refuseUnread(job, requested(request));
 		const sessionId = sessionIdOf(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error(noSessionIdLine());
-		const title = parentTitle(request, sessionId, d.sessionName());
+		const title = parentTitle(job, request, sessionId, d.sessionName());
 		const cwd = moved?.folder ?? path.resolve(ctx.cwd);
 		let where: Awaited<ReturnType<PlanOpsDeps["destination"]>>, created: Created;
 		try {

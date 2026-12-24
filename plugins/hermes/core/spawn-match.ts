@@ -1,14 +1,14 @@
 // Generated from core/spawn-match.ts; edit there.
-import { heldMessage, itemTicket, type Plan, type Task } from "./model";
+import { heldMessage, type Plan, type Task } from "./model";
 import { OPEN } from "./status";
 import { taskMarker, taskMarkers } from "./delegate-text";
 import type { Resemblance } from "./delegate-record";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, FULL_ID_REF, QUALIFIED_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, FULL_ID_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef, itemPrefix, ticketAction } from "./refs";
 
 // What a spawn's text works in a plan: the one decision of which task or ticket it names, the refusals, and the resemblance advice for a text that names none.
 
-export const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.action ?? t.content;
+export const itemTitle = (t: Pick<Task, "content" | "ticket">): string => t.ticket ? ticketAction(t.content) : t.content;
 // Straight, curly, guillemet (either way round) and CJK quote marks.
 const OPENING = "[\"'`\u201c\u2018\u201e\u201a\u00ab\u2039\u00bb\u203a\u300c\u300e\u300a\u3008\uff02]";
 const CLOSING = "[\"'`\u201d\u2019\u201c\u2018\u00bb\u203a\u00ab\u2039\u300d\u300f\u300b\u3009\uff02]";
@@ -24,8 +24,8 @@ const marksIssue = (text: string, ref: string): boolean => marks(text, issuePatt
 export function taskPosition(text: string, ref: string): boolean {
 	if (marksIssue(text, ref)) return true;
 	const first = text.split("\n").find(line => line.trim());
-	const lead = first === undefined ? undefined : itemTicket(first);
-	return !!lead && sameRef(lead.ref, ref);
+	const lead = first === undefined ? undefined : itemPrefix(first);
+	return !!lead && sameRef(lead, ref);
 }
 // Whether `ref` and `key` are one issue written two ways: one with the full 26-character id, the other with its short id, the tail of it.
 const namesIssue = (ref: string, key: string): boolean => {
@@ -106,8 +106,8 @@ function markedKeys(text: string, open: Task[], tasks: readonly Task[], projects
 	}
 	for (const value of taskMarkers(text)) {
 		// A ref of a registered project was read above; any other look-alike starts a title.
-		const lead = new RegExp(`^[*_\`\\s]*(${QUALIFIED_REF})`, "u").exec(value)?.[1];
-		if (lead && projects.has(projectOf(lead))) continue;
+		const start = value.replace(/^[*_`\s]+/, "");
+		if (qualifiedRefs(value, projects).some(ref => start.startsWith(ref) && projects.has(projectOf(ref)))) continue;
 		const wanted = value.replace(new RegExp(`^[*_\\s]*${OPENING}?|${CLOSING}?[*_\\s]*$`, "g"), "").trim().toLowerCase();
 		const same = (s: string) => s.trim().toLowerCase() === wanted;
 		const item = open.find(t => !t.ticket && same(itemTitle(t))) ?? open.find(t => same(t.content) || same(itemTitle(t)) || same(t.ref) || same(shortIdOf(t.ref)));
@@ -206,13 +206,13 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	// or the one item named (by title or by the ticket's ref).
 	const item = named.find(t => text.toLowerCase().includes(t.content.toLowerCase())) ?? (named.length === 1 ? named[0] : undefined);
 	// A ticket item's second agent of the holder's own group works an issue of the ticket, which closes only itself; a ticket outside the plan is not shared.
-	if (taken.has(ticket) && !others[0] && item && shares?.(ticket)) return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTicket(item.content)?.action ?? item.content, ...contextOf(ticket) };
+	if (taken.has(ticket) && !others[0] && item && shares?.(ticket)) return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTitle(item), ...contextOf(ticket) };
 	if (taken.has(ticket)) throw new Refusal(ALREADY("Ticket", ticket, wording));
 	// The delegate closes the whole ticket, which would strand the lead's other open items on it.
 	const siblings = plan.tasks.filter(t => t !== item && t.ticket === ticket && OPEN.has(t.status));
 	if (siblings.length) throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map(t => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
 	if (item?.status === "blocked") return { blocked: { ref: ticket } };
-	return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content), ...contextOf(ticket) };
+	return { ref: ticket, ticket: true, title: item && itemTitle(item), ...contextOf(ticket) };
 }
 
 const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);

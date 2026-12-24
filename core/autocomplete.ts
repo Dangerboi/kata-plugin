@@ -1,6 +1,7 @@
 import { isKataCode, NO_JOB, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import type { Timers } from "./platform";
+import { escapeRegExp } from "./refs";
 
 // `#` ticket completion: `offer` adds it to the host's editor (omp, pi), `suggest` serves a host that draws its own menu (Claude Code).
 
@@ -45,7 +46,9 @@ async function findTickets(line: string, source: (project?: string) => Promise<T
 			const all: Ticket[] | undefined = await Promise.race([source(project).catch(() => undefined), gone]);
 			const wanted = token.toLowerCase();
 			const idMatches = (all ?? []).filter(t => t.short_id.toLowerCase().startsWith(wanted));
-			const titleMatches = (all ?? []).filter(t => !idMatches.includes(t) && t.title.toLowerCase().split(/[^\p{L}\p{N}]+/u).some(word => word.startsWith(wanted)));
+			// The typed token starts a word of the title, and may go on past a hyphen or dot.
+			const atWordStart = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(wanted)}`, "u");
+			const titleMatches = (all ?? []).filter(t => !idMatches.includes(t) && atWordStart.test(t.title.toLowerCase()));
 			return [...idMatches, ...titleMatches];
 		} finally {
 			timers.clearTimer(timer);

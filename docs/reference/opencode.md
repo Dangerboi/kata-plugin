@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-18T19:00:46Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-24T01:15:00Z" }
 ---
 
 # OpenCode reference
@@ -45,6 +45,8 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 | `debugFile` | host | none | `KATA_OPENCODE_DEBUG` | option | Optional append-only diagnostic log. |
 | `contract` | host | off | `KATA_OPENCODE_CONTRACT` | option | On (the JSON `true`, or `1`, `true`, `on` or `yes`), the plugin supplies the contract, the lead's inbox and the start of session attention where no loaded Kata adapter does ([above](#opencode-reference)). Off, all three are left to Kata's adapter. |
 
+A leading `~/` in a path setting (the executable, the debug file) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value; `/kata status` warns about a `KATA_TEAMMATE` Kata would refuse and a `KATA_INBOX_POLL_SECONDS` that is no number.
+
 Variables come from the OpenCode server process, not from the shell that starts a client. The default background service does not see variables set in the launching shell; only `opencode run --standalone` does. Use plugin options, or the service's own environment. `KATA_CLOSE_TRANSCRIPT_ENABLED` is read from the same server environment at each close (see below).
 
 Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`: the setting, then the plan parent saved for the session, then the folder's Kata project, then `defaultProject`, then the inferred project. Nothing is created until the first plan change. For work in another repo with its own `.kata.toml`, the first `todowrite` takes `workspace: <folder>` ([Work in another repo](oh-my-pi.md#work-in-another-repo)).
@@ -60,7 +62,7 @@ An item's identity is its exact `content`. The plugin reloads the Kata plan on e
 | New content | Appended as a child issue of the parent. A new item may arrive `pending`, `in_progress`, `completed` or blocked, but not `cancelled`. |
 | `pending` to `in_progress` | The task starts (claimed by the session). |
 | `completed` | Done, with a non-blank `message` (a message under 40 characters keeps its words and gains the evidence and the task title; the text sent to Kata must reach 40 characters) and a non-blank `evidence` entry (`pr:<url>` only for a merged PR; for an open PR keep the item `in_progress` with a `blocker` and `evidence: ["pr:<url>"]`, and the plugin records the PR). Kata validates the close as in [closing rules](closing-rules.md). A `completed` item refused for missing evidence carries a `Kata:` line listing the passing tests and commits the lead's `shell` calls ran since the item started (a call with no exit code yet is not listed); see [closing rules](closing-rules.md). |
-| `cancelled` | Dropped, with a `reason`. The issue stays in Kata. With `evidence` of `superseded-by:<ref>` or `duplicate-of:<ref>` it closes as superseded or duplicate instead of wontfix; `completed` with `no-change-audit:<rationale>` evidence closes as an audit that found nothing to change, and `completed` with `docbank:<node-id|/absolute/path>` evidence links that Docbank file to the item's issue and closes citing the attachment (a failed link refuses the item with Kata's error code; see [closing rules](closing-rules.md)). |
+| `cancelled` | Dropped, with a `reason`. The issue stays in Kata. With `evidence` of `superseded-by:<ref>` or `duplicate-of:<ref>` it closes as superseded or duplicate instead of wontfix; `completed` with `no-change-audit:<rationale>` evidence closes as an audit that found nothing to change, and `completed` with `docbank:<node-id|/path/inside/Docbank>` evidence links that Docbank file to the item's issue and closes citing the attachment (a failed link refuses the item with Kata's error code; see [closing rules](closing-rules.md)). |
 | `blocker` on an open item | The task is blocked with that reason, and the list shows it as `in_progress` with the `blocker` field. Removing `blocker` unblocks it. With `evidence: ["pr:<url>"]` beside it the item is parked on that PR: `work.pr_url` is written, attention is `needs-human` with `Waiting on review of <url>` and the blocker, and a later start of the session closes it once `gh` says the PR merged (see [closing rules](closing-rules.md)). `evidence` on an item with no blocker is ignored. |
 
 Nothing starts on its own, and several items may be `in_progress` at once; the list says what is in progress. Closes apply first, then unblocks, blocks and starts. `message`/`evidence` and `reason` are required only on the transition into `completed` or `cancelled`.
@@ -173,7 +175,7 @@ See [limits](../explanation/limits.md).
 
 ## AgentsView labels
 
-With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta opencode.delegate_session_id=<id>` the issues a delegate's session worked.
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --status all --meta opencode.delegate_session_id=<id>` the issues a delegate's session worked.
 
 - An OpenCode subagent's own session is labelled with its issue at its first tool use, under `opencode:<its session id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
 - The lead's session (`opencode:<session id>`) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: `todowrite` marking a ticket item `completed`. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled. OpenCode runs no result observer, so a `kata close` in the lead's shell is not labelled.

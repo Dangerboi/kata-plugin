@@ -1,10 +1,11 @@
 // Generated from core/refs.ts; edit there.
 // Kata's ref grammar: qualified refs, short ids, and the helpers every core module reads them with.
+import { quoteIfNeeded } from "./shell-lex";
 
 // One character of a Kata id: lowercase Crockford base32 (no i, l, o, u).
 export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
-// Kata's qualified ref `<project>#<short_id>`. A project name is one token of letters, digits, underscores, dots and
-// dashes (Kata allows more, but a token that can be told apart in prose needs no spaces).
+// Kata's qualified ref `<project>#<short_id>`. In free text a project name is one token of letters, digits, underscores, dots and
+// dashes. Kata allows any printable name: one this grammar cannot read is matched literally, by a reader that is given the names (`Names`).
 // The lookarounds and the project token read Unicode letters and digits (a project name such as `café` is valid), so every
 // RegExp built from these sources needs the `u` flag: without it `\p{L}` silently matches the text `p{L}`.
 // The letter class covers scripts written with spaces between words (Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic,
@@ -24,7 +25,59 @@ export const SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 // A ref that ends in an issue's full 26-character id, bare or after a project: a plan task's ref carries the short id, so Kata resolves this one.
 export const FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 
-export const projectOf = (ref: string) => ref.split("#")[0];
+const readable = (name: string) => QUALIFIED_REF_ONLY.test(`${name}#0000`);
+// Longest first, so a name that starts with another's wins.
+const unreadable = (names: Iterable<string>) => [...names].filter(name => !readable(name)).sort((a, b) => b.length - a.length);
+
+// Whether the whole of `value` is a qualified ref: the grammar's, or one of a project in `names`.
+const AFTER_NAME = new RegExp(`^#${ID_CHAR}{4,26}$`, "iu");
+export const isRefValue = (value: string, names: Iterable<string> = []): boolean => QUALIFIED_REF_ONLY.test(value) || [...names].some(name => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
+
+// The project names one core knows: `listed`, Kata's list as it last read it; `earlier`, also every name it listed this session or its plan holds.
+export type Names = { listed: ReadonlySet<string>; earlier: ReadonlySet<string> };
+export const NO_NAMES: Names = { listed: new Set(), earlier: new Set() };
+// `refused`: the text is meant as this ticket and Kata no longer lists its project; no issue is made for it.
+// `unread`: the list was not read, so only a session-local plan may take the item; its replay reads it.
+export type Reading = { ref: string; action: string; refused?: true; unread?: true };
+
+const ITEM = new RegExp(`^([^\\n]*?)#(${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
+const TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
+// How a plan item's text reads: `<project>#<short_id>: <action>` names a ticket, anything else is a plain step. A listed project, or a
+// name the ref grammar reads, is a ticket (Kata answers for it); `PR#1234` is a tracker's number unless a project has that name. Any
+// other name is prose, except one that was a project before; one that ends in a space is always prose. `read`: whether Kata's list was
+// read; without it no other name can be told, only that an all-digit id under a name never listed is a tracker's. An item the plan
+// holds keeps the reading it was saved with.
+export function readItem(content: string, names: Names = NO_NAMES, read = true): Reading | undefined {
+	const match = ITEM.exec(content.trim());
+	if (!match) return undefined;
+	const name = match[1]!, found = { ref: `${name}#${match[2]}`, action: match[3]! };
+	if (name !== name.trimEnd()) return undefined;
+	if (names.listed.has(name) || (!TRACKER_PREFIX.test(name) && readable(name))) return found;
+	const had = names.earlier.has(name);
+	if (read) return had && !TRACKER_PREFIX.test(name) ? { ...found, refused: true } : undefined;
+	return had || !/^\d+$/.test(match[2]!) ? { ...found, unread: true } : undefined;
+}
+export function itemTicket(content: string, names?: Names): Reading | undefined {
+	const reading = readItem(content, names);
+	return reading?.refused || reading?.unread ? undefined : reading;
+}
+
+// The `<project>#<short_id>` an item's text starts with in the form of a ticket item, whatever its name.
+const PREFIXED = new RegExp(`^([^\\n]*?#${ID_CHAR}{4,26}):\\s`, "u");
+export const itemPrefix = (content: string): string | undefined => PREFIXED.exec(content.trim())?.[1];
+// Whether only Kata's project list can tell that `name` is a project. One that ends in a space is prose (`See issue #4567`).
+export const asksList = (name: string): boolean => name === name.trim() && (!readable(name) || TRACKER_PREFIX.test(name));
+// What a ticket item says after its ref, whatever its project is called now.
+export const ticketAction = (content: string): string => content.trim().replace(new RegExp(`^[^\\n]*?#${ID_CHAR}{4,26}:\\s+`, "u"), "");
+// The shape of a qualified ref in Kata's own structured output, where no prose can look like one.
+const STRUCTURED = new RegExp(`^[^\\n]+#${ID_CHAR}{4,26}$`, "iu");
+export const isStructuredRef = (value: string): boolean => STRUCTURED.test(value);
+
+// A ref or project name as one shell word; a `<placeholder>` stays as written.
+export const shellRef = (ref: string) => quoteIfNeeded(ref, /^(?:<[\w-]+>|(?![#~-])[\p{L}\p{M}\p{N}_.#:-]+)$/u);
+
+// A project name may hold `#`; a short id never does.
+export const projectOf = (ref: string) => ref.includes("#") ? ref.slice(0, ref.lastIndexOf("#")) : ref;
 export const shortIdOf = (ref: string) => ref.slice(ref.lastIndexOf("#") + 1);
 export const isQualifiedRef = (ref: string) => ref.includes("#");
 export const qualify = (ref: string, project?: string) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
@@ -37,6 +90,8 @@ export const hasRef = (ref: string, target: string) => ref === target || shortId
 
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const wholeRef = (id: string, flags = "") => new RegExp(`${NOT_BEFORE}${escapeRegExp(id)}${NOT_AFTER}`, flags.includes("u") ? flags : `${flags}u`);
+// A short id written `#<id>` on its own; `<project>#<id>` and a URL's fragment are not it.
+export const hashRef = (id: string) => new RegExp(`${NOT_BEFORE}#${escapeRegExp(id)}${NOT_AFTER}`, "u");
 
 // The short id is the tail of the full 26-character id. The project text is matched literally, so a project name the ref grammar cannot read still counts. Match with the `i` and `u` flags.
 export const issuePattern = (ref: string): string => {
@@ -49,7 +104,9 @@ export const citesIssue = (text: string, ref: string): boolean => new RegExp(iss
 
 // Prose holds look-alikes (`README.md#tasks`), so with `projects` only refs of those projects count.
 export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): string[] {
-	const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "gu"))].map(match => match[0]))];
+	const spaced = unreadable(projects ?? []).map(escapeRegExp).join("|");
+	const pattern = spaced ? `${NOT_BEFORE}(?:${spaced})#${ID_CHAR}{4,26}${NOT_AFTER}|${QUALIFIED_REF}` : QUALIFIED_REF;
+	const refs = [...new Set([...text.matchAll(new RegExp(pattern, "gu"))].map(match => match[0]))];
 	return projects ? refs.filter(ref => projects.has(projectOf(ref))) : refs;
 }
 

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createLabels } from "../../core/agentsview";
 import { LIMITS } from "../../core/limits";
-import { finishes, planParent } from "../support/kata-fixture";
+import { finishes, MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { kataMcp } from "../support/mcp-fixture";
 
@@ -122,7 +122,7 @@ test("the lead is labelled with an issue it closes through MCP, once: a failed o
   try {
     const ticket = await ticketRef("MCP ticket");
     const close = { ref: ticket.split("#").pop()!, reason: "done", message: "Closed through MCP by the label fixture with enough words.", evidence: [{ type: "test", command: "bun test fixture" }] };
-    const failed = await mcp.call("close", { ...close, ref: "zzzz" });
+    const failed = await mcp.call("close", { ...close, ref: MISSING_ID });
     expect(failed.isError).toBe(true);
     await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_close", isError: true, content: [{ type: "text", text: "404 issue_not_found: issue not found" }] });
     expect(labelsNow()).toEqual([]);

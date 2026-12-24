@@ -465,6 +465,14 @@ function slowKata(name: string, seconds: number) {
 	return { executable: behind.path, slow: () => behind.slow(seconds * 1000), fast: () => behind.slow(undefined) };
 }
 
+test("a lead whose answer asks the user something is not reminded", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Add todo export", "in_progress"]));
+	await host.says(id, "**Which format?**");
+	await host.turnStopping(id);
+	expect(host.steers).toHaveLength(0);
+});
+
 test("a lead stopping with open work is reminded, in what todo_write can do", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Add todo export", "in_progress"]));

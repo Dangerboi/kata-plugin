@@ -8,6 +8,7 @@ import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
 import { delegateEffortOffLine, effortText, itemRow, NATIVE_WORDING, REWRITTEN_NOTE, spawnResolvedLine, spawnResultLine, TODO_WORDING } from "../core/wording";
 import { taskMarker } from "../core/delegate-text";
+import { itemPrefix } from "../core/refs";
 import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
@@ -275,7 +276,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				// A ticket item's text already starts with its ticket's ref, so a row that prints a ref shows the action after it; a row with no ref shows the text as written.
 				const rows = open.map(todo => {
 					const ref = plan.refs.get(todo.content);
-					const row = ref ? itemRow(todo.content, ref) : { ref: undefined, text: todo.content };
+					const row = ref ? itemRow(todo.content, ref, plan.tickets.has(todo.content)) : { ref: undefined, text: todo.content };
 					return [row.ref, row.text, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
 				});
 				return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };
@@ -481,7 +482,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				: r.shares ? `works a new issue under ${r.shares}`
 				: r.blocked ? `untracked (${r.blocked.ref} stays blocked)`
 				: r.wait ? "binding decided once the local plan reaches Kata"
-				: bound[i] ? `works a new item ("${taskMarker(texts[i])}")` : "untracked";
+				: !bound[i] ? "untracked"
+				// A title in the form of a ticket is read, and may be refused, when the item is made.
+				: itemPrefix(taskMarker(texts[i])!) ? "binding decided when it starts" : `works a new item ("${taskMarker(texts[i])}")`;
 			return { label: labels[i], work, ...(typeof given[i]?.effort === "string" ? { effort: given[i].effort } : {}) };
 		});
 		if (given.some((item, i) => item !== items[i])) return { input: Array.isArray(event.input?.tasks) ? { ...event.input, tasks: given } : given[0] };

@@ -2,7 +2,7 @@
 type: Guide
 title: Track Claude Code Workflow agents
 description: How Claude Code Workflow agents are tracked in a plan, the item each gets from its label by default, how to name one yourself, how to leave an agent out, and what the plugin tells the lead about refused agents while the lead's own tasks wait on a run.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-07T20:44:55Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-24T01:30:00Z" }
 ---
 
 # Track Workflow agents in a plan
@@ -53,7 +53,7 @@ To leave one agent out, put `Kata: untracked` on a line of its own in its prompt
 
 ## Make the item at spawn
 
-When the work has no item yet, a line of the agent's prompt that reads `Kata task: <title>` makes one: the plugin creates the item as a child of the plan parent, in a phase named `Workflow: <meta.name>` (an `Agent` call's item goes in the last phase that is not a Workflow phase, and so does a lead's `todo append` with no phase), and binds the agent to it. The line is `Kata task:` at the start of its own line, then the title.
+When the work has no item yet, a line of the agent's prompt that reads `Kata task: <title>` makes one (a title naming a ticket of a listed project, or a project no longer listed, is refused and the agent runs untracked): the plugin creates the item as a child of the plan parent, in a phase named `Workflow: <meta.name>` (an `Agent` call's item goes in the last phase that is not a Workflow phase, and so does a lead's `todo append` with no phase), and binds the agent to it. The line is `Kata task:` at the start of its own line, then the title.
 
 ```js
 await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.`, { label: 'alpha', phase: 'Build' })
@@ -62,7 +62,7 @@ await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.
 - One item per run and title: the same title spawned again in the run reuses the item and makes no second one. A title equal to an open item's title (ignoring case) binds that item and makes none. A blocked item stays blocked and the agent runs untracked, reporting on it; an item held by another session is context only, and so is one held by an agent that is not of this run. An item held by an agent of this run is shared (see below).
 - A title that matches an item already closed or removed makes nothing: the agent runs untracked with that item as context, and the lead is told once. For a closed item the line says to reopen it (`kata reopen <ref>`) if the work is to be done again; a removed item stays removed, and the line says to append it again.
 - A run makes at most 250 items this way, items from labels included; its later agents run untracked, and the lead is told once.
-- With no plan parent yet, a `Kata task:` line makes nothing and the agent runs untracked; run `todo init` first.
+- With no plan parent yet, the plugin sets one before the agent starts, and the item goes under it: an issue the lead claimed that did not bind ([Bind work to an issue](bind-work-to-an-issue.md)), else a new automatic parent. The line makes nothing while the plan is local (Kata was unreachable when it was made) or while the plugin has not yet been able to read the session's plan from Kata: the agent runs untracked and the lead is told.
 - The lead's next `todo` result says once how many items a run added since the last result, or which item a lone agent added. The item is made before the agent starts, so a spawn that is then denied may leave a pending item (an item made from a label is closed as wontfix instead).
 
 ## Refs that are only context

@@ -1,4 +1,5 @@
 import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, RULES, type ToolWording } from "../core/wording";
+import { shellRef } from "../core/refs";
 
 // Hermes's plan is its own `todo_list` tool: items `{id, content, status, parent?}` (pending, in_progress, completed, cancelled), written whole or merged by id.
 // It has no ref, block or evidence, so the advice names Kata commands for a close and a wait, and `cancelled` for a drop (closed as wontfix).
@@ -14,7 +15,7 @@ export const WORDING: ToolWording = {
 	leftOut: KEEP_OR_CANCEL,
 	retryTakeover: "ask the user to take the issue over, then write the todo_list again",
 	takeOverFirst: "ask the user to take the issue over before delegating it",
-	bind: ref => `the bare \`kata claim ${ref}\``,
+	bind: ref => `the bare \`kata claim ${shellRef(ref)}\``,
 	planIn: folder => `start the next session in ${folder}`,
 	advice: {
 		dropFirst: KEEP_OR_CANCEL,

@@ -2,12 +2,12 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: omp/claude-sonnet-5-5, at: "2026-12-20T12:00:00Z" }
+generated: { by: omp/claude-sonnet-5-5, at: "2026-12-24T01:00:00Z" }
 ---
 
 # Antigravity CLI
 
-`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `src/hook.ts` and the shared core. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`, Kata 0.25.0 or later) supplies the Kata contract and starts session attention; the plugin injects neither unless `KATA_ANTIGRAVITY_CONTRACT` is on ([Attention and resume](#attention-and-resume)). On the lead's first event of a conversation the plugin reads whether that hook is installed; when it is not (and the switch is off), the first step it injects ends with `Kata's contract hook for Antigravity is missing: <what to run>.`, once per conversation: a recheck shows it again only when its line differs from the last one shown (for example after Kata's hook state changed). The same first event says once, in that step, when Kata cannot be run, is below the minimum version or is unreachable; the check runs again at the first event after an idle gap of 10 minutes (agy sends no SessionStart for a resume), and a conversation does not repeat a notice it already gave. Each section of an injected step (rules, plan, inbox, a subagent's assignment) is injected again only when it changed, so the plan rules go in once per conversation.
+`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `src/hook.ts` and the shared core, and agy runs it with `node`: Node 22 or later must be on the `PATH` agy starts its hooks with. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`, Kata 0.25.0 or later) supplies the Kata contract and starts session attention; the plugin injects neither unless `KATA_ANTIGRAVITY_CONTRACT` is on ([Attention and resume](#attention-and-resume)). On the lead's first event of a conversation the plugin reads whether that hook is installed; when it is not (and the switch is off), the first step it injects ends with `Kata's contract hook for Antigravity is missing: <what to run>.`, once per conversation: a recheck shows it again only when its line differs from the last one shown (for example after Kata's hook state changed). The same first event says once, in that step, when Kata cannot be run, is below the minimum version or is unreachable; the check runs again at the first event after an idle gap of 10 minutes (agy sends no SessionStart for a resume), and a conversation does not repeat a notice it already gave. Each section of an injected step (rules, plan, inbox, a subagent's assignment) is injected again only when it changed, so the plan rules go in once per conversation.
 
 agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA`, or `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` when unavailable, runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. Files of conversations untouched for 30 days are removed at a lead's SessionStart, the current conversation's never. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends; the hook was run live (nine scenarios passed with Kata 0.27.0).
 
@@ -17,7 +17,7 @@ agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers
 
 ## The plan
 
-The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become plan items: `[ ]` pending, `[/]` in progress, `[x]` done; a heading names the phase of the lines below it. An item that starts with `<project>#<short_id>:` works that existing ticket.
+The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines, bare or after a bullet (`-`, `*`, `+`) or a number (`1.`, `1)`), become plan items: `[ ]` pending, `[/]` in progress, `[x]` done; a heading names the phase of the lines below it. An item that starts with `<project>#<short_id>:` works that existing ticket.
 
 - `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses `[x]` on an item whose issue is still open, `[x]` on an item the list did not hold before, a title listed twice, or a list that leaves out an item still open in Kata (one [somebody else holds](closing-rules.md) may be left out). An item that names a ticket may be ticked while the ticket is open; the ticket stays open. A ticket another name owns refuses the tick; on Kata 0.27.0+ a lead is also told the `kata claim` command (plus the teammate's `meta set` for a session with a teammate) if the ticket was assigned to it on a local Kata's page. It creates nothing.
 - `PostToolUse` of that call, without an `error`, mirrors the file as it now is: new items become issues under the plan's parent, removed or changed ones follow. The mirror reads the file on disk, so a write that did not happen creates nothing.
@@ -61,14 +61,16 @@ The plugin has no settings file. Its variables must be in the environment agy st
 |  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
 |  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the contract the plugin supplies; no effect while Kata's hook supplies the contract, which is always the case with `KATA_ANTIGRAVITY_CONTRACT` off. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
-|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off` (also `0`, `false`, `no`) stops the labels the plugin puts on AgentsView sessions. |
-|  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on Antigravity: the plugin puts no labels on its AgentsView sessions. |
+|  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. None is derived on Antigravity: unset, neither the lead nor its subagents read an inbox. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
 |  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`); Kata 0.27 waits at least 11 s for a remote request and 15 s for a claim. |
 |  | host | `kata` | `KATA_EXECUTABLE` | — | The Kata executable the hook runs. |
 |  | host | none | `KATA_ANTIGRAVITY_DEBUG` | — | A file the hook appends the errors it survives to, one line each; `off`, `0`, `false` or `no` is no file. Without it those errors are dropped. |
 |  | host | off | `KATA_ANTIGRAVITY_CONTRACT` | — | `1`, `true`, `on` or `yes`: the plugin supplies the contract and starts the session attention of `KATA_REF` where Kata's hook does not ([Attention and resume](#attention-and-resume)). Off, both are left to Kata's hook. |
+
+A leading `~/` in a path setting (the executable, the debug file, the contract source) that a variable sets is the home folder. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value.
 
 ## Limits
 

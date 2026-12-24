@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { itemTicket, type Task } from "../../core/model";
+import { endsInQuestion, type Task } from "../../core/model";
+import { asksList, isRefValue, itemPrefix, projectOf, readItem, shellRef, ticketAction, itemTicket, type Names } from "../../core/refs";
+import { encodeSnapshot } from "../../core/saved-state";
 import { type Status } from "../../core/status";
 import { markerClosedLine, TODO_WORDING } from "../../core/wording";
 import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
@@ -484,4 +486,73 @@ test("the refusal of a held item offers a Kata task line only where a delegate's
   const message = (wording: typeof TODO_WORDING) => refusal(() => resolveSpawn("Work p#aaaa", { tasks }, held, P, "The task", wording)).message;
   expect(message(TODO_WORDING)).toContain('"Kata task: <title>"');
   expect(message({ ...TODO_WORDING, ownItem: undefined })).toBe("Plan task p#aaaa is already delegated. Wait for the agent that holds it, or name another open item.");
+});
+
+// What a core knows: the list as read, and the names it listed earlier or its plan holds.
+const known = (listed: string[], earlier: string[] = []): Names => ({ listed: new Set(listed), earlier: new Set([...listed, ...earlier]) });
+// The ticket's ref, `refused <ref>`, `unread <ref>`, or nothing for a plain step.
+const read = (text: string, names: Names, listRead: boolean) => { const found = readItem(text, names, listRead); return found && `${found.refused ? "refused " : found.unread ? "unread " : ""}${found.ref}`; };
+
+test("an item reads as its ticket, as plain text, as refused or as unread, by what the list said and whether it was read", () => {
+  const listed = known(["My App", "日本 アプリ", "issue", "C# App"]);
+  const gone = known(["w"], ["My App", "PR"]);
+  const rows: [string, Names, boolean, string | undefined][] = [
+    ["My App#bc7q: fix it", listed, true, "My App#bc7q"],
+    ["日本 アプリ#bc7q: fix it", listed, true, "日本 アプリ#bc7q"],
+    ["C# App#bc7q: fix it", listed, true, "C# App#bc7q"],
+    ["issue#4567: fix it", listed, true, "issue#4567"],
+    ["prod#1234: review", known([]), true, "prod#1234"],
+    // Not listed, and never was: prose.
+    ["Other App#bc7q: fix it", listed, true, undefined],
+    ["PR#1234: review", listed, true, undefined],
+    ["GH#1234: review", listed, true, undefined],
+    ["MR#1234: review", listed, true, undefined],
+    // Renamed or deleted since it was listed, or held by the plan.
+    ["My App#bc7q: fix it", gone, true, "refused My App#bc7q"],
+    ["PR#1234: review", gone, true, undefined],
+    ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), true, "refused Acme (EU)#bc7q"],
+    // Listed late: the next read of the list makes it a ticket.
+    ["Late App#bc7q: fix it", known([]), true, undefined],
+    ["Late App#bc7q: fix it", known(["Late App"]), true, "Late App#bc7q"],
+    // The list was not read: only a local plan may take what it cannot tell.
+    ["Other App#bc7q: fix it", known([]), false, "unread Other App#bc7q"],
+    ["Acme (EU)#bc7q: fix it", known([]), false, "unread Acme (EU)#bc7q"],
+    ["Support PR#ab12: fix it", known([]), false, "unread Support PR#ab12"],
+    ["My App#1234: fix it", gone, false, "unread My App#1234"],
+    // Never listed, an all-digit id is a tracker's number.
+    ["PR#1234: review", known([]), false, undefined],
+    ["Fix bug#1234: tests", known([]), false, undefined],
+    ["See issue #4567: tests", known([]), false, undefined],
+    ["See ticket #ab12: tests", known([]), false, undefined],
+    // Prose with refs in it stays plain once the list is read.
+    ...["See issue #4567: tests", "Fix the parser in PR#1234: tests", "Follow up (My App#bc7q: the fix)", "Read notes. Then My App#bc7q: fix", "Check w, then My App#bc7q: fix"]
+      .map((text): [string, Names, boolean, undefined] => [text, gone, true, undefined]),
+  ];
+  for (const [text, names, listRead, expected] of rows) expect(read(text, names, listRead), `${listRead}: ${text}`).toBe(expected);
+  expect(itemTicket("My App#bc7q: fix it")).toBeUndefined();
+  expect(itemTicket("My App#bc7q: fix it", gone)).toBeUndefined();
+  const asked = ["My App#bc7q: a", "See issue #4567: b", "PR#1234: c", "prod#1234: d"].flatMap(text => { const ref = itemPrefix(text); return ref && asksList(projectOf(ref)) ? [projectOf(ref)] : []; });
+  expect(asked).toEqual(["My App", "PR"]);
+  expect(ticketAction("Renamed App#bc7q: fix it")).toBe("fix it");
+  expect(qualifiedRefs("read My App#bc7q, then w#aa11", new Set(["My App", "w"]))).toEqual(["My App#bc7q", "w#aa11"]);
+  expect(["My App#bc7q", "w#aa11", "Other App#bc7q", "My App#bc7q and more"].map(value => isRefValue(value, ["My App"]))).toEqual([true, true, false, false]);
+  expect(isRefValue("My App#bc7q")).toBe(false);
+});
+
+test("the capped list of saved names keeps those Kata no longer lists", () => {
+  const listed = Array.from({ length: 100 }, (_, at) => `Claim App ${at}`);
+  const { names } = encodeSnapshot({ sessionId: "s", ownSessions: [], plan: { workspace: "/w", tasks: [] }, named: [], settlement: { autoParents: [], retries: [] }, delegates: [], lead: {}, names: ["Late App", ...listed], listed: new Set(listed) });
+  expect(names).toHaveLength(100);
+  expect(names!.at(-1)).toBe("Late App");
+});
+
+test("a ref in a printed command is one shell word", () => {
+  for (const [ref, word] of [["w#aa11", "w#aa11"], ["café#aa11", "café#aa11"], ["<ref>", "<ref>"], ["My App#aa11", "'My App#aa11'"], ["it's#aa11", "'it'\\''s#aa11'"], ["#aa11", "'#aa11'"]] as const)
+    expect(shellRef(ref)).toBe(word);
+});
+
+test("a turn ends in a question whatever the script or the marks that close it", () => {
+  for (const text of ["Continue?", "继续吗？", "هل أتابع؟", "**Should I continue?**", "`Run it?`", "(Which one?)", "「続けますか？」", "Fertig?“", "Να συνεχίσω;", "Συνεχίζω\u037e  "])
+    expect(endsInQuestion(text), text).toBe(true);
+  for (const text of ["Done.", "Why? Because.", "const x = 1;", "See `a?.b`", "", "**Done**"]) expect(endsInQuestion(text), text).toBe(false);
 });

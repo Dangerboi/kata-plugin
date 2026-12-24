@@ -1,6 +1,6 @@
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
-import { itemTicket, proofProblem } from "./model";
-import { QUALIFIED_REF_ONLY } from "./refs";
+import { proofProblem } from "./model";
+import { isStructuredRef } from "./refs";
 import { OPEN, type Status } from "./status";
 import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
@@ -98,7 +98,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			if (mixed && (item.status === "completed" || item.status === "cancelled")) continue;
 			if (item.status !== LISTED[current.status]) {
 				// A ticket item's ticket is never reopened from here, and a local plan's task has no issue to reopen.
-				const ref = !itemTicket(item.content) && current.ref && QUALIFIED_REF_ONLY.test(current.ref) ? current.ref : undefined;
+				const ref = !current.ticket && current.ref && isStructuredRef(current.ref) ? current.ref : undefined;
 				problems.push(listItemAlreadyClosed(item.content, LISTED[current.status], item.status, ref));
 			}
 			continue;

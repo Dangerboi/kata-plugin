@@ -29,7 +29,7 @@ export type ChildLead = { sessionId: string; workspace: string; teammate: string
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did
@@ -71,7 +71,7 @@ export interface SessionApi {
 	// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text. Undefined: Kata answers,
 	// a delegate's context, or this core already checked. Never rejects for a Kata failure. `hook`: also read Kata's agent hook for this harness and report a contract it does not supply.
 	// `live`: false once the host can no longer run Kata calls for this start (Claude Code: its hook returned); a later answer is dropped.
-	// `status`: the shell command that shows status, for a host without a `/kata status` command; the notice ends with it instead of the slash command.
+	// `status`: the shell command that shows status, for a host without a `/kata status` command; the notice ends with it instead of the slash command. "": a host with no status to show, so the notice ends with the fix.
 	startupNotice(ctx: HostContext, options?: { hook?: string; live?: () => boolean; status?: string }): Promise<string | undefined>;
 	inbox(ctx: HostContext, options?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 	// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
@@ -197,7 +197,8 @@ export interface TodoApi {
 	remind(ctx: HostContext, todos: { content: string; status: string }[]): Promise<string | undefined>;
 	// What a host needs to draw its own todo reminder with Kata refs, from the plan as last read, without waiting on Kata: the plan parent and each item's ref by content.
 	// Only the main session's current plan has one; an item with no Kata ref (a local plan's) maps to undefined.
-	reminder(ctx: HostContext): { parent?: string; refs: Map<string, string | undefined> } | undefined;
+	// `tickets`: the contents that are ticket items, whose ref is their ticket.
+	reminder(ctx: HostContext): { parent?: string; refs: Map<string, string | undefined>; tickets: ReadonlySet<string> } | undefined;
 }
 
 // What a pi child needs of the engine to join the session that started it (see `createPiChild`).

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { daemonUnavailable, federationOffline } from "../support/kata-errors";
+import { MISSING_ID } from "../support/kata-fixture";
 import { snapshotEntry } from "../../core/saved-state";
 import { LIMITS } from "../../core/limits";
 import { statusText } from "../../core/session-status";
@@ -97,7 +98,7 @@ test("a stored automatic parent Kata reports as not found is forgotten, and the 
 test("an explicit parent Kata reports as not found fails the call and is not held as an outage", async () => {
   const a = lead(); await a.plan(["First"]);
   const b = lead({ entries: a.entries, id: a.id });
-  const result = await b.core.todo.apply(b.ctx, "view", { ref: `${PROJECT}#zzzz` });
+  const result = await b.core.todo.apply(b.ctx, "view", { ref: `${PROJECT}#${MISSING_ID}` });
   expect(result.failed).toBeTruthy();
   expect(result.text).toContain("not found");
   // An answer from a working Kata is not an outage: the missing parent is not held as the plan's, so a later save cannot write it back.

@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-11T12:00:00Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-24T00:09:05Z" }
 ---
 
 # Hermes Agent
@@ -67,7 +67,7 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 |  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
 |  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract the plugin supplies. Empty: Kata's built-in contract. Read only when the plugin gives the contract: without Kata's contract hook, when Hermes runs outside a Kata workspace, or after a context compression. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. |
-|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off` (also `0`, `false`, `no`) stops the labels the plugin puts on AgentsView sessions. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on Hermes: the plugin puts no labels on its AgentsView sessions. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches Hermes overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
@@ -80,13 +80,15 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 | `gateway` | host | on | `KATA_HERMES_GATEWAY` | variable | Off leaves messaging gateway sessions and their subagents untracked. |
 | `kanban` | host | on | `KATA_HERMES_KANBAN` | variable | Off leaves kanban worker sessions and their subagents untracked. |
 
+A leading `~/` in a path setting (the executable, the debug file, the contract source, `node`) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value; `/kata status` warns about a `KATA_TEAMMATE` Kata would refuse and a `KATA_INBOX_POLL_SECONDS` that is no number.
+
 ## Sessions
 
 A lead is a session no other session started. The plugin tells a lead's surface from its first event: `cron` for a session id that starts with `cron_`, `kanban` for a worker that owns a kanban task, `gateway` for a messaging chat, and `local` for the CLI, TUI, desktop, ACP and one-shot runs. A subagent keeps its lead's surface.
 
 - **Prompts.** Each lead turn's `pre_llm_call` context carries the notices owed to the lead, the contract (unless Kata's hook supplies it), the `todo_list` rules, the inbox and the plan, each only when it changed since it was last given (a plan that becomes empty sends one line saying so). The context holds at most 9,000 characters, under the 10,000 at which Hermes moves a context to a file; a part that does not fit goes with a later prompt. After a context compression everything is given again, the contract included even when Kata's hook supplies it.
 - **Inbox.** A request that arrives mid-turn is added to the next tool result that is text. A result that is a JSON object keeps its shape: the line goes under a `kata` key.
-- **Turn end.** Each `on_session_end` settles the session's Kata work. When the turn completed and plan items are still open, a reminder of them waits for the next prompt. A reminder waits for the session to do some work (a tool call) before the next one, and each prompt starts the count of three again.
+- **Turn end.** Each `on_session_end` settles the session's Kata work. When the turn completed and plan items are still open, a reminder of them waits for the next prompt, unless the reply (read at `post_llm_call`) ends in a question. A reminder waits for the session to do some work (a tool call) before the next one, and each prompt starts the count of three again.
 - **Session end.** CLI exit, `/new`, a gateway reset, the exit of the gateway process that ran a `hermes -z` session and the end of a cron run's turn settle the session's work and close its automatic plan parent. A later prompt in the same session takes it up again.
 
 ## The plan

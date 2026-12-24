@@ -52,6 +52,12 @@ test("kata tickets come first in one list with the wrapped provider's items", as
 	expect(applied.lines).toEqual(["wrapped:#bc-action:#bc"]);
 });
 
+test("a title word typed past its hyphen or dot still matches, from a word's start only", async () => {
+	const provider = ticketAutocomplete(wrapped(), source({ "": [issue("aa11", "Cut the release-notes for 22.4")] }));
+	for (const typed of ["#release-n", "#22.4", "#notes"]) expect((await ask(provider, typed))?.items.map((i: any) => i.value), typed).toEqual(["demo#aa11"]);
+	for (const typed of ["#elease", "#se-notes"]) expect(await ask(provider, typed), typed).toBeNull();
+});
+
 test("a digits-only token stays GitHub's", async () => {
 	const result = await ask(ticketAutocomplete(wrapped(github), source({ "": bound })), "#3164");
 	expect(result).toEqual(github);

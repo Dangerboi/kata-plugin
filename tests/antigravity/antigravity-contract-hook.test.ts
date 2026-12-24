@@ -30,6 +30,7 @@ test("the lead is told once, at its first event, that Kata's contract hook is mi
     const first = injected(await firstTurn(missing));
     expect(first).toContain("Count files");
     expectMissing(first);
+    expect(first).not.toContain("/kata status");
     expect(injected(await firstTurn(missing, 1))).not.toContain(MISSING);
   });
   const installed = conversation();

@@ -5,7 +5,7 @@ import { describe } from "../../core/delegate-record";
 import { TEAMMATE, teammateFor } from "../../core/delegates";
 import { TODO_WORDING } from "../../core/wording";
 import { HANDLE_REPLY, namesHandle, taskMarker } from "../../core/delegate-text";
-import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "../support/kata-fixture";
+import { EVIDENCE, expectRejection, holdNext, MESSAGE, MISSING_ID, OTHER_MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "../support/rules";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
@@ -571,7 +571,7 @@ test("a spawn quoting a task of a session-local plan beside an outside ticket do
 
 test("check reads a missing cited ref as text, but refuses a missing ref marked as the task and still reserves a real ticket", async () => {
   const a = lead(); await a.plan(["Build the sigma widget"]);
-  const gone = `${PROJECT}#zzz9`, gone2 = `${PROJECT}#zzz8`;
+  const gone = `${PROJECT}#${MISSING_ID}`, gone2 = `${PROJECT}#${OTHER_MISSING_ID}`;
   expect(await a.delegates.check([`Summarise {"pr":"${gone}"}`], undefined, undefined)).toEqual([{}]);
   expect(await a.delegates.check([`Compare ${gone} with ${gone2}`], undefined, undefined)).toEqual([{}]);
   await expectRejection(a.delegates.check([`task: ${gone}`], undefined, undefined), /no such issue/);
@@ -946,6 +946,59 @@ test("an item made from a label whose create answer was lost is replayed and dro
   expect(after).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(((await show(parent)).children as any[]).filter(c => c.title === "orph label")).toHaveLength(1);
   expect(settled(a, "orph")).toBe(true);
+});
+
+test("an agent whose label looks like a ticket gets its item, also when only the settle makes it", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "tkt", { name: "kata#ab12: review" });
+  await a.delegates.apply({ type: "reported", id: "tkt", text: "Looked it over." });
+  await a.delegates.apply({ type: "exited", id: "tkt", outcome: "completed" });
+  expect(await itemOf(parent, "kata#ab12: review")).toBeDefined();
+  expect(settled(a, "tkt")).toBe(true);
+  // A record saved with its create asked and no ref: the settle makes the item.
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await autoStart(a, "lost", { name: "kata#cd34: audit" });
+  fault.rewrite = undefined;
+  await a.delegates.apply({ type: "exited", id: "lost", outcome: "completed" });
+  expect(settled(a, "lost")).toBe(true);
+});
+
+test("a Kata task title that only looks like a ticket makes its item, and one of a renamed project is told", async () => {
+  await kata(["projects", "create", "Late App", "--json"]);
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  await a.delegates.apply(a.started("doc", "Kata task: README.md#tests: rewrite the heading"));
+  expect(await itemOf(parent, "README.md#tests: rewrite the heading")).toBeDefined();
+  // An unknown name reads the list, which then lists the project about to be renamed.
+  await a.core.todo.apply(a.ctx, "append", { items: ["Unchecked App#ab12: note it"] });
+  await kata(["projects", "rename", "Late App", "Replay Source", "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: "kata projects rename 'Late App' 'Replay Source'", cwd: a.ctx.cwd }, content: "OK", details: { exitCode: 0 } });
+  await a.delegates.apply(a.started("old", "Kata task: Late App#ab12: fix it"));
+  expect((await a.view()).text).toContain('Kata lists no project "Late App"');
+  expect(await itemOf(parent, "Late App#ab12: fix it")).toBeUndefined();
+});
+
+test("a Kata task title of a project the held list lacks is refused as a ticket, or as unread when the list cannot be read", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  // An unknown name reads the list before the project exists.
+  await a.core.todo.apply(a.ctx, "append", { items: ["Unchecked App#ab12: note it"] });
+  await kata(["projects", "create", "claudetest", "--json"]);
+  await a.delegates.apply(a.started("new", "Kata task: claudetest#ab12: fix it"));
+  expect((await a.view()).text).toContain("claudetest#ab12, which is a ticket");
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
+  await a.delegates.apply(a.started("dark", "Kata task: v2alpha#ef56: fix it"));
+  fault.refuse = undefined;
+  expect((await a.view()).text).toContain("v2alpha#ef56, which Kata cannot resolve");
+  expect(await itemOf(parent, "claudetest#ab12: fix it")).toBeUndefined();
+  expect(await itemOf(parent, "v2alpha#ef56: fix it")).toBeUndefined();
+});
+
+test("the lead's item with a Workflow label's text works the ticket", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  const ref = await ticketRef("Reviewed by hand");
+  await autoStart(a, "same", { name: `${ref}: review` });
+  const result = await a.core.todo.apply(a.ctx, "append", { items: [`${ref}: review`] });
+  expect((result.view?.phases ?? []).flatMap(p => p.tasks).some(t => t.ticket && t.ref === ref)).toBe(true);
+  expect(((await show(parent)).children as any[]).filter(c => c.title === `${ref}: review`)).toHaveLength(1);
 });
 
 test("an agent whose assignment failed after it ran tools has its report posted and its item closed as done, or blocked when it failed", async () => {

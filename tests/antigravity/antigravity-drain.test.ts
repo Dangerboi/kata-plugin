@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { fileStore } from "../../core/file-session";
@@ -90,30 +90,38 @@ test("a lock its owner died holding does not keep a drain from posting the repor
 test("a waiting lead event takes the lock a third party lets go just before the drain looks", async () => {
   const files = fileStore(data);
   // One round: the waiter has announced (its marker is there) before the third party lets go, a little before the drain's first look, which comes about DRAIN_PAUSE_MS after it starts.
-  // Returns the longest stall of this process's event loop from the waiter's marker appearing to the end of the round (the drain's lock attempt included): a waiter's marker only keeps a drain
-  // off while the waiter polled within WAITER_FRESH_MS, so a round in which the process stood still that long in that window (a loaded machine) says nothing about the waiter, and is run again.
-  // Stalls before the marker appeared cannot stale it and do not excuse a round.
+  // Returns the oldest the waiter's marker got from its appearing to the end of the round (the drain's lock attempt included). A marker only keeps a drain off while it is younger than
+  // WAITER_FRESH_MS, and each poll that renews it waits for several file operations, which a loaded machine can slow with no stall of the event loop: a round in which the marker
+  // got that old says nothing about the drain, and is run again.
   // Mirrors WAITER_FRESH_MS (250, core/file-session.ts) minus the waiter's poll interval.
-  const STALE_STALL_MS = 225;
+  const STALE_MARKER_MS = 225;
   const round = async (lead_ms: number) => {
     const { lead } = await stoppedDown();
     const hold = hung(`drain-race-${lead_ms}`, "show");
     const markerStart = `${path.basename(lockOf(lead))}.waiter-`;
     let third: Awaited<ReturnType<typeof files.acquire>> | undefined, waiter: Awaited<ReturnType<typeof files.acquire>> | undefined;
-    let run: Promise<void> | undefined, last = Date.now(), stall = 0;
-    const watch = setInterval(() => { const at = Date.now(); stall = Math.max(stall, at - last - 5); last = at; }, 5);
+    let run: Promise<void> | undefined, watch: NodeJS.Timeout | undefined;
+    let marker: string | undefined, stamp = 0, age = 0;
+    // The marker holds the time of the waiter's last poll, which is what the drain reads. The gap between two stamps covers what passed between two samples.
+    const sample = () => {
+      let next: number;
+      try { next = Number(readFileSync(path.join(data, marker!), "utf8")); } catch { return; }
+      age = Math.max(age, Date.now() - next, stamp ? next - stamp : 0);
+      stamp = next;
+    };
     try {
       third = await files.acquire(lead.id, 1_000);
       const started = Date.now();
       run = withKata(hold.path, () => drain(lead.id, cwd));
       const waiting = files.acquire(lead.id, 2_500);
       waiting.catch(() => undefined);
-      expect(await poll(async () => (await fsp.readdir(data)).some(name => name.startsWith(markerStart)), Boolean, 1_000)).toBe(true);
-      stall = 0;
-      last = Date.now();
+      marker = await poll(async () => (await fsp.readdir(data)).find(name => name.startsWith(markerStart)), Boolean, 1_000);
+      expect(marker).toBeDefined();
+      sample();
+      watch = setInterval(sample, 5);
       await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 500 - lead_ms - Date.now())));
       await third.release();
-      waiter = await waiting.catch(error => { if (stall < STALE_STALL_MS) throw error; return undefined; });
+      waiter = await waiting.catch(error => { if (age < STALE_MARKER_MS) throw error; return undefined; });
     } finally {
       clearInterval(watch);
       hold.releaseCalls();
@@ -121,7 +129,7 @@ test("a waiting lead event takes the lock a third party lets go just before the 
       await waiter?.release();
       await run?.catch(() => undefined);
     }
-    return { stall, took: !!waiter };
+    return { took: !!waiter };
   };
   for (const lead_ms of [5, 15, 25, 35, 45, 55]) {
     let result = await round(lead_ms);

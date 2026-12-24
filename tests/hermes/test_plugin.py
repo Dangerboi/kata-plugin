@@ -76,6 +76,11 @@ class PluginTest(unittest.TestCase):
         self.assertIsNone(ctx.hooks["pre_llm_call"](session_id="c1", task_id="sa-0-ab", parent_session_id="s1"))
         self.assertIn("Node.js was not found", ctx.commands["kata"]("status"))
 
+    def test_a_configured_node_under_the_home_folder_is_expanded(self):
+        os.environ["HOME"] = self.folder
+        ctx = FakeCtx(os.path.join(self.folder, "data"), {"node": "~/bin/node"})
+        self.assertEqual(kata.find_node(ctx), os.path.join(self.folder, "bin", "node"))
+
     def test_tracking_off_starts_nothing(self):
         for config, env in (({"tracking": False}, None), ({}, "off")):
             if env:
@@ -107,6 +112,13 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(brief, {"session_id": "s1", "task_id": "s1", "tool_name": "read_file", "appends": True})
         self.assertEqual(terminal["args"], {"command": "ls"})
         self.assertEqual(mcp["args"], {"ref": "p#1"})
+
+    def test_the_turns_reply_reaches_the_sidecar_with_the_session_end(self):
+        ctx, _ = self.started("echo")
+        ctx.hooks["post_llm_call"](session_id="s1", assistant_response="Which one?  ")
+        ctx.hooks["on_session_end"](session_id="s1")
+        ctx.hooks["pre_llm_call"](session_id="s1", task_id="s1", parent_session_id="")
+        self.assertEqual(self.sent("on_session_end")[0]["data"]["assistant_response"], "Which one?")
 
     def test_added_text_follows_the_tools_own_result(self):
         ctx, _ = self.started("added")

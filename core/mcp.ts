@@ -1,6 +1,6 @@
 import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
-import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
+import { isStructuredRef, projectOf } from "./refs";
 import { meetsMinimum } from "./kata-cli";
 import { LIMITS } from "./limits";
 
@@ -142,7 +142,7 @@ export type McpRoute = ReturnType<typeof createMcpRoute>;
 export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };
 
 // Kata's `qualified_ref` is `<project>#<ref>` of the issue's own `ref`. A server that covers several projects gives `ref` qualified too (Kata 0.28.0).
-const issueRef = (value: unknown): string | undefined => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && QUALIFIED_REF_ONLY.test(value.qualified_ref) && (value.ref === value.qualified_ref || value.qualified_ref.endsWith(`#${value.ref}`)) ? value.qualified_ref : undefined;
+const issueRef = (value: unknown): string | undefined => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && isStructuredRef(value.qualified_ref) && (value.ref === value.qualified_ref || value.qualified_ref.endsWith(`#${value.ref}`)) ? value.qualified_ref : undefined;
 const projectName = (value: unknown): string | undefined => isRecord(value) && typeof value.name === "string" && value.name ? value.name : undefined;
 
 // The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;

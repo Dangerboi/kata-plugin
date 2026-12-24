@@ -44,7 +44,7 @@ function parseTask(text: string): NativePhase[] {
 	for (const line of text.split(/\r?\n/)) {
 		const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
 		if (heading) { name = heading[1]; continue; }
-		const item = /^\s*(?:[-*+]\s+)?\[([ /xX])\]\s+(.+?)\s*$/.exec(line);
+		const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\[([ /xX])\]\s+(.+?)\s*$/.exec(line);
 		if (!item) continue;
 		let phase = phases.at(-1);
 		if (phase?.name !== name) phases.push(phase = { name, tasks: [] });
@@ -198,7 +198,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
 			state.hookTried = now;
 			// With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report; a payload without rootConversationId gets nothing supplied, so it is told as with the switch off.
-			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE }).catch(file.debug)]);
+			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE, status: "" }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
 		try { return await fn({ core, root, ctx, state, files: file, rootId, claim, child }); }

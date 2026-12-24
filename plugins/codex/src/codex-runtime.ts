@@ -10,7 +10,7 @@ import type { Ledger } from "../core/session-ledger";
 import { ID_CHAR } from "../core/refs";
 import { hostSettings } from "../core/settings";
 import type { Supplier } from "../core/agent-hook";
-import { WORDING } from "./host-wording";
+import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
 
 export type CodexState = FileState & {
@@ -187,7 +187,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       state,
       save: async entries => { state.entries = entries; await lock.save(() => captured()); },
       settings,
-      options: { closeParent: "shutdown", mirror: true, wholeList: true, wording: WORDING, delegateHost: { observes: true } },
+      options: { closeParent: "shutdown", mirror: true, wholeList: true, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true } },
       pendingKeepMs: CALL_KEEP_MS,
     });
     const { root } = file;

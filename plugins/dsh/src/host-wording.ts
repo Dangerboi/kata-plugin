@@ -1,4 +1,5 @@
 import { listRules, OWN_LIST_WORDING, RULES, wontfixCommand, type ToolWording } from "../core/wording";
+import { shellRef } from "../core/refs";
 
 // `todo_write` takes the whole list, items `{content, status}`, and no other parameter, so the advice names Kata commands for a ref, a takeover, a drop.
 const KEEP_OR_WONTFIX = `Keep the items in the list, or close their issues with ${wontfixCommand("<ref>")} first, then send the whole list again.`;
@@ -22,7 +23,7 @@ export const WORDING: ToolWording = {
 		dropFirst: KEEP_OR_WONTFIX,
 		appendFirst: KEEP_OR_WONTFIX,
 		// dsh items carry no evidence, so the confirmed close is made in the shell and the list sent after it.
-		mergedConfirmed: (ref, url) => `Close it in your shell with kata close ${ref} --done --message '<what changed and how it was verified>' --pr ${url} --confirmed c:<claim>, then send the list with todo_write again.`,
+		mergedConfirmed: (ref, url) => `Close it in your shell with kata close ${shellRef(ref)} --done --message '<what changed and how it was verified>' --pr ${url} --confirmed c:<claim>, then send the list with todo_write again.`,
 		doneAgain: "Then send the list with todo_write again.",
 		unresolved: `Keep the item in the list or replace it with an open ticket of yours; close an existing issue with ${wontfixCommand("<ref>")} before rewording it.`,
 		reminderNext: `Continue working, keep the items in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}; record a wait with kata comment <ref> --body-stdin.`,

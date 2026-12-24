@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { createKata, MINIMUM_VERSION, NO_JOB } from "../../core/kata-cli";
+import { createKata, MINIMUM_VERSION, NO_JOB, reasonOf, type ConfiguredValues } from "../../core/kata-cli";
 import { closeEnv, type Exec } from "../../core/platform";
+import { itemTicket } from "../../core/refs";
 import { nodePlatform } from "../../core/node-host";
 
 // Counts the `kata show` calls that reach Kata, and keeps the context each call was handed; every other call succeeds with an empty issue.
@@ -83,3 +84,118 @@ test("only a close carries the transcript environment: the switch is passed only
   expect(closeEnv(env, ["close", "ab12"], "omp", undefined)).toEqual({ KATA_CLOSE_TRANSCRIPT_ENABLED: "false" });
 });
 
+
+test("a call Kata refuses over a configured ref, project or teammate names the variable or option behind it", async () => {
+  const refusal = (exit: number, error: Record<string, unknown>): Exec => async (_file, args) => args[0] === "version"
+    ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) }
+    : { code: exit, stdout: "", stderr: JSON.stringify({ error }) };
+  const failure = (exit: number, error: Record<string, unknown>, configured: ConfiguredValues, args: string[]) =>
+    createKata({ path: nodePlatform.path, exec: refusal(exit, error), executable: "kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {}, configured: () => configured })
+      .run(NO_JOB, args, "/w").then(() => "", (thrown: Error) => thrown.message);
+  const ref = { name: "KATA_REF", value: "zzzz" }, project = { name: "the defaultProject option", value: "takeinit" }, teammate = { name: "KATA_TEAMMATE", value: "a b" };
+  const missing = { code: "issue_not_found", message: "issue not found" };
+  expect(await failure(4, missing, { ref }, ["show", "zzzz"])).toContain('(check KATA_REF="zzzz")');
+  expect(await failure(4, { code: "project_not_initialized", message: "project takeinit is not registered", data: { project: "takeinit" } }, { ref, project }, ["create", "x", "--project", "takeinit"]))
+    .toContain('(check the defaultProject option="takeinit")');
+  expect(await failure(3, { message: "teammate must be 1-64 ASCII letters" }, { teammate }, ["list"])).toContain('(check KATA_TEAMMATE="a b")');
+  expect(await failure(4, missing, { ref, project, teammate: { name: "KATA_TEAMMATE", value: "ok" } }, ["show", "other"])).not.toContain("check");
+});
+
+test("a reason cut short keeps the variable to check after Kata's words", async () => {
+  const exec: Exec = async (_file, args) => args[0] === "version"
+    ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) }
+    : { code: 4, stdout: "", stderr: JSON.stringify({ error: { code: "issue_not_found", message: "not found ".repeat(40) } }) };
+  const error = await createKata({ path: nodePlatform.path, exec, executable: "kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {}, configured: () => ({ ref: { name: "KATA_REF", value: "zzzz" } }) })
+    .run(NO_JOB, ["show", "zzzz"], "/w").then(() => undefined, (thrown: unknown) => thrown);
+  const reason = reasonOf(error, 40);
+  expect(reason).toEndWith(' (check KATA_REF="zzzz")');
+  expect(reason.length).toBe(40 + ' (check KATA_REF="zzzz")'.length);
+});
+
+// One client over its own project list, as each core has.
+function listing(...projects: string[]) {
+  const store = { names: projects, reads: 0, broken: false };
+  const exec: Exec = async (_file, args) => {
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
+    store.reads++;
+    return store.broken ? { code: 1, stdout: "", stderr: "list refused" } : { code: 0, stdout: JSON.stringify({ projects: store.names.map((name, id) => ({ id, name })) }) };
+  };
+  const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => undefined, session: () => "session", debug() {} });
+  return { kata, store };
+}
+
+test("a name the held list lacks reads it again once per operation, and a dropped list is read again", async () => {
+  const { kata, store } = listing("w");
+  await kata.learnNames(NO_JOB, ["plain", "See issue ", undefined], "/w");
+  expect(store.reads).toBe(0);
+  await kata.projects(NO_JOB, "/w");
+  await kata.operation(NO_JOB, async job => {
+    await kata.learnNames(job, ["Late App", "Claim App"], "/w");
+    await kata.learnNames(job, ["Claim App"], "/w");
+  });
+  expect(store.reads).toBe(2);
+  store.names = ["w", "Late App"];
+  await kata.operation(NO_JOB, job => kata.learnNames(job, ["Late App"], "/w"));
+  await kata.operation(NO_JOB, job => kata.learnNames(job, ["Late App"], "/w"));
+  expect(store.reads).toBe(3);
+  store.names = ["w", "Renamed App"];
+  kata.forgetProjects();
+  await kata.learnNames(NO_JOB, ["Late App"], "/w");
+  expect([...kata.names().listed]).toEqual(["w", "Renamed App"]);
+  expect([...kata.names().earlier]).toContain("Late App");
+  store.broken = true;
+  await expect(kata.learnNames(NO_JOB, ["Other App"], "/w")).rejects.toThrow("list refused");
+});
+
+// A client whose list reads answer when the test says so.
+function deferred() {
+  const answers: ((names: string[]) => void)[] = [], arrived = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const exec: Exec = async (_file, args) => {
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
+    const { promise, resolve } = Promise.withResolvers<string[]>();
+    answers.push(resolve);
+    arrived[answers.length - 1]!.resolve();
+    const names = await promise;
+    return { code: 0, stdout: JSON.stringify({ projects: names.map((name, id) => ({ id, name })) }) };
+  };
+  const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => undefined, session: () => "session", debug() {} });
+  // Awaits the read itself, so one that never starts times the test out instead of spinning.
+  const started = (count: number) => arrived[count - 1]!.promise;
+  return { kata, answers, started };
+}
+
+test("of two overlapping reads for a plan item, the older answer is not held", async () => {
+  const { kata, answers, started } = deferred();
+  const older = kata.learnNames(NO_JOB, ["Late App"], "/w");
+  await started(1);
+  const newer = kata.learnNames(NO_JOB, ["Late App"], "/w");
+  await started(2);
+  answers[1]!(["Renamed App"]);
+  await newer;
+  answers[0]!(["Late App"]);
+  await older;
+  expect((await kata.projects(NO_JOB, "/w")).map(p => p.name)).toEqual(["Renamed App"]);
+});
+
+test("a read of the list that answers after a later one is not held", async () => {
+  const { kata, answers, started } = deferred();
+  const older = kata.learnNames(NO_JOB, ["Late App"], "/w");
+  await started(1);
+  const newer = kata.projects(NO_JOB, "/w", true);
+  await started(2);
+  answers[1]!(["Renamed App"]);
+  await newer;
+  answers[0]!(["Late App"]);
+  await older;
+  expect((await kata.projects(NO_JOB, "/w")).map(p => p.name)).toEqual(["Renamed App"]);
+  expect([...kata.names().listed]).toEqual(["Renamed App"]);
+});
+
+test("two clients in one process keep the names each listed", async () => {
+  const one = listing("Late App"), two = listing("Claim App");
+  await one.kata.learnNames(NO_JOB, ["Late App"], "/w");
+  await two.kata.learnNames(NO_JOB, ["Claim App"], "/w");
+  expect(itemTicket("Late App#ab12: fix it", one.kata.names())?.ref).toBe("Late App#ab12");
+  expect(itemTicket("Claim App#ab12: fix it", one.kata.names())).toBeUndefined();
+  expect(itemTicket("Late App#ab12: fix it", two.kata.names())).toBeUndefined();
+});

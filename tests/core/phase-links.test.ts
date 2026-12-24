@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { ompCore } from "../support/core-host";
-import { EVIDENCE, hostTimers, later, MESSAGE, unique } from "../support/kata-fixture";
+import { EVIDENCE, hostTimers, later, MESSAGE, MISSING_ID, unique } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import type { NativePhase } from "../../core/native-mirror";
 
@@ -206,7 +206,7 @@ test("a create Kata refuses because a blocker is gone fails the call and leaves 
   const a = lead();
   fault.holding = async args => {
     if (args[0] !== "create") return;
-    for (let at = args.indexOf("--blocked-by"); at >= 0; at = args.indexOf("--blocked-by", at + 1)) args[at + 1] = `${PROJECT}#zzzz`;
+    for (let at = args.indexOf("--blocked-by"); at >= 0; at = args.indexOf("--blocked-by", at + 1)) args[at + 1] = `${PROJECT}#${MISSING_ID}`;
   };
   const result = await call(a, "init", phases(["A", ["Gone a"]], ["B", ["Gone b"]]));
   expect(result.failed).toBeTruthy();

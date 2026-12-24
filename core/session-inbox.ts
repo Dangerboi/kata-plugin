@@ -4,7 +4,7 @@ import type { AgentView } from "./delegates";
 import type { Asked, SessionState } from "./engine-state";
 import { sessionIdOf as sid, type HostContext } from "./host-types";
 import { countInbox, createInboxFollower, createReplyStore, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxCounts, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
-import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata, reasonOf } from "./kata-cli";
 import { findKataToml } from "./kata-toml";
 import { LIMITS } from "./limits";
 import { digest, isSessionAddress } from "./model";
@@ -18,7 +18,7 @@ import { contractSourceMissingNotice, contractStubLine, contractUnreadNotice, de
 
 // What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 // process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
-type PromptReads = { cwd: string; recipient: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
+type PromptReads = { cwd: string; recipient: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; missingSource?: string; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
 // Where the inbox address comes from: KATA_INBOX_USER unset, a person's own inbox (a bare actor: requests written for them, read by
 // kata inbox and tern-kata's Attention Page, never instructions for this session), or a session inbox (`<actor>/<teammate>`).
 type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
@@ -76,6 +76,8 @@ export interface SessionInbox {
 	// The contract the lead's reads hold: its text and the error that stopped it, and the configured source.
 	contractOf(ctx: HostContext): { contract?: string; error?: string };
 	contractSource(): string | undefined;
+	// Whether the configured contract source was missing, so the contract is Kata's built-in one (before a fetch: whether it is missing now).
+	contractMissing(ctx: HostContext): Promise<boolean>;
 }
 
 // What the inbox takes from the engine.
@@ -124,6 +126,8 @@ export const sessionName = (prefix: string, path: Pick<Platform["path"], "basena
 export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
 	const contractSourceSetting = () => { const value = e.setting("KATA_CONTRACT_SOURCE")?.trim(); return value ? e.home(value) : undefined; };
+	// Kata resolves a relative value against the session folder and keeps it inside; only this check resolves it here.
+	const sourceExists = (cwd: string, source: string) => platform.realpath(platform.path.resolve(cwd, source)).then(() => true, () => false);
 	const inboxIntervalMs = () => inboxPollMs(e.setting("KATA_INBOX_POLL_SECONDS"));
 	const { state, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead, signals, currentId, currentCtx } = e;
 	const leadReads = new Map<string, PromptReads>();
@@ -141,7 +145,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const failed = kataErrorOf(error);
 		// A custom source's reason is Kata's own text; the default fetch keeps the command that failed in front of it.
 		const text = custom && failed && !failed.info.killed && !failed.info.notRun && failed.info.detail ? failed.info.detail : messageOf(error);
-		return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
+		return reasonOf(error, 80, text) || "unknown error";
 	};
 
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
@@ -219,15 +223,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			const configured = contractSourceSetting();
 			entry.pending = (async () => {
 				if (!await probe(job, cwd)) return;
-				if (configured) {
-					// Kata resolves a relative value against the session folder and keeps it inside; only the check resolves here.
-					try { await platform.realpath(platform.path.resolve(cwd, configured)); }
-					catch {
-						if (!entry.missingSourceWarned && uiOf(ctx)?.notify) {
-							entry.missingSourceWarned = true;
-							uiOf(ctx)?.notify?.(contractSourceMissingNotice(configured), "warning");
-						}
-					}
+				entry.missingSource = configured && !await sourceExists(cwd, configured) ? configured : undefined;
+				if (entry.missingSource && !entry.missingSourceWarned && uiOf(ctx)?.notify) {
+					entry.missingSourceWarned = true;
+					uiOf(ctx)?.notify?.(contractSourceMissingNotice(entry.missingSource), "warning");
 				}
 				const raw = await kata.run(job, ["agent-contract-hook", "--source", configured ?? "kata-agent-contract-hook"], cwd, { timeout: LIMITS.contractFetchMs, workspace: false });
 				let output: any;
@@ -515,5 +514,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		},
 		contractOf(ctx) { const reads = leadReads.get(leadKey(sid(ctx))); return { contract: reads?.contract, error: reads?.contractError }; },
 		contractSource: contractSourceSetting,
+		async contractMissing(ctx) {
+			const configured = contractSourceSetting(), reads = leadReads.get(leadKey(sid(ctx)));
+			if (!configured) return false;
+			return reads?.contract ? reads.missingSource === configured : !await sourceExists(reads?.cwd ?? ctx.cwd, configured);
+		},
 	};
 }

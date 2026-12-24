@@ -2,7 +2,7 @@
 type: Guide
 title: Developing kata-plugin
 description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes, dsh, Antigravity and Claude Code, docs frontmatter, the changelog and releases.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-22T19:21:33Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T00:25:00Z" }
 ---
 
 # Development
@@ -140,7 +140,7 @@ The prompt sections are named once, by `PROMPT_TAGS` and `tagged` in `core/wordi
 - `core/refs.ts`: the ref grammar: qualified refs, `qualify`, `shortIdOf`, `sameRef`, `hasRef` for a ref as a plan or an agent names it, `wholeRef`, and the comment-handle builders (`handleSuffix`, `uidSuffix`, `commentHandle`).
 - `core/wording.ts`: the sentences the model reads about the plan and the todo tool: `ToolWording`, the default `TODO_WORDING`, omp's `NATIVE_WORDING`, `RULES`, the `todo` tool's description and parameters (`DESCRIPTION`, `TODO_PARAMS`), `listRules` (the one template of the rules a mirror host's prompt carries), the plan render, the reminder, the one-time lines the engine and its modules tell, and the refusals of a whole-list tool (`listRefusal` and its lines: `core/list-diff.ts` and `core/list-apply.ts` build no sentence of their own). A host whose own tool differs words it in `src/host-wording.ts` (OpenCode, dsh, Codex, Antigravity, Hermes); the core's messages name the host's tool through the `wording` option.
 - `core/limits.ts`: the one table of waits, timeouts and caps (`LIMITS`); [Limits](explanation/limits.md) says what each bound means for a host.
-- `core/kata-cli.ts`: the Kata runner (`createKata`): every call, its error envelope (`KataError`, `isKataCode`, `outageOf`), the registered-project list refs are pinned against, `MINIMUM` (the oldest Kata the plugins support, `MINIMUM_VERSION`), `Job` and `NO_JOB`, and the operation a job's reads are reused in (`operation`, `fresh`).
+- `core/kata-cli.ts`: the Kata runner (`createKata`): every call, its error envelope (`KataError`, `isKataCode`, `outageOf`), the registered-project list refs are pinned against and the project names a plan item is read by (`names`, one set per client), `MINIMUM` (the oldest Kata the plugins support, `MINIMUM_VERSION`), `Job` and `NO_JOB`, and the operation a job's reads are reused in (`operation`, `fresh`).
 - `core/kata-toml.ts`: reads a folder's `.kata.toml` without starting the daemon (`findKataToml`, `projectOfToml`).
 - `core/agent-hook.ts`: `readAgentHooks` reads `kata agent-hook status <harness> --json` (user scope, and project scope for the workspace) to learn whether Kata's own hook supplies the contract and the attention, and whether its harness can write attention at all; `hookFix` names the fix. Hermes asks it through `core.session.agentHooks`.
 
