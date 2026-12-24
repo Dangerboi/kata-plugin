@@ -25,6 +25,10 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A path setting that starts with `~/` (the Kata executable, the debug file) is read as a path in the home folder. Thanks to @salmonumbrella ([#724](https://github.com/Dangerboi/kata-plugin/issues/724)).
 - An error Kata gives over a configured ref, default project or teammate names the variable or option to check. Thanks to @salmonumbrella ([#725](https://github.com/Dangerboi/kata-plugin/issues/725)).
 
+#### Contract
+
+- A subagent no longer gets the lead's Kata contract, which told it to claim and create issues. Thanks to @salmonumbrella ([#726](https://github.com/Dangerboi/kata-plugin/issues/726)).
+
 #### Plans
 
 - A claim, close or create made through a Kata MCP server that covers several projects counts again: since Kata 0.28.0 such a server gives an issue's ref with its project (`project#ab12`), and the plugin dropped the result.
@@ -44,6 +48,8 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A step that starts with `PR#1234:`, `issue#1234:` or `GH#1234:` is a plain step, unless a Kata project has that name. Thanks to @salmonumbrella ([#818](https://github.com/Dangerboi/kata-plugin/issues/818)).
 - The `kata` commands the plugin prints quote a ref whose project name has a space. Thanks to @salmonumbrella ([#796](https://github.com/Dangerboi/kata-plugin/issues/796)).
 - The reason of a dropped item no longer ends in two full stops in the texts the plugin writes. Thanks to @salmonumbrella ([#791](https://github.com/Dangerboi/kata-plugin/issues/791)).
+- The note that a cited test never succeeded is right for tests run in a subshell, quoted or continued over lines, and silent when the plugin could not keep a long command. A run in one folder no longer stands for a test cited in another. Thanks to @salmonumbrella ([#567](https://github.com/Dangerboi/kata-plugin/issues/567), [#684](https://github.com/Dangerboi/kata-plugin/issues/684), [#765](https://github.com/Dangerboi/kata-plugin/issues/765)).
+- A `done` that cites a test the plugin never saw succeed says so, as a `kata close` in the shell does. Thanks to @salmonumbrella ([#568](https://github.com/Dangerboi/kata-plugin/issues/568)).
 
 #### Delegates
 
@@ -58,6 +64,18 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - Asking a finished subagent something leaves its item alone when the item is blocked or is done but for its pull request: the answer is a comment, and the item keeps waiting. Thanks to @salmonumbrella ([#808](https://github.com/Dangerboi/kata-plugin/issues/808)).
 - A finished subagent's review mark goes only once the subagent works again (its first tool call), not when it is asked a question. Thanks to @salmonumbrella ([#717](https://github.com/Dangerboi/kata-plugin/issues/717)).
 - When a subagent's only report was a question and it then closes its item without a comment, its last report is added. Thanks to @salmonumbrella ([#737](https://github.com/Dangerboi/kata-plugin/issues/737)).
+- A subagent's `kata inbox` reads its own address, and its reads with `--all` or `--project-id` run without an added `--project` or `--workspace`. Thanks to @salmonumbrella ([#799](https://github.com/Dangerboi/kata-plugin/issues/799), [#813](https://github.com/Dangerboi/kata-plugin/issues/813)).
+- "Leave every (or any, or all) Kata issue open" in a subagent's task keeps its issue open, as "leave the Kata issue open" does. Thanks to @salmonumbrella ([#551](https://github.com/Dangerboi/kata-plugin/issues/551)).
+- A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
+
+#### Inbox and attention
+
+- A second teammate's request on the same issue in the same words is delivered. Thanks to @salmonumbrella ([#620](https://github.com/Dangerboi/kata-plugin/issues/620)).
+- An inbox read that failed, or an address Kata has not named yet, is not reported as an emptied inbox. Thanks to @salmonumbrella ([#687](https://github.com/Dangerboi/kata-plugin/issues/687)).
+- A withdrawn request is announced once. Thanks to @salmonumbrella ([#644](https://github.com/Dangerboi/kata-plugin/issues/644)).
+- A reread that failed after a reset, a deletion or a restore is tried again, and an update that arrived earlier no longer overwrites a newer read. Thanks to @salmonumbrella ([#611](https://github.com/Dangerboi/kata-plugin/issues/611), [#658](https://github.com/Dangerboi/kata-plugin/issues/658)).
+- With the live inbox off, a request enters the conversation once instead of at every step. Thanks to @salmonumbrella ([#728](https://github.com/Dangerboi/kata-plugin/issues/728)).
+- The suggested `kata notify` command works when the user name has a space. Thanks to @salmonumbrella ([#804](https://github.com/Dangerboi/kata-plugin/issues/804)).
 
 #### Repository content
 
@@ -67,6 +85,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - The status says that Kata's built-in contract is in use when the configured contract file does not exist. Thanks to @salmonumbrella ([#779](https://github.com/Dangerboi/kata-plugin/issues/779)).
 - `/kata inbox` says why the session has no inbox address of its own. Thanks to @salmonumbrella ([#778](https://github.com/Dangerboi/kata-plugin/issues/778)).
+- A request whose title is not known is listed without one instead of with an empty title. Thanks to @salmonumbrella ([#722](https://github.com/Dangerboi/kata-plugin/issues/722)).
 
 ## [0.7.0] - 2026-12-20
 

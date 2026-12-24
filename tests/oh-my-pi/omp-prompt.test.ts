@@ -319,7 +319,7 @@ test("a request delivered as a message of its own is told withdrawn although no 
   const delivered = { type: "message", message: { role: "user", content: [{ type: "text", text: deliveryText("kp#ab12", "alice/lead", { from: "alice", message: "stop" } as never) }] } };
   for (const seenStanding of [true, false]) {
     const branch: any[] = [];
-    const replay = promptReplay({ delivered: () => {} });
+    const replay = promptReplay({ delivered: () => {} }, () => {});
     const turn = (sections: { inbox: string; inboxTold?: true }) => {
       const message = replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, sections, false)?.message;
       if (message) branch.push({ type: "custom_message", ...message });
@@ -334,7 +334,7 @@ test("a request delivered as a message of its own is told withdrawn although no 
 });
 
 test("a contract already in the prompt is not added again when only its surrounding whitespace differs", () => {
-  const replay = promptReplay({ delivered: () => {} });
+  const replay = promptReplay({ delivered: () => {} }, () => {});
   const built = replay.build({ systemPrompt: ["<other>\nthe whole contract\n</other>"] }, { sessionManager: { getBranch: () => [] } }, { contract: "the whole contract\n\n" }, false);
   expect(built?.systemPrompt).toBeUndefined();
 });

@@ -3129,7 +3129,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the lead labels it only when its output holds Kata's success line for the close, or Kata's close event names this session.
 			if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
-				if (workspace && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) {
+				if (workspace && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
 					const bound = currentId;
 					await bounded(serial(async job => {
 						if (bound !== currentId) return;

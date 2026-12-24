@@ -11878,31 +11878,36 @@ function delegatesTitle(first, second, count) {
 }
 var DENIED_CLAIM = /already_claimed|not_found/;
 var CLAIM_ERROR = /^\s*ERR claim\b/m;
-var closeLanded = (text, ref) => text.split(`
-`).some((row, at, rows) => {
-  const line = row.trim();
-  const named = /^OK close (\S+)$/.exec(line)?.[1] ?? (rows[at + 1]?.startsWith("Reminder: closing asserts ") ? /^(\S+) .*\[closed\]$/.exec(line)?.[1] : undefined);
-  return !!named && sameRef(named, ref);
-});
-var claimLanded = (text, claim, others = []) => {
-  const twins = others.filter((other) => shortIdOf(other.ref) === shortIdOf(claim.ref) && !(other.ref === claim.ref && other.folder === claim.folder));
+var jsonRow = (line) => {
+  if (!line.startsWith("{"))
+    return;
+  try {
+    return JSON.parse(line) ?? undefined;
+  } catch {
+    return;
+  }
+};
+var jsonRef = (issue) => typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
+var landed = (text, call, others, named) => {
+  const twins = others.filter((other) => shortIdOf(other.ref) === shortIdOf(call.ref) && !(other.ref === call.ref && other.folder === call.folder));
   return text.split(`
-`).some((row) => {
-    const line = row.trim();
-    let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
-    if (!named && line.startsWith("{")) {
-      try {
-        const issue = JSON.parse(line)?.issue;
-        named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
-      } catch {}
-    }
-    if (!named || !sameRef(named, claim.ref))
+`).some((row, at, rows) => {
+    const name = named(row.trim(), rows[at + 1]?.trim() ?? "");
+    if (!name || !sameRef(name, call.ref))
       return false;
-    if (isQualifiedRef(named))
-      return isQualifiedRef(claim.ref) || !twins.some((other) => !isQualifiedRef(other.ref) || other.ref === named);
+    if (isQualifiedRef(name))
+      return isQualifiedRef(call.ref) || !twins.some((other) => !isQualifiedRef(other.ref) || other.ref === name);
     return twins.length === 0;
   });
 };
+var claimLanded = (text, claim, others = []) => landed(text, claim, others, (line) => /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1] ?? jsonRef(jsonRow(line)?.issue));
+var closeLanded = (text, close, others) => landed(text, close, others, (line, next) => {
+  const printed = /^OK close (\S+)$/.exec(line)?.[1] ?? (next.startsWith("Reminder: closing asserts ") ? /^(\S+) .*\[closed\]$/.exec(line)?.[1] : undefined);
+  if (printed)
+    return printed;
+  const row = jsonRow(line);
+  return row?.changed === true && row.event?.type === "issue.closed" ? jsonRef(row.issue) : undefined;
+});
 function delegateHost(host, id) {
   const lead = host.delegateStore;
   return {
@@ -15262,6 +15267,8 @@ ${planText}` : planText;
     }), ctx.cwd, event.deadline);
     if (session !== currentId)
       return;
+    const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
+    const quotable = calls.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
     const pendingPins = [];
     const within = (cap) => untilDeadline(cap, event.deadline);
     for (const found of calls) {
@@ -15289,7 +15296,7 @@ ${planText}` : planText;
       }
       if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
-        if (workspace && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) {
+        if (workspace && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
           const bound = currentId;
           await bounded(serial(async (job) => {
             if (bound !== currentId)
@@ -15300,7 +15307,7 @@ ${planText}` : planText;
             const resolved = await kata.qualify(job, shown, workspace, ref);
             if (bound !== currentId || isPlanTask(resolved))
               return;
-            if ((closeLanded(textOf(event.content), resolved) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId)
+            if ((!quotable && closeLanded(textOf(event.content), { ref: resolved, folder: workspace }, closes.filter((c) => c.call !== found && !(c.ref === ref && c.folder === workspace))) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId)
               labelLead(resolved, ctx);
           }).catch(debug), within(LIMITS.boundMs));
         }

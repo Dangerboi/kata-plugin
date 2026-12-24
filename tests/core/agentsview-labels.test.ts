@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { createLabels } from "../../core/agentsview";
 import { LIMITS } from "../../core/limits";
-import { learnProjects } from "../../core/refs";
 import { finishes, MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { kataMcp } from "../support/mcp-fixture";
@@ -178,7 +177,6 @@ test("a piped close in a project the ref grammar cannot read is labelled too", a
   const a = lead(), name = "delegates+test";
   await kata(["projects", "create", name, "--json"]);
   const ref = `${name}#${(await kata(["create", "Plus ticket", "--project", name, "--json"])).issue.short_id}`;
-  learnProjects([name]);
   await kata(["close", ref, "--done", "--test", "true", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"], undefined, transcript(a.id));
   await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
   await a.core.tools.idle(IDLE_MS);
