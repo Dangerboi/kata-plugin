@@ -2,7 +2,7 @@
 type: Reference
 title: Claude Code plugin settings and behavior
 description: Reference for the kata-cc Claude Code mod, covering settings, the todo tool, delegates, shell handling, Kata refs in repository content, session settling, display, the live inbox and AgentsView labels.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:41:03Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-24T00:25:00Z" }
 ---
 
 # Claude Code reference
@@ -123,7 +123,7 @@ Closing the terminal or killing Claude Code runs no hooks: work left open is fin
 
 The mod draws in the terminal UI, and in the desktop Code tab and the VS Code chat panel where Claude Code draws mods. `claude -p` and the Agent SDK run the hooks and draw nothing.
 
-- **Plan band** above the prompt: `Kata plan 2/5 · 1 blocked · ▶ active task`, with a progress bar. Once every task is completed or dropped the band goes; the checklist card of the call that finished the plan stays. When Claude Code refuses the `todo` tool with `No such tool available: todo` while its list still names it, the band reads `Kata: todo is unavailable in this session; use the kata CLI` instead, the session shows that line once as a notice, and the next prompt tells the model to finish the plan with `kata create`, `kata comment` and `kata close`. The band returns once a `todo` call reaches the plugin again, and a new session (`/clear`, `/resume`) starts without it.
+- **Plan band** above the prompt: `Kata plan 2/5 · 1 blocked · ▶ active task`, with a progress bar. Once every task is completed or dropped the band goes. When a `todo` call finished the plan, its checklist card stays; a last item closed by a delegate leaves no new card. When Claude Code refuses the `todo` tool with `No such tool available: todo` while its list still names it, the band reads `Kata: todo is unavailable in this session; use the kata CLI` instead, the session shows that line once as a notice, and the next prompt tells the model to finish the plan with `kata create`, `kata comment` and `kata close`. The band returns once a `todo` call reaches the plugin again, and a new session (`/clear`, `/resume`) starts without it.
 - **Checklist card** under each of the lead's `todo` calls, with the result's notice (a deleted parent, a close Kata deferred) above the checklist. Each task's ref links to its Kata issue's web page when Kata gives one and the `refLinks` setting is on ([Settings](#settings)); a ticket item shows its ref once, where its text names it. A delegate's `todo` call keeps the engine's own row. A session-local plan (kept while Kata is unreachable) draws no band and no card.
 - **`#` ticket completion** in the prompt, with the same tokens as the [omp ticket references](oh-my-pi.md#ticket-references-in-the-prompt). A loaded list answers at once, whatever Kata is doing; only the first fill of a session's list waits, for 400 ms at most, beside the rows of other plugins.
 - **`/todo`** shows the plan; the subcommands `start`, `done`, `drop`, `rm`, `append`, `block`, `unblock`, `takeover`, `ref` and `workspace` change it, as in Pi.

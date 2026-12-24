@@ -46,9 +46,9 @@ const REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--rem
 // The options a held close does not keep: Kata's global ones (the plugin pins them again), and the revision guard and idempotency key a retry sets itself.
 export const UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
 
-export function callRefs(words: ShellWord[]): string[] {
+export function callRefs(words: ShellWord[], names: Iterable<string> = []): string[] {
 	const refs = new Set<string>();
-	const add = (value: string, qualifiedOnly = false) => { for (const part of value.split(",")) { const ref = part.trim(); if (isRefValue(ref) || (!qualifiedOnly && SHORT_ID_ONLY.test(ref))) refs.add(ref); } };
+	const add = (value: string, qualifiedOnly = false) => { for (const part of value.split(",")) { const ref = part.trim(); if (isRefValue(ref, names) || (!qualifiedOnly && SHORT_ID_ONLY.test(ref))) refs.add(ref); } };
 	for (const word of words) add(word.value.replace(/^--[^=]+=([^]*)$/, "$1"), true);
 	const parsed = shellOptions(words);
 	for (const option of REF_OPTIONS) for (const pair of parsed.occurrences.get(option) ?? []) add(pair[1]?.value ?? pair[0].value.slice(option.length + 1));
@@ -60,7 +60,8 @@ export function callRefs(words: ShellWord[]): string[] {
 // A Kata call's facts. `folder`: the parts the folder the call runs in resolves from (the call's cwd, the directories its prefix
 // commands set, and `--workspace`), or undefined when a `cd` left it unknown. `project`: an explicit `--project`. `target`: the issue
 // a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` other than a dry run names. `as`: the call passes `--as`.
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string };
+// `projects`: the call makes, renames or merges a project.
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -139,7 +140,7 @@ function substitutionLayout(segments: ReturnType<typeof commandSegments>) {
 }
 
 // `executable` and `vars` (names without `$`) are the spellings of Kata besides a path ending in `kata`, which `basename` tells.
-export function kataShell({ basename, executable, vars }: { basename: (path: string) => string; executable: string; vars: readonly string[] }) {
+export function kataShell({ basename, executable, vars, names }: { basename: (path: string) => string; executable: string; vars: readonly string[]; names?: () => Iterable<string> }) {
 	const isKata = (word: string) => (word.endsWith("kata") && basename(word) === "kata") || word === executable || vars.some(name => word === `$${name}` || word === `\${${name}}`);
 
 	function commands(command: string, callFolder?: string): Invocation[] {
@@ -160,7 +161,8 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
 			return {
-				kind, refs: callRefs(invocation.words), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
+				kind, refs: callRefs(invocation.words, names?.()), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
+				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
 				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
 			};

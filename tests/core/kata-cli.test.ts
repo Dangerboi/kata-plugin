@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createKata, MINIMUM_VERSION, NO_JOB, reasonOf, type ConfiguredValues } from "../../core/kata-cli";
 import { closeEnv, type Exec } from "../../core/platform";
+import { itemTicket } from "../../core/refs";
 import { nodePlatform } from "../../core/node-host";
 
 // Counts the `kata show` calls that reach Kata, and keeps the context each call was handed; every other call succeeds with an empty issue.
@@ -111,23 +112,46 @@ test("a reason cut short keeps the variable to check after Kata's words", async 
   expect(reason.length).toBe(40 + ' (check KATA_REF="zzzz")'.length);
 });
 
-test("an unknown project name reads the list once more, once per list, and a failed read is told", async () => {
-  let names = ["w"], reads = 0, broken = false;
+// One client over its own project list, as each core has.
+function listing(...projects: string[]) {
+  const store = { names: projects, reads: 0, broken: false };
   const exec: Exec = async (_file, args) => {
     if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
-    reads++;
-    return broken ? { code: 1, stdout: "", stderr: "list refused" } : { code: 0, stdout: JSON.stringify({ projects: names.map((name, id) => ({ id, name })) }) };
+    store.reads++;
+    return store.broken ? { code: 1, stdout: "", stderr: "list refused" } : { code: 0, stdout: JSON.stringify({ projects: store.names.map((name, id) => ({ id, name })) }) };
   };
   const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => undefined, session: () => "session", debug() {} });
-  await kata.learnNames(NO_JOB, ["plain", undefined], "/w");
-  expect(reads).toBe(0);
+  return { kata, store };
+}
+
+test("a name the held list lacks reads it again once per operation, and a dropped list is read again", async () => {
+  const { kata, store } = listing("w");
+  await kata.learnNames(NO_JOB, ["plain", "See issue ", undefined], "/w");
+  expect(store.reads).toBe(0);
   await kata.projects(NO_JOB, "/w");
-  await kata.learnNames(NO_JOB, ["See issue "], "/w");
-  await kata.learnNames(NO_JOB, ["See issue "], "/w");
-  expect(reads).toBe(2);
-  names = ["w", "Late App"];
+  await kata.operation(NO_JOB, async job => {
+    await kata.learnNames(job, ["Late App", "Claim App"], "/w");
+    await kata.learnNames(job, ["Claim App"], "/w");
+  });
+  expect(store.reads).toBe(2);
+  store.names = ["w", "Late App"];
+  await kata.operation(NO_JOB, job => kata.learnNames(job, ["Late App"], "/w"));
+  await kata.operation(NO_JOB, job => kata.learnNames(job, ["Late App"], "/w"));
+  expect(store.reads).toBe(3);
+  store.names = ["w", "Renamed App"];
+  kata.forgetProjects();
   await kata.learnNames(NO_JOB, ["Late App"], "/w");
-  expect(reads).toBe(3);
-  broken = true;
+  expect([...kata.names().listed]).toEqual(["w", "Renamed App"]);
+  expect([...kata.names().earlier]).toContain("Late App");
+  store.broken = true;
   await expect(kata.learnNames(NO_JOB, ["Other App"], "/w")).rejects.toThrow("list refused");
+});
+
+test("two clients in one process keep the names each listed", async () => {
+  const one = listing("Late App"), two = listing("Claim App");
+  await one.kata.learnNames(NO_JOB, ["Late App"], "/w");
+  await two.kata.learnNames(NO_JOB, ["Claim App"], "/w");
+  expect(itemTicket("Late App#ab12: fix it", one.kata.names())?.ref).toBe("Late App#ab12");
+  expect(itemTicket("Claim App#ab12: fix it", one.kata.names())).toBeUndefined();
+  expect(itemTicket("Late App#ab12: fix it", two.kata.names())).toBeUndefined();
 });

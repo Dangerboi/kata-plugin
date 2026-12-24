@@ -4,7 +4,7 @@ import { EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Chang
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
-import { projectOf, shellRef, shortIdOf, itemTicket } from "./refs";
+import { projectOf, shellRef, shortIdOf, ticketAction } from "./refs";
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
 const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
@@ -201,7 +201,7 @@ const closeStart = (ref: string) => `kata close ${shellRef(ref)} --done --messag
 // `noTest`: the work touched only files no test exercises, so the evidence a test is not asked for comes first.
 export const closeCommand = (ref: string, noTest = false) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${noTest ? NO_TEST_FLAGS : CLOSE_EVIDENCE_FLAGS}`;
 // A native host's open item as a row that names it by its Kata ref: the item's text without the ticket's ref that a ticket item starts with (the row prints that ref itself).
-export const itemRow = (content: string, ref: string): { ref: string; text: string } => ({ ref, text: itemTicket(content)?.action ?? content });
+export const itemRow = (content: string, ref: string, ticket: boolean): { ref: string; text: string } => ({ ref, text: ticket ? ticketAction(content) : content });
 
 // The hidden message that goes with a native host's stop-time reminder, whose own text names the open items without their refs. `ticket`: the row is a ticket item.
 export function reminderRefs(rows: { ref: string; text: string; ticket: boolean }[]): string {
@@ -568,6 +568,7 @@ export const ticketClosedLine = (ticket: string, content: string, successor?: Su
 	: `Kata ticket ${ticket} ("${content}") is already closed${successor ? ` as ${closedAs(successor)}, which is closed too` : ""}; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
 export const itemNotCreatedLine = (content: string, why: string) => `Todo item "${content}" ${why} Nothing was created.`;
 export const unresolvableRefLine = (ref: string, why: string) => `names ${ref}, which Kata cannot resolve: ${why}.`;
+export const noProjectLine = (project: string) => `Kata lists no project "${project}"`;
 export const ticketBlockedByChildrenLine = (ticket: string, open: number) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
 export const confirmationRequiredLine = (ref: string) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
 // What a retry or a sweep shows, which neither the model nor the user asked for just now: no instruction aimed at one surface's tool.

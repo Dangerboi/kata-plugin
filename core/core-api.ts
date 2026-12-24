@@ -29,7 +29,7 @@ export type ChildLead = { sessionId: string; workspace: string; teammate: string
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did
@@ -197,7 +197,8 @@ export interface TodoApi {
 	remind(ctx: HostContext, todos: { content: string; status: string }[]): Promise<string | undefined>;
 	// What a host needs to draw its own todo reminder with Kata refs, from the plan as last read, without waiting on Kata: the plan parent and each item's ref by content.
 	// Only the main session's current plan has one; an item with no Kata ref (a local plan's) maps to undefined.
-	reminder(ctx: HostContext): { parent?: string; refs: Map<string, string | undefined> } | undefined;
+	// `tickets`: the contents that are ticket items, whose ref is their ticket.
+	reminder(ctx: HostContext): { parent?: string; refs: Map<string, string | undefined>; tickets: ReadonlySet<string> } | undefined;
 }
 
 // What a pi child needs of the engine to join the session that started it (see `createPiChild`).

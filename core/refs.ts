@@ -4,7 +4,7 @@ import { quoteIfNeeded } from "./shell-lex";
 // One character of a Kata id: lowercase Crockford base32 (no i, l, o, u).
 export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 // Kata's qualified ref `<project>#<short_id>`. In free text a project name is one token of letters, digits, underscores, dots and
-// dashes. Kata allows any printable name: one this grammar cannot read is matched literally, once Kata has listed it (`learnProjects`).
+// dashes. Kata allows any printable name: one this grammar cannot read is matched literally, by a reader that is given the names (`Names`).
 // The lookarounds and the project token read Unicode letters and digits (a project name such as `café` is valid), so every
 // RegExp built from these sources needs the `u` flag: without it `\p{L}` silently matches the text `p{L}`.
 // The letter class covers scripts written with spaces between words (Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic,
@@ -27,42 +27,48 @@ export const FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 const readable = (name: string) => QUALIFIED_REF_ONLY.test(`${name}#0000`);
 // Longest first, so a name that starts with another's wins.
 const unreadable = (names: Iterable<string>) => [...names].filter(name => !readable(name)).sort((a, b) => b.length - a.length);
-// The names each source gave last (a Kata store's project list, a restored plan's refs); its next ones replace them.
-const sources = new Map<string, ReadonlySet<string>>();
-let odd: string[] = [];
-export const learnProjects = (source: string, names: Iterable<string>): void => {
-	sources.set(source, new Set(names));
-	odd = unreadable(new Set([...sources.values()].flatMap(set => [...set])));
-};
-const isListed = (name: string) => [...sources.values()].some(set => set.has(name));
 
-// Whether the whole of `value` is a qualified ref: the grammar's, or one of a listed project.
+// Whether the whole of `value` is a qualified ref: the grammar's, or one of a project in `names`.
 const AFTER_NAME = new RegExp(`^#${ID_CHAR}{4,26}$`, "iu");
-export const isRefValue = (value: string): boolean => QUALIFIED_REF_ONLY.test(value) || odd.some(name => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
+export const isRefValue = (value: string, names: Iterable<string> = []): boolean => QUALIFIED_REF_ONLY.test(value) || [...names].some(name => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
 
-// A plan item's text that starts `<project>#<short_id>: <action>` names that ticket; a bare short id, a ref inside the text or a
-// prefix with no action is no name. A prefix such as `PR#1234` is GitHub's or a tracker's way
-// of writing a number, so it is a ref only when a project has that name.
-const ITEM = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u");
-const ITEM_AFTER_NAME = new RegExp(`^(#${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
+// The project names one core knows: `listed`, Kata's list as it last read it; `earlier`, also every name it listed this session or its plan holds.
+export type Names = { listed: ReadonlySet<string>; earlier: ReadonlySet<string> };
+export const NO_NAMES: Names = { listed: new Set(), earlier: new Set() };
+// How far the names go: Kata's list, a list it could not give while it answers, or no Kata at all.
+export type ListCheck = "read" | "failed" | "down";
+// `refused`: the text is meant as this ticket and its project cannot be had; no issue is made for it.
+export type Reading = { ref: string; action: string; refused?: true };
+
+const ITEM = new RegExp(`^([^\\n]*?)#(${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
 const TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
-export function itemTicket(content: string): { ref: string; action: string } | undefined {
-	const text = content.trim();
-	for (const name of odd) {
-		const rest = text.startsWith(`${name}#`) ? ITEM_AFTER_NAME.exec(text.slice(name.length)) : null;
-		if (rest) return { ref: `${name}${rest[1]}`, action: rest[2]! };
-	}
-	const match = ITEM.exec(text);
+// Nothing but a name stands before the `#`: a few words and no sentence punctuation.
+const certain = (name: string) => name === name.trim() && name.split(/\s+/).length <= 4 && !/[,;:!?()[\]{}<>"`*]|\.(?:\s|$)/.test(name);
+
+// How a plan item's text reads: `<project>#<short_id>: <action>` names a ticket, anything else is a plain step. A listed project, or a
+// name the ref grammar reads, is a ticket (Kata answers for it). `PR#1234` is a tracker's number unless a project has that name. Any
+// other name Kata does not list is prose, except one that has the form of a ref and was a project before, or cannot be checked.
+// An item the plan holds keeps the reading it was saved with: only new text is read.
+export function readItem(content: string, names: Names = NO_NAMES, check: ListCheck = "read"): Reading | undefined {
+	const match = ITEM.exec(content.trim());
 	if (!match) return undefined;
-	const project = match[1]!.slice(0, match[1]!.lastIndexOf("#"));
-	return TRACKER_PREFIX.test(project) && !isListed(project) ? undefined : { ref: match[1]!, action: match[2]! };
+	const name = match[1]!, found = { ref: `${name}#${match[2]}`, action: match[3]! };
+	const tracker = TRACKER_PREFIX.test(name);
+	if (names.listed.has(name) || (!tracker && readable(name))) return found;
+	if (check === "down" || !name || !certain(name)) return undefined;
+	const had = names.earlier.has(name);
+	return (check === "failed" ? had || !tracker : had && !tracker) ? { ...found, refused: true } : undefined;
+}
+export function itemTicket(content: string, names?: Names): Reading | undefined {
+	const reading = readItem(content, names);
+	return reading?.refused ? undefined : reading;
 }
 
 // The `<project>#<short_id>` an item's text starts with in the form of a ticket item, whatever its name.
 const PREFIXED = new RegExp(`^([^\\n]*?#${ID_CHAR}{4,26}):\\s`, "u");
 export const itemPrefix = (content: string): string | undefined => PREFIXED.exec(content.trim())?.[1];
-// Whether only Kata's project list can tell that `name` is a project.
-export const asksList = (name: string): boolean => !readable(name) || TRACKER_PREFIX.test(name);
+// Whether only Kata's project list can tell that `name` is a project. One that ends in a space is prose (`See issue #4567`).
+export const asksList = (name: string): boolean => name === name.trim() && (!readable(name) || TRACKER_PREFIX.test(name));
 // What a ticket item says after its ref, whatever its project is called now.
 export const ticketAction = (content: string): string => content.trim().replace(new RegExp(`^[^\\n]*?#${ID_CHAR}{4,26}:\\s+`, "u"), "");
 // The shape of a qualified ref in Kata's own structured output, where no prose can look like one.

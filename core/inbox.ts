@@ -266,7 +266,7 @@ export function parseStreamLine(line: string, key: string): StreamEvent | undefi
 const clearRef = (ref: string) => /^-|[<>&`\p{Cc}]/u.test(ref) ? quoteIfNeeded(shortIdOf(ref), /^[A-Za-z0-9]+$/) : shellRef(ref);
 
 export function deliveryText(ref: string, address: string, slot: Slot, target?: ReplyTarget | null): string {
-	// A project can be renamed to carry markup, so the ref is escaped in the header. The clear command is run, not read, so it uses the short id for an odd ref.
+	// A project can be renamed to carry markup, so the ref is escaped in the header. The clear command is run, not read: see `clearRef`.
 	const sender = slot.teammate ? `${slot.from}/${slot.teammate}` : slot.from;
 	const from = escapeMarkup(sender), re = slot.re && escapeMarkup(slot.re), kind = slot.kind && escapeMarkup(slot.kind);
 	const clear = `\`kata notify ${clearRef(ref)} --to ${quoteIfNeeded(address, /^[\w.@\/:-]+$/)} --clear\``;

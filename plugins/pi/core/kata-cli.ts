@@ -2,7 +2,7 @@
 import { kataWait, LIMITS } from "./limits";
 import { type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
-import { asksList, projectOf, learnProjects } from "./refs";
+import { asksList, NO_NAMES, projectOf, type Names } from "./refs";
 import { TEAMMATE_NAME } from "./settings";
 
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
@@ -114,9 +114,13 @@ export interface Kata {
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
 	// An unreadable list is empty, so no ref in prose is taken for a ticket.
 	projectNames(job: Job, cwd: string): Promise<Set<string>>;
-	// Reads the project list when one of `names` is a project only if it says so (see `asksList`), and once more for a name the held list
-	// lacks. Rejects when the list cannot be read. The wait is short: it holds the session's queue.
+	// Reads the project list when one of `names` is a project only if it says so (see `asksList`) and the held list lacks it, at most once
+	// per operation. Rejects when the list cannot be read. The wait is short, and its own: it holds the session's queue.
 	learnNames(job: Job, names: readonly (string | undefined)[], cwd: string): Promise<void>;
+	// The names this client's reads of the project list gave this session.
+	names(): Names;
+	// Drops the held list: a project was made, renamed or merged.
+	forgetProjects(): void;
 	// The issue's current qualified ref: its project is the one it lives in now, not the one `ref` (what Kata was asked) names.
 	qualify(job: Job, issue: KataIssue, cwd: string, ref?: string): Promise<string>;
 	pin(job: Job, ref: string, cwd: string): Promise<string>;
@@ -161,8 +165,6 @@ export function createKata(env: {
 	// The oldest Kata this host works with; default `MINIMUM_VERSION`. A host that needs a newer Kata names it here, and the refusal and `release()` carry it.
 	minimum?: string;
 	ctx(): any;
-	// Which Kata store the project lists come from.
-	store?(): string;
 	// The session the registered-project list was read for: a new one reads it again.
 	session(): string | undefined;
 	debug(error: unknown): void;
@@ -171,9 +173,14 @@ export function createKata(env: {
 	// Asked before every call starts; true refuses it with KataAbandoned. A call already running is not interrupted.
 	abandoned?(): boolean;
 }): Kata {
-	let registered: { id?: string; list: Promise<Project[]> } | undefined;
-	// The names a list was freshly read for and did not hold.
-	const lacked = new WeakMap<Promise<Project[]>, Set<string>>();
+	// The held list: `list` once its read answered.
+	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
+	let registered: Registered | undefined;
+	let forgotten = 0;
+	// What the list reads of a session named (see `Names`).
+	let heard: Names & { id?: string } = { ...NO_NAMES };
+	// The read each operation made for a name the held list lacked: one, whatever its items.
+	const nameReads = new WeakMap<object, Promise<Project[]>>();
 	let frozen = false, refused = 0, started = 0;
 	async function operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T> {
 		if (from.reads?.open) return fn(from);
@@ -228,7 +235,7 @@ export function createKata(env: {
 			// Some hosts (pi's exec) report a spawn failure as exit 1 with the error text on stderr; Kata itself never prints a bare errno name.
 			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
-			if (envelope?.code === "project_not_initialized") registered = undefined;
+			if (envelope?.code === "project_not_initialized") forgetProjects();
 			const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
 			const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
 			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
@@ -264,15 +271,28 @@ export function createKata(env: {
 
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));
 
-	function projects(job: Job, cwd: string, fresh = false, timeout?: number): Promise<Project[]> {
+	async function readProjects(job: Job, cwd: string, timeout?: number): Promise<Project[]> {
+		const id = env.session();
+		const out = await run(job, ["projects", "list"], cwd, { timeout });
+		const list: Project[] = (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
+		if (id === env.session()) {
+			const listed = new Set(list.map(p => p.name));
+			heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+		}
+		return list;
+	}
+
+	function forgetProjects(): void {
+		registered = undefined;
+		forgotten++;
+	}
+
+	function projects(job: Job, cwd: string, fresh = false): Promise<Project[]> {
 		if (fresh || registered?.id !== env.session()) registered = undefined;
-		const entry: NonNullable<typeof registered> = registered ??= {
-			id: env.session(),
-			list: run(job, ["projects", "list"], cwd, { timeout }).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] })))
-				.then(list => { learnProjects(`list:${env.store?.() ?? ""}`, list.map(p => p.name)); return list; })
-				.catch(error => { if (registered === entry) registered = undefined; throw error; }),
-		};
-		return entry.list;
+		if (registered) return registered.pending;
+		const entry: Registered = registered = { id: env.session(), pending: readProjects(job, cwd) };
+		entry.pending.then(list => { entry.list = list; }, () => { if (registered === entry) registered = undefined; });
+		return entry.pending;
 	}
 
 	// A project name the list lacks means the project was renamed since it was read.
@@ -301,19 +321,23 @@ export function createKata(env: {
 		refused: () => refused,
 		started: () => started,
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
+		names: () => heard.id === env.session() ? heard : NO_NAMES,
+		forgetProjects,
 		async learnNames(job, names, cwd) {
 			const wanted = names.filter((name): name is string => name !== undefined && asksList(name));
 			if (!wanted.length) return;
 			const held = registered?.id === env.session() ? registered?.list : undefined;
-			let entry = projects(job, cwd, false, LIMITS.parentReadMs);
-			const missing = async () => { const list = await entry; return wanted.filter(name => !list.some(p => p.name === name)); };
-			let absent = await missing();
-			if (!absent.length) return;
-			if (held === entry && !absent.every(name => lacked.get(held)?.has(name))) {
-				entry = projects(job, cwd, true, LIMITS.parentReadMs);
-				absent = await missing();
+			if (held && wanted.every(name => held.some(p => p.name === name))) return;
+			let reading = job.reads && nameReads.get(job.reads);
+			if (!reading) {
+				const id = env.session(), before = forgotten;
+				reading = readProjects(job, cwd, LIMITS.parentReadMs).then(list => {
+					if (before === forgotten && id === env.session()) registered = { id, pending: Promise.resolve(list), list };
+					return list;
+				});
+				if (job.reads) nameReads.set(job.reads, reading);
 			}
-			lacked.set(entry, new Set([...lacked.get(entry) ?? [], ...absent]));
+			await reading;
 		},
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async initName(job, cwd, identity) {
@@ -334,7 +358,7 @@ export function createKata(env: {
 			return undefined;
 		},
 		async createProject(job, name, cwd) {
-			registered = undefined;
+			forgetProjects();
 			return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
 		},
 	};

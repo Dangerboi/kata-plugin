@@ -275,7 +275,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				// A ticket item's text already starts with its ticket's ref, so a row that prints a ref shows the action after it; a row with no ref shows the text as written.
 				const rows = open.map(todo => {
 					const ref = plan.refs.get(todo.content);
-					const row = ref ? itemRow(todo.content, ref) : { ref: undefined, text: todo.content };
+					const row = ref ? itemRow(todo.content, ref, plan.tickets.has(todo.content)) : { ref: undefined, text: todo.content };
 					return [row.ref, row.text, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
 				});
 				return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };

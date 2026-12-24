@@ -3,7 +3,7 @@ import { OPEN } from "./status";
 import { taskMarker, taskMarkers } from "./delegate-text";
 import type { Resemblance } from "./delegate-record";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, FULL_ID_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef, itemTicket, ticketAction } from "./refs";
+import { escapeRegExp, FULL_ID_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef, itemPrefix, ticketAction } from "./refs";
 
 // What a spawn's text works in a plan: the one decision of which task or ticket it names, the refusals, and the resemblance advice for a text that names none.
 
@@ -23,8 +23,8 @@ const marksIssue = (text: string, ref: string): boolean => marks(text, issuePatt
 export function taskPosition(text: string, ref: string): boolean {
 	if (marksIssue(text, ref)) return true;
 	const first = text.split("\n").find(line => line.trim());
-	const lead = first === undefined ? undefined : itemTicket(first);
-	return !!lead && sameRef(lead.ref, ref);
+	const lead = first === undefined ? undefined : itemPrefix(first);
+	return !!lead && sameRef(lead, ref);
 }
 // Whether `ref` and `key` are one issue written two ways: one with the full 26-character id, the other with its short id, the tail of it.
 const namesIssue = (ref: string, key: string): boolean => {

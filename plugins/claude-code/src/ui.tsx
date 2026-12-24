@@ -28,7 +28,7 @@ export const onBand: Render<"AbovePrompt"> = async ($, e, next) => {
 	const { Progress, Text } = $.ui.resolve(e);
 	if (shown.error) return <Text dimColor>{clip(`Kata: ${shown.error.split("\n")[0]}`, e.props.bodyColumns)}</Text>;
 	const tasks = shown.phases.flatMap(phase => phase.tasks);
-	// A finished plan (or an empty one) takes no row: the checklist card under the call that finished it shows how it ended.
+	// A finished plan (or an empty one) takes no row: the checklist cards already show how its items ended.
 	if (tasks.every(closed)) return next(e);
 	const done = doneCount(tasks);
 	const blocked = tasks.filter(task => task.status === "blocked").length;

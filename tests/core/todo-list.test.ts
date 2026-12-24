@@ -77,7 +77,7 @@ describe("diffTodoList", () => {
 	});
 
 	test("a finished step sent back as pending is refused with both ways to do it again; a ticket item only with a new title", () => {
-		const plan: PlanItem[] = [{ content: "a", status: "completed", ref: "p#abcd" }, { content: "t#wxyz: ship", status: "completed", ref: "t#wxyz" }];
+		const plan: PlanItem[] = [{ content: "a", status: "completed", ref: "p#abcd" }, { content: "t#wxyz: ship", status: "completed", ref: "t#wxyz", ticket: true }];
 		const [plain, ticket] = refusal(plan, [{ content: "a", status: "pending" }, { content: "t#wxyz: ship", status: "pending" }]).problems;
 		expect(plain).toContain("kata reopen p#abcd");
 		expect(plain).toContain("new title");

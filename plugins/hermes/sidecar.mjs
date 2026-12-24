@@ -903,34 +903,32 @@ var SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 var FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 var readable = (name) => QUALIFIED_REF_ONLY.test(`${name}#0000`);
 var unreadable = (names) => [...names].filter((name) => !readable(name)).sort((a, b) => b.length - a.length);
-var sources = new Map;
-var odd = [];
-var learnProjects = (source, names) => {
-  sources.set(source, new Set(names));
-  odd = unreadable(new Set([...sources.values()].flatMap((set) => [...set])));
-};
-var isListed = (name) => [...sources.values()].some((set) => set.has(name));
 var AFTER_NAME = new RegExp(`^#${ID_CHAR}{4,26}$`, "iu");
-var isRefValue = (value) => QUALIFIED_REF_ONLY.test(value) || odd.some((name) => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
-var ITEM = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u");
-var ITEM_AFTER_NAME = new RegExp(`^(#${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
+var isRefValue = (value, names = []) => QUALIFIED_REF_ONLY.test(value) || [...names].some((name) => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
+var NO_NAMES = { listed: new Set, earlier: new Set };
+var ITEM = new RegExp(`^([^\\n]*?)#(${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
 var TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
-function itemTicket(content) {
-  const text = content.trim();
-  for (const name of odd) {
-    const rest = text.startsWith(`${name}#`) ? ITEM_AFTER_NAME.exec(text.slice(name.length)) : null;
-    if (rest)
-      return { ref: `${name}${rest[1]}`, action: rest[2] };
-  }
-  const match = ITEM.exec(text);
+var certain = (name) => name === name.trim() && name.split(/\s+/).length <= 4 && !/[,;:!?()[\]{}<>"`*]|\.(?:\s|$)/.test(name);
+function readItem(content, names = NO_NAMES, check = "read") {
+  const match = ITEM.exec(content.trim());
   if (!match)
     return;
-  const project = match[1].slice(0, match[1].lastIndexOf("#"));
-  return TRACKER_PREFIX.test(project) && !isListed(project) ? undefined : { ref: match[1], action: match[2] };
+  const name = match[1], found = { ref: `${name}#${match[2]}`, action: match[3] };
+  const tracker = TRACKER_PREFIX.test(name);
+  if (names.listed.has(name) || !tracker && readable(name))
+    return found;
+  if (check === "down" || !name || !certain(name))
+    return;
+  const had = names.earlier.has(name);
+  return (check === "failed" ? had || !tracker : had && !tracker) ? { ...found, refused: true } : undefined;
+}
+function itemTicket(content, names) {
+  const reading = readItem(content, names);
+  return reading?.refused ? undefined : reading;
 }
 var PREFIXED = new RegExp(`^([^\\n]*?#${ID_CHAR}{4,26}):\\s`, "u");
 var itemPrefix = (content) => PREFIXED.exec(content.trim())?.[1];
-var asksList = (name) => !readable(name) || TRACKER_PREFIX.test(name);
+var asksList = (name) => name === name.trim() && (!readable(name) || TRACKER_PREFIX.test(name));
 var ticketAction = (content) => content.trim().replace(new RegExp(`^[^\\n]*?#${ID_CHAR}{4,26}:\\s+`, "u"), "");
 var STRUCTURED = new RegExp(`^[^\\n]+#${ID_CHAR}{4,26}$`, "iu");
 var isStructuredRef = (value) => STRUCTURED.test(value);
@@ -1396,11 +1394,11 @@ function outputRefs(text) {
     try {
       const issue = JSON.parse(row)?.issue;
       const ref = issue?.qualified_id || issue?.short_id;
-      if (typeof ref === "string" && (isRefValue(ref) || SHORT_ID_ONLY.test(ref)))
+      if (typeof ref === "string" && (isStructuredRef(ref) || SHORT_ID_ONLY.test(ref)))
         lines.push(ref);
     } catch {}
     const match = /^OK (?:show|create|next|claim) (?:issue=)?(\S+)/.exec(row.trim());
-    if (match && (isRefValue(match[1]) || SHORT_ID_ONLY.test(match[1])))
+    if (match && (isStructuredRef(match[1]) || SHORT_ID_ONLY.test(match[1])))
       lines.push(match[1]);
   }
   return { lines, refs: qualifiedRefs(text) };
@@ -1527,7 +1525,7 @@ Init before work with 3+ steps or several requests, and ${RULES.parent("pass `re
 ${RULES.refusal}`;
 var closeStart = (ref) => `kata close ${shellRef(ref)} --done --message`;
 var closeCommand = (ref, noTest = false) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${noTest ? NO_TEST_FLAGS : CLOSE_EVIDENCE_FLAGS}`;
-var itemRow = (content, ref) => ({ ref, text: itemTicket(content)?.action ?? content });
+var itemRow = (content, ref, ticket) => ({ ref, text: ticket ? ticketAction(content) : content });
 function reminderRefs(rows) {
   const list = rows.map((r) => `- ${r.ref} ${r.text}${r.ticket ? " (ticket item)" : ""}`);
   const tickets = rows.some((r) => r.ticket);
@@ -1777,6 +1775,7 @@ var closedAs = (successor) => `${successor.reason === "duplicate" ? "duplicate o
 var ticketClosedLine = (ticket, content, successor) => successor?.open ? `Kata ticket ${ticket} ("${content}") is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.` : `Kata ticket ${ticket} ("${content}") is already closed${successor ? ` as ${closedAs(successor)}, which is closed too` : ""}; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
 var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothing was created.`;
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
+var noProjectLine = (project) => `Kata lists no project "${project}"`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
 var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
 var confirmationRequiredNeutralLine = (ref) => `Kata will not close ${ref} without confirmation: it needs a claim comment on it that another teammate or author has confirmed, cited as confirmed:c:<claim> evidence on the close.`;
@@ -2487,7 +2486,9 @@ async function locateDaemon(run, job, cwd, httpTimeout) {
 }
 function createKata(env) {
   let registered;
-  const lacked = new WeakMap;
+  let forgotten = 0;
+  let heard = { ...NO_NAMES };
+  const nameReads = new WeakMap;
   let frozen = false, refused = 0, started = 0;
   async function operation(from, fn) {
     if (from.reads?.open)
@@ -2555,7 +2556,7 @@ function createKata(env) {
 `).slice(-3).join(" ");
       const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
       if (envelope?.code === "project_not_initialized")
-        registered = undefined;
+        forgetProjects();
       const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
       const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
       throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
@@ -2594,21 +2595,33 @@ function createKata(env) {
     return invoke(job, args, cwd, options);
   }
   const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
-  function projects(job, cwd, fresh = false, timeout) {
+  async function readProjects(job, cwd, timeout) {
+    const id = env.session();
+    const out = await run(job, ["projects", "list"], cwd, { timeout });
+    const list = JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
+    if (id === env.session()) {
+      const listed = new Set(list.map((p) => p.name));
+      heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+    }
+    return list;
+  }
+  function forgetProjects() {
+    registered = undefined;
+    forgotten++;
+  }
+  function projects(job, cwd, fresh = false) {
     if (fresh || registered?.id !== env.session())
       registered = undefined;
-    const entry = registered ??= {
-      id: env.session(),
-      list: run(job, ["projects", "list"], cwd, { timeout }).then((out) => JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }))).then((list) => {
-        learnProjects(`list:${env.store?.() ?? ""}`, list.map((p) => p.name));
-        return list;
-      }).catch((error) => {
-        if (registered === entry)
-          registered = undefined;
-        throw error;
-      })
-    };
-    return entry.list;
+    if (registered)
+      return registered.pending;
+    const entry = registered = { id: env.session(), pending: readProjects(job, cwd) };
+    entry.pending.then((list) => {
+      entry.list = list;
+    }, () => {
+      if (registered === entry)
+        registered = undefined;
+    });
+    return entry.pending;
   }
   async function qualify(job, issue, cwd, ref) {
     const asked = ref?.includes("#") ? projectOf(ref) : undefined;
@@ -2643,24 +2656,27 @@ function createKata(env) {
       env.debug(error);
       return new Set;
     }),
+    names: () => heard.id === env.session() ? heard : NO_NAMES,
+    forgetProjects,
     async learnNames(job, names, cwd) {
       const wanted = names.filter((name) => name !== undefined && asksList(name));
       if (!wanted.length)
         return;
       const held = registered?.id === env.session() ? registered?.list : undefined;
-      let entry = projects(job, cwd, false, LIMITS.parentReadMs);
-      const missing = async () => {
-        const list = await entry;
-        return wanted.filter((name) => !list.some((p) => p.name === name));
-      };
-      let absent = await missing();
-      if (!absent.length)
+      if (held && wanted.every((name) => held.some((p) => p.name === name)))
         return;
-      if (held === entry && !absent.every((name) => lacked.get(held)?.has(name))) {
-        entry = projects(job, cwd, true, LIMITS.parentReadMs);
-        absent = await missing();
+      let reading = job.reads && nameReads.get(job.reads);
+      if (!reading) {
+        const id = env.session(), before = forgotten;
+        reading = readProjects(job, cwd, LIMITS.parentReadMs).then((list) => {
+          if (before === forgotten && id === env.session())
+            registered = { id, pending: Promise.resolve(list), list };
+          return list;
+        });
+        if (job.reads)
+          nameReads.set(job.reads, reading);
       }
-      lacked.set(entry, new Set([...lacked.get(entry) ?? [], ...absent]));
+      await reading;
     },
     pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
     async initName(job, cwd, identity) {
@@ -2684,7 +2700,7 @@ function createKata(env) {
       return;
     },
     async createProject(job, name, cwd) {
-      registered = undefined;
+      forgetProjects();
       return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
     }
   };
@@ -3567,12 +3583,12 @@ var REF_AFTER = Object.fromEntries([
 ]);
 var REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
 var UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
-function callRefs(words) {
+function callRefs(words, names = []) {
   const refs = new Set;
   const add = (value, qualifiedOnly = false) => {
     for (const part of value.split(",")) {
       const ref = part.trim();
-      if (isRefValue(ref) || !qualifiedOnly && SHORT_ID_ONLY.test(ref))
+      if (isRefValue(ref, names) || !qualifiedOnly && SHORT_ID_ONLY.test(ref))
         refs.add(ref);
     }
   };
@@ -3679,7 +3695,7 @@ function substitutionLayout(segments) {
   });
   return { children, lastWords, next };
 }
-function kataShell({ basename, executable, vars }) {
+function kataShell({ basename, executable, vars, names }) {
   const isKata = (word) => word.endsWith("kata") && basename(word) === "kata" || word === executable || vars.some((name) => word === `$${name}` || word === `\${${name}}`);
   function commands(command, callFolder) {
     const found = [];
@@ -3702,10 +3718,11 @@ function kataShell({ basename, executable, vars }) {
       const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
       return {
         kind,
-        refs: callRefs(invocation.words),
+        refs: callRefs(invocation.words, names?.()),
         project: parsed.value("--project"),
         proven: invocation.proven,
         as: parsed.options.has("--as"),
+        ...kind === "init" || kind === "projects" && (first === "create" || first === "rename" || first === "merge") ? { projects: true } : {},
         target: kind === "claim" ? first : attention ? second : undefined,
         closes: kind === "close" && !isDryRun(parsed) ? first : undefined,
         reply: kind === "comment" ? parsed.value("--reply") : undefined,
@@ -6335,8 +6352,8 @@ function taskPosition(text, ref) {
     return true;
   const first = text.split(`
 `).find((line) => line.trim());
-  const lead = first === undefined ? undefined : itemTicket(first);
-  return !!lead && sameRef(lead.ref, ref);
+  const lead = first === undefined ? undefined : itemPrefix(first);
+  return !!lead && sameRef(lead, ref);
 }
 var namesIssue = (ref, key) => {
   if (projectOf(ref) !== projectOf(key))
@@ -9361,12 +9378,12 @@ function createIssueGuard(deps) {
 
 // core/plan-ops.ts
 var itemKey = (item) => `${item.phase}\x00${item.content}`;
-var needsParent = (contents, ticketOf = itemTicket) => contents.some((content) => !ticketOf(content));
+var needsParent = (contents, readingOf) => contents.some((content) => !readingOf(content));
 var givenBody = (body) => typeof body === "string" && body.trim() ? body.trim() : undefined;
 var TICKET = { ticket: true };
-function firstTaskTitle(request) {
+function firstTaskTitle(request, readingOf) {
   const contents = [...(request.list ?? []).flatMap((p) => p.items ?? []), ...request.items ?? [], ...request.task ? [request.task] : []];
-  return contents.map((content) => content.split(/\r?\n/).map((line) => line.trim()).find(Boolean)).find((line) => line && !itemTicket(line));
+  return contents.map((content) => content.split(/\r?\n/).map((line) => line.trim()).find(Boolean)).find((line) => line && !readingOf(line));
 }
 var sessionTitle = (namespace, sessionId) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;
 function createPlanOps(d) {
@@ -9407,7 +9424,7 @@ function createPlanOps(d) {
   function parentSources(ctx, initRef, assigned = { ref: state.assignedRef, workspace: state.plan.workspace }) {
     return { path, cwd: ctx.cwd, project: state.cwdProject, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
   }
-  const parentTitle = (request, sessionId, sessionName) => (request.message?.trim() || sessionName?.trim() || firstTaskTitle(request) && `Todo plan: ${firstTaskTitle(request)}` || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+  const parentTitle = (request, sessionId, sessionName) => (request.message?.trim() || sessionName?.trim() || firstTaskTitle(request, d.readingOf) && `Todo plan: ${firstTaskTitle(request, d.readingOf)}` || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
   async function createAutomaticParent(job, sessionId, title, where, workspace, body, delegated = false, scope) {
     const args = [
       ...where.project ? ["--project", where.project] : [],
@@ -9739,7 +9756,7 @@ function lastOfTicket(tasks, prev, listed, led, task, isParent = () => false) {
   const keeps = (other) => OPEN.has(other.status) && other.content !== task.content && (nativeOpen(listed.get(other.content)) || !listed.has(other.content) && (!prev.has(other.content) || !led(other)));
   return !tasks.some((other) => (other.ticket === ticket || !other.ticket && isParent(ticket)) && keeps(other));
 }
-function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh = new Set, owed = new Map) {
+function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh = new Set, owed = new Map, readingOf = itemTicket) {
   const listed = new Map;
   for (const item of next)
     if (!listed.has(item.content))
@@ -9756,7 +9773,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
     const group = copies.get(content);
     const task = group && representative(group);
     if (!task) {
-      if (nativeOpen(wanted) ? prev.get(content) !== wanted || fresh.has(content) && !itemTicket(content) : wanted === "completed" && owed.has(content))
+      if (nativeOpen(wanted) ? prev.get(content) !== wanted || fresh.has(content) && !readingOf(content) : wanted === "completed" && owed.has(content))
         adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
       continue;
     }
@@ -9887,7 +9904,10 @@ function createNativeMirror(e) {
     hintedRef,
     saveSoon,
     issues,
-    plan
+    plan,
+    readingOf,
+    ticketOf,
+    projectNames
   } = e;
   const { owned, work, markReview, flagForReview } = issues;
   const { clearAttention, settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
@@ -10196,7 +10216,7 @@ function createNativeMirror(e) {
   function claimWait(phases) {
     if (state.plan.parent || state.plan.local || !memory().claimNotes.size)
       return false;
-    return [...memory().claimNotes.values()].some((n) => !n.hadPlan && !n.outcome && n.proven && n.workspace && !hintedRef(n.ref)) || nativeItems(phases).some((item) => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
+    return [...memory().claimNotes.values()].some((n) => !n.hadPlan && !n.outcome && n.proven && n.workspace && !hintedRef(n.ref)) || nativeItems(phases).some((item) => nativeOpen(item.status) && (!state.plan.tasks.length || !ticketOf(item.content)));
   }
   async function todoResult(ctx, phases, { applies = false, plan: wantsPlan = false, read, deferTold = false } = {}) {
     const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
@@ -10230,13 +10250,13 @@ function createNativeMirror(e) {
         if (note.failed || hintedRef(note.ref))
           continue;
         const listed = nativeItems(phases).some((item) => {
-          const ticket = itemTicket(item.content);
-          return ticket !== undefined && hasRef(ticket.ref, note.ref);
+          const ticket = ticketOf(item.content);
+          return ticket !== undefined && hasRef(ticket, note.ref);
         });
         if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(toldKey(note.ref, why)))
           continue;
         memory().toldClaims.add(toldKey(note.ref, why));
-        const itemRef = isRefValue(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
+        const itemRef = isRefValue(note.ref, projectNames()) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
         notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason });
       }
     for (const d of dropped) {
@@ -10283,7 +10303,7 @@ function createNativeMirror(e) {
     lists.take(session, listKey);
     if (took === undefined && arrived.ran)
       applyStalledAt = now();
-    const unassigned = took === undefined && nativeItems(phases).some((item) => nativeOpen(item.status) && !itemTicket(item.content) && !state.native.prev.has(item.content) && !state.plan.tasks.some((t) => t.content === item.content));
+    const unassigned = took === undefined && nativeItems(phases).some((item) => nativeOpen(item.status) && !ticketOf(item.content) && !state.native.prev.has(item.content) && !state.plan.tasks.some((t) => t.content === item.content));
     const late = [...new Set(memory().todoNotices.splice(0).map(noticeLine))].filter((line) => !lines.includes(line));
     const notice = joined(unassigned ? [...lines, ...late, REFS_PENDING] : [...lines, ...late]);
     const section = took ? nativePlanSection(ctx) || undefined : undefined;
@@ -10334,7 +10354,7 @@ function createNativeMirror(e) {
     bindRecord();
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
       const open = items.filter((item) => nativeOpen(item.status) || item.status === "completed" && state.native.owed.has(item.content));
-      const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads, undefined, undefined, state.native.fresh, state.native.owed).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
+      const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads, undefined, undefined, state.native.fresh, state.native.owed, readingOf).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
       let wanted = added ? open.filter((item) => added.has(item.content)) : open;
       if (!wanted.length) {
         remember(items);
@@ -10348,15 +10368,12 @@ function createNativeMirror(e) {
           phase.items.push(item.content);
         }
         try {
-          const creates = needsParent(wanted.map((item) => item.content), (content) => {
-            const held = state.plan.tasks.find((t) => t.content === content);
-            return held ? held.ticket : itemTicket(content);
-          });
+          const creates = needsParent(wanted.map((item) => item.content), readingOf);
           if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
             await ensureParent(job, { list }, ctx);
             if (state.plan.local)
               for (const { phase, content } of wanted) {
-                if (!itemTicket(content) && !state.plan.tasks.some((t) => itemKey(t) === itemKey({ phase, content })))
+                if (!ticketOf(content) && !state.plan.tasks.some((t) => itemKey(t) === itemKey({ phase, content })))
                   state.plan.tasks.push(localTask(phase, content));
               }
             else
@@ -10436,7 +10453,7 @@ function createNativeMirror(e) {
         known.delete(content);
     }
     const isParent = (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent);
-    const steps = diffNativeList(state.plan.tasks, known, items.filter((item) => !state.native.past.has(item.content)), leads, isParent, new Map(Object.entries(interrupted?.tried ?? {})), state.native.fresh, state.native.owed);
+    const steps = diffNativeList(state.plan.tasks, known, items.filter((item) => !state.native.past.has(item.content)), leads, isParent, new Map(Object.entries(interrupted?.tried ?? {})), state.native.fresh, state.native.owed, readingOf);
     const unmade = new Set;
     const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
     if (stayed.length)
@@ -11838,7 +11855,6 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
   };
   const kata = createKata({
-    store: () => platform.env.get("KATA_HOME") ?? "",
     path,
     exec,
     executable: options.executable,
@@ -11880,7 +11896,12 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     hinted: (ref) => noteHint(ref)
   });
   const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
-  const shell = kataShell({ basename: (file) => path.basename(file), executable: options.executable, vars: options.executableVars });
+  const names = () => {
+    const { listed, earlier } = kata.names();
+    const planned = [state.plan.parent, ...state.named.map((t) => t.ticket)].flatMap((ref) => ref ? [projectOf(ref)] : []);
+    return { listed, earlier: new Set([...earlier, ...planned]) };
+  };
+  const shell = kataShell({ basename: (file) => path.basename(file), executable: options.executable, vars: options.executableVars, names: () => names().earlier });
   const learning = createRefLearning({
     state,
     touched: () => touched,
@@ -12551,13 +12572,8 @@ ${task.content}` : task.ref || task.content;
       markPlanRead();
       return;
     }
-    await kata.learnNames(job, local.map((t) => {
-      const ref = itemPrefix(t.content);
-      return ref && projectOf(ref);
-    }), ctx.cwd);
-    const fromText = (content) => itemTicket(content)?.ref;
-    let judged = local.filter((t) => fromText(t.content));
-    const read = () => resolveNamed(job, judged, state.plan.workspace, () => true, fromText);
+    let judged = local;
+    const read = () => resolveNamed(job, judged, state.plan.workspace, () => true, true);
     const tickets = await read().catch((error) => {
       if (!(error instanceof UnresolvedItem))
         throw error;
@@ -12565,7 +12581,7 @@ ${task.content}` : task.ref || task.content;
       judged = judged.filter((t) => !error.items.some((u) => u.content === t.content));
       return read();
     });
-    const plain = local.filter((t) => !fromText(t.content));
+    const plain = judged.filter((t) => !tickets.has(itemKey(t)));
     const added = [];
     restartPlan();
     try {
@@ -12813,7 +12829,6 @@ ${task.content}` : task.ref || task.content;
     if (!source && saved.localPlan && !requested)
       state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
     state.named = saved.named;
-    learnProjects(`plan:${id ?? ""}`, state.named.flatMap((t) => t.ticket ? [projectOf(t.ticket)] : []));
     state.stamp = Math.max(0, ...state.named.map((t) => t.at || 0));
     state.plan.tasks = withNamed(state.plan.tasks);
     state.deletedParent = saved.deletedParent;
@@ -13542,31 +13557,52 @@ ${task.content}` : task.ref || task.content;
     const same = [...state.named, ...state.plan.tasks].filter((t) => t.content === content);
     return same.find((t) => OPEN.has(t.status)) ?? same[0];
   };
-  const ticketRefOf = (content) => {
+  function readingOf(content, check = state.plan.local || state.scope === "down" ? "down" : "read") {
     const held = heldItem(content);
-    return held ? held.ticket : itemTicket(content)?.ref;
-  };
-  const needsOwnIssue = (contents) => needsParent(contents, ticketRefOf);
-  async function resolveNamed(job, items, cwd, isNew, refOf = ticketRefOf) {
+    if (!held)
+      return readItem(content, names(), check);
+    return held.ticket ? { ref: held.ticket, action: ticketAction(held.content) } : undefined;
+  }
+  function ticketRefOf(content) {
+    const reading = readingOf(content);
+    return reading?.refused ? undefined : reading?.ref;
+  }
+  const needsOwnIssue = (contents) => needsParent(contents, readingOf);
+  async function resolveNamed(job, items, cwd, isNew, replaying = false) {
     const tickets = new Map, checked = new Map, unresolved = [];
-    const unread = state.plan.local ? [] : items.filter((item) => isNew(item) && !heldItem(item.content)).flatMap((item) => {
-      const ref = itemPrefix(item.content);
-      return ref && asksList(projectOf(ref)) ? [{ item, ref }] : [];
+    const local = !replaying && !!state.plan.local;
+    const asked = local ? [] : items.flatMap((item) => {
+      const ref = isNew(item) && (replaying || !heldItem(item.content)) ? itemPrefix(item.content) : undefined;
+      return ref ? [projectOf(ref)] : [];
     });
+    let check = local ? "down" : "read", failure;
     try {
-      await kata.learnNames(job, unread.map(({ ref }) => projectOf(ref)), cwd);
+      await kata.learnNames(job, asked, cwd);
     } catch (error) {
-      throw new Error(itemNotCreatedLine(unread[0].item.content, unresolvableRefLine(unread[0].ref, messageOf(error))), { cause: error });
+      failure = error;
+      check = outageOf(error) && (await askKata(job, cwd)).kind === "down" ? "down" : "failed";
+      if (check === "down")
+        wentDown(error);
     }
     for (const item of items) {
-      const ref = refOf(item.content);
-      if (!ref || !isNew(item))
+      if (!isNew(item))
         continue;
+      const read = () => replaying ? readItem(item.content, names(), check) : readingOf(item.content, check);
+      const reading = read();
+      if (!reading)
+        continue;
+      const { ref } = reading;
+      const skip = (why, message, at = ref, cause, successor, hint) => {
+        unresolved.push({ item: { content: item.content, ref: at, why, ...successor && { successor }, ...hint && { hint } }, message: itemNotCreatedLine(item.content, message), cause });
+      };
+      if (reading.refused) {
+        if (check === "failed")
+          throw new Error(itemNotCreatedLine(item.content, unresolvableRefLine(ref, messageOf(failure))), { cause: failure });
+        skip("missing", unresolvableRefLine(ref, noProjectLine(projectOf(ref))));
+        continue;
+      }
       let ticket = checked.get(ref);
       if (!ticket) {
-        const skip = (why, message, at = ref, cause, successor, hint) => {
-          unresolved.push({ item: { content: item.content, ref: at, why, ...successor && { successor }, ...hint && { hint } }, message: itemNotCreatedLine(item.content, message), cause });
-        };
         let shown;
         try {
           shown = (await kata.show(job, ref, cwd)).issue;
@@ -13576,7 +13612,7 @@ ${task.content}` : task.ref || task.content;
             throw new Error(itemNotCreatedLine(item.content, message), { cause: error });
           if (isKataCode(error, "project_not_initialized") && asksList(projectOf(ref))) {
             await kata.learnNames(job, [projectOf(ref)], cwd).catch(debug);
-            if (!refOf(item.content))
+            if (!read())
               continue;
           }
           skip("missing", message, ref, error);
@@ -13888,7 +13924,7 @@ ${task.content}` : task.ref || task.content;
     const text = tasks.filter((t) => t.ticket !== undefined && spaced(ticketAction(t.content)) === spaced(name));
     if (text.length)
       return text;
-    const pinned = async (ref) => isRefValue(ref) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => {
+    const pinned = async (ref) => isRefValue(ref, names().earlier) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => {
       return;
     }) : undefined;
     const led = /^(\S+?):?\s+(\S[\s\S]*)$/.exec(name), tailed = /^([\s\S]*\S)\s+\(([^()\n]*#[^()\s]+|\S+)\)$/.exec(name), quoted = /^"([\s\S]+)"$/.exec(tailed?.[1] ?? name);
@@ -13912,7 +13948,7 @@ ${task.content}` : task.ref || task.content;
     const task = state.plan.tasks.find((t) => t.content === content) ?? state.plan.tasks.find((t) => listedName(t) === content);
     if (task)
       return task.content;
-    const ref = itemTicket(content)?.ref, suffix = ` (${ref})`;
+    const ref = ticketRefOf(content), suffix = ` (${ref})`;
     return ref && content.endsWith(suffix) ? content.slice(0, -suffix.length) : content;
   }
   const ownPlanOps = createPlanOps({
@@ -13943,7 +13979,8 @@ ${task.content}` : task.ref || task.content;
     destination,
     keyedCreate,
     remove,
-    load
+    load,
+    readingOf
   });
   const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
   const attendedRef = (ctx) => {
@@ -14619,7 +14656,7 @@ ${task.content}` : task.ref || task.content;
         name: p.name,
         tasks: p.tasks.map((t) => {
           const held = t.ticket ? liveHolderOf(t) : undefined;
-          return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...t.blocker ? { blocker: t.blocker } : {}, ...t.pr ? { pr: t.pr } : {}, ...t.reopened ? { reopened: true } : {}, ...held ? { held } : {}, ...t.owner ? { owner: t.owner } : {}, ...waitsOnPr(t) ? { waits: true } : {} };
+          return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...t.ticket ? { ticket: true } : {}, ...t.blocker ? { blocker: t.blocker } : {}, ...t.pr ? { pr: t.pr } : {}, ...t.reopened ? { reopened: true } : {}, ...held ? { held } : {}, ...t.owner ? { owner: t.owner } : {}, ...waitsOnPr(t) ? { waits: true } : {} };
         })
       }))
     };
@@ -14983,36 +15020,44 @@ ${planText}` : planText;
     if (leadCore)
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
+    const shellCalls = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
+    if (shellCalls.some((call) => call.projects))
+      kata.forgetProjects();
+    const session = currentId;
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
       const refused = refusedClaim(text, exit);
-      const shellClaims = invocation ? shell.call(invocation.command, invocation.cwd).calls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []) : [];
+      const shellClaims = shellCalls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []);
       const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
       const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false }] : [];
       await learnRefs([...shellClaims, ...mcpClaims].map((claim) => claim.ref), ctx.cwd, event.deadline);
+      if (session !== currentId)
+        return;
       for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
         if (hintedRef(ref)) {
           await hintedClaimVerdict(ref, folder, event.deadline, refused);
           continue;
         }
-        if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (isRefValue(ref) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
+        if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
           mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
       }
       return;
     }
-    const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
+    const calls = [...shellCalls, ...mcpCalls(ctx, event).map(({ call }) => call)];
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     await learnRefs(calls.flatMap((call) => {
       const target = call.kind === "close" ? call.closes : call.target;
       return target ? [qualify(target, call.project)] : [];
     }), ctx.cwd, event.deadline);
+    if (session !== currentId)
+      return;
     const pendingPins = [];
     const within = (cap) => untilDeadline(cap, event.deadline);
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
-        if (workspace && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) {
-          if (isRefValue(ref) && !isPlanTask(ref))
+        if (workspace && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
+          if (isRefValue(ref, names().earlier) && !isPlanTask(ref))
             labelLead(ref, ctx);
           const bound = currentId, memory = mem;
           await bounded(serial(async (job) => {
@@ -15036,7 +15081,7 @@ ${planText}` : planText;
       const claiming = found.kind === "claim";
       const workspace = callFolder(found);
       const ref = qualify(found.target, found.project);
-      const names = isRefValue(ref) || SHORT_ID_ONLY.test(ref);
+      const isRef = isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
       if (claiming && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
         if (hintedRef(ref))
@@ -15045,10 +15090,10 @@ ${planText}` : planText;
       }
       const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
       const key = pinning ? `${workspace}\x00${ref}` : ref;
-      const note = claiming && names && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
+      const note = claiming && isRef && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
       if (note)
         mem.claimNotes.set(key, note);
-      const savedHinted = pinning && !!found.proven && names && hintedRef(ref);
+      const savedHinted = pinning && !!found.proven && isRef && hintedRef(ref);
       const savedEntry = savedHinted ? { ref, workspace, hinted: true } : undefined;
       if (savedEntry) {
         mem.unqualified.set(key, savedEntry);
@@ -15060,7 +15105,7 @@ ${planText}` : planText;
         touched.claimed.add(ref);
       else if (pinning)
         touched.claimed.add(placeholder);
-      const adopts = !!workspace && found.proven && names;
+      const adopts = !!workspace && found.proven && isRef;
       if (!pinning && !adopts)
         continue;
       const queuedFor = currentId, memory = mem;
@@ -15419,7 +15464,10 @@ ${planText}` : planText;
     namedParentNotices,
     claimWhy,
     hintedRef,
-    saveSoon
+    saveSoon,
+    readingOf,
+    ticketOf: ticketRefOf,
+    projectNames: () => names().earlier
   });
   const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
   const mcp = { ...mcpRoute, route(ctx, tool, input, caller) {
@@ -15819,20 +15867,24 @@ ${planText}` : planText;
         await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
         const rows = todos.filter((todo) => todo.status === "pending" || todo.status === "in_progress").flatMap((todo) => {
           const task = state.plan.tasks.find((t) => t.content === todo.content && OPEN.has(t.status));
-          return task && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];
+          return task && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
         });
         return rows.length ? reminderRefs(rows) : undefined;
       },
       reminder: (ctx) => {
         if (!main(ctx) || currentId !== sessionIdOf(ctx))
           return;
-        const refs = new Map;
+        const refs = new Map, tickets = new Set;
         for (const task of state.plan.tasks) {
           if (refs.has(task.content) && !OPEN.has(task.status))
             continue;
           refs.set(task.content, task.ticket ?? (state.plan.local ? undefined : task.ref));
+          if (task.ticket)
+            tickets.add(task.content);
+          else
+            tickets.delete(task.content);
         }
-        return { ...state.plan.parent && !state.plan.local && { parent: state.plan.parent }, refs };
+        return { ...state.plan.parent && !state.plan.local && { parent: state.plan.parent }, refs, tickets };
       }
     },
     delegates,

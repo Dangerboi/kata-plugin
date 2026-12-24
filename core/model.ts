@@ -1,5 +1,5 @@
 import { handedBackBy } from "./delegate-text";
-import { isRefValue, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY } from "./refs";
+import { isStructuredRef, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY } from "./refs";
 import { type Status } from "./status";
 import { sha256Hex } from "./sha256";
 
@@ -269,9 +269,9 @@ export const lastText = (contents: readonly unknown[]): string | undefined => co
 export function outputRefs(text: string): { lines: string[]; refs: string[] } {
 	const lines: string[] = [];
 	for (const row of text.split("\n")) {
-		try { const issue = JSON.parse(row)?.issue; const ref = issue?.qualified_id || issue?.short_id; if (typeof ref === "string" && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) lines.push(ref); } catch { /* not JSON */ }
+		try { const issue = JSON.parse(row)?.issue; const ref = issue?.qualified_id || issue?.short_id; if (typeof ref === "string" && (isStructuredRef(ref) || SHORT_ID_ONLY.test(ref))) lines.push(ref); } catch { /* not JSON */ }
 		const match = /^OK (?:show|create|next|claim) (?:issue=)?(\S+)/.exec(row.trim());
-		if (match && (isRefValue(match[1]) || SHORT_ID_ONLY.test(match[1]))) lines.push(match[1]);
+		if (match && (isStructuredRef(match[1]) || SHORT_ID_ONLY.test(match[1]))) lines.push(match[1]);
 	}
 	return { lines, refs: qualifiedRefs(text) };
 }

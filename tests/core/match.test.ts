@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { endsInQuestion, type Task } from "../../core/model";
-import { asksList, isRefValue, itemPrefix, learnProjects, projectOf, shellRef, ticketAction, itemTicket } from "../../core/refs";
+import { asksList, isRefValue, itemPrefix, projectOf, readItem, shellRef, ticketAction, itemTicket, type ListCheck, type Names } from "../../core/refs";
 import { type Status } from "../../core/status";
 import { markerClosedLine, TODO_WORDING } from "../../core/wording";
 import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
@@ -487,28 +487,52 @@ test("the refusal of a held item offers a Kata task line only where a delegate's
   expect(message({ ...TODO_WORDING, ownItem: undefined })).toBe("Plan task p#aaaa is already delegated. Wait for the agent that holds it, or name another open item.");
 });
 
-test("an item of a listed project the ref grammar cannot read is a ticket item, and a tracker's number is plain text", () => {
-  learnProjects("match", ["My App", "日本 アプリ", "issue", "C# App"]);
-  const rows: [string, string | undefined][] = [
-    ["My App#bc7q: fix it", "My App#bc7q"],
-    ["日本 アプリ#bc7q: fix it", "日本 アプリ#bc7q"],
-    ["issue#4567: fix it", "issue#4567"],
-    ["Other App#bc7q: fix it", undefined],
-    ["Fix the parser in PR#1234: tests", undefined],
-    ["See issue #4567: tests", undefined],
-    ["PR#1234: review", undefined],
-    ["GH#1234: review", undefined],
-    ["pull#1234: review", undefined],
-    ["MR#1234: review", undefined],
-    ["prod#1234: review", "prod#1234"],
-    ["C# App#bc7q: fix it", "C# App#bc7q"],
+// What a core knows: the list as read, and the names it listed earlier or its plan holds.
+const known = (listed: string[], earlier: string[] = []): Names => ({ listed: new Set(listed), earlier: new Set([...listed, ...earlier]) });
+// The ticket's ref, `refused <ref>`, or nothing for a plain step.
+const read = (text: string, names: Names, check?: ListCheck) => { const found = readItem(text, names, check); return found && `${found.refused ? "refused " : ""}${found.ref}`; };
+
+test("an item reads as its ticket, as plain text or as refused, by what the list said and whether it could be read", () => {
+  const listed = known(["My App", "日本 アプリ", "issue", "C# App"]);
+  const gone = known(["w"], ["My App", "PR"]);
+  const rows: [string, Names, ListCheck, string | undefined][] = [
+    ["My App#bc7q: fix it", listed, "read", "My App#bc7q"],
+    ["日本 アプリ#bc7q: fix it", listed, "read", "日本 アプリ#bc7q"],
+    ["C# App#bc7q: fix it", listed, "read", "C# App#bc7q"],
+    ["issue#4567: fix it", listed, "read", "issue#4567"],
+    ["prod#1234: review", known([]), "read", "prod#1234"],
+    // Not listed, and never was: prose.
+    ["Other App#bc7q: fix it", listed, "read", undefined],
+    ["PR#1234: review", listed, "read", undefined],
+    ["GH#1234: review", listed, "read", undefined],
+    ["MR#1234: review", listed, "read", undefined],
+    // Renamed or deleted since it was listed, or held by the plan.
+    ["My App#bc7q: fix it", gone, "read", "refused My App#bc7q"],
+    ["PR#1234: review", gone, "read", undefined],
+    // Listed late: the next read of the list makes it a ticket.
+    ["Late App#bc7q: fix it", known([]), "read", undefined],
+    ["Late App#bc7q: fix it", known(["Late App"]), "read", "Late App#bc7q"],
+    // The list could not be read while Kata answers.
+    ["Other App#bc7q: fix it", known([]), "failed", "refused Other App#bc7q"],
+    ["My App#bc7q: fix it", gone, "failed", "refused My App#bc7q"],
+    ["PR#1234: review", known([]), "failed", undefined],
+    ["PR#1234: review", gone, "failed", "refused PR#1234"],
+    // Kata down: nothing unchecked is refused.
+    ["Other App#bc7q: fix it", known([]), "down", undefined],
+    ["My App#bc7q: fix it", gone, "down", undefined],
+    // Prose with refs in it is refused in no state.
+    ...(["read", "failed", "down"] as const).flatMap(check => ["See issue #4567: tests", "Fix the parser in PR#1234: tests", "Follow up (My App#bc7q: the fix)", "Read notes. Then My App#bc7q: fix", "Check w, then My App#bc7q: fix"]
+      .map((text): [string, Names, ListCheck, undefined] => [text, gone, check, undefined])),
   ];
-  for (const [text, ref] of rows) expect(itemTicket(text)?.ref, text).toBe(ref);
-  const asked = rows.flatMap(([text]) => { const ref = itemPrefix(text); return ref && asksList(projectOf(ref)) ? [projectOf(ref)] : []; });
-  expect(asked).toEqual(["My App", "日本 アプリ", "issue", "Other App", "Fix the parser in PR", "See issue ", "PR", "GH", "pull", "MR", "C# App"]);
+  for (const [text, names, check, expected] of rows) expect(read(text, names, check), `${check}: ${text}`).toBe(expected);
+  expect(itemTicket("My App#bc7q: fix it")).toBeUndefined();
+  expect(itemTicket("My App#bc7q: fix it", gone)).toBeUndefined();
+  const asked = ["My App#bc7q: a", "See issue #4567: b", "PR#1234: c", "prod#1234: d"].flatMap(text => { const ref = itemPrefix(text); return ref && asksList(projectOf(ref)) ? [projectOf(ref)] : []; });
+  expect(asked).toEqual(["My App", "PR"]);
   expect(ticketAction("Renamed App#bc7q: fix it")).toBe("fix it");
   expect(qualifiedRefs("read My App#bc7q, then w#aa11", new Set(["My App", "w"]))).toEqual(["My App#bc7q", "w#aa11"]);
-  expect(["My App#bc7q", "w#aa11", "Other App#bc7q", "My App#bc7q and more"].map(isRefValue)).toEqual([true, true, false, false]);
+  expect(["My App#bc7q", "w#aa11", "Other App#bc7q", "My App#bc7q and more"].map(value => isRefValue(value, ["My App"]))).toEqual([true, true, false, false]);
+  expect(isRefValue("My App#bc7q")).toBe(false);
 });
 
 test("a ref in a printed command is one shell word", () => {
@@ -520,11 +544,4 @@ test("a turn ends in a question whatever the script or the marks that close it",
   for (const text of ["Continue?", "继续吗？", "هل أتابع؟", "**Should I continue?**", "`Run it?`", "(Which one?)", "「続けますか？」", "Fertig?“", "Να συνεχίσω;", "Συνεχίζω\u037e  "])
     expect(endsInQuestion(text), text).toBe(true);
   for (const text of ["Done.", "Why? Because.", "const x = 1;", "See `a?.b`", "", "**Done**"]) expect(endsInQuestion(text), text).toBe(false);
-});
-
-test("a source's next project names replace its last ones", () => {
-  learnProjects("replaced", ["pull"]);
-  expect(itemTicket("pull#4567: review")?.ref).toBe("pull#4567");
-  learnProjects("replaced", []);
-  expect(itemTicket("pull#4567: review")).toBeUndefined();
 });
