@@ -4,6 +4,7 @@ import { LIMITS } from "../../core/limits";
 import { finishes, MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { kataMcp } from "../support/mcp-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // AgentsView session labels: a delegate's own session carries its issue, the lead's carries the plan parent and the issues it
 // closes itself. `agentsview` is a recorded stand-in; nothing here needs the real one.
@@ -165,7 +166,8 @@ test("a success line proves no close beside a Kata read that could quote it, or 
   expect(labelsNow()).toEqual([]);
 });
 
-test("a close under the lead's transcript but a subagent's teammate does not label the lead", async () => {
+// Kata 0.24.0 does not record the teammate of a close.
+test.skipIf(!testKataMeets("0.28.0"))("a close under the lead's transcript but a subagent's teammate does not label the lead", async () => {
   const a = lead(), ref = await ticketRef("Subagent ticket");
   await kata(["close", ref.split("#").pop()!, "--done", "--test", "true", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--teammate", "mate-zeta", "--json"], undefined, transcript(a.id));
   await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
