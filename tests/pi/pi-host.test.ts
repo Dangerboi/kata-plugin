@@ -913,11 +913,18 @@ const heldBindAndRead = (ticket: string) => {
   return { bound: bind.entered, reading: read.entered, release: read.release, open: () => { read.arm(); binding = false; bind.release(); },
     before: async (args: string[], opts: unknown) => await bind.before(args, opts) ?? await read.before(args, opts) };
 };
-const givesUp = (app: { event: (name: string, event: object) => Promise<unknown> }, reason: string, held: { open(): void; reading: Promise<void> }) => shortened(LIMITS, "shutdownMs", 3000, async () => {
-  const left = app.event("session_shutdown", { reason });
-  held.open();
-  await held.reading;
-  await left;
+// The shutdown's wait ends once that read is held, whatever the time is: its timer, told by a length no other wait has, is fired here.
+const SHUTDOWN_MS = 987_654;
+const givesUp = (app: { event: (name: string, event: object) => Promise<unknown> }, reason: string, held: { open(): void; reading: Promise<void> }) => shortened(LIMITS, "shutdownMs", SHUTDOWN_MS, async () => {
+  const real = globalThis.setTimeout, armed = Promise.withResolvers<() => void>();
+  globalThis.setTimeout = Object.assign((fire: () => void, ms?: number, ...rest: unknown[]) => { if (ms === SHUTDOWN_MS) armed.resolve(fire); return real(fire, ms, ...rest); }, real);
+  try {
+    const left = app.event("session_shutdown", { reason });
+    held.open();
+    await held.reading;
+    (await armed.promise)();
+    await left;
+  } finally { globalThis.setTimeout = real; }
 })();
 
 test("with KATA_PI_ATTENTION on, attention started during a shutdown that gives up on a later step is ended by the next instance", () => withAttentionSwitch(async () => {

@@ -13031,13 +13031,11 @@ function createAttention(deps) {
     },
     async enter(job, next, startParent) {
       let previous = current;
-      if (previous?.id === next.id) {
+      if (previous?.id === next.id && !previous.restart) {
         if (!leaving)
           previous.kept = false;
         return;
       }
-      if (stopped)
-        return;
       const kept = previous?.kept ? previous.attended : undefined;
       if (kept && previous?.ref && previous.guard && previous.harness) {
         const { ref, cwd, guard: { show, owner, teammates }, id } = previous;
@@ -13136,9 +13134,11 @@ function createAttention(deps) {
     },
     handOver(last = false) {
       leaving = true;
-      stopped = last;
+      stopped ||= last;
       if (current)
         current.kept = true;
+      if (last && current?.starting.size)
+        current.restart = true;
       return current;
     },
     takeOver(session) {

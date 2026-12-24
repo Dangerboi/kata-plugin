@@ -36,7 +36,8 @@ interface AttentionDeps {
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
-type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean };
+// `restart`: handed over while its first starts were still being made, which the instance that takes it makes again.
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean; restart?: true };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
 export type KeptAttention = Session;
 
@@ -142,8 +143,7 @@ export function createAttention(deps: AttentionDeps) {
 		async enter(job: Job, next: AttentionStart, startParent: () => Promise<ParentStart>): Promise<void> {
 			let previous = current;
 			// The same session after a reload: it goes on as it is.
-			if (previous?.id === next.id) { if (!leaving) previous.kept = false; return; }
-			if (stopped) return;
+			if (previous?.id === next.id && !previous.restart) { if (!leaving) previous.kept = false; return; }
 			// A fork ends nothing: it takes what the source attends, and ends it with its own.
 			const kept = previous?.kept ? previous.attended : undefined;
 			// The source's own start on its ref is ended too, by the fork: nothing else is left that would.
@@ -222,8 +222,9 @@ export function createAttention(deps: AttentionDeps) {
 		// until the `last` call, right before the next instance starts.
 		handOver(last = false): KeptAttention | undefined {
 			leaving = true;
-			stopped = last;
+			stopped ||= last;
 			if (current) current.kept = true;
+			if (last && current?.starting.size) current.restart = true;
 			return current;
 		},
 
