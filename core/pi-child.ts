@@ -1,4 +1,4 @@
-import { teammateFor, TEAMMATE } from "./delegates";
+import { carries, teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, refusedOf, type Reservation } from "./spawn-match";
 import { carried, FINAL, type DelegateRecord, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
@@ -33,7 +33,7 @@ export const childEnd = (record: StoredDelegate, report: string | undefined, end
 // Whether the record is settled with that very end.
 export const endRecorded = (record: StoredDelegate, end: string) => { const r = record as DelegateRecord; return FINAL.has(r.state) && r.end === end; };
 // Whether the report the record settled with holds `report`, an earlier run's.
-export const carriesReport = (record: StoredDelegate, report: string) => !!(record as DelegateRecord).report?.includes(report);
+export const carriesReport = (record: StoredDelegate, report: string) => carries((record as DelegateRecord).report ?? "", report);
 
 interface PiChildDeps {
 	namespace: string;

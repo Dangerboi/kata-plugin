@@ -115,6 +115,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The lines about a Workflow run name the ticket step an agent worked, not only its item id. Thanks to @salmonumbrella ([#637](https://github.com/Dangerboi/kata-plugin/issues/637)).
 - A Workflow item closes with "its report is on this issue" only when there is one. Thanks to @salmonumbrella ([#719](https://github.com/Dangerboi/kata-plugin/issues/719)).
 - The close of a Workflow agent's item is recorded under the agent's name, also when it was held back. Thanks to @salmonumbrella ([#773](https://github.com/Dangerboi/kata-plugin/issues/773)).
+- A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 
 #### Inbox and attention
 
@@ -142,6 +143,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - `/kata inbox` says why the session has no inbox address of its own. Thanks to @salmonumbrella ([#778](https://github.com/Dangerboi/kata-plugin/issues/778)).
 - A request whose title is not known is listed without one instead of with an empty title. Thanks to @salmonumbrella ([#722](https://github.com/Dangerboi/kata-plugin/issues/722)).
 - A `kata close` with another command behind it labels the session in AgentsView when its output, or the session Kata recorded with it, shows that it worked. Thanks to @salmonumbrella ([#805](https://github.com/Dangerboi/kata-plugin/issues/805)).
+- `/kata refresh` says when a ticket could not be read, and which. Thanks to @salmonumbrella ([#697](https://github.com/Dangerboi/kata-plugin/issues/697)).
 
 ## [3.12.0] - 2026-12-20
 

@@ -2432,6 +2432,8 @@ var BODY_NO_AUTO_PARENT = "body is for the automatic parent init creates, and th
 var BODY_WITH_REF = "body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.";
 var BODY_SEVERAL_ITEMS = "body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.";
 var BODY_TICKET_ITEM = "body is for a task the plugin creates, and a ticket item uses its ticket's issue, so nothing changed. Drop body.";
+var BODY_NOT_KEPT = "The init body was not kept: every step is a ticket item, so no plan parent was made for it.";
+var unreachableViewLine = (outage) => `Kata is unreachable${outage ? ` (${outage})` : ""}, so this view may not be the whole plan.`;
 var replayFailedLine = (why) => `Kata is reachable again, but the local plan could not be replayed into it: ${why}`;
 var initTakeoverLine = (wording) => `init does not take tasks over, so nothing changed. Run it again without takeover, keeping the tasks another session started in the list; only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
 var BLANK_NAMES = "Task and phase names must not be blank.";
@@ -13448,7 +13450,9 @@ ${task.content}` : task.ref || task.content;
         }
       }
       const cwd = state.plan.workspace;
-      if (body && !(await kata.show(job, state.plan.parent, cwd)).issue.body?.includes(body.trim()))
+      if (body && !state.plan.parent)
+        tellLead(`replay-body:${digest(body)}`, BODY_NOT_KEPT, ctx);
+      else if (body && !(await kata.show(job, state.plan.parent, cwd)).issue.body?.includes(body.trim()))
         await kata.run(job, ["comment", state.plan.parent, "--idempotency-key", `${namespace}-plan-body:${digest(state.plan.parent, body)}`, "--body", body], cwd);
       const pool = [];
       const refs = new Map;
@@ -13478,7 +13482,7 @@ ${task.content}` : task.ref || task.content;
         if (!task || t.status === "pending")
           continue;
         if (t.status === "completed" && proofProblem(t.proof ?? {}))
-          tellLead(`replay-proof:${task.ref}`, completedWhileDownLine(task.content, task.ref), ctx);
+          tellLead(`replay-proof:${task.ticket ?? task.ref}`, completedWhileDownLine(task.content, task.ticket ?? task.ref), ctx);
         try {
           if (t.status === "completed" && proofProblem(t.proof ?? {})) {
             if (!options.blockedStatus)
@@ -15624,7 +15628,11 @@ ${unmade}` : report);
     if (op === "view") {
       await load(job, cwd);
       await drain(job);
-      return render(state.plan, wording, delegation, isDelegated);
+      if (state.scope === "down")
+        await probe(job, ctx.cwd).catch(debug);
+      const view = render(state.plan, wording, delegation, isDelegated);
+      return state.scope === "down" && !state.plan.local && !state.plan.error ? `${unreachableViewLine(state.outage)}
+${view}` : view;
     }
     if (op === "init") {
       if (params.takeover === true)

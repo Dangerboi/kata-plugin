@@ -419,6 +419,11 @@ const FAILURE_MAX = 300;
 const oneLine = (text: string) => { const line = text.replace(/\s+/g, " ").trim(); return line.length > FAILURE_MAX ? `${line.slice(0, FAILURE_MAX - 1)}…` : line; };
 const CUT_NOTE = `\n\n(cut at ${REPORT_LIMIT} characters)`;
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}${CUT_NOTE}` : text;
+// Whether `posted`, a record's report, holds `report`, an earlier run's: whole, or as the start of it up to the cut.
+export function carries(posted: string, report: string): boolean {
+	const text = report.trim(), at = posted.indexOf(CUT_NOTE);
+	return posted.includes(text) || at > 0 && text.startsWith(posted.slice(0, at));
+}
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
 // qualified or not as the delegate's ref is. Not `commentHandle`: that keeps what follows the last colon, this strips only a leading `c:`.
 const findingHandle = (ref: string, handle: string) => `${ref}:${handle.replace(/^c:/, "")}`;

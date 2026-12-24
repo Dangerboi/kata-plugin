@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { piFixture } from "./pi-fixture";
 
 // A session-local plan and its blockers across a resume, and the comment a done leaves on the closed task.
-const { outside, show, host, down, evidence, message, commentsOf, sessionParents, issue } = piFixture();
+const { outside, show, host, down, evidence, message, commentsOf, sessionParents, issue, kata, scratch } = piFixture();
 
 test("local plan and blockers survive extension recreation through session entries", async () => {
   const app = await host({ cwd: outside, before: down }); await app.event("session_start", { reason: "startup" });
@@ -71,4 +73,34 @@ test("/kata refresh does not say it refreshed when a ticket could not be read", 
   failing = true;
   await app.commands.get("kata").handler("refresh", app.ctx);
   expect(JSON.stringify(app.notices)).toContain("could not be refreshed");
+});
+
+test("an init body with only ticket steps is told as not kept, and the plan replays", async () => {
+  const folder = path.join(scratch, "spaced");
+  mkdirSync(folder);
+  await kata(["init", "--project", "My Project", "--json"], folder);
+  const made = await kata(["create", "Spaced ticket", "--json"], folder);
+  const ticket = `My Project#${(made.issue ?? made).short_id}`;
+  let failing = false;
+  const app = await host({ before: () => failing ? down() : undefined });
+  await app.event("session_start", { reason: "startup" });
+  failing = true;
+  await app.call({ op: "init", items: [`${ticket}: follow it`], body: "Nowhere to go." });
+  await app.call({ op: "done", task: `${ticket}: follow it` });
+  failing = false;
+  const appended = await app.call({ op: "append", items: ["A plain step"] });
+  expect(appended.isError).toBeUndefined();
+  const told = appended.content[0].text + (await app.call({ op: "view" })).content[0].text;
+  expect(told).toContain("body was not kept");
+  expect(told).toContain("was completed while Kata was unreachable");
+  expect(told).not.toContain("item:");
+});
+
+test("todo view names the outage while Kata is unreachable, and not once it is back", async () => {
+  let failing = true;
+  const app = await host({ before: () => failing ? down() : undefined });
+  await app.event("session_start", { reason: "startup" });
+  expect((await app.call({ op: "view" })).content[0].text).toContain("Kata is unreachable");
+  failing = false;
+  expect((await app.call({ op: "view" })).content[0].text).not.toContain("unreachable");
 });

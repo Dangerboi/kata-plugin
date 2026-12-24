@@ -123,11 +123,11 @@ export function createSidecar(init: Init) {
 			return age >= SIDECAR_LIMITS.staleMs || (await store.read(name).then(text => JSON.parse(text ?? "{}")?.ended === true, () => false));
 		};
 		for (const name of await store.prune({ now, keep: name => !name.endsWith(".json") && !name.includes(".corrupt-") || name === "routes.json", held: name => held().has(name), minAgeMs: SIDECAR_LIMITS.pruneMs, expired: aged }).catch(error => { debug(error); return [] as string[]; })) gone.add(name);
-		// A killed process leaves its beat file; a missing one says the same.
+		// A killed process leaves its beat file. A process that slept may own an old one, so it is removed only once judged gone (see `beat`).
 		try {
 			for (const name of readdirSync(init.dataDir)) {
-				const file = path.join(init.dataDir, name);
-				if (name.endsWith(".beat") && now - statSync(file).mtimeMs >= DAY) rmSync(file, { force: true });
+				const start = /^runner-(.*)\.beat$/.exec(name)?.[1];
+				if (start !== undefined && start !== init.start && now - statSync(path.join(init.dataDir, name)).mtimeMs >= DAY) old.add(start);
 			}
 		} catch (error) { debug(error); }
 		// From here on synchronous. The log is moved aside first: what another process appends meanwhile starts a new one.
@@ -161,12 +161,19 @@ export function createSidecar(init: Init) {
 			const record = root.files?.records.get(id);
 			if (root.files && (!record || describe(record).ended)) delete root.saved.runs![id];
 		}
+		seeWrite(root);
 		try { store.saveSync(root.id, root.files ? root.files.capture() : root.saved); root.stored = true; root.wrote = writtenAt(root.id); } catch (error) { debug(error); root.stored = false; }
 	}
 
 	function writtenAt(id: string): number | undefined {
 		try { return statSync(path.join(init.dataDir, fileName(id))).mtimeMs; }
 		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); return undefined; }
+	}
+
+	// Takes note of a write of the session's file that was not this process's, before it is read over or written over.
+	function seeWrite(root: Root) {
+		const at = writtenAt(root.id);
+		if (at !== undefined && at !== root.wrote) root.written = Math.max(at, root.written ?? 0);
 	}
 
 	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
@@ -231,6 +238,8 @@ export function createSidecar(init: Init) {
 	// write its own, it judges nobody.
 	const beatOf = (start: string) => path.join(init.dataDir, `runner-${start.replace(/[^\w-]/g, "_")}.beat`);
 	let ownBeats = 0, canBeat = false;
+	// Processes whose file the sweep found older than a day.
+	const old = new Set<string>();
 	const staleSeen = new Map<string, { seen: string; after: number }>();
 	function beat() {
 		try {
@@ -238,7 +247,12 @@ export function createSidecar(init: Init) {
 			writeFileSync(beatOf(init.start!), String(Date.now()));
 			ownBeats++;
 			canBeat = true;
-		} catch (error) { canBeat = false; debug(error); }
+		} catch (error) { canBeat = false; debug(error); return; }
+		for (const start of old) {
+			if (beating(start)) continue;
+			old.delete(start);
+			try { rmSync(beatOf(start), { force: true }); } catch (error) { debug(error); }
+		}
 	}
 	function beating(start: string): boolean {
 		let seen: string, age: number;
@@ -263,8 +277,7 @@ export function createSidecar(init: Init) {
 		// A shim from a release before names no process: nothing can be told apart, so nothing is freed.
 		if (!init.start || !canBeat) return false;
 		let lost = false;
-		const now = writtenAt(root.id);
-		if (now !== undefined && now !== root.wrote) root.written = Math.max(now, root.written ?? 0);
+		seeWrite(root);
 		// A release before saved no runner, and its process may still run: its runs are gone once none but this process has written the session for `goneMs`.
 		const quiet = Date.now() - (root.written ?? 0) >= SIDECAR_LIMITS.goneMs;
 		root.core.delegates.loseRuns(id => {

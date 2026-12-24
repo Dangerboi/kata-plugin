@@ -72,7 +72,6 @@ type PiParent = ChildParent & { pid: number; ends?: string; provider?: string; m
 const agentDir = () => process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 // Where a child leaves an end Kata has not recorded, for its lead session.
 const endsDir = (leadSession: string) => path.join(agentDir(), "kata-ends", encodeURIComponent(leadSession));
-// Drops the ends, half-written files and folders no lead has read for `SESSION_KEEP_DAYS`, and `own`'s folder once empty.
 // Removes this child's older files in `dir` whose reports `record`, now settled, posted with its own: the lead would post them a second time.
 function dropCarried(dir: string, record: StoredDelegate, debug: (error: unknown) => void) {
 	try {
@@ -83,6 +82,7 @@ function dropCarried(dir: string, record: StoredDelegate, debug: (error: unknown
 		}
 	} catch (error) { debug(error); }
 }
+// Drops the ends, half-written files and folders no lead has read for `SESSION_KEEP_DAYS`, and `own`'s folder once empty.
 function pruneEnds(own: string) {
 	const root = path.dirname(endsDir(own)), before = Date.now() - SESSION_KEEP_DAYS * 86_400_000;
 	let folders: string[];
@@ -258,7 +258,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	let unjoined: string | undefined, joining: { text: string; done: Promise<void> } | undefined;
 	// Set once the child's session ends: a join still in flight then makes no assignment.
 	let ending = false;
-	// A prompt started a run in this instance. Without one a child has no end to save: its last text is an earlier run's report.
+	// A prompt started a run in this instance. Without one, a child whose record is settled has no end to save: its last text is an earlier run's report.
 	let ran = false;
 	// A join that succeeded only at a tool call: the assignment goes with that call's result.
 	let untold = false;
@@ -665,7 +665,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (child) {
 			ending = true;
 			const ended = current ?? (unjoined !== undefined && report ? piChild.unjoined(ctx, child) : undefined);
-			if (ended && ran) file = saveEnd(child.ends ?? child.sessionId, childEnd(ended, report, end));
+			if (ended && (ran || !describe(ended).settled)) file = saveEnd(child.ends ?? child.sessionId, childEnd(ended, report, end));
 		} else if (!reloading) recordEnds(ctx, true);
 		const record = childParent() ? current : undefined;
 		// A fork into a saved session gets the source's tasks at its start (its header names the source); an in-memory one cannot, so they are released.

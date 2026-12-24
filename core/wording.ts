@@ -620,6 +620,8 @@ export const BODY_NO_AUTO_PARENT = "body is for the automatic parent init create
 export const BODY_WITH_REF = "body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.";
 export const BODY_SEVERAL_ITEMS = "body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.";
 export const BODY_TICKET_ITEM = "body is for a task the plugin creates, and a ticket item uses its ticket's issue, so nothing changed. Drop body.";
+export const BODY_NOT_KEPT = "The init body was not kept: every step is a ticket item, so no plan parent was made for it.";
+export const unreachableViewLine = (outage: string | undefined) => `Kata is unreachable${outage ? ` (${outage})` : ""}, so this view may not be the whole plan.`;
 export const replayFailedLine = (why: string) => `Kata is reachable again, but the local plan could not be replayed into it: ${why}`;
 export const initTakeoverLine = (wording: ToolWording) => `init does not take tasks over, so nothing changed. Run it again without takeover, keeping the tasks another session started in the list; only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
 export const BLANK_NAMES = "Task and phase names must not be blank.";

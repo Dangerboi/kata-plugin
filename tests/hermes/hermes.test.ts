@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -1359,13 +1359,40 @@ test("a beat file that cannot be removed does not stop the drain", async () => {
 	expect(await hasEnded(restarted(s), o.id)).toBe(true);
 });
 
-test("the sweep removes a beat file older than a day", async () => {
+test("the sweep removes a beat file older than a day, once it stays old through a refresh of this process's own", async () => {
 	const dataDir = mkdtempSync(path.join(scratch, "data-")), file = path.join(dataDir, "runner-killed.beat");
 	writeFileSync(file, "0");
 	const earlier = new Date(Date.now() - 48 * 60 * 60_000);
 	utimesSync(file, earlier, earlier);
-	sidecar({}, dataDir);
-	expect(await poll(async () => existsSync(file), there => !there, 5_000)).toBe(false);
+	// Swept after the beat files are listed, so its removal says they were.
+	const ended = path.join(dataDir, "long-ended.json");
+	writeFileSync(ended, JSON.stringify({ entries: [], delegates: [], surface: "local", compacted: false, ended: true, lists: {} }));
+	utimesSync(ended, new Date(0), new Date(0));
+	let refresh = () => {};
+	sidecar({ onBeat: beat => { refresh = beat; } }, dataDir);
+	await poll(async () => existsSync(ended), there => !there, 5_000);
+	await Bun.sleep(50);
+	expect(existsSync(file)).toBe(true);
+	refresh();
+	refresh();
+	expect(existsSync(file)).toBe(false);
+});
+
+test("a write by a release before counts though this process has saved the session since", async () => {
+	const { s, id } = await running("hermes-before-writing");
+	const file = path.join(s.dataDir, `${id}.json`), { runs: _runs, ...saved } = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify(saved));
+	const after = sidecar({}, s.dataDir), back = lead(after, id), now = Date.now();
+	await back.prompt(false);
+	const later = new Date(now + 10 * 60_000);
+	utimesSync(file, later, later);
+	await back.todo(plan(["1", "Solo step"]));
+	const clock = spyOn(Date, "now").mockReturnValue(now + 12 * 60_000);
+	try {
+		await back.prompt(false);
+		expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
+	} finally { clock.mockRestore(); }
+	await after.drain();
 });
 
 test("a subagent saved by a release before keeps its item while the session file was just written", async () => {

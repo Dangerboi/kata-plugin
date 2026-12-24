@@ -81,6 +81,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - Every pull request that tasks wait on is checked over successive session starts, not only the first ten. Thanks to @salmonumbrella ([#553](https://github.com/Dangerboi/kata-plugin/issues/553)).
 - Replacing or removing `work.pr_url` updates what the task says it waits for. Thanks to @salmonumbrella ([#524](https://github.com/Dangerboi/kata-plugin/issues/524)).
 - When two steps of one ticket wait for different pull requests, finishing one leaves the ticket waiting for the other. Thanks to @salmonumbrella ([#555](https://github.com/Dangerboi/kata-plugin/issues/555)).
+- When Kata does not answer, `todo view` says so instead of reporting that there is no plan yet. Thanks to @salmonumbrella ([#505](https://github.com/Dangerboi/kata-plugin/issues/505)).
 - A first plan made after Kata went away is kept in the session and written once Kata answers. Thanks to @salmonumbrella ([#797](https://github.com/Dangerboi/kata-plugin/issues/797)).
 
 #### Delegates
@@ -104,6 +105,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A subagent that ends while Kata is unreachable has its report posted and its item handed back once Kata answers. Thanks to @salmonumbrella ([#806](https://github.com/Dangerboi/kata-plugin/issues/806)).
 - A subagent started while Kata was unreachable can run shell commands, and joins its item once Kata answers. Thanks to @salmonumbrella ([#807](https://github.com/Dangerboi/kata-plugin/issues/807)).
 - Two background subagents cannot both start on one item, and the report of a refused one is kept. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
+- A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 
 #### Inbox and attention
 
@@ -114,7 +116,6 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The suggested `kata notify` command works when the user name has a space. Thanks to @salmonumbrella ([#804](https://github.com/Dangerboi/kata-plugin/issues/804)).
 - A `needs-human` or `stuck` mark that a person or another tool set or edited stays through start, block, done, drop, resume and the session's end. The agent is told that the question stands. Thanks to @salmonumbrella ([#529](https://github.com/Dangerboi/kata-plugin/issues/529), [#564](https://github.com/Dangerboi/kata-plugin/issues/564)).
 - `/reload` and `/fork` no longer mark the tickets of the session as ended. Thanks to @salmonumbrella ([#781](https://github.com/Dangerboi/kata-plugin/issues/781)).
-- The first new verdict is delivered also when the first lookup of the event log failed. Thanks to @salmonumbrella ([#627](https://github.com/Dangerboi/kata-plugin/issues/627)).
 
 #### Repository content
 

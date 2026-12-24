@@ -3,6 +3,7 @@ import path from "node:path";
 import { PROJECT, savedSessions, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, MESSAGE, unique } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
+import { daemonUnavailable } from "../support/kata-errors";
 import { claudeTodo, bash, running } from "./claude-todo-host";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
@@ -704,4 +705,10 @@ test("a Stop that ends two waits over one task names the task once", async () =>
 	await stopWith(h, []);
 	const result = (await h.todo({ op: "view" })).result as string;
 	expect(result.split("\n").filter(line => line.includes("waited on it"))).toHaveLength(1);
+});
+
+test("todo view names the outage while Kata is unreachable", async () => {
+	const h = host({ before: async argv => argv[0] === "gh" || argv[0] === "agentsview" ? undefined : daemonUnavailable() as never });
+	await h.start();
+	expect((await h.todo({ op: "view" })).result).toContain("Kata is unreachable");
 });

@@ -91,6 +91,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 - A follow-up that says nothing no longer reports the previous run's answer again. Thanks to @salmonumbrella ([#649](https://github.com/Dangerboi/kata-plugin/issues/649)).
+- A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 
 #### Inbox and attention
 
@@ -106,6 +107,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Status
 
 - The status gives Kata's own reason when its hook settings could not be read, instead of the first 80 characters of an error. Thanks to @salmonumbrella ([#748](https://github.com/Dangerboi/kata-plugin/issues/748)).
+- `/kata refresh` says when a ticket could not be read, and which. Thanks to @salmonumbrella ([#697](https://github.com/Dangerboi/kata-plugin/issues/697)).
 
 ## [3.3.0] - 2026-12-20
 
