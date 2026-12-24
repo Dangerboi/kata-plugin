@@ -10,6 +10,7 @@ import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt";
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
+import type {} from "@deepseek-ai/dsh-working-directory";
 import { randomUUID } from "node:crypto";
 import { spawnText } from "../core/delegates";
 import { carried, type DelegateOutcome } from "../core/delegate-record";
@@ -146,13 +147,25 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			fiber = parent;
 		}
 	};
-	// A session with the origin `rewind` takes its source's place after a retracted message: it names that source as its parent, but is a session of the person's.
-	const isLead = (agent: Agent | undefined) => !!agent?.id && (!agent.session?.header?.parentSession || agent.session.header.origin === "rewind");
+	// A named parent alone makes no subagent, as dsh's types say. A session with the origin `rewind` takes its source's place after a retracted message, and a fork made by
+	// an older dsh may still name its source, with no origin and no delegation depth: both are sessions of the person's. A `side` conversation is neither a lead nor a subagent.
+	const isLead = (agent: Agent | undefined) => {
+		if (!agent?.id) return false;
+		const { parentSession, origin, delegationDepth } = agent.session.header;
+		return !parentSession || origin === "rewind" || (origin === undefined && !delegationDepth);
+	};
 	// Whether the model can work a plan: a preset may offer no todo_write (dsh's Chat mode has only the web tools). A lookup dsh refuses says nothing, so the plan is sent.
 	const plans = (agent: Agent) => {
 		try { return !!(ctx.tools.get(TOOLS.todo, agent) ?? ctx.tools.get(PROGRAM, agent)); } catch (error) { debug(error); return true; }
 	};
 	const folderOf = (agent: Agent) => agent.session.header.cwd ?? process.cwd();
+	// Where a `bash` call runs when that is not its session's own folder. dsh can move a session (`workspace-root/change`), and its header keeps the first folder.
+	// A call for another machine (`host`) names a folder there, which says nothing here.
+	const callFolder = ({ agent, name, arguments: input, host }: Execution) => {
+		if (name !== TOOLS.shell || !agent || host !== undefined) return undefined;
+		const home = folderOf(agent);
+		return shellFolder(input, ctx.get("workingDirectory")?.get(agent.session) ?? home, home);
+	};
 	type Role = { kind: "lead"; lead: Lead } | { kind: "child"; lead: Lead; child: Child } | { kind: "other" };
 	const roleOf = (id: string | undefined): Role => {
 		const lead = id ? leads.get(id) : undefined;
@@ -212,7 +225,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (source === "resume") await endingBy.get(agent.id)?.catch(() => undefined);
 		// The plugin shut down while it waited: the store is closed.
 		if (closed) return;
-		const lead = leadFor(agent.id, folderOf(agent), true, source !== "startup");
+		// A rewound session carries its source's conversation, however dsh announces it.
+		const lead = leadFor(agent.id, folderOf(agent), true, source !== "startup" || !!agent.session.header.parentSession);
 		if (source === "resume") await lead.revive();
 		await lead.ready();
 		// The delegate records the saved session carries are back by the time dsh's event returns, so its first step or a continued child finds them.
@@ -345,7 +359,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			spawns.set(exec.callId, spawn);
 			return;
 		}
-		if (exec.name === TOOLS.shell && role.kind === "child") return shellRefusal(lead, id, (exec.arguments as { command?: unknown } | null)?.command, shellFolder(exec.arguments, folderOf(exec.agent!)) ?? lead.directory);
+		if (exec.name === TOOLS.shell && role.kind === "child") return shellRefusal(lead, id, (exec.arguments as { command?: unknown } | null)?.command, callFolder(exec) ?? lead.directory);
 	}
 
 	// dsh freezes a call's arguments before any plugin sees them, so a subagent's Kata command cannot be rewritten to carry its
@@ -363,7 +377,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (decision.kind === "deny" || decision.kind === "cancel") return decision;
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "other") {
-			const call = guardCall(exec.name, exec.arguments, folderOf(exec.agent!));
+			const call = guardCall(exec.name, exec.arguments, callFolder(exec));
 			const reason = call && await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), call).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
 		}
@@ -400,7 +414,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (exec.name === TOOLS.shell && role.kind === "lead") {
 			const { failed, exitCode } = shellOutcome(result);
 			const { command } = (exec.arguments ?? {}) as { command?: unknown };
-			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: shellFolder(exec.arguments, folderOf(exec.agent!)) } } : {}, content: result.content, isError: failed, details: { exitCode } });
+			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: callFolder(exec) } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));
 		}
@@ -556,7 +570,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	for (const agent of ctx.agents.list()) if (isLead(agent)) {
 		const lead = leadFor(agent.id, folderOf(agent));
 		for (const other of ctx.agents.list()) {
-			if (isLead(other) || other.session.header.parentSession !== agent.id || children.has(other.id)) continue;
+			if (isLead(other) || other.session.header.origin === "side" || other.session.header.parentSession !== agent.id || children.has(other.id)) continue;
 			const { bound, bind } = deferred();
 			bind();
 			children.set(other.id, { local: true, lead, bound, bind, adopted: true });

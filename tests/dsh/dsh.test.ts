@@ -287,19 +287,32 @@ test("a claim the plan keeps its parent against is told with the claim's own res
 	expect(next.text).not.toContain("still adds");
 });
 
-test("a claim run in another folder with workdir is read in that folder's project and becomes the plan parent", async () => {
-	const other = path.join(store.scratch, "other-folder");
+for (const [form, moves, workdirOf] of [
+	["an absolute workdir", false, (other: string) => ({ workdir: other })],
+	["a relative workdir", false, (other: string) => ({ workdir: path.relative(cwd, other) })],
+	["a workdir relative to the folder dsh moved the session to", true, () => ({ workdir: "../work" })],
+	["no workdir after dsh moved the session there", true, () => ({})],
+] as const) test(`a claim run in another folder (${form}) is read in that folder's project and becomes the plan parent`, async () => {
+	const other = path.join(mkdtempSync(path.join(store.scratch, "other-")), "work");
 	mkdirSync(other);
 	await kata(["init", "--project", "dshother", "--json"], other);
-	const { issue } = await kata(["create", "Work of the other folder", "--json"], other);
+	const { issue } = await kata(["create", `Work of the other folder, ${form}`, "--json"], other);
 	const { host, id } = await startLead({ liveInbox: false });
-	const claim = `kata claim ${issue.short_id} --agent`;
-	const claimed = await kata(["claim", issue.short_id, "--json"], other);
-	expect(claimed.issue.owner).toBe(AUTHOR);
-	// Relative, as the model may write it.
-	await host.callTool(id, "bash", { command: claim, workdir: path.relative(cwd, other) });
+	if (moves) host.moveTo(id, other);
+	expect((await kata(["claim", issue.short_id, "--json"], other)).issue.owner).toBe(AUTHOR);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, ...workdirOf(other) });
 	const planned = await host.callTool(id, "todo_write", todos(["Step in the other folder", "pending"]));
 	expect(planned.text).toContain(`dshother#${issue.short_id}`);
+});
+
+test("a commit message with a Kata ref is refused in the session's folder and passes in a repository outside it, named by workdir", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Commit guard", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	const outside = mkdtempSync(path.join(store.scratch, "outside-"));
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command, workdir: outside })).denied).toBeUndefined();
+	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
 });
 
 test("a plan parent nobody owns is told with the claim command", async () => {
@@ -321,6 +334,14 @@ test("a lead without todo_write gets neither the plan nor the reminder, and both
 	host.offers("todo_write", "bash");
 	await host.turnStopping(id);
 	expect(host.steers).toHaveLength(1);
+});
+
+test("a lead whose tools dsh cannot look up still gets its plan", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Still told", "pending"]));
+	await host.compact(id);
+	host.ctx.tools.get = () => { throw new Error("the selected tool registry is unavailable"); };
+	expect((await host.step(id)).join("\n")).toContain("Still told");
 });
 
 test("a started item cannot regress to pending and names a comment instead of a blocker", async () => {

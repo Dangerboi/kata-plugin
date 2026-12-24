@@ -5,6 +5,7 @@ import { finishes, unique, until, poll } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { dshHost, savedLeads, type DshHost } from "./dsh-host";
 import { quote } from "../../core/shell-lex";
+import { MAIN_ONLY } from "../../core/session-status";
 import * as dsh from "../../plugins/dsh/src/kata";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { LIMITS } from "../../plugins/dsh/core/limits";
@@ -370,11 +371,11 @@ test("a plugin that loads again under live sessions takes them up and does not e
 	expect(parent.status).toBe("open");
 });
 
-test("a session that took another's place after a rewind is a lead, at its start and when the plugin loads again", async () => {
+for (const [kind, origin] of [["a session that took another's place after a rewind", "rewind"], ["a fork of an older dsh that names its source", "none"]] as const) test(`${kind} is a lead, at its start, when the plugin loads again and when it is resumed`, async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
 	const rewound = `rewind-${unique()}`;
-	await first.host.createRewind(rewound, first.id);
+	await first.host.createFrom(rewound, first.id, origin);
 	expect(first.host.system(rewound)).toContain("kata quickstart");
 	await first.host.callTool(rewound, "todo_write", todos(["Planned after the rewind", "pending"]));
 	expect((await planOf(rewound)).children.map((child: { title: string }) => child.title)).toEqual(["Planned after the rewind"]);
@@ -382,11 +383,33 @@ test("a session that took another's place after a rewind is a lead, at its start
 	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
 	hosts.push(second);
 	second.live(first.id);
-	second.live(rewound, first.id, "rewind");
+	second.live(rewound, first.id, origin);
 	await second.start(dsh);
 	expect(await until(() => second.system(rewound).includes("kata quickstart"))).toBe(true);
 	expect((await second.callTool(rewound, "todo_write", todos(["Planned after the rewind", "in_progress"]))).denied).toBeUndefined();
 	expect((await planOf(rewound)).children.map((child: { metadata?: Record<string, unknown> }) => child.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	await finish(second);
+	const third = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(third);
+	await third.start(dsh);
+	await third.createFrom(rewound, first.id, origin, "resume");
+	expect((await third.step(rewound)).join("\n")).toContain("Planned after the rewind");
+});
+
+test("a side conversation is neither a lead nor a subagent, also when the plugin loads again under it", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	const side = `side-${unique()}`;
+	await host.createFrom(side, id, "side");
+	expect(host.system(side)).toBe("");
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage: host.storage });
+	await host.reload();
+	hosts.push(second);
+	second.live(id);
+	second.live(side, id, "side");
+	await second.start(dsh);
+	expect(await until(() => second.system(id).includes("kata quickstart"))).toBe(true);
+	expect(await second.runCommand(side, "kata", "status")).toEqual({ kind: "success", text: MAIN_ONLY });
+	expect((await second.callTool(side, "bash", { command: "kata comment abcd --body x", description: "c" })).denied).toBeUndefined();
 });
 
 test("a plugin that loads again takes up the running subagents of a live lead", async () => {

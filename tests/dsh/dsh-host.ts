@@ -22,7 +22,7 @@ import type { PostToolDecision, PreToolDecision } from "@deepseek-ai/dsh-tools";
 
 type Listener = (...args: any[]) => any;
 // The agent the plugin reads: dsh's own `Agent` narrowed to the members it touches, with the session header the fake fills in.
-type Agent = Pick<DshAgent, "id" | "steer" | "followup"> & { options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string; origin?: SessionOrigin } } };
+type Agent = Pick<DshAgent, "id" | "steer" | "followup"> & { options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string; origin?: SessionOrigin; delegationDepth?: number } } };
 type PreStepPayload = Parameters<Events["agent/pre-step"]>[0];
 
 export interface ToolRun {
@@ -52,6 +52,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const agents = new Map<string, Agent>();
 	// The names `ctx.tools.get` finds for every agent: a preset's tools, or `run_code` alone in dsh's program mode.
 	let offered = ["todo_write", "bash", "subagent"];
+	// The folder dsh moved a session to, by session id.
+	const moved = new Map<string, string>();
 	let listed = Promise.withResolvers<void>();
 	const sessionEvents: { session: string; type: string; data: unknown }[] = [];
 	// What the native todo tool recorded per agent: the `todo/write` events.
@@ -144,13 +146,16 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 				return () => commands.delete(definition.name);
 			},
 		},
+		get: (service: string) => service === "workingDirectory" ? { get: (session: Agent["session"]) => moved.get(session.id) ?? session.header.cwd } : undefined,
 		tools: { get: (name: string, scope?: { id: string }) => scope && agents.has(scope.id) && offered.includes(name) ? { name } : undefined },
 		fiber,
 		agents: { list: () => { listed.resolve(); return [...agents.values()].filter(live => !gone.has(live.id)); } },
 	};
 
-	function agent(id: string, parent?: string, origin?: SessionOrigin): Agent {
-		const made: Agent = { id: brand<DshAgent["id"]>(id), steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent, origin: origin ?? "subagent" } : {}) } } };
+	// `origin`: a subagent's unless told; `none` is a fork of an older dsh, which names its source and nothing else.
+	function agent(id: string, parent?: string, origin: SessionOrigin | "none" = "subagent"): Agent {
+		const lineage = parent ? { parentSession: parent, ...(origin === "none" ? {} : { origin }), ...(origin === "subagent" ? { delegationDepth: 1 } : {}) } : {};
+		const made: Agent = { id: brand<DshAgent["id"]>(id), steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...lineage } } };
 		agents.set(id, made);
 		return made;
 	}
@@ -204,7 +209,9 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			return { release, reached };
 		},
 		/** A session that is live in dsh before the plugin loads: no `agent/created` reaches the plugin for it. */
-		live(id: string, parent?: string, origin?: SessionOrigin) { agent(id, parent, origin); },
+		live(id: string, parent?: string, origin?: SessionOrigin | "none") { agent(id, parent, origin); },
+		/** dsh moves a session to another folder; its header keeps the first one. */
+		moveTo(id: string, folder: string) { moved.set(id, folder); },
 		/** The tools dsh offers its agents from now on. */
 		offers(...names: string[]) { offered = names; },
 		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
@@ -214,8 +221,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		},
 		/** A lead session starts (`agent/created`, awaited before its first turn). */
 		async createLead(id: string, source: SessionStartSource = "startup") { await emit("agent/created", { agent: agent(id), source }); },
-		/** A session that takes `source`'s place after a rewind. */
-		async createRewind(id: string, source: string) { await emit("agent/created", { agent: agent(id, source, "rewind"), source: "startup" satisfies SessionStartSource }); },
+		/** A session made from `parent`: one that takes its place after a rewind, a side conversation, or a fork of an older dsh. */
+		async createFrom(id: string, parent: string, origin: "rewind" | "side" | "none", source: SessionStartSource = "startup") { await emit("agent/created", { agent: agent(id, parent, origin), source }); },
 		/** The system-prompt text dsh assembles for a session from the registered sections. */
 		system: (sessionId: string) => [...sections].sort((a, b) => a.order - b.order).map(section => section.text({ session: { id: sessionId } })).filter(Boolean).join("\n\n"),
 		/** One proposed step; returns the messages that enter it. */

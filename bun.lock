@@ -16,6 +16,7 @@
         "@deepseek-ai/dsh-subprocess": "0.3.0-rc.4",
         "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.4",
         "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+        "@deepseek-ai/dsh-working-directory": "0.3.0-rc.4",
         "@earendil-works/pi-coding-agent": "1.6.1",
         "@opencode/plugin": "2.2.7",
         "@types/bun": "1.4.4",
@@ -29,27 +30,27 @@
     },
     "plugins/antigravity": {
       "name": "@dangerboi/kata-antigravity",
-      "version": "0.8.0",
+      "version": "0.9.0",
     },
     "plugins/dsh": {
       "name": "@dangerboi/kata-dsh",
-      "version": "0.7.0",
+      "version": "0.8.0",
     },
     "plugins/hermes": {
       "name": "@dangerboi/kata-hermes",
-      "version": "0.6.0",
+      "version": "0.7.0",
     },
     "plugins/oh-my-pi": {
       "name": "@dangerboi/kata-omp",
-      "version": "6.4.0",
+      "version": "6.5.0",
     },
     "plugins/opencode": {
       "name": "@dangerboi/kata-opencode",
-      "version": "3.3.0",
+      "version": "3.4.0",
     },
     "plugins/pi": {
       "name": "@dangerboi/kata-pi",
-      "version": "4.4.0",
+      "version": "4.5.0",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": ">=1.2.0",
         "typebox": "*",
