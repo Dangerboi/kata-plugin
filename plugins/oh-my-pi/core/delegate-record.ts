@@ -45,7 +45,7 @@ export interface DelegateRecord {
 	madeItem?: { title: string; phase: string; ref?: string; told?: true };
 	// The issue the host's run plug-in (core/workflow-runs.ts) made for this agent, read and written by that plug-in alone.
 	pluginIssue?: PluginIssue;
-	// The item the run plug-in is to make for it, while it may already run; cleared once it is decided. Saved, so a restart or an early exit still makes it.
+	// The item the run plug-in is to make for it, while it may already run; cleared once it is decided, also when Kata refuses it for good. Saved, so a restart or an early exit still makes it.
 	itemDue?: true;
 	// The engine never ran it (its spawn was denied or failed): no item is made for it.
 	neverRan?: true;

@@ -652,6 +652,8 @@ function commandSegments(command) {
 `);
       if (stdinFd(heredocFd))
         addBody(owner, body);
+      else
+        owner.leftOut = true;
       if (!heredocQuoted && /`|\$\(/.test(body))
         owner.unsafe = true;
       if (i >= command.length)
@@ -2781,6 +2783,8 @@ var isUnusable = (error) => error instanceof KataError && error.unusable;
 var isKataCode = (error, code) => error instanceof KataError && error.code === code;
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
+var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
+var lastingRefusal = (error) => !!kataErrorOf(error) && !passingRefusal(error);
 var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
 var reasonOf = (error, max = 200, text = messageOf(error)) => {
   const check = kataErrorOf(error)?.info.check ?? "";
@@ -4018,45 +4022,86 @@ function movesActor(command) {
 }
 var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
 var READ_VERBS = new Set(["show", "list", "search", "next", "ready", "brief", "status", "whoami", "labels", "inbox", "digest", "events", "audit", "wait", "health", "version", "help", "quickstart", "cli"]);
-var READERS = new Set(["cd", "pwd", "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "sed", "jq", "echo", "printf", "test", "[", "[[", "true", "false", "which", "git", "for", "fi", "done", "}", "esac"]);
-var GIT_READS = new Set(["status", "log", "diff", "show"]);
+var READERS = new Set(["cd", "pwd", "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "sed", "jq", "echo", "printf", "test", "[", "[[", "true", "false", "which", "git", "cut", "tr", "uniq", "diff", "stat", "sleep", "read", "for", "fi", "done", "}", "esac"]);
+var GIT_READS = new Set(["status", "log", "diff", "show", "ls-files", "grep", "blame", "rev-parse", "branch"]);
+var BRANCH_FLAGS = /^(?:-[arvil]+|--(?:all|remotes|list|verbose|show-current|ignore-case|omit-empty|color|no-color|column|no-column|abbrev|no-abbrev)(?:=.*)?)$/;
+var BRANCH_VALUES = /^--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(=|$)/;
+function branchLists(args) {
+  const patterns = args.some(({ value }) => /^(?:--list|-[arvi]*l[arvil]*)$/.test(value));
+  for (let n = 0;n < args.length; n++) {
+    const { value } = args[n], valued = BRANCH_VALUES.exec(value);
+    if (valued) {
+      if (!valued[1])
+        n++;
+    } else if (!BRANCH_FLAGS.test(value) && !(patterns && !value.startsWith("-")))
+      return false;
+  }
+  return true;
+}
+function uniqReads(args) {
+  let operands = 0;
+  for (let n = 0;n < args.length; n++) {
+    const { value } = args[n];
+    if (value === "--")
+      return operands + args.length - n - 1 <= 1;
+    if (/^(?:-[cdDiuz]*[fsw]|--skip-fields|--skip-chars|--check-chars)$/.test(value))
+      n++;
+    else if (value === "-" || !value.startsWith("-"))
+      operands++;
+  }
+  return operands <= 1;
+}
+var QUOTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g;
+var expands = (source) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, (part) => part[0] === '"' ? part.replace(/\\[^]/g, "") : ""));
 var EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
 var SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
 var SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
-function sedReads(args) {
+function sedReads(args, command) {
   const scripts = [];
   let script, explicit = false;
   for (let n = 0;n < args.length; n++) {
     const { value } = args[n];
     if (/^-[nErsuz]*e$/.test(value)) {
       explicit = true;
-      scripts.push(args[++n]?.value ?? "");
+      if (args[++n])
+        scripts.push(args[n]);
     } else if (/^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended)$/.test(value))
       continue;
     else if (value.startsWith("-") && value !== "-")
       return false;
     else
-      script ??= value;
+      script ??= args[n];
   }
-  if (!explicit && script !== undefined)
+  if (!explicit && script)
     scripts.push(script);
-  return scripts.every((text) => text.split(/[;\n]/).every((part) => SED_READS.test(part)));
+  return scripts.every(({ value, start, end }) => !expands(command.slice(start, end)) && value.split(/[;\n]/).every((part) => SED_READS.test(part)));
 }
-function readerRuns(program, args) {
+function readerRuns(program, args, command) {
   if (!READERS.has(program))
     return false;
   if (program === "sed")
-    return sedReads(args);
+    return sedReads(args, command);
   if (program === "rg")
     return !args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg.value));
   if (program === "sort")
-    return !args.some((arg) => arg.value.startsWith("--compress"));
+    return !args.some((arg) => arg.value.startsWith("--co"));
+  if (program === "uniq")
+    return uniqReads(args);
+  if (program === "diff")
+    return !args.some((arg) => /^(?:-[^-]*l|--pag)/.test(arg.value));
+  if (program === "read")
+    return !args.some((arg) => /[[$`]/.test(arg.value) || EXEC_VARS.test(arg.value.replace(/^-[ers]*a/, "")));
   if (program !== "git")
     return true;
   let at = 0;
   while (args[at]?.value === "-C" || args[at]?.value === "--no-pager")
     at += args[at].value === "-C" ? 2 : 1;
-  return GIT_READS.has(args[at]?.value);
+  const verb = args[at]?.value;
+  if (!GIT_READS.has(verb))
+    return false;
+  if (verb === "branch")
+    return branchLists(args.slice(at + 1));
+  return verb !== "grep" || !args.slice(at + 1).some((arg) => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
 }
 var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 var MAX_NESTING = 32;
@@ -4166,8 +4211,8 @@ function kataShell({ basename, executable, vars, names }) {
     const segments = commandSegments(command);
     if (segments[0].unclosed)
       return false;
-    return segments.every(({ words, bodies, end }) => {
-      if (end === "<<" || bodies.some((body) => body.includes("$(") || body.includes("`")))
+    return segments.every(({ words, bodies, end, leftOut }) => {
+      if (end === "<<" || leftOut || bodies.some((body) => body.includes("$(") || body.includes("`")))
         return false;
       const context = commandContext(words);
       if (words.slice(0, context?.index ?? words.length).some((word) => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value))))
@@ -4178,7 +4223,7 @@ function kataShell({ basename, executable, vars, names }) {
       }
       const word = words[context.index].value, args = words.slice(context.index + 1);
       if (!isKata(word))
-        return readerRuns(word, args);
+        return readerRuns(word, args, command);
       const verb = shellOptions(args).args[0];
       return verb === undefined || READ_VERBS.has(verb);
     });
@@ -7563,8 +7608,11 @@ function createDelegates(env) {
       r.state = "failed";
       r.error = messageOf(error);
       env.debug(error);
-      if (!outageOf(error))
+      if (r.itemDue && !r.binding && lastingRefusal(error)) {
+        r.state = "untracked";
         r.itemDue = undefined;
+        r.unnamed ??= {};
+      }
     }
     save(job, r);
     await tellFolder(r);
@@ -8194,9 +8242,11 @@ ${newer}` : cut(r.held);
         await clearSlot(job, ref, cwd, to, slot.from);
     }
   }
-  async function settle(job) {
+  async function settle(job, which) {
     for (const r of [...unfinished(), ...env.store.left?.().filter((r) => r.run === undefined && !FINAL.has(r.state)) ?? []]) {
       if (!r.exited)
+        continue;
+      if (which !== "all" && (which ? which !== r : !!r.itemDue && assigning.has(r)))
         continue;
       try {
         while (r.exited && await settleOne(job, r))
@@ -8460,7 +8510,7 @@ ${newer}` : cut(r.held);
     }
     const work = env.serial(async (queued) => {
       if (event.type === "exited")
-        await env.plan.drain(queued);
+        await env.plan.drain(queued, behind ? r : undefined);
       else if (undecided(r))
         await assign(queued, r);
     }, job, event.type === "exited" ? behind : !!r.itemDue).catch(env.debug);
@@ -15917,7 +15967,6 @@ ${task.content}` : task.ref || task.content;
   function noteSettled() {
     mem.linkNotes = new Set(loaded.flatMap((row) => doneEntries(row, mem.linkNotes)));
   }
-  const passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
   async function relink(job, cwd, again = false) {
     const parent = state.plan.parent;
     if (linksHeld || state.plan.local || state.plan.error || !parent)
@@ -16414,23 +16463,23 @@ ${task.content}` : task.ref || task.content;
     tellLead(`gave-up:${ref}`, body, undefined, { keep: true, repeat: true });
     await flagForReview(job, { ref }, `${namespace}-gave-up:${digest(ref, body)}`, body, cwd);
   }
-  async function drain(job) {
-    return sweep(job, options.closeParent !== "shutdown");
+  async function drain(job, which) {
+    return sweep(job, options.closeParent !== "shutdown", false, which);
   }
   let draining = false;
-  async function sweep(job, closeParents, ending = false) {
+  async function sweep(job, closeParents, ending = false, which) {
     const outer = draining;
     draining = true;
     try {
-      await sweepOnce(job, closeParents, ending);
+      await sweepOnce(job, closeParents, ending, which);
     } finally {
       draining = outer;
     }
   }
-  async function sweepOnce(job, closeParents, ending) {
+  async function sweepOnce(job, closeParents, ending, which) {
     if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent))
       await load(job, state.plan.workspace).catch(debug);
-    await delegates.settle(job);
+    await delegates.settle(job, ending ? "all" : which);
     if (state.plan.local && currentCtx)
       await replayLocal(job, currentCtx).catch(debug);
     await settlement.drain(job, { parents: closeParents, ending });
@@ -17806,7 +17855,7 @@ ${planText}` : planText;
     const until = (promise) => Promise.race([promise, aborted]);
     const drained = async (job) => {
       const before = delegates.pendingIds().join();
-      await drain(job);
+      await drain(job, "all");
       if (delegates.pendingIds().join() !== before)
         await load(job, state.plan.workspace);
       return true;

@@ -9,8 +9,8 @@ export type ShellWord = { value: string; start: number; end: number; literal?: b
 type Redirect = { fd: string; op: string; target: string; literal: boolean };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
-// `bodies`: the heredocs and here-strings on stdin (those for another fd are left out). `unclosed`: a quote, or a `(` or backtick, never closed.
-type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[]; unclosed?: boolean };
+// `bodies`: the heredocs and here-strings on stdin (those for another fd are left out, and `leftOut` marks a segment whose heredoc body was). `unclosed`: a quote, or a `(` or backtick, never closed.
+type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[]; unclosed?: boolean; leftOut?: boolean };
 // The fd a redirection starts with: digits, or a `{name}` the shell fills in.
 const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 const FD = new RegExp(`^(?:${FD_TEXT})$`);
@@ -302,7 +302,7 @@ export function commandSegments(command: string): Segment[] {
 			// An unterminated heredoc ends the lexer early: the status after it is unknown, so nothing before it is proven.
 			if (!terminated) { cur.end = "<<"; break; }
 			const body = lines.join("\n");
-			if (stdinFd(heredocFd)) addBody(owner!, body);
+			if (stdinFd(heredocFd)) addBody(owner!, body); else owner!.leftOut = true;
 			if (!heredocQuoted && /`|\$\(/.test(body)) owner!.unsafe = true;
 			if (i >= command.length) break;
 			heredoc = undefined;

@@ -4,7 +4,7 @@ import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
 import { LIMITS } from "./limits";
-import { isKataCode, NO_JOB, type Job, outageOf } from "./kata-cli";
+import { isKataCode, lastingRefusal, NO_JOB, type Job } from "./kata-cli";
 import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, clip, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
@@ -178,9 +178,11 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		return found && (wait.run === undefined || found.runs.has(wait.run)) ? [{ ref, line: stalledHoldLine(wait.label, ref, found.children) }] : [];
 	});
 
-	const itemsOfRun = (leadId: string, run: string) => ports().store.records(leadId).filter(o => o.leadSessionId === leadId && o.run === run && (o.madeItem || o.pluginIssue?.ref)).length;
+	// The run's items made so far; with `due`, also those still to be made for agents other than it, which its agent comes after.
+	const itemsOfRun = (r: DelegateRecord, due: boolean) => ports().store.records(r.leadSessionId).filter(o => o.leadSessionId === r.leadSessionId && o.run === r.run && (o.madeItem || o.pluginIssue?.ref || (due && o !== r && o.itemDue))).length;
 	function capped(r: DelegateRecord): boolean {
-		if (!r.run || itemsOfRun(r.leadSessionId, r.run) < LIMITS.workflowItemsPerRun) return false;
+		// An agent whose item is due was counted when it started; any other comes after all of those.
+		if (!r.run || itemsOfRun(r, !r.itemDue) < LIMITS.workflowItemsPerRun) return false;
 		ports().notices.tell(keys.cap(r.run), capLine(r.run, LIMITS.workflowItemsPerRun), r.leadSessionId);
 		return true;
 	}
@@ -350,9 +352,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			r.pluginIssue = { kind: "child", shares: item, title, key: `${ports().namespace}-child:${r.leadSessionId}:${r.id}:${item}` };
 		},
 		capped,
-		makes: r => plugin.claims(r) === "make" && !ports().plan.current().local
-			// Those still to be made count too.
-			&& ports().store.records(r.leadSessionId).filter(o => o !== r && o.leadSessionId === r.leadSessionId && o.run === r.run && (o.madeItem || o.pluginIssue?.ref || o.itemDue)).length < LIMITS.workflowItemsPerRun,
+		makes: r => plugin.claims(r) === "make" && !ports().plan.current().local && itemsOfRun(r, true) < LIMITS.workflowItemsPerRun,
 
 		// The plan item of a Workflow agent that named none, made from its label under the run's phase: one per agent (a key of this spawn, never matched by title), or undefined when the agent runs untracked.
 		async autoItem(job, r, src, parentMarked) {
@@ -362,13 +362,13 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			if (capped(r)) return undefined;
 			const title = clip(r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined }), TITLE_MAX);
 			const key = `${r.run}:${r.id}`;
+			const owner = await ports().guard.actor(job, src.workspace, src.parent);
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };
 			ports().save(job, r);
-			const owner = await ports().guard.actor(job, src.workspace, src.parent);
 			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true, meta: ports().marks(r), owner }).catch(error => {
-				// Kata answered that it made none, so there is no item to look for under the key later.
-				if (!outageOf(error)) r.pluginIssue = undefined;
+				// Refused for good, so Kata made none and there is nothing to look for under the key later. After any other failure it may hold the item.
+				if (lastingRefusal(error)) r.pluginIssue = undefined;
 				throw error;
 			});
 			if (made.gone) { r.pluginIssue = undefined; return undefined; }

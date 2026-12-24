@@ -8,10 +8,10 @@ import { createSessionInbox, sessionName } from "./session-inbox";
 import { createLedger, LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import { createInboxSignals, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, type Delegates, type DelegateAssignment, type DelegateHost, type DelegateStore, type RunPlugin } from "./delegates";
-import { FINAL, type RawEnd } from "./delegate-record";
+import { FINAL, type RawEnd, type StoredDelegate } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -2616,9 +2616,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		mem.linkNotes = new Set(loaded.flatMap(row => doneEntries(row, mem.linkNotes)));
 	}
 
-	// Refusals that pass with no change to the link: the next rebuild tries again. Kata 0.24 to 0.26 report a hub outage as a plain failure with this code.
-	const passingRefusal = (error: unknown) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-
 	// Writes the phase links the loaded rows lack under the phase order, and nothing when they lack none: among the submitted plan's tasks that this session or its
 	// subagents work, so none it left out, somebody else's, a Workflow agent's item, or closing. A link with no record, and a task with none, are left alone.
 	// Each record is written before the link it speaks of (see `settledLinks`). A record write that finds its issue moved reads the plan and works it out once more.
@@ -3048,17 +3045,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await flagForReview(job, { ref }, `${namespace}-gave-up:${digest(ref, body)}`, body, cwd);
 	}
 
-	async function drain(job: Job) { return sweep(job, options.closeParent !== "shutdown"); }
+	// `which`: the delegates' records this drain settles (see `Delegates.settle`).
+	async function drain(job: Job, which?: "all" | StoredDelegate) { return sweep(job, options.closeParent !== "shutdown", false, which); }
 	let draining = false;
-	async function sweep(job: Job, closeParents: boolean | (() => boolean), ending = false) {
+	async function sweep(job: Job, closeParents: boolean | (() => boolean), ending = false, which?: "all" | StoredDelegate) {
 		const outer = draining;
 		draining = true;
-		try { await sweepOnce(job, closeParents, ending); } finally { draining = outer; }
+		try { await sweepOnce(job, closeParents, ending, which); } finally { draining = outer; }
 	}
-	async function sweepOnce(job: Job, closeParents: boolean | (() => boolean), ending: boolean) {
+	async function sweepOnce(job: Job, closeParents: boolean | (() => boolean), ending: boolean, which?: "all" | StoredDelegate) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
-		await delegates.settle(job);
+		await delegates.settle(job, ending ? "all" : which);
 		if (state.plan.local && currentCtx) await replayLocal(job, currentCtx).catch(debug);
 		await settlement.drain(job, { parents: closeParents, ending });
 		if (state.plan.local) settlement.schedule();
@@ -4308,7 +4306,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A drain that finished a cleanup may have handed a task back: the plan is read again then, so the reminder sees it.
 		const drained = async (job: Job) => {
 			const before = delegates.pendingIds().join();
-			await drain(job);
+			await drain(job, "all");
 			if (delegates.pendingIds().join() !== before) await load(job, state.plan.workspace);
 			return true;
 		};

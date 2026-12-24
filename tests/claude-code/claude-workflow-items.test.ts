@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { KEYS, PROJECT, pausedClock, savedSessions } from "./claude-fixture";
 import { eventually, holdKata, notifyHas } from "../support/kata-fixture";
-import { workflowKata, launch, ran, tagged, view, labelled } from "./claude-workflow-host";
+import { workflowKata, launch, ran, tagged, view, labelled, toldOver } from "./claude-workflow-host";
 
 // Workflow agents tracked by default, against a real Kata: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
 const store = workflowKata();
@@ -303,6 +303,63 @@ test("an agent spawned while the items of others are being made waits for no mor
 	expect((await itemsOf(h)).filter(c => c.title.startsWith("read:"))).toHaveLength(13);
 });
 
+test("an ended agent whose item was made does not wait for, or make, the items of the others that ended", async () => {
+	const held: (() => void)[] = [];
+	let holding = false;
+	const h = host({ before: async (argv: string[]) => {
+		if (holding && argv.includes("create")) await new Promise<void>(go => held.push(go));
+		return undefined;
+	} });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	pausedClock(h.$);
+	holding = true;
+	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_end", i + 1, `read:${i + 1}`), `wf-e${i + 1}`)));
+	await eventually(async () => held.length, 1);
+	// Agent 1's item lands; the next create is under way.
+	held.shift()!();
+	await eventually(async () => held.length, 1);
+	const ends: Promise<unknown>[] = [];
+	// Not awaited: the end of an agent whose item is still to be made waits for it.
+	for (const i of [4, 5, 6, 1]) {
+		await h.agentCall(`wf-e${i}`, "Read");
+		ends.push(h.agentTurn(`wf-e${i}`, `Done by ${i}.`));
+	}
+	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: any) => r.exited).length;
+	await eventually(async () => exits(), 4);
+	const late = h.spawn(spawnOfRun("wf_end", 13, "read:13"), "wf-e13");
+	// One create answers; every later one stays held.
+	held.shift()!();
+	await late;
+	holding = false;
+	for (const go of held.splice(0)) go();
+	await Promise.all(ends);
+	await h.idle();
+	for (const i of [1, 4, 5, 6]) await eventually(async () => (await itemOfLabel(h, `read:${i}`))?.status, "closed");
+});
+
+test("a /clear while items are still to be made makes them under the plan of the session it leaves", async () => {
+	let holding = false;
+	const gate = holdKata(args => holding && args.includes("create"));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const session = h.state.session;
+	const [old] = await sessionParents("claude", session, true);
+	pausedClock(h.$);
+	holding = true;
+	await Promise.all([1, 2, 3].map(i => h.spawn(spawnOfRun("wf_clear", i, `read:${i}`), `wf-c${i}`)));
+	await gate.entered;
+	const next = crypto.randomUUID();
+	const cleared = h.fire("session.load", { messages: [] }, async () => { await h.end("clear"); h.state.session = next; return { id: next }; });
+	gate.release();
+	await cleared;
+	await h.idle();
+	const made = ((await show(old.short_id)).children as any[]).filter(c => c.title.startsWith("read:"));
+	expect(made.map(c => c.title).sort()).toEqual(["read:1", "read:2", "read:3"]);
+	expect(made.map(c => c.status)).toEqual(["open", "open", "open"]);
+});
+
 test("a spawn another hook denies after its item's create was sent leaves that item closed as wontfix", async () => {
 	let holding = false;
 	const gate = holdKata(args => holding && args.includes("create"));
@@ -368,7 +425,20 @@ test("a create Kata refuses when the agent ends leaves its record owed, and the 
 	await eventually(async () => (await itemOfLabel(h, "read:owed"))?.closed_reason, "done");
 });
 
-test("an item Kata answers it cannot make is given up, and the agent's report goes to the plan parent", async () => {
+test("a create Kata refuses once with a passing error leaves the record owed, and the item is made", async () => {
+	const internal = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"internal","message":"something went wrong","exit_code":1}}\n' };
+	let creates = 0;
+	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:once") && creates++ === 0 ? internal : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	await labelled(h, "wf_once", 1, "read:once", "wf-once1");
+	await h.agentTurn("wf-once1", "The parser reads one line at a time.");
+	await eventually(async () => (await itemOfLabel(h, "read:once"))?.closed_reason, "done");
+	const item = await itemOfLabel(h, "read:once");
+	expect((await commentsOf(item.qualified_id ?? item.short_id)).some(body => body.includes("one line at a time"))).toBe(true);
+});
+
+test("an item Kata answers it cannot make is given up for good: no later tool call creates it or offers todo, and the report goes to the plan parent", async () => {
 	const invalid = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","code":"validation","message":"title is not allowed here","exit_code":3}}\n' };
 	let creates = 0;
 	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:never") ? (creates++, invalid) : undefined });
@@ -376,14 +446,16 @@ test("an item Kata answers it cannot make is given up, and the agent's report go
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	await labelled(h, "wf_never", 1, "read:never", "wf-never1");
 	await h.agentCall("wf-never1", "Read");
+	await h.idle();
+	expect(await h.offer("todo", "wf-never1")).toBe(false);
 	await h.agentTurn("wf-never1", "The parser reads one line at a time.");
 	await h.idle();
 	const [parent] = await sessionParents("claude", h.state.session, true);
 	await eventually(async () => (await commentsOf(parent.short_id)).some(body => body.includes("one line at a time")), true);
-	const tried = creates;
 	await h.stop();
 	await h.idle();
-	expect(creates).toBe(tried);
+	expect(creates).toBe(1);
+	expect(await toldOver(h)).toContain("of Workflow run wf_never ran untracked");
 });
 
 test("a tool call does not wait for the item of an agent whose first create failed", async () => {
@@ -427,6 +499,24 @@ test("an agent past the run's cap of items is briefed as untracked before it sta
 		await labelled(h, "wf_cap", 1, "read:in", "wf-cap1");
 		const past = await labelled(h, "wf_cap", 2, "read:past", "wf-cap2");
 		expect(tagged(past.prompt)).toContain("no Kata issue");
+	} finally {
+		limits.workflowItemsPerRun = cap;
+	}
+});
+
+test("at the cap, an agent that waits to read the plan parent comes after those whose items are still to be made", async () => {
+	const limits = LIMITS as { workflowItemsPerRun: number }, cap = limits.workflowItemsPerRun;
+	limits.workflowItemsPerRun = 2;
+	try {
+		// The first two items stay to be made: Kata does not answer their creates.
+		const h = host({ before: async (argv: string[]) => argv.includes("create") && (argv.includes("read:1") || argv.includes("read:2")) ? REFUSED : undefined });
+		await h.start();
+		await h.todo({ op: "init", items: ["Implement parser module"] });
+		const [parent] = await sessionParents("claude", h.state.session, true);
+		for (let i = 1; i <= 2; i++) await labelled(h, "wf_due", i, `read:${i}`, `wf-d${i}`);
+		const third = await labelled(h, "wf_due", 3, "read:3", "wf-d3", `task: ${PROJECT}#${parent.short_id}\nLook around.`);
+		expect(tagged(third.prompt)).toContain("no Kata issue");
+		expect(await itemOfLabel(h, "read:3")).toBeUndefined();
 	} finally {
 		limits.workflowItemsPerRun = cap;
 	}

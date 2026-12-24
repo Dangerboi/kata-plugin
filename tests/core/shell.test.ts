@@ -32,6 +32,10 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "cd /x/kata-plugin && ls", "cd kata && git log --oneline | head -5", "git -C ../kata-plugin status", "git diff -- core/kata.ts", "rg kata src | wc -l", "grep -r kata . | sort | tail -3",
     "sed -n '1,40p' core/kata.ts", "sed 's/kata/x/g' a.txt", "sed -n -e '/kata/,/end/p' f", "jq .name kata.json", "printf '%s' kata", "echo \"$(kata show demo#ab12)\"",
     "command -v kata && kata show demo#ab12", "which kata", "test -f .kata.toml && cat .kata.toml", "[ -f .kata.toml ] || echo no", "for r in a b; do kata show $r; done", "if kata show ab12; then true; else false; fi",
+    "git ls-files core | grep kata", "git grep -n kata -- core", "git blame core/kata.ts", "git rev-parse --show-toplevel && ls kata",
+    "git branch -av | grep kata", "git branch --list 'kata*'", "git branch --merged main --sort -committerdate | grep kata",
+    "kata list | cut -c1-20 | tr a-z A-Z | uniq -c", "uniq -f 1 kata.txt", "diff -u kata.toml other", "stat .kata.toml", "sleep 2 && kata list",
+    "kata list | while read -r line; do echo \"$line\"; done", "sed -n '$p' kata.txt", "sed \"s/kata$//\" f", "sed -n \"\\$p\" kata.txt",
   ];
   const held = [
     "kata claim demo#ab12", "kata close ab12 --done", "kata comment ab12 --body x", "kata --as other close ab12", "kata meta set ab12 work.attention stuck", "kata $VERB ab12", "kata show ab12 && kata close ab12",
@@ -45,6 +49,12 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "echo \"import os; os.system('kata close ab12')\" | python3", "python3 - <<'EOF'\nos.system('kata close ab12')\nEOF",
     "function f { kata close ab12; }; f", "f() { kata close ab12; }; f", "ls() { python3 x.py; }; kata list; ls", "alias ls='kata close ab12'; ls",
     "sed -i s/a/b/ kata.ts", "sed -n '1e kata close ab12' f", "sed 's/x/kata close ab12/e' f", "sed -f kata.sed f", "rg --pre ./kata.sh x", "sort --compress-program=./kata-x f", "PATH=/tmp:$PATH ls kata", "GIT_EXTERNAL_DIFF='kata close ab12' git diff",
+    "cat 3<<EOF /dev/fd/3\n$(kata close ab12)\nEOF", "cat 3<<'EOF'\nkata\nEOF",
+    "p='1e kata close ab12'; sed -n \"$p\" f", "sed -n $p kata.txt", "sed \"s/x/${kata}/\" f", "sed -n -e \"$(cat kata.sed)\" f", "sed -n \"`cat kata.sed`\" f",
+    "git grep -O kata", "git grep -nOvim kata", "git grep --open-files-in-pager=./kata.sh x", "git grep --textconv kata",
+    "git branch kata-fix", "git branch -D kata", "git branch -m kata", "git branch --edit-description kata", "git branch --set-upstream-to=origin/kata",
+    "uniq kata.txt out.txt", "uniq -c -- kata.txt out", "diff -l kata a", "diff --paginate kata a", "sort --comp=./kata-x f",
+    "read PATH <<< /tmp/kata; ls", "echo kata | read -r 'a[$(kata close ab12)]'",
   ];
   for (const command of free) expect(needsNone(command), command).toBe(true);
   for (const command of held) expect(needsNone(command), command).toBe(false);

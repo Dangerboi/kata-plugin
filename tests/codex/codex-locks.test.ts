@@ -3,7 +3,7 @@ import { until } from "../support/kata-fixture";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, spawnCall, record, underLock, spillDir, childPre, holdLock, mcpCall } from "./codex-host";
+import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, record, underLock, spillDir, childPre, holdLock, mcpCall } from "./codex-host";
 
 const LOCK_DENIED = /another Kata hook held this session's lock/;
 const reasonOf = (stdout: string): string => stdout ? JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason ?? "" : "";
@@ -273,7 +273,7 @@ test("a lead with no saved state, or with one that needs Kata, waits for the loc
   } finally { f.close(); }
 });
 
-test("a Kata that does not answer holds up no call that needs no lock and no Kata", { timeout: 60000 }, async () => {
+test("while Kata does not answer and the lock is held, commands without Kata run and a subagent's Kata read is refused at the deadline", { timeout: 60000 }, async () => {
   const f = planFixture("outage-lead"), kata = stuckKata(f);
   try {
     f.spawn("call-a", "demo_ab12");
@@ -289,6 +289,9 @@ test("a Kata that does not answer holds up no call that needs no lock and no Kat
       const events = [{ ...use, tool_input: { command: "ls" } }, E.bashPre({ tool_input: { command: "ls" } })];
       const plain = await Promise.all(events.map(event => startHook(env, { ...event, session_id: "outage-lead", cwd: f.root }).done));
       for (const result of plain) expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+      // The subagent's `kata list` needs no lock either, but its rewrite asks Kata for the actor: the deadline ends first.
+      const read = await startHook(env, { ...use, session_id: "outage-lead", cwd: f.root }).done;
+      expect(reasonOf(read.stdout).match(RAN_OUT)?.groups?.stage).toBe("shell route");
     } finally { release(); }
   } finally { kata.releaseCalls(); f.close(); }
 });

@@ -6,7 +6,7 @@ import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, ask
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, spawnMarker, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf, projectOf, qualifiedRef, qualifiedRefs } from "./refs";
-import { isKataCode, isUnusable, KataError, NO_JOB, outageOf, sendable, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, KataError, lastingRefusal, NO_JOB, sendable, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext, waitingDelegateContext } from "./delegate-context";
 import { Refusal, refusedOf, resemblanceOpen, resemblingItem, resolveSpawn, spawnTargets, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
@@ -102,7 +102,8 @@ interface PlanPort {
 	parentAliases(): ReadonlySet<string>;
 	patchItem(ref: string, issue?: KataIssue): void;
 	load(job: Job, cwd: string): Promise<unknown>;
-	drain(job: Job): Promise<void>;
+	// `own`: the one record whose exit this drain is for, else every record but those still waiting for their own job (see `Delegates.settle`).
+	drain(job: Job, own?: StoredDelegate): Promise<void>;
 	// Whether `task` is one the lead leads: not delegated, not held by another session.
 	leads(task: Task): boolean;
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
@@ -333,7 +334,9 @@ export interface Delegates {
 	restore(records: SavedDelegate[], within: Job, live?: ReadonlySet<string>, ends?: readonly RawEnd[]): void;
 	// The session is ending: every teammate still idle exits as ended, so the settle that follows hands back what it holds.
 	endTeammates(job: Job): void;
-	settle(job: Job): Promise<void>;
+	// Settles the exited delegates. A record whose item still waits in the background lane belongs to its own job: it is left out unless `which`
+	// is that record (its exit's job, which then settles no other) or "all" (the turn's or the session's end).
+	settle(job: Job, which?: "all" | StoredDelegate): Promise<void>;
 	// The plan is about to be left while delegates run, for a host that keeps their records (`DelegateStore.left`): each run that has no
 	// item of its own keeps this plan's parent for its report.
 	leave(job: Job): void;
@@ -889,8 +892,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try { await decide(job, r); r.itemDue = undefined; }
 		catch (error) {
 			r.state = "failed"; r.error = messageOf(error); env.debug(error);
-			// Kata answered: another try gets the same refusal, so the item is given up and the report goes to the plan parent.
-			if (!outageOf(error)) r.itemDue = undefined;
+			// Another try of the item's create gets the same refusal: the item is given up for good, and the agent runs untracked, the lead told.
+			if (r.itemDue && !r.binding && lastingRefusal(error)) { r.state = "untracked"; r.itemDue = undefined; r.unnamed ??= {}; }
 		}
 		save(job, r);
 		await tellFolder(r);
@@ -1516,10 +1519,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 	}
 
-	async function settle(job: Job) {
+	async function settle(job: Job, which?: "all" | StoredDelegate) {
 		// A Workflow agent of a session that was left settles when that session is resumed: its run's held closes are there.
 		for (const r of [...unfinished(), ...(env.store.left?.().filter(r => r.run === undefined && !FINAL.has(r.state)) ?? [])]) {
 			if (!r.exited) continue;
+			// Making its item here would add it to whatever this job is already doing, ahead of every spawn queued behind.
+			if (which !== "all" && (which ? which !== r : !!r.itemDue && assigning.has(r))) continue;
 			try { while (r.exited && await settleOne(job, r)); }
 			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}
@@ -1659,7 +1664,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		save(job, r);
 		return makeDue(r, job);
 	}
-	// A record's first assignment. One whose item is to be made waits for every other job, and is made even when the exit was noted first.
+	// A record's first assignment. One whose item is to be made waits for every other job, and is made even when the exit was noted first;
+	// while it waits, only this job, or a drain at the turn's or the session's end, makes and settles the record (see `settle`).
 	function makeDue(r: DelegateRecord, job: Job): Promise<void> {
 		return track(assigning, r, env.serial(async queued => { if (undecided(r) || r.itemDue) await assign(queued, r); }, job, !!r.itemDue).catch(env.debug));
 	}
@@ -1726,7 +1732,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (r.state !== "started" && r.state !== "failed") return Promise.resolve();
 		}
 		const work = env.serial(async queued => {
-			if (event.type === "exited") await env.plan.drain(queued);
+			// An exit whose item still waited drains for its own record alone (see `settle`).
+			if (event.type === "exited") await env.plan.drain(queued, behind ? r : undefined);
 			else if (undecided(r)) await assign(queued, r);
 		}, job, event.type === "exited" ? behind : !!r.itemDue).catch(env.debug);
 		return event.type === "exited" ? work : track(assigning, r, work);
