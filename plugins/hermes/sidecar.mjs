@@ -8318,10 +8318,6 @@ ${newer}` : cut(r.held);
         await giveBack(job, r).catch(env.debug);
         while (r.exited && await settleOne(job, r))
           ;
-        if (r.owedFlag && FINAL.has(r.state)) {
-          r.owedFlag = undefined;
-          save(job, r);
-        }
       } catch (error) {
         env.debug(error);
         if (isKataCode(error, "sibling_throttle"))
@@ -8413,7 +8409,7 @@ ${newer}` : cut(r.held);
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
