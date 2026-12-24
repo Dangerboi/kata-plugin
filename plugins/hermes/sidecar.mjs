@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline";
 
 // src/sidecar.ts
-import { appendFileSync as appendFileSync2, existsSync, readdirSync, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, readdirSync, renameSync as renameSync2, rmSync as rmSync2, statSync as statSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import path3 from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -59,6 +59,7 @@ var LIMITS = {
   messageFileBytes: 1 << 20,
   parentReadMs: 3000,
   probeMs: 15000,
+  downProbeMs: 3000,
   gitUserMs: 1000,
   agentHookMs: 3000,
   tuiCheckMs: 30000,
@@ -1862,6 +1863,11 @@ var MARK = { pending: "[ ]", in_progress: "[/]", completed: "[x]", abandoned: "[
 var withRef = (task) => `${task.content} (${task.ticket ?? task.ref})`;
 var startsWithRef = (task) => task.content.startsWith(task.ticket ?? task.ref);
 var listedName = (task) => startsWithRef(task) ? task.content : withRef(task);
+var refAndRow = (task) => {
+  const ref = task.ticket ?? task.ref;
+  const row = startsWithRef(task) ? task.content.slice(ref.length).replace(/^\s*:/, "") : task.content;
+  return `${ref} ("${row.replace(/\s+/g, " ").trim()}")`;
+};
 var whyDropped = (change) => change.message || change.reason || "no longer needed";
 var reasonSentence = (change) => whyDropped(change).replace(/(?<![.!?\u3002\uff01\uff1f])$/u, ".");
 var leftPlan = (verb, task, change) => `${verb} from the todo plan: "${task.content}". Reason: ${reasonSentence(change)} The ticket stays open.`;
@@ -2181,6 +2187,8 @@ var ticketItemDoneComment = (content, proof, evidence) => `Todo item done: "${co
 ${proof}
 Evidence: ${evidence.join(", ")}`;
 var COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
+var completedWhileDownLine = (content, ref) => `"${content}" was completed while Kata was unreachable: ${ref} stays open until it is closed with a message and evidence.`;
+var LIST_NOT_RECORDED = "Kata is unreachable: this list is not all recorded there yet.";
 var replacedByPlanMessage = (moved) => moved ? `replaced by a new todo plan in ${moved.project} (${moved.parent})` : "replaced by a new todo plan";
 var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}.`;
 var refGuardRefusal = (kind, found) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
@@ -2730,8 +2738,8 @@ function createKata(env) {
   }
   function argv(args, cwd, workspace = true, bare = false) {
     const plain = args[0] === "agent-contract-hook" || args[0] === "version";
-    const teammate = bare ? undefined : env.teammate();
     const at = args.indexOf("--"), end = at < 0 ? args.length : at;
+    const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
     const flags = [...plain || args.slice(0, end).includes("--json") ? [] : ["--json"], ...teammate !== undefined && !plain ? ["--teammate", teammate] : [], ...workspace ? ["--workspace", env.path.resolve(cwd)] : []];
     return [...args.slice(0, end), ...flags, ...args.slice(end)];
   }
@@ -4853,8 +4861,12 @@ async function kataCommand(session, ctx, args, opts = {}) {
     const sub = parseKataCommand(args);
     if (!sub)
       return { text: USAGE, failed: false };
-    if (sub === "refresh")
-      return await session.refreshPlan(ctx) ? { text: PLAN_REFRESHED, failed: false } : { text: PLAN_NOT_REFRESHED, failed: true };
+    if (sub === "refresh") {
+      const read = await session.refreshPlan(ctx);
+      if (!read)
+        return { text: PLAN_NOT_REFRESHED, failed: true };
+      return { text: Array.isArray(read) ? `${PLAN_REFRESHED} Kata would not show ${read.join(", ")}.` : PLAN_REFRESHED, failed: false };
+    }
     if (sub === "inbox")
       return { text: inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox, harness: opts.harness, adapterLoaded: opts.adapterLoaded })), failed: false };
     return { text: statusText(await session.view(ctx, opts)), failed: false };
@@ -5676,7 +5688,8 @@ function createVerdicts(deps) {
     const session = deps.session();
     if (deps.cursor.get() !== undefined || head?.session === session && head)
       return;
-    const ready = deps.head().then((id) => {
+    const lookup = (tries) => deps.head().catch((error) => tries < LIMITS.verdictAttempts ? lookup(tries + 1) : Promise.reject(error));
+    const ready = lookup(1).then((id) => {
       if (deps.session() === session) {
         if (deps.cursor.get() === undefined)
           deps.cursor.set(id);
@@ -6628,7 +6641,7 @@ function createSessionInbox(e) {
 var FINAL = new Set(["handed-back", "settled", "recorded"]);
 var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
 var resumable = (r) => !!(r.ref && r.binding || r.reportedOn || r.blockedOn);
-var unposted = (r) => r.state === "untracked" && !!r.exited && !r.reportedOn && !r.refused && !!(r.report || r.held);
+var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || r.held);
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
@@ -6636,7 +6649,7 @@ var savedForm = ({ text: _text, ...r }) => {
   const { report: _report, restore: _restore, error: _error, ...ended } = r;
   return resumable(r) || owesLine ? [ended] : [];
 };
-var nameOf = (r) => r.name || r.id;
+var nameOf = (r) => r.name || (r.runAgent === undefined ? r.id : `Workflow agent ${r.runAgent}`);
 var idles = (r) => !!r.isTeammate || !!r.waiting;
 var kept = (r) => !!r.isTeammate || !!r.idled;
 var refOf = (r) => r.ref ?? r.planRef;
@@ -6718,12 +6731,15 @@ function namedTargets(tasks, text, projects, parent, former) {
 class Refusal extends Error {
   targets;
   missing;
-  constructor(message, targets, missing) {
+  taken;
+  constructor(message, targets, missing, taken) {
     super(message);
     this.targets = targets;
     this.missing = missing;
+    this.taken = taken;
   }
 }
+var refusedOf = ({ targets, taken }) => taken ? { targets: [taken], taken: true } : targets && { targets };
 var ALREADY = (what, ref, wording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
 var AMBIGUOUS = (spawn, targets) => new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, write "task: <ref>" for that one as the spawn's only "task:" or "Kata task:" line; every other title and ref is then context only.`, targets);
 var keyOf = (t) => t.ticket ?? t.ref;
@@ -6828,9 +6844,9 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
     if (!task.holder && shares?.(task.ref))
       return task.status === "blocked" ? plan.local ? {} : { blocked: { ref: task.ref } } : { shares: task.ref, title: task.content, ...contextOf(task.ref) };
     if (taken.has(task.ref) || task.delegated)
-      throw new Refusal(ALREADY("Plan task", task.ref, wording));
+      throw new Refusal(ALREADY("Plan task", task.ref, wording), undefined, undefined, task.ref);
     if (task.holder)
-      throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`);
+      throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`, undefined, undefined, task.ref);
     if (task.status === "blocked")
       return plan.local ? {} : { blocked: { ref: task.ref } };
     return plan.local ? { wait: true, ...contextOf(task.ref) } : { ref: task.ref, title: task.content, ...contextOf(task.ref) };
@@ -6839,7 +6855,7 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
   if (taken.has(ticket) && !others[0] && item && shares?.(ticket))
     return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTitle(item), ...contextOf(ticket) };
   if (taken.has(ticket))
-    throw new Refusal(ALREADY("Ticket", ticket, wording));
+    throw new Refusal(ALREADY("Ticket", ticket, wording), undefined, undefined, ticket);
   const siblings = plan.tasks.filter((t) => t !== item && t.ticket === ticket && OPEN.has(t.status));
   if (siblings.length)
     throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map((t) => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
@@ -7003,7 +7019,8 @@ function createDelegates(env) {
     const plan = env.plan.current();
     return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.plan.parentAliases() };
   }
-  async function reserve(job, found, which, workspace, leadTeammate, leadImplicit, text) {
+  const heldElsewhere = (job, ref, workspace, leadSession) => env.kata.show(job, ref, workspace).then(({ issue }) => issue.status === "open" && (heldBy(issue.metadata) || !!heldBySession(issue, leadSession ? [leadSession] : [])), () => false);
+  async function reserve(job, found, which, workspace, leadTeammate, leadImplicit, leadSession, text) {
     if (!found.ticket)
       return;
     let ticket;
@@ -7015,19 +7032,19 @@ function createDelegates(env) {
       if (isKataCode(error, "issue_not_found")) {
         throw new Refusal(taskPosition(text, found.ref) ? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.` : `${which} names ${found.ref}, which cannot be delegated: ${messageOf(error).replace(/\.+$/, "")}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
       }
-      throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error).replace(/\.+$/, "")}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`);
+      throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error).replace(/\.+$/, "")}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, undefined, await heldElsewhere(job, found.ref, workspace, leadSession) ? found.ref : undefined);
     }
     found.title ??= ticket.title;
   }
   const missing = new Set;
-  async function resolveChecked(job, text, src, held, projects, which, leadTeammate, leadImplicit, unresolved, run) {
+  async function resolveChecked(job, text, src, held, projects, which, leadTeammate, leadImplicit, leadSession, unresolved, run) {
     const ignore = new Set, present = new Set;
     for (;; ) {
       let found;
       try {
         found = resolveSpawn(text, src, held, projects, which, env.wording, ignore, env.workflow && run !== undefined ? (ref) => held.get(ref) === run : undefined);
         if (found.ticket && found.ref)
-          await reserve(job, found, which, src.workspace, leadTeammate, leadImplicit, text);
+          await reserve(job, found, which, src.workspace, leadTeammate, leadImplicit, leadSession, text);
       } catch (error) {
         if (!(error instanceof Refusal))
           throw error;
@@ -7088,7 +7105,7 @@ function createDelegates(env) {
         const unresolved = new Set;
         for (const [index, text] of texts.entries()) {
           const which = `Task ${index + 1}`;
-          const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, scope.leadImplicit, unresolved, scope.run);
+          const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, scope.leadImplicit, scope.leadSession, unresolved, scope.run);
           if (wait) {
             reserved.push({ wait: true });
             continue;
@@ -7291,14 +7308,14 @@ function createDelegates(env) {
       const projects = await env.kata.projectNames(job, src.workspace);
       const unresolved = new Set;
       try {
-        found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, r.leadImplicit, unresolved, r.run);
+        found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, r.leadImplicit, r.leadSessionId, unresolved, r.run);
       } catch (error) {
         if (!(error instanceof Refusal))
           throw error;
         env.debug(error);
         r.state = "untracked";
         if (r.parent)
-          r.refused = { targets: error.targets };
+          r.refused = refusedOf(error);
         return;
       }
       tellUnresolved(unresolved, r.leadSessionId);
@@ -7844,10 +7861,17 @@ ${r.report}`;
       await recordRun(job, r, exited);
     else if (r.report)
       for (const ref of targets)
-        await reportOn(job, r, ref, r.workspace ?? env.cwd(), `its task named ${targets.join(" and ")}, so it worked none of them as its own`);
+        await reportOn(job, r, ref, r.workspace ?? env.cwd(), r.refused.taken ? "its item was already taken" : `its task named ${targets.join(" and ")}, so it worked none of them as its own`);
     r.state = "recorded";
     save(job, r);
   }
+  async function postOnce(job, r, ref, cwd, shown, exited) {
+    const text = r.report;
+    await postReport(job, r, ref, cwd, shown, exited);
+    if (r.report === text)
+      r.posted = true;
+  }
+  const endedSince = new WeakSet;
   async function settleOne(job, r) {
     await env.workflow?.replay(job, r);
     const ref = refOf(r);
@@ -7867,12 +7891,13 @@ ${r.report}`;
 
 ${newer}` : cut(r.held);
       r.held = undefined;
+      r.posted = undefined;
     };
     if (r.failure && r.ranTool && !r.report)
       r.report = `Failed: ${r.failure.reason}`;
     foldHeld();
     const exited = r.exited ?? "ended";
-    if (r.state === "untracked" || !ref || !r.binding && !!r.report && !!env.store.left && r.leadSessionId !== env.sessionId())
+    if (r.state === "untracked" || !ref || !r.binding && !!r.report)
       return settleUntracked(job, r, exited);
     const settled = () => {
       r.state = "settled";
@@ -7903,20 +7928,28 @@ ${newer}` : cut(r.held);
         await reportOn(job, r, ref, cwd, "after a follow-up", exited);
       if (holding(r, issue))
         await returnExited(job, r, ref, cwd, issue);
-      if (kept(r) || r.followUp) {
-        if (r.state === "assigned" && !unanswered && !shown.comments_truncated)
+      if (r.state !== "assigned") {
+        if (answer(r))
+          await reportOn(job, r, ref, cwd, "its assignment failed", exited);
+      } else if (kept(r) || r.followUp) {
+        if (!unanswered && !shown.comments_truncated)
           noteFinding(job, r, ref, exited, shown, mine.at(-1));
-      } else if (r.state === "assigned")
+      } else
         await postReport(job, r, ref, cwd, shown, exited);
       return settled();
     }
     if (r.state === "assigned" && !holding(r, issue)) {
+      if (answer(r))
+        await postReport(job, r, ref, cwd, shown, exited);
       if (!r.ranTool && r.restore && !heldBy(issue.metadata))
         await retimeClaim(job, ref, cwd, await env.guard.actor(job, cwd, ref), r.restore);
       return settled();
     }
-    if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue))
+    if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue)) {
+      if (answer(r))
+        await reportOn(job, r, ref, cwd, "its assignment failed", exited);
       return settled();
+    }
     if (idles(r) && r.state === "assigned" && exited === "completed") {
       const posted = r.report;
       await postReport(job, r, ref, cwd, shown, exited);
@@ -7927,6 +7960,7 @@ ${newer}` : cut(r.held);
       if (unchanged)
         r.report = undefined;
       if (next) {
+        endedSince.add(r);
         r.exited = next.outcome;
         r.waiting = next.waiting || undefined;
         r.failure = next.reason ? { reason: next.reason } : undefined;
@@ -7954,15 +7988,15 @@ ${newer}` : cut(r.held);
         }
         r.report = own;
       }
-      if (r.followUp || r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic && !r.lostExit)
-        await postReport(job, r, ref, cwd, shown, exited);
+      if (r.followUp || answer(r))
+        await postOnce(job, r, ref, cwd, shown, exited);
       if (idle && r.restore && ours)
         await rollback(job, r, issue, r.restore);
       return settled();
     }
     if (statusKey && issue.metadata?.[statusKey] !== r.exited)
       await env.kata.run(job, ["meta", "set", ref, statusKey, r.exited, "--if-match", String(issue.revision)], cwd);
-    await postReport(job, r, ref, cwd, shown, exited);
+    await postOnce(job, r, ref, cwd, shown, exited);
     const failedExit = r.exited === "failed" || r.exited === "aborted";
     const holds = env.held.heldBy(ref) === r.id;
     if (r.exited === "failed" && holds)
@@ -8041,9 +8075,11 @@ ${newer}` : cut(r.held);
     const reserved = call === undefined ? undefined : take(call, index ?? 0);
     let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
     if (into) {
+      keepLines(into);
+      const { end } = into;
       for (const key of Object.keys(into))
         delete into[key];
-      r = Object.assign(into, r);
+      r = Object.assign(into, r, end ? { end } : {});
       spawnOf.delete(r);
     }
     if (reserved?.shares)
@@ -8054,20 +8090,36 @@ ${newer}` : cut(r.held);
       spawnOf.set(r, { call, index: index ?? 0 });
     return r;
   }
+  function keepLines(r) {
+    if (r.failure && !r.failure.told && r.exited === "failed" && !r.ranTool)
+      env.notices.tell(`delegate-failed:${r.id}:${env.clock()}`, todoNoticeLine({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason }), r.leadSessionId);
+    if (!r.unnamed || r.unnamed.told || !r.exited || r.run !== undefined)
+      return;
+    const parent = r.unnamed.parent ? namedParent(r) : undefined;
+    if (r.unnamed.parent && !parent)
+      return;
+    const { match } = r.unnamed;
+    env.notices.tell(`untracked:${r.id}:${env.clock()}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), ...parent ? { parent } : match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} }), r.leadSessionId);
+  }
   const sharesItem = (r) => r.pluginIssue?.kind === "child";
+  const hasItem = (r) => r.state === "failed" ? !!r.binding : r.state !== "untracked" && !!refOf(r);
   const clearExit = (r) => {
     r.exited = undefined;
     r.waiting = undefined;
     r.failure = undefined;
     r.queuedExit = undefined;
+    r.lostExit = undefined;
   };
-  const keepWaitingReport = (r) => {
-    if (r.state === "untracked" && r.report && !r.reportedOn) {
+  const answer = (r) => !!r.report?.trim() && !r.reportSynthetic && !r.lostExit && !r.posted;
+  const keepReport = (r) => {
+    if (r.state === "untracked" ? !!r.report && !r.posted : answer(r))
       r.held = [r.held, r.report].filter(Boolean).join(`
 
 `);
-      r.report = undefined;
-    }
+    r.report = undefined;
+    r.posted = undefined;
+    if (r.state === "assigned")
+      r.followUp = true;
   };
   const idleTeammate = (r) => idles(r) && r.state === "assigned" && r.exited === "completed";
   async function takeBackExit(job, r) {
@@ -8092,17 +8144,17 @@ ${newer}` : cut(r.held);
       }
       return;
     }
-    keepWaitingReport(r);
+    keepReport(r);
     clearExit(r);
     save(job, r);
   }
   async function wake(job, event, r) {
     if (!FINAL.has(r.state))
       await takeBackExit(job, r);
-    else {
+    if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -8182,6 +8234,7 @@ ${newer}` : cut(r.held);
         if (!r)
           return r;
         const waiting = event.waiting && event.outcome === "completed" ? true : undefined;
+        const taken = !r.exited || idleTeammate(r);
         if (r.exited) {
           if (idleTeammate(r))
             r.queuedExit = { outcome: event.outcome, waiting, reason: event.reason && oneLine(event.reason) };
@@ -8190,6 +8243,8 @@ ${newer}` : cut(r.held);
           r.waiting = waiting;
           r.failure = event.reason ? { reason: oneLine(event.reason) } : undefined;
         }
+        if (event.end && taken)
+          r.end = event.end;
         save(job, r);
         return r;
       case "reported": {
@@ -8200,6 +8255,7 @@ ${newer}` : cut(r.held);
 
 `);
           r.report = report;
+          r.posted = undefined;
           r.reportSynthetic = event.synthetic || undefined;
           r.keep = event.turn || undefined;
         }
@@ -8207,7 +8263,7 @@ ${newer}` : cut(r.held);
       }
       case "nextUse":
         if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) {
-          keepWaitingReport(r);
+          keepReport(r);
           clearExit(r);
           save(job, r);
         }
@@ -8253,16 +8309,17 @@ ${newer}` : cut(r.held);
     const pending = waking.get(r);
     if (pending)
       return pending.then(() => wakeSettled(r, within));
-    if (!FINAL.has(r.state) || !resumable(r))
+    if (!FINAL.has(r.state))
       return Promise.resolve();
     return open(within, startedOf(r, ""), r);
   }
   function used(delegate, within = NO_JOB) {
     const r = resolve(delegate);
-    if (!r || r.ranTool)
+    const queued = !!r && waking.has(r);
+    if (!r || r.ranTool && !queued)
       return Promise.resolve();
     const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
-    return r.followUp ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {
+    return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {
       return;
     }) : Promise.resolve();
   }
@@ -8317,7 +8374,7 @@ ${newer}` : cut(r.held);
   }
   return {
     apply,
-    start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), ...env.teammateImplicit() ? { leadImplicit: true } : {}, leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
+    start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), ...env.teammateImplicit() ? { leadImplicit: true } : {}, leadInbox: env.inbox.address(), teammate: (host.record ?? env.store.get(host.id))?.teammate ?? teammateFor(host.id, host.leadSessionId, nameOf(host)), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
     check,
     reservedFor: (call) => reservations.get(call)?.slice(),
     markerBinds(text) {
@@ -8390,11 +8447,19 @@ ${newer}` : cut(r.held);
       unreplayed.clear();
       answered.clear();
     },
-    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
+    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end }, within = NO_JOB) {
       const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
       if (report?.trim())
         await apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
-      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {} }, within);
+      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {} }, within);
+    },
+    loseRuns(gone) {
+      for (const r of unfinished())
+        if (!r.exited && gone(r.id)) {
+          r.exited = "aborted";
+          r.lostExit = true;
+          env.store.put(r);
+        }
     },
     async lateReport(id, text, within = NO_JOB) {
       const r = env.store.get(id), report = cut(text.trim());
@@ -8557,17 +8622,20 @@ ${newer}` : cut(r.held);
       if (!r?.exited)
         return;
       const idle = idleTeammate(r) && !r.queuedExit;
+      endedSince.delete(r);
       await track(idle ? assigning : waking, r, env.serial(async (queued) => {
         const now = typeof delegate === "string" ? env.store.get(delegate) : r;
         if (!now)
           return;
         if (FINAL.has(now.state)) {
-          if (!idle && now.exited && resumable(now))
+          if (idle ? !endedSince.has(now) && !now.queuedExit : now.exited)
             await wake(queued, startedOf(now, ""), now);
           return;
         }
         await takeBackExit(queued, now);
-        if (undecided(now))
+        if (FINAL.has(now.state))
+          await wake(queued, startedOf(now, ""), now);
+        else if (undecided(now))
           await assign(queued, now);
       }, within).catch(env.debug));
     },
@@ -8607,37 +8675,64 @@ ${newer}` : cut(r.held);
     owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.held || unposted(r)),
     reportsOnParent(id, report, failed) {
       const r = env.store.get(id);
-      if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
+      if (!r || FINAL.has(r.state) || r.refused || hasItem(r))
         return false;
       if (r.reportedOn || r.blockedOn || r.waitsOn || r.parent && r.workspace)
         return false;
       return !!(report?.trim() || r.report || r.held || (failed || r.failure) && r.ranTool);
     },
     saved: () => env.store.records().flatMap(savedForm),
-    restore(records, within, live) {
+    restore(records, within, live, ends = []) {
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true } : {} });
-      const lost = records.filter((r) => !env.store.get(r.id));
+      const known = new Set(records.map((r) => r.id));
+      const extra = new Map(ends.flatMap((end) => end.record && !known.has(end.id) ? [[end.id, end.record]] : []));
+      const lost = [...records, ...extra.values()].filter((r) => !env.store.get(r.id));
       if (lost.length)
         env.began();
       for (const r of lost)
         if (FINAL.has(r.state))
           env.store.put(back(r));
+      const replays = ends.filter((end) => {
+        const r = env.store.get(end.id) ?? lost.find((r) => r.id === end.id);
+        const unrecorded = !!r && r.end !== end.end;
+        if (!unrecorded)
+          end.done?.();
+        return unrecorded;
+      });
+      const replayed = new Set(replays.map((end) => end.id));
+      for (const r of lost)
+        if (replayed.has(r.id) && !FINAL.has(r.state))
+          env.store.put({ ...r, text: "" });
+      for (const end of replays) {
+        const r = env.store.get(end.id);
+        track(waking, r, env.serial(async (job) => {
+          if (FINAL.has(r.state) || r.exited)
+            await wake(job, startedOf(r, ""), r);
+          if (end.report)
+            note(job, { type: "reported", id: r.id, text: end.report }, r);
+          note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end }, r);
+          end.done?.();
+          if (!live?.has(r.id))
+            return;
+          await env.plan.drain(job);
+          await wake(job, startedOf(r, ""), r);
+        }, within).catch(env.debug));
+      }
       for (const saved of lost)
-        if (live?.has(saved.id)) {
+        if (live?.has(saved.id) && !replayed.has(saved.id)) {
           const r = FINAL.has(saved.state) ? env.store.get(saved.id) : back(saved);
           if (!FINAL.has(r.state))
             env.store.put(r);
-          if (!r.exited || idleTeammate(r) || FINAL.has(r.state) && !resumable(r))
+          if (!r.exited || idleTeammate(r))
             continue;
           track(waking, r, env.serial(async (job) => {
             if (!FINAL.has(r.state))
               await env.plan.drain(job);
-            if (!FINAL.has(r.state) || resumable(r))
-              await wake(job, startedOf(r, ""), r);
+            await wake(job, startedOf(r, ""), r);
           }, within).catch(env.debug));
         }
-      const unsettled = lost.filter((r) => !FINAL.has(r.state) && !live?.has(r.id));
-      if (unsettled.length)
+      const unsettled = lost.filter((r) => !FINAL.has(r.state) && !live?.has(r.id) && !replayed.has(r.id));
+      if (unsettled.length || replays.length)
         env.serial(async (job) => {
           for (const r of unsettled)
             if (!env.store.get(r.id))
@@ -8660,7 +8755,7 @@ ${newer}` : cut(r.held);
       if (!env.store.left || !plan.parent || plan.local)
         return;
       for (const r of unfinished()) {
-        if (r.reportedOn || r.blockedOn || r.waitsOn || r.parent && r.workspace || r.state !== "untracked" && refOf(r))
+        if (r.reportedOn || r.blockedOn || r.waitsOn || r.parent && r.workspace || hasItem(r))
           continue;
         r.reportedOn = { ref: plan.parent, workspace: plan.workspace };
         save(job, r);
@@ -8712,7 +8807,7 @@ function createHeldCloses(deps) {
         else
           args.push(request.args[i]);
       }
-      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd, ...request.cleared ? { cleared: request.cleared } : {} });
+      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.teammate ? { teammate: request.teammate } : {}, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd, ...request.cleared ? { cleared: request.cleared } : {} });
     },
     has: (ref) => holds.has(ref),
     heldBy: (ref) => holds.get(ref)?.holder,
@@ -10028,9 +10123,9 @@ function createPlanOps(d) {
   async function ensureParent(job, request, ctx) {
     const choice = await decidePlanParent({
       ...parentSources(ctx, request.ref),
-      session: () => d.probedSession(job, ctx)
+      session: () => d.probedSession(job, ctx, false, true)
     });
-    if (choice.parent && givenBody(request.body) !== undefined)
+    if (choice.parent && !request.replayed && givenBody(request.body) !== undefined)
       throw new Error(BODY_NO_AUTO_PARENT);
     if (choice.provenance !== "down")
       d.refuseUnread(job, requested(request));
@@ -10044,7 +10139,7 @@ function createPlanOps(d) {
       }
     }
     if (choice.provenance === "down") {
-      d.goLocal(ctx);
+      d.goLocal(ctx, givenBody(request.body));
       return;
     }
     if (!state.plan.parent && choice.provenance === "session") {
@@ -10084,7 +10179,7 @@ function createPlanOps(d) {
       if (moved || !isUnusable(error))
         throw error;
       d.wentDown(error);
-      d.goLocal(ctx);
+      d.goLocal(ctx, givenBody(request.body));
       return;
     }
     const { ref } = created;
@@ -10389,11 +10484,11 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
 var mapOf = (value) => new Map(Object.entries(typeof value === "object" && value ? value : {}));
 var savedNative = (memory, withLeaf = false) => {
   const leaf = withLeaf ? memory.leaf : undefined;
-  return memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || memory.past.size || memory.fresh.size || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: Object.fromEntries(memory.past) } : {}, ...memory.fresh.size ? { fresh: [...memory.fresh] } : {}, ...leaf ? { leaf } : {} } : undefined;
+  return memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || memory.past.size || memory.fresh.size || memory.offline.size || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: Object.fromEntries(memory.past) } : {}, ...memory.fresh.size ? { fresh: [...memory.fresh] } : {}, ...memory.offline.size ? { offline: [...memory.offline] } : {}, ...leaf ? { leaf } : {} } : undefined;
 };
 var nativeMemory = (saved, leaf) => {
   const prev = mapOf(saved?.prev);
-  return { prev, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: mapOf(saved?.past), fresh: new Set(Array.isArray(saved?.fresh) ? saved.fresh : []), leaf };
+  return { prev, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: mapOf(saved?.past), fresh: new Set(Array.isArray(saved?.fresh) ? saved.fresh : []), offline: new Set(Array.isArray(saved?.offline) ? saved.offline : []), leaf };
 };
 var CHECKED_OPS = new Set(["init", "rm", "start", "done", "drop"]);
 var STATUS_OPS = new Map([["start", "in_progress"], ["done", "completed"], ["drop", "abandoned"]]);
@@ -10437,6 +10532,7 @@ function createNativeMirror(e) {
     persist,
     uiOf,
     wentDown,
+    probe,
     isLeadCall,
     delegates,
     leads,
@@ -10766,8 +10862,19 @@ function createNativeMirror(e) {
     return [...memory().claimNotes.values()].some((n) => !n.hadPlan && !n.outcome && n.proven && n.workspace && !hintedRef(n.ref)) || nativeItems(phases).some((item) => nativeOpen(item.status) && (!state.plan.tasks.length || !ticketOf(NO_JOB, item.content)));
   }
   async function todoResult(ctx, phases, { applies = false, plan: wantsPlan = false, read, deferTold = false } = {}) {
-    const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
+    let deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs;
+    const left = () => Math.max(0, deadline - now());
     const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark(), boundAtStart = currentId();
+    if (wantsPlan && state.scope === "down" && left()) {
+      let answered = false;
+      await bounded(serial((job) => probe(job, ctx.cwd)).catch(debug).finally(() => {
+        answered = true;
+      }), Math.min(left(), LIMITS.downProbeMs));
+      if (!answered) {
+        applyStalledAt = now();
+        deadline = 0;
+      }
+    }
     let arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
     const open = nativeItems(phases).some((item) => nativeOpen(item.status));
     if (open)
@@ -10844,15 +10951,20 @@ function createNativeMirror(e) {
     const lines = [...new Set(notices.map(noticeLine))];
     const joined = (all) => all.length ? all.join(`
 `) : undefined;
+    const recorded = () => {
+      const listed = statusMap(nativeItems(phases));
+      return listed.size === state.native.prev.size && [...listed].every(([content, status]) => state.native.prev.get(content) === status);
+    };
+    const unrecorded = () => phases.some((p) => p.tasks.length) && (state.plan.local || (state.scope === "down" || memory().notices.has(OUTAGE) || memory().notices.has(LANDED_OUTAGE)) && !recorded()) ? [LIST_NOT_RECORDED] : [];
     if (!arrived)
-      return { notice: joined(lines), ...ack && { ack } };
+      return { notice: joined([...lines, ...unrecorded()]), ...ack && { ack } };
     const took = await arrived.done;
     lists.take(session, listKey);
     if (took === undefined && arrived.ran)
       applyStalledAt = now();
     const unassigned = took === undefined && nativeItems(phases).some((item) => nativeOpen(item.status) && !ticketOf(NO_JOB, item.content) && !state.native.prev.has(item.content) && !state.plan.tasks.some((t) => t.content === item.content));
     const late = [...new Set(memory().todoNotices.splice(0).map(noticeLine))].filter((line) => !lines.includes(line));
-    const notice = joined(unassigned ? [...lines, ...late, REFS_PENDING] : [...lines, ...late]);
+    const notice = joined([...lines, ...late, ...unrecorded(), ...unassigned ? [REFS_PENDING] : []]);
     const section = took ? nativePlanSection(ctx) || undefined : undefined;
     return { notice, ...section !== undefined && section !== read && { plan: section }, ...ack && { ack } };
   }
@@ -10883,12 +10995,12 @@ function createNativeMirror(e) {
       const owed = new Map([...state.native.owed].filter(([content]) => listed.has(content) && listed.get(content) !== "abandoned" && !hasIssue(content)));
       const past = new Map([...state.native.past].filter(([content]) => listed.has(content)));
       const fresh = new Set([...state.native.fresh].filter((content) => listed.has(content) && listed.get(content) !== "abandoned" && !hasIssue(content)));
-      state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, owed, past, fresh, leaf: tipOf(own) };
+      state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, owed, past, fresh, offline: state.native.offline, leaf: tipOf(own) };
       markSeen(own);
     };
     if (entryRefusal(ctx))
       return [];
-    await enterPlan(job, ctx, { replay: false });
+    await enterPlan(job, ctx, { replay: false, first: true });
     passing = true;
     if (state.plan.local)
       await replayLocal(job, ctx).catch(debug);
@@ -10920,9 +11032,9 @@ function createNativeMirror(e) {
           if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
             await ensureParent(job, { list }, ctx);
             if (state.plan.local)
-              for (const { phase, content } of wanted) {
+              for (const { phase, content, status } of wanted) {
                 if (!ticketOf(job, content) && !state.plan.tasks.some((t) => itemKey(t) === itemKey({ phase, content })))
-                  state.plan.tasks.push(localTask(phase, content));
+                  state.plan.tasks.push(status === "completed" ? { ...localTask(phase, content), status } : localTask(phase, content));
               }
             else
               await load(job, state.plan.workspace);
@@ -11050,7 +11162,9 @@ function createNativeMirror(e) {
               if (added && added.status === "pending" && leads(added))
                 await apply(job, { op: "start", task: added.ref }, ctx).catch(afterLanded("start"));
               const done = asked.get(step.content) === "completed" && state.plan.tasks.find((t) => t.content === step.content && OPEN.has(t.status));
-              if (done && !state.plan.local)
+              if (done && state.plan.local)
+                await transition(job, done, "completed", {}, cwd);
+              else if (done)
                 await flagCompleted(job, done, lastOfTicket(state.plan.tasks, known, asked, leads, done, isParent), cwd);
               const reopened = closedItem && state.plan.tasks.find((t) => t.ticket && t.content === step.content && OPEN.has(t.status));
               if (reopened)
@@ -11261,6 +11375,27 @@ function createNativeMirror(e) {
   function hasIssue(content) {
     return state.plan.tasks.some((t) => t.content === content && OPEN.has(t.status));
   }
+  function nameCompletedAway(ctx, items, failures) {
+    if (!main(ctx) || sid(ctx) !== currentId() || state.plan.local)
+      return;
+    const { offline, prev } = state.native, listed = statusMap(items);
+    for (const content of offline)
+      if (listed.get(content) !== "completed")
+        offline.delete(content);
+    if (failures.some((f) => f.outage || f.again && outageOf(f.error))) {
+      for (const [content, status] of listed)
+        if (status === "completed" && prev.get(content) !== "completed")
+          offline.add(content);
+      return;
+    }
+    for (const content of offline) {
+      const task = state.plan.tasks.find((t) => t.content === content && (t.ticket ? memory().ticketClosed.get(t.ticket) !== true : OPEN.has(t.status)));
+      const ref = task && (task.ticket ?? task.ref);
+      if (ref)
+        memory().lead.push({ key: `replay-proof:${ref}`, line: completedWhileDownLine(content, ref) });
+      offline.delete(content);
+    }
+  }
   async function mirrorPass(job, ctx, phases) {
     const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
     pendingRenames.delete(session);
@@ -11273,6 +11408,7 @@ function createNativeMirror(e) {
       planAfresh(nativeItems(phases));
       oweNew(nativeItems(phases), failures[0].outage ? "outage" : "setup");
     } finally {
+      nameCompletedAway(ctx, nativeItems(phases), failures);
       passing = false;
       if (renames.length)
         pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
@@ -12978,8 +13114,10 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
       return issue.revision;
     return delegates.tidyClosed(job, ref, cwd, issue, { by: "lead", teammate: ownTeammate(), sessions: state.ownSessions });
   }
+  let failedReads = 0, unanswered = 0, refused = [];
   async function followTickets(job, cwd, children = [], done = new Set) {
     let answered = true;
+    refused = [];
     await findReopened(job, cwd);
     await Promise.all([...new Set(state.named.filter((t) => OPEN.has(t.status) || !state.tidied.has(t.ticket)).map((t) => t.ticket))].map(async (ticket) => {
       try {
@@ -13025,8 +13163,12 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           state.tidied.add(ticket);
       } catch (error) {
         debug(error);
-        if (isUnusable(error))
+        failedReads++;
+        if (isUnusable(error)) {
+          unanswered++;
           answered = false;
+        } else
+          refused.push(ticket);
       }
     }));
     return answered;
@@ -13150,11 +13292,11 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         continue;
       const closed = prNoticeKey("pr-recorded-closed", task, url);
       if (task.prState === "closed")
-        tellLead(closed, recordedClosedPrLine(url, mergedName(task)));
+        tellLead(closed, recordedClosedPrLine(url, refAndRow(task)));
       else {
         mem.lead.untell(closed);
         if (task.prState === "merged")
-          tellLead(prNoticeKey("pr-recorded-merged", task, url), recordedMergedPrLine(url, mergedName(task), urls.length));
+          tellLead(prNoticeKey("pr-recorded-merged", task, url), recordedMergedPrLine(url, refAndRow(task), urls.length));
       }
     }
   }
@@ -13250,10 +13392,10 @@ ${task.content}` : task.ref || task.content;
     mem.planned = false;
     state.deletedParent = parent;
   }
-  function restartPlan(tasks = [], local = false) {
+  function restartPlan(tasks = [], local = false, body) {
     if (state.held && !state.settled)
       releaseStep();
-    state.plan = { tasks, ...local ? { local: true } : {}, workspace: state.plan.workspace };
+    state.plan = { tasks, ...local ? { local: true } : {}, ...body ? { body } : {}, workspace: state.plan.workspace };
   }
   function deletionNotice(started = false) {
     const deleted = state.deletedParent;
@@ -13374,9 +13516,11 @@ ${task.content}` : task.ref || task.content;
       state.refusal = { ...refusal, named: project };
     return { ...target, project };
   }
-  function goLocal(ctx) {
+  function goLocal(ctx, body) {
     state.plan.local = true;
     delete state.plan.error;
+    if (body)
+      state.plan.body = body;
     settlement.schedule();
     if (warnedFor === (currentId ?? ""))
       return;
@@ -13403,17 +13547,20 @@ ${task.content}` : task.ref || task.content;
     });
     const plain = judged.filter((t) => !tickets.has(itemKey(t)));
     const added = [];
+    const body = state.plan.body;
     restartPlan();
     try {
       if (plain.length) {
         const phases = [...new Set(plain.map((t) => t.phase))].map((phase) => ({ phase, items: plain.filter((t) => t.phase === phase).map((t) => t.content) }));
-        await ensureParent(job, { list: phases }, ctx);
+        await ensureParent(job, { list: phases, body, replayed: true }, ctx);
         if (state.plan.local) {
-          restartPlan(withNamed(local), true);
+          restartPlan(withNamed(local), true, body);
           return;
         }
       }
       const cwd = state.plan.workspace;
+      if (body && !(await kata.show(job, state.plan.parent, cwd)).issue.body?.includes(body.trim()))
+        await kata.run(job, ["comment", state.plan.parent, "--idempotency-key", `${namespace}-plan-body:${digest(state.plan.parent, body)}`, "--body", body], cwd);
       const pool = [];
       const refs = new Map;
       const order = [...new Set(local.map((t) => t.phase))];
@@ -13441,6 +13588,8 @@ ${task.content}` : task.ref || task.content;
         const task = replayed(t);
         if (!task || t.status === "pending")
           continue;
+        if (t.status === "completed" && proofProblem(t.proof ?? {}))
+          tellLead(`replay-proof:${task.ref}`, completedWhileDownLine(task.content, task.ref), ctx);
         try {
           if (t.status === "completed" && proofProblem(t.proof ?? {})) {
             if (!options.blockedStatus)
@@ -13465,7 +13614,7 @@ ${task.content}` : task.ref || task.content;
       }
     } catch (error) {
       state.named = state.named.filter((t) => !added.includes(t));
-      restartPlan(withNamed(local), true);
+      restartPlan(withNamed(local), true, body);
       settlement.schedule();
       throw error;
     }
@@ -13498,12 +13647,20 @@ ${task.content}` : task.ref || task.content;
     if (open.length === 1)
       return { parent: open[0].qualified_id, workspace: open[0].metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
   }
-  async function probedSession(job, ctx, local = false) {
+  async function probedSession(job, ctx, local = false, first = false) {
     if (!await probe(job, ctx.cwd))
       return "down";
     const id = sessionIdOf(ctx);
-    if (id && !local)
-      return automaticParentOf(job, id, ctx.cwd);
+    if (!id || local)
+      return;
+    try {
+      return await automaticParentOf(job, id, ctx.cwd);
+    } catch (error) {
+      if (!first || !isUnusable(error))
+        throw error;
+      wentDown(error);
+      return "down";
+    }
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
   let retrying = false;
@@ -13572,7 +13729,7 @@ ${task.content}` : task.ref || task.content;
     });
     return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
   }
-  async function bind(job, ctx, { replay = true, initRef, live, resumed, parkedPrMs } = {}) {
+  async function bind(job, ctx, { replay = true, initRef, live, resumed, parkedPrMs, first } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -13653,7 +13810,7 @@ ${task.content}` : task.ref || task.content;
     settlement.restore(snapshot && !source ? snapshot : undefined);
     if (isNew && !source && id && main(ctx)) {
       const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch));
-      delegates.restore(restored, job, live);
+      delegates.restore(restored, job, live, host.ends?.(id));
       if (restored.length)
         verdicts.arm();
     }
@@ -13687,7 +13844,7 @@ ${task.content}` : task.ref || task.content;
       const retrying = state.pending === kataStep;
       if (retrying)
         state.plan = { tasks: withNamed([]), workspace: state.plan.workspace };
-      const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
+      const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local, first) });
       if (choice.provenance === "down") {
         state.held = undefined;
         state.settled = true;
@@ -13810,17 +13967,16 @@ ${task.content}` : task.ref || task.content;
       await load(job, state.plan.workspace);
     },
     close: (job, task, urls) => closeParked(job, task, urls, state.plan.workspace),
-    closedUnmerged: (task, url) => tellLead(prNoticeKey("pr-closed", task, url), closedPrLine(url, mergedName(task))),
+    closedUnmerged: (task, url) => tellLead(prNoticeKey("pr-closed", task, url), closedPrLine(url, refAndRow(task))),
     toldClosed: (task, url) => mem.lead.known(prNoticeKey("pr-closed", task, url)),
     reopened: (task, url) => mem.lead.untell(prNoticeKey("pr-closed", task, url)),
-    mergedWaiting: (task, urls) => tellLead(`pr-merged-waiting:${digest(task.ref, ...urls)}`, mergedWaitingLine(urls, mergedName(task))),
+    mergedWaiting: (task, urls) => tellLead(`pr-merged-waiting:${digest(task.ref, ...urls)}`, mergedWaitingLine(urls, refAndRow(task))),
     drain: async (job) => {
       await drain(job);
       persist(job);
     }
   };
   const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.prs?.join(" ") ?? task.pr ?? "", task.blocker ?? "", task.verify ?? "")}`;
-  const mergedName = (task) => `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
   async function mergeHeldBack(job, ref, urls, cwd, named, subject, { cleared, others = [], plainTask = false, recheck = true } = {}) {
     const url = urls[0], waited = urls.join(", ");
     const shown = await kata.show(kata.fresh(job), ref, cwd);
@@ -13857,7 +14013,7 @@ ${task.content}` : task.ref || task.content;
   }
   async function closeParked(job, task, urls, cwd) {
     const url = urls.join(", ");
-    const named = mergedName(task);
+    const named = refAndRow(task);
     const key = `pr-merged:${windowKey(task)}`;
     const confirmKey = mergedConfirmKey(task);
     const others = task.ticket ? state.named.filter((other) => other !== task && other.ticket === task.ticket) : [];
@@ -15286,7 +15442,7 @@ ${task.content}` : task.ref || task.content;
     persist(job);
     throw new ChildrenHeld(doneHeldLine(task.content, task.ref, open));
   }
-  async function closeHeld(job, ref, { args, key, cwd, cleared }) {
+  async function closeHeld(job, ref, { args, key, cwd, cleared, teammate }) {
     const request = { key, cwd };
     const urls = mergedCloseUrls(args[args.indexOf("--message") + 1], args.filter((_, i) => args[i - 1] === "--evidence"));
     if (urls && await mergeHeldBack(job, ref, urls, cwd, ref, ref, { cleared, plainTask: true }))
@@ -15297,7 +15453,7 @@ ${task.content}` : task.ref || task.content;
       decision = await clearPark(job, ref, request.cwd, decision, parked);
     const guard = args.some((arg) => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
     try {
-      await settlement.close(job, [...args, ...guard], request.cwd);
+      await settlement.close(job, [...args, ...guard, ...teammate ? ["--teammate", teammate] : []], request.cwd);
     } catch (error) {
       if (parked)
         await restoreAttention(job, ref, request.cwd, parked);
@@ -15311,7 +15467,7 @@ ${task.content}` : task.ref || task.content;
   async function performTask(job, pending) {
     const { task, change, cwd } = pending;
     const urls = pending.to === "completed" ? mergedCloseUrls(change.message, change.evidence ?? []) : undefined;
-    if (urls && await mergeHeldBack(job, task.ticket ?? task.ref, urls, cwd, mergedName(task), windowKey(task), { plainTask: !task.ticket }))
+    if (urls && await mergeHeldBack(job, task.ticket ?? task.ref, urls, cwd, refAndRow(task), windowKey(task), { plainTask: !task.ticket }))
       return;
     if (change.remove)
       await remove(job, task, change, cwd);
@@ -15556,7 +15712,9 @@ ${unmade}` : report);
       if (misnamed)
         throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block"].includes(params.op) && !params.phase));
     }
-    await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, force);
+    await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined), first: params.op === "init" || params.op === "append" }, force);
+    if (!state.plan.parent && !state.pending)
+      delete state.plan.error;
     if (state.plan.local) {
       try {
         await replayLocal(job, ctx);
@@ -15599,7 +15757,7 @@ ${unmade}` : report);
       const keepsOpen = (t) => {
         if (!waitsOnPr(t) || wanted.has(itemKey(t)))
           return;
-        stayed.add(mergedName(t));
+        stayed.add(refAndRow(t));
         if (t.ticket)
           unwatched.add(t.ticket);
       };
@@ -15678,7 +15836,7 @@ ${unmade}` : report);
 `).map((line) => `Kata: ${line}`));
       if (from && state.plan.parent && !namesPlanParent(state.plan.parent, state.aliases, from))
         for (const t of waited)
-          stayed.add(mergedName(t));
+          stayed.add(refAndRow(t));
       if (stayed.size)
         tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed], [...unwatched]), ctx, { repeat: true });
       const have = new Set(state.plan.tasks.filter((t) => state.plan.local || t.ticket || OPEN.has(t.status)).map(itemKey));
@@ -15724,7 +15882,7 @@ ${unmade}` : report);
     const passOverWaiting = (tasks) => {
       const waiting = tasks.filter(passedOver);
       if (waiting.length)
-        tellLead(`left-waiting:${digest(...waiting.map(mergedName))}`, stayedOpenLine(waiting.map(mergedName)), ctx, { repeat: true });
+        tellLead(`left-waiting:${digest(...waiting.map(refAndRow))}`, stayedOpenLine(waiting.map(refAndRow)), ctx, { repeat: true });
       return tasks.filter((t) => !passedOver(t));
     };
     let taken;
@@ -16089,7 +16247,7 @@ ${planText}` : planText;
         return withNotice(deletionNotice(params.op === "init"), planText, [...option, ...call.lines, ...owed, ...notices.map(noticeLine), ...queued]);
       } catch (err) {
         const unchanged = kata.changes() === changes;
-        if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent)
+        if (messageOf(err) !== noPlanYetLine(wording) && (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent))
           state.plan.error = messageOf(err);
         if (state.plan.parent || state.named.length)
           await load(job, state.plan.workspace).catch(debug);
@@ -16111,7 +16269,8 @@ ${planText}` : planText;
       return;
     return new Promise((resolve) => {
       serial(async (job) => {
-        const before = state.plan.error;
+        const failures = () => when === "always" ? failedReads : unanswered;
+        const before = state.plan.error, failed = failures();
         let ok = true;
         try {
           await load(job, state.plan.workspace);
@@ -16121,7 +16280,7 @@ ${planText}` : planText;
           if (before === undefined)
             delete state.plan.error;
         } finally {
-          resolve(ok);
+          resolve(ok && failures() === failed);
         }
         await drain(job);
       }).catch(debug);
@@ -16932,6 +17091,7 @@ ${planText}` : planText;
     entryRefusal,
     forkSource,
     noTest: docsOnly,
+    probe,
     owedNotices,
     nativePlanSection,
     namedParentDue,
@@ -16962,10 +17122,17 @@ ${planText}` : planText;
     kataVersion: mcp.version
   });
   return {
-    shell: { variableCommand: shell.variableCommand, route },
+    shell: { variableCommand: shell.variableCommand, route, runsKata: (command) => shell.commands(command).length > 0 || shell.variableCommand(command) !== undefined },
     mcp,
     session: {
-      refreshPlan: (ctx) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
+      refreshPlan: async (ctx) => {
+        if (!await reloadPlan(ctx, "refresh"))
+          return false;
+        const hidden = [...refused];
+        if (!state.plan.parent && !await serial(async (job) => ["ok", "unbound"].includes((await askKata(job, state.plan.workspace)).kind)))
+          return false;
+        return hidden.length ? hidden : true;
+      },
       view: sessionView.view,
       async startupNotice(ctx, opts = {}) {
         if (!main(ctx) || startupChecked)
@@ -18066,7 +18233,7 @@ var PROMPT_BUDGET = 9000;
 var REPLY_MARGIN_MS = 1000;
 var deadlineOf = (extra) => extra.waitMs === undefined ? Infinity : Date.now() + extra.waitMs - REPLY_MARGIN_MS;
 var DAY = 24 * 3600000;
-var SIDECAR_LIMITS = { drainMs: 5000, shutdownMs: 1e4, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY };
+var SIDECAR_LIMITS = { drainMs: 5000, shutdownMs: 1e4, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY, beatMs: 30000, goneMs: 5 * 60000 };
 var str2 = (value) => typeof value === "string" ? value : "";
 var block = (message) => ({ action: "block", message });
 var FULL_RESULT_TOOLS = ["terminal", "delegate_task", "todo_list"];
@@ -18163,6 +18330,15 @@ ${JSON.stringify(changed)}`);
     }))
       gone.add(name);
     try {
+      for (const name of readdirSync(init.dataDir)) {
+        const file = path3.join(init.dataDir, name);
+        if (name.endsWith(".beat") && now - statSync2(file).mtimeMs >= DAY)
+          rmSync2(file, { force: true });
+      }
+    } catch (error) {
+      debug(error);
+    }
+    try {
       renameSync2(routesLog, `${routesLog}.${process.pid}.fold`);
     } catch (error) {
       if (error.code !== "ENOENT")
@@ -18205,12 +18381,27 @@ ${JSON.stringify(changed)}`);
   }
   prune();
   function save(root) {
+    for (const id of Object.keys(root.saved.runs ?? {})) {
+      const record = root.files?.records.get(id);
+      if (root.files && (!record || describe(record).ended))
+        delete root.saved.runs[id];
+    }
     try {
       store.saveSync(root.id, root.files ? root.files.capture() : root.saved);
       root.stored = true;
+      root.wrote = writtenAt(root.id);
     } catch (error) {
       debug(error);
       root.stored = false;
+    }
+  }
+  function writtenAt(id) {
+    try {
+      return statSync2(path3.join(init.dataDir, fileName(id))).mtimeMs;
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        debug(error);
+      return;
     }
   }
   const routeOf = (session, task) => routes[str2(session)] ?? routes[str2(task)] ?? { root: str2(session) };
@@ -18242,7 +18433,7 @@ ${JSON.stringify(changed)}`);
       return known;
     }
     const kept = stored(id);
-    const saved = { entries: kept?.entries ?? [], delegates: kept?.delegates ?? [], ...kept?.ledger ? { ledger: kept.ledger } : {}, ...kept?.owed ? { owed: kept.owed } : {}, surface: kept?.surface ?? extra.surface, compacted: kept?.compacted ?? false, ended: kept?.ended === true, lists: kept?.lists ?? {} };
+    const saved = { entries: kept?.entries ?? [], delegates: kept?.delegates ?? [], ...kept?.ledger ? { ledger: kept.ledger } : {}, ...kept?.owed ? { owed: kept.owed } : {}, surface: kept?.surface ?? extra.surface, compacted: kept?.compacted ?? false, ended: kept?.ended === true, lists: kept?.lists ?? {}, ...kept?.runs ? { runs: kept.runs } : {} };
     const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: kept !== undefined, hooks: NO_HOOKS };
     if (!saved.ended)
       build(root);
@@ -18259,7 +18450,66 @@ ${JSON.stringify(changed)}`);
       options: { pluginVersion: PLUGIN_VERSION, mirror: true, wholeList: true, wording: WORDING, closeParent: "shutdown" }
     });
     Object.assign(root, { files, core: files.root, started: new Set, stopBound: false, fresh: undefined });
+    freeGone(root);
   }
+  const beatOf = (start) => path3.join(init.dataDir, `runner-${start.replace(/[^\w-]/g, "_")}.beat`);
+  let ownBeats = 0, canBeat = false;
+  const staleSeen = new Map;
+  function beat() {
+    try {
+      mkdirSync2(init.dataDir, { recursive: true });
+      writeFileSync2(beatOf(init.start), String(Date.now()));
+      ownBeats++;
+      canBeat = true;
+    } catch (error) {
+      canBeat = false;
+      debug(error);
+    }
+  }
+  function beating(start) {
+    let seen, age;
+    try {
+      const { mtimeMs } = statSync2(beatOf(start));
+      age = Date.now() - mtimeMs;
+      seen = `${mtimeMs} ${readFileSync2(beatOf(start), "utf8")}`;
+    } catch (error) {
+      return error.code !== "ENOENT";
+    }
+    if (age < SIDECAR_LIMITS.goneMs)
+      return true;
+    const first = staleSeen.get(start);
+    if (first?.seen !== seen) {
+      staleSeen.set(start, { seen, after: ownBeats });
+      return true;
+    }
+    return ownBeats <= first.after;
+  }
+  let beats;
+  if (init.start) {
+    beat();
+    beats = setInterval(beat, SIDECAR_LIMITS.beatMs);
+    beats.unref();
+    init.onBeat?.(beat);
+  }
+  function freeGone(root) {
+    if (!init.start || !canBeat)
+      return false;
+    let lost = false;
+    const now = writtenAt(root.id);
+    if (now !== undefined && now !== root.wrote)
+      root.written = Math.max(now, root.written ?? 0);
+    const quiet = Date.now() - (root.written ?? 0) >= SIDECAR_LIMITS.goneMs;
+    root.core.delegates.loseRuns((id) => {
+      const start = root.saved.runs?.[id], gone = start ? start !== init.start && !beating(start) : quiet;
+      lost ||= gone;
+      return gone;
+    });
+    return lost;
+  }
+  const runsHere = (root, child) => {
+    if (init.start)
+      (root.saved.runs ??= {})[child] = init.start;
+  };
   const ctxOf = (root, cwd, child) => root.files.contextOf({ cwd, id: child ?? root.id, ...child ? { delegate: child } : {} });
   const hooksRead = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then((found) => !!found, () => false) : Promise.resolve(false)).then((inWorkspace) => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
   async function begin(root, cwd, child) {
@@ -18321,6 +18571,7 @@ ${JSON.stringify(changed)}`);
       await core.session.fresh(ctx).catch(debug);
     const { ledger } = core.session;
     if (child) {
+      runsHere(root, child);
       await root.core.delegates.woken(child);
       const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
       const answer = given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, inboxSection(sections)], PROMPT_BUDGET), deadline);
@@ -18329,6 +18580,8 @@ ${JSON.stringify(changed)}`);
       return answer;
     }
     release(root);
+    if (freeGone(root))
+      await core.session.settle(ctx).catch(debug);
     core.session.input(request);
     const { sections } = await core.session.beforePrompt(ctx, { contract: !root.hooks.contract || root.saved.compacted, inbox: true });
     await core.session.startupNotice(ctx, {}).catch(debug);
@@ -18420,8 +18673,10 @@ ${JSON.stringify(changed)}`);
   }
   async function preTool(root, data, extra, child) {
     const { ctx, core } = await begin(root, extra.cwd, child);
-    if (child)
+    if (child) {
+      runsHere(root, child);
       await root.core.delegates.retryAssignment(child);
+    }
     const tool = str2(data.tool_name), args = isRecord(data.args) ? data.args : {};
     if (!isChecked(tool) && !mcpVerb(tool))
       return null;
@@ -18538,6 +18793,7 @@ ${JSON.stringify(changed)}`);
       return Promise.resolve();
     const root = rootOf(rootId, extra);
     return queued(root, async () => {
+      runsHere(root, id);
       if (root.files.records.has(id))
         return;
       const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
@@ -18671,6 +18927,15 @@ ${JSON.stringify(changed)}`);
         await root.files.log.flush();
         save(root);
       }));
+      if (beats) {
+        clearInterval(beats);
+        beats = undefined;
+        try {
+          rmSync2(beatOf(init.start), { force: true });
+        } catch (error) {
+          debug(error);
+        }
+      }
     }
   };
 }

@@ -9,7 +9,7 @@ const FILE_HOOK_MS = { antigravity: 20_000, codex: 8_000, codexEnd: 2_500 };
 // What a hook still does after its budget ends (settling, the last save) before its process is gone.
 const FILE_HOOK_SETTLE_MS = 10_000;
 
-// How long a saved session is kept after its last event (the hosts that run a process per event), or after it ended (dsh).
+// How long a saved session is kept after its last event (the hosts that run a process per event), or after it ended (dsh), and a subagent's end no lead has read.
 export const SESSION_KEEP_DAYS = 30;
 
 export const LIMITS = {
@@ -156,9 +156,6 @@ export const LIMITS = {
 } as const;
 
 const GO_UNITS: Record<string, number> = { ns: 1e-6, us: 1e-3, "µs": 1e-3, "μs": 1e-3, ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
-
-// How long a saved session state, or a subagent's end no lead has read, stays on disk.
-export const SESSION_KEEP_DAYS = 30;
 
 /** A Go duration (`30s`, `2m`, `1m30s`), the form of Kata's `KATA_HTTP_TIMEOUT`. */
 export function goDurationMs(raw: string | undefined): number | undefined {
