@@ -2,7 +2,7 @@
 type: Guide
 title: Give plugin delegates their own Kata inbox
 description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on each host.
-generated: { by: omp/claude-sonnet-5-6, at: "2026-12-24T00:18:02Z" }
+generated: 2026-12-24
 ---
 
 # Give delegates an inbox
