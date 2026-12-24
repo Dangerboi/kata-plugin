@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:23Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:04:19Z" }
 ---
 
 # Codex reference

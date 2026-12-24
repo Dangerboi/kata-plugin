@@ -90,6 +90,8 @@
 - When the list deletes or drops an item that a subagent, another person or another session works, the agent is told once that its issue stays open and how to drop it later. Thanks to @salmonumbrella ([#846](https://github.com/Dangerboi/kata-plugin/issues/846)).
 - A plan parent named after the first request skips code fences and rules, and leaves out heading, list, task and quote marks and emphasis around the whole line. Thanks to @salmonumbrella ([#851](https://github.com/Dangerboi/kata-plugin/issues/851)).
 - A long title, name or report is no longer cut inside a character, which left a broken one at its end. Thanks to @salmonumbrella ([#859](https://github.com/Dangerboi/kata-plugin/issues/859)).
+- The refusal of an item another session holds names the command that frees it when that session is gone, `kata meta unset <ref> todo.session`. Thanks to @salmonumbrella ([#839](https://github.com/Dangerboi/kata-plugin/issues/839)).
+- A step that names a ticket somebody else holds, or one that is missing or closed, is no longer answered with advice to close an issue. Thanks to @salmonumbrella ([#848](https://github.com/Dangerboi/kata-plugin/issues/848)).
 
 #### Delegates
 
@@ -109,6 +111,11 @@
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 - A running subagent's commands that do not name Kata are held up or refused less often while another hook holds the session. Thanks to @salmonumbrella ([#503](https://github.com/Dangerboi/kata-plugin/issues/503)).
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
+- The item of a subagent whose Codex or Antigravity process is gone is free again, or back for review when it had started work, once the session is used again. A session that is still open in another window keeps its items. Thanks to @salmonumbrella ([#775](https://github.com/Dangerboi/kata-plugin/issues/775)).
+- A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
+- A question a subagent asks again while its earlier one is being cleared stays.
+- A flag a subagent sets through Kata's MCP tools counts as its own, as one set in the shell does.
+- The lines about an item made for a subagent say it comes from the spawn's `task_name`, not from a `Kata task:` line. Thanks to @salmonumbrella ([#850](https://github.com/Dangerboi/kata-plugin/issues/850)).
 
 #### Inbox and attention
 
