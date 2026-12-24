@@ -122,11 +122,11 @@ _Avoid_: native host, native list
 ## Closing
 
 **Pending close**:
-A close Kata refused for now (throttled, or a ticket's close waiting on its open plan items) that the plugin retries.
+A close Kata refused for now (throttled, or a ticket's close waiting on its open plan items) that the plugin retries. It counts as delayed, neither refused nor done.
 _Avoid_: deferred close, retry
 
 **Held close**:
-A plan item's done close that Kata refused, or would refuse, while the item has open children: the plugin keeps it whole and makes it once they close, unless another agent takes the item up first.
+A plan item's done close that Kata refused, or would refuse, while the item has open children: the plugin keeps it whole and makes it once they close, unless another agent takes the item up first or its title or body changes.
 _Avoid_: blocked close, parked close
 
 **Settlement**:

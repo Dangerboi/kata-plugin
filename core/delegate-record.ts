@@ -21,7 +21,8 @@ export type Refused = { targets?: string[] };
 type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?: string; phase?: string; asked?: true; ref?: string; closed?: true; told?: true };
 
 // `expires` is the lead's claim deadline, which the assignment drops. Absent in a restore point saved by an earlier version.
-export type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string };
+// `children`: the open sub-items an earlier agent on the item made, which the assignment moved to this one, with the teammate each had.
+export type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string; children?: { ref: string; teammate: string }[] };
 
 export interface DelegateRecord {
 	id: string;

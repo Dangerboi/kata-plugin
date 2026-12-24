@@ -599,6 +599,25 @@ test("a delegate's name and Workflow place go on its issue, and a rollback puts 
   expect(metadata[DELEGATE.run]).toBeUndefined();
 });
 
+test("a second delegate on an item takes over the open sub-items the first one made, and its rollback gives them back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the tau widget");
+  const first = a.delegate("tau-one");
+  await a.delegates.apply(a.started("tau-one", "Build the tau widget"));
+  await first.assignment();
+  expect((await first.todo("init", { items: ["Tau a", "Tau b", "Tau c", "Tau d"] })).failed).toBeUndefined();
+  await a.delegates.apply({ type: "ranTool", id: "tau-one" });
+  await a.delegates.apply({ type: "exited", id: "tau-one", outcome: "completed" });
+  const teammates = async () => Object.fromEntries((await show(ref)).children.map((c: any) => [c.title, c.metadata?.teammate]));
+  const made = await teammates();
+  expect(made["Tau a"]).toBe("mate-tau-one");
+  const moved = Object.fromEntries(Object.entries(made).map(([title, mate]) => [title, mate === "mate-tau-one" ? "mate-tau-two" : mate]));
+  await a.delegates.apply(a.started("tau-two", "Build the tau widget"));
+  expect(await teammates()).toEqual(moved);
+  await a.delegates.apply({ type: "exited", id: "tau-two", outcome: "completed" });
+  expect(await teammates()).toEqual(made);
+});
+
 test("a spawn's Kata task line makes a plan item under its phase and binds it; the same run and title make no second item", async () => {
   const a = lead(); const parent = await a.plan(["Lead step"]);
   const text = "Do the port.\nKata task: Port module alpha\nThen report.";

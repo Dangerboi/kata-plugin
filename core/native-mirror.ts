@@ -208,6 +208,8 @@ interface NativeMirrorEngine {
 	ticketOf(job: Job, content: string): string | undefined;
 	readItems(job: Job, contents: readonly string[], cwd: string): Promise<unknown>;
 	projectNames(): Iterable<string>;
+	// Whether the plugin still owes the task's close (delayed by Kata's throttle, or held for its children): it is not left out, and not refused.
+	closing(ref: string): boolean;
 	// The reads and writes of an issue that Kata's ownership rules guard.
 	issues: Pick<IssueGuard, "owned" | "work" | "markReview" | "flagForReview">;
 	plan: PlanOps;
@@ -230,7 +232,7 @@ const tipOf = (branch: readonly any[]): string | undefined => branch[branch.leng
 
 export function createNativeMirror(e: NativeMirrorEngine) {
 	const { state, memory, currentId, currentCtx, namespace, wording, listName, advice, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown, isLeadCall, delegates,
-		leads, delegatedTask, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, hintedRef, saveSoon, issues, plan, readingOf, ticketOf, readItems, projectNames } = e;
+		leads, delegatedTask, closing, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, hintedRef, saveSoon, issues, plan, readingOf, ticketOf, readItems, projectNames } = e;
 	const { owned, work, markReview, flagForReview } = issues;
 	const { clearAttention, settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
 	const parentKeys = sessionParentKeys(namespace);
@@ -837,7 +839,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 					// A refused create made no issue: a later pass must not take one to exist.
 					if (!next.outage && interrupted) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
 				}
-				failures.push(next);
+				// A close Kata delayed did not fail: the plugin makes it, and the result says so.
+				if (!(error instanceof ClosePending)) failures.push(next);
 			}
 			// A step the freeze refused before it started any write made no issue: its `tried` mark goes back to what it was.
 			if (interrupted && step.step === "append" && kata.refused() > refusedBefore && kata.started() === startedBefore) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
@@ -1046,7 +1049,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if ("init" in aim) {
 			const { kept, was } = aim.init;
 			// Somebody else's item may be left out: nothing is written to it.
-			const left = open.filter(t => !t.ticket && !t.owner && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t));
+			const left = open.filter(t => !t.ticket && !t.owner && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t) && !closing(t.ref));
 			const lines = left.filter(t => t.holder).map(t => heldLeftOutLine(t, wording));
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.
@@ -1068,7 +1071,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const closes: string[] = [];
 			for (const t of own.filter(t => !t.ticket)) {
 				if (delegatedTask(t)) lines.push(delegatedDoneLine(t.content, t.ref));
-				else if (!t.prUrl) closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest(job)));
+				else if (!t.prUrl && !closing(t.ref)) closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest(job)));
 			}
 			for (const ticket of new Set(own.filter(t => t.ticket).map(t => t.ticket!))) {
 				const item = own.find(t => t.ticket === ticket)!;

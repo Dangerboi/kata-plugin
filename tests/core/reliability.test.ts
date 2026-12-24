@@ -9,7 +9,7 @@ import { nodePlatform } from "../../core/node-host";
 import { delegateKeys, repoLabel } from "../../core/model";
 import { snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
-import { daemonUnavailable, federationOffline, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, federationOffline, internalFailure, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
 import { testKataMeets } from "../support/kata-version";
 const OMP = delegateKeys("omp");
@@ -1189,4 +1189,58 @@ test("the comment on a parent held by an evidence-free child is posted once acro
   const notes = (await show(p)).comments.filter((c: any) => /with no evidence/.test(c.body));
   expect(notes.length).toBe(1);
   expect(notes[0].body).toContain("actor-a");
+});
+
+// Four tasks of one phase, so what goes wrong is in the middle of the list.
+const FOUR = ["One", "Two", "Three", "Four"];
+async function four(a: ReturnType<typeof app>) {
+  const parent = await init(a, FOUR);
+  return { parent, refs: await Promise.all(FOUR.map(title => child(parent, title))) };
+}
+const phaseCall = (op: "done" | "drop" | "rm" | "replace") => op === "replace" ? { op: "init", items: ["Fresh"], replace: true }
+  : { op, phase: "Tasks", message: op === "done" ? message : "Dropping the whole phase now.", ...(op === "done" ? { evidence: EVIDENCE } : {}) };
+
+for (const op of ["done", "drop", "rm", "replace"] as const) test(`a ${op} over a list with an open sub-issue under its third task is refused before anything is written`, async () => {
+  const a = app(); const { parent, refs } = await four(a);
+  await issue(`Sub-issue blocking ${op}`, { parent: refs[2] });
+  const before = await Promise.all(refs.map(issueOf));
+  const result = await a.call(phaseCall(op));
+  expect(result.failed).toBeDefined();
+  expect(result.text).toContain(refs[2]!);
+  expect(await Promise.all(refs.map(issueOf))).toEqual(before);
+  expect((await show(parent)).children).toHaveLength(FOUR.length);
+});
+
+for (const op of ["done", "drop", "rm", "replace"] as const) test(`a ${op} goes past a close Kata delays in the middle of the list and says so`, async () => {
+  let second = "";
+  const closes = throttled(args => args[1] === second);
+  const a = app({ before: closes.before }); const { refs } = await four(a);
+  second = refs[1]!;
+  const result = await a.call(phaseCall(op));
+  expect(result.failed, result.text).toBeUndefined();
+  expect(result.text).toContain(retryNote);
+  expect((await Promise.all(refs.map(issueOf))).map(i => i.status)).toEqual(["closed", "open", "closed", "closed"]);
+  if (op !== "replace") return;
+  // The delayed close is no task left out of the next plan.
+  const next = await a.call({ op: "init", items: ["Fresh"] });
+  expect(next.failed, next.text).toBeUndefined();
+});
+
+test("a ticket item's done comment is written with its close, and a restarted item gets a comment of its own", async () => {
+  const first = await issue("Refused close ticket"), second = await issue("Restarted ticket");
+  let refuse = true;
+  const a = app({ before: (args: string[]) => args[0] === "close" && refuse ? internalFailure("evidence rejected") : undefined });
+  const only = `reliability-test#${first}: finish it`, early = `reliability-test#${second}: early step`, late = `reliability-test#${second}: late step`;
+  await init(a, [only, early, late]);
+  const comments = async (short: string) => ((await show(`reliability-test#${short}`)).comments ?? []).map((c: { body: string }) => c.body).filter((body: string) => body.startsWith("Todo item"));
+  expect((await a.call({ ...done, task: only })).failed).toBeDefined();
+  expect(await comments(first)).toEqual([]);
+  refuse = false;
+  expect((await a.call({ ...done, task: only })).failed).toBeUndefined();
+  expect(await comments(first)).toHaveLength(1);
+  expect((await a.call({ ...done, task: early })).failed).toBeUndefined();
+  expect((await a.call({ op: "start", task: early })).failed).toBeUndefined();
+  expect((await a.call({ ...done, task: early, evidence: ["test:bun test second run"] })).failed).toBeUndefined();
+  expect((await comments(second)).at(-1)).toContain("test:bun test second run");
+  expect(await comments(second)).toHaveLength(2);
 });

@@ -4,7 +4,7 @@ import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBy
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
-import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
+import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf, qualifiedRef } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext, waitingDelegateContext } from "./delegate-context";
@@ -783,7 +783,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			: { parent: src.parent!, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
 		r.binding = binding;
 		const ref = planned, cwd = binding.workspace;
-		let issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
+		const shown: KataShow = await env.kata.show(job, ref, cwd);
+		let issue: KataIssue = shown.issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		if (r.followUp && waits(issue, r)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
 		const before = r.restore ?? capture(issue);
@@ -797,6 +798,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			try { issue = await env.guard.owned(job, ref, cwd, { mayClaim: true, who: { teammate: r.leadTeammate, ...(r.leadImplicit ? { implicit: true } : {}), ticket: r.ticket } }); }
 			catch (error) { r.restore = restoreBefore; throw error; }
 		}
+		// The open sub-items an earlier agent on this item made are this one's to finish: nobody else's plan closes them.
+		const earlier = new Set(env.store.records().filter(o => o !== r && !!refOf(o) && sameRef(refOf(o)!, ref)).map(o => o.teammate));
+		const inherited = (shown.children ?? []).filter(c => c.status !== "closed" && teammateOf(c) !== r.teammate && earlier.has(teammateOf(c)) && !heldBy(c.metadata))
+			.map(c => ({ child: c, ref: qualifiedRef(c, ref) }));
+		if (inherited.length) r.restore = { ...before, children: [...(before.children ?? []).filter(old => !inherited.some(c => c.ref === old.ref)), ...inherited.map(c => ({ ref: c.ref, teammate: teammateOf(c.child) }))] };
 		// The restore point is saved before the delegate's own first write, so an assignment cut off by a crash is rolled back
 		// on resume. An assignment the ownership check refused has none: nothing of the delegate's is on the issue.
 		save(job, r);
@@ -810,6 +816,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
 			else if (issue.metadata?.[key] !== undefined) await env.kata.run(job, ["meta", "unset", ref, key], cwd);
 		}
+		// Best effort: a sub-item somebody else wrote since the read stays as it is.
+		for (const { child, ref: sub } of inherited) await env.kata.run(job, ["meta", "set", sub, META.teammate, r.teammate, "--if-match", String(child.revision)], cwd).catch(env.debug);
 		issue = await env.guard.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		// A later run leaves the flag it finds: an unanswered question stays, and the hand back's own comes off at the first tool use (`unmark`).
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
@@ -901,6 +909,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		current = (await env.kata.show(job, ref, cwd)).issue;
 		const { [META.teammate]: teammate, [META.status]: status } = restore.meta;
 		await releaseTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
+		for (const child of restore.children ?? []) {
+			const moved: KataIssue = (await env.kata.show(job, child.ref, cwd)).issue;
+			if (moved.status === "open") await releaseTeammate(job, child.ref, cwd, moved, { from: r.teammate, to: child.teammate });
+		}
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.guard.actor(job, cwd, ref);
 		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);

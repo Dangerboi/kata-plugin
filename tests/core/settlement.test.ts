@@ -3,6 +3,7 @@ import { KataError, NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
 import { MAX_FAILURES, type CloseRequest, type TaskClose } from "../../core/settlement";
 import { EVIDENCE, MESSAGE as message, retryNote, unique } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 import { sessionParentKeys } from "../../core/model";
 import { settlementStore } from "./settlement-fixture";
 const PARENT = sessionParentKeys("omp");
@@ -32,7 +33,7 @@ const expectArmedFor = (delay: number | undefined, due: number) => { expect(dela
 // Real Kata, a fake clock and a fake timer. `fail` makes a Kata call throw before it runs.
 function build(options: { fail?: (args: string[]) => Error | undefined; running?: () => boolean } = {}) {
   let now = 1_000_000, due = 0;
-  const timers = new Set<() => void>(), delays: number[] = [], calls: string[][] = [], flagged: { ref: string; error: unknown }[] = [], performed: string[] = [], itemsOpen = new Set<string>();
+  const timers = new Set<() => void>(), delays: number[] = [], calls: string[][] = [], flagged: { ref: string; error: unknown }[] = [], performed: string[] = [], itemsOpen = new Set<string>(), dropped: [string, string][] = [];
   const handlers: { task: (pending: TaskClose) => Promise<void>; ticket: (ticket: string) => Promise<void> } = {
     task: async pending => { performed.push(pending.task.ref); await closeDone(pending.task.ref); },
     ticket: async ticket => { performed.push(ticket); await closeDone(ticket); },
@@ -61,8 +62,9 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     performTicket: (_job, ticket) => handlers.ticket(ticket),
     performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
+    dropped: (ref, reason) => { dropped.push([ref, reason]); },
   });
-  return { settlement, held, timers, delays, calls, flagged, performed, handlers, itemsOpen, closeOrPend,
+  return { settlement, held, timers, delays, calls, flagged, dropped, performed, handlers, itemsOpen, closeOrPend,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
     fire: () => { for (const fire of [...timers]) { timers.delete(fire); fire(); } } };
 }
@@ -207,6 +209,40 @@ test("a pending close that fails for another reason is retried on three drains, 
   s.advance(LIMITS.retryMs + 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toHaveLength(MAX_FAILURES);
+});
+
+test("the failure count of an owed close survives a restart", async () => {
+  const child = await create("Failing across restarts");
+  const refusal = Object.assign(new Error("kata close failed"), { code: "validation" });
+  const fail = async () => { throw refusal; };
+  let s = build();
+  s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
+  for (let i = 0; i < MAX_FAILURES; i++) {
+    expect(s.flagged).toEqual([]);
+    const saved = s.settlement.snapshot();
+    s = build();
+    s.settlement.restore(saved);
+    s.handlers.task = fail;
+    s.advance(LIMITS.retryMs + 1);
+    await s.settlement.drain(NO_JOB);
+  }
+  expect(s.flagged).toEqual([{ ref: child, error: refusal }]);
+});
+
+// `content_revision` is what tells an edit of the text from a metadata write.
+test.skipIf(!testKataMeets("0.28.0"))("a delayed task or ticket close whose issue text changed is dropped, and said once", async () => {
+  const child = await create("Edited task"), ticket = await create("Edited ticket");
+  const contentOf = async (ref: string) => (await show(ref)).issue.content_revision;
+  const s = build();
+  s.settlement.pendTaskClose({ ...await taskOf(child), contentRevision: await contentOf(child) }, "completed", change, cwd);
+  s.settlement.pendTicketClose(ticket, { ...request, contentRevision: await contentOf(ticket) }, cwd);
+  for (const ref of [child, ticket]) await kata(["edit", ref, "--body", "The requirement changed."]);
+  s.advance(LIMITS.retryMs + 1);
+  await s.settlement.drain(NO_JOB);
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([]);
+  expect(s.dropped).toEqual([[child, "its title or body changed"], [ticket, "its title or body changed"]]);
+  expect(s.settlement.owesClose()).toBe(false);
 });
 
 test("a ticket close waits for its open children, retried at each drain with no timer", async () => {

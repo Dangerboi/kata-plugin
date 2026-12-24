@@ -231,7 +231,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			await ports().handBack(job, r, ref, cwd, true, false);
 			return false;
 		}
-		held.hold(ref, cwd, { args, holder: r.id, run: r.run, mark: ports().assignedMark(r) });
+		const content = view.issue.content_revision;
+		held.hold(ref, cwd, { args, holder: r.id, run: r.run, mark: { ...ports().assignedMark(r), ...(content === undefined ? {} : { content }) } });
 		ports().persist(job);
 		if (open.length) ports().notices.tell(keys.closeHeld(ref, r.id), autoCloseHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 		await ports().handBack(job, r, ref, cwd, true, true);
@@ -287,7 +288,9 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		// The item as this agent's assignment wrote it: any change made to it since the assignment (before or after this deny) moves the item off it, and the close is dropped.
 		const mark = ports().assignedMark(r);
 		void ports().serial(async job => {
-			ports().held.hold(ref, workspace, { args: close.args, holder: r.id, run: r.run, mark });
+			// The text the close was made on; a read that fails leaves the hold without that check.
+			const content = await ports().kata.show(job, ref, workspace).then(shown => shown.issue.content_revision, ports().debug);
+			ports().held.hold(ref, workspace, { args: close.args, holder: r.id, run: r.run, mark: { ...mark, ...(typeof content === "number" ? { content } : {}) } });
 			ports().persist(job);
 			ports().notices.tell(keys.closeHeld(ref, r.id), closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 		}, within).catch(ports().debug);
