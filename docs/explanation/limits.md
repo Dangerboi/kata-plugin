@@ -109,7 +109,7 @@ The limits above that name no host apply to the dsh plugin too. These are its ow
 - **The plan is sent once — by design.** The lead gets Kata's plan at its first step and again after a compaction that succeeded (dsh 0.2.3-alpha.4 has no `/clear`, and announces an agent only as `startup` or `resume`), not on every step, so dsh's todo panel and the model's copy go stale when the plan changes in Kata outside the session (a close in the shell, another actor's item), until the next `todo_write` result carries Kata's current state. The compaction signal is read from dsh's source and was not seen in a live run.
 - **No transcript on close — host API.** dsh has no transcript reader in Kata, so a close records no agent session.
 - **Resume through dsh's storage domain — by design.** State lives in the `kata_dsh` domain (table `leads`). A record the plugin cannot read is skipped, left in storage and counted at start; its session starts a new plan.
-- **The version range stops below every 0.3.0 release — host API.** dsh is alpha and a new minor may break the plugin API, so `engines.dsh` is `>=0.2.3-alpha.3 <0.3.0-0` (the `-0` also keeps out 0.3.0's alphas and release candidates, which dsh's check counts as below 0.3.0) and widens only after a retest ([install](../how-to/install.md#dsh)).
+- **The version range stops below every 0.4.0 release — host API.** dsh is alpha and a new minor may break the plugin API, so `engines.dsh` is `>=0.2.3-alpha.3 <0.4.0-0` (the `-0` also keeps out 0.4.0's alphas and release candidates, which dsh's check counts as below 0.4.0) and widens only after a retest ([install](../how-to/install.md#dsh)).
 
 ## Hermes
 

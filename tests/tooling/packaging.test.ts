@@ -231,9 +231,9 @@ test("the dsh package publishes from the shared workflow, loads its built entry 
   expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
   // dsh's plugin manager (`evaluatePluginCompatibility` in @deepseek-ai/dsh-app-boot) refuses a plugin whose range excludes the running dsh,
   // at `dsh plugin add` and when the profile boots, prereleases included. The floor is the first dsh the plugin was tested on. The cap stays
-  // below every 0.3.0 release (`<0.3.0-0`: a plain `<0.3.0` admits 0.3.0's alphas) because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
+  // below every 0.4.0 release (`<0.4.0-0`: a plain `<0.4.0` admits 0.4.0's alphas) because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
   // the same change (docs/development.md, Releases). A floor with no cap would let dsh run a plugin nobody tested against it.
-  expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.3.0-0");
+  expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.4.0-0");
   // dsh counts prereleases in the range (`includePrerelease`): the same check, with dsh's own semver, on the versions that matter.
   const semver = createRequire(import.meta.url)("semver") as { satisfies(version: string, range: string, options: { includePrerelease: boolean }): boolean };
   const admits = (version: string) => semver.satisfies(version, manifest.engines.dsh, { includePrerelease: true });
@@ -241,8 +241,10 @@ test("the dsh package publishes from the shared workflow, loads its built entry 
   expect(admits("0.2.9")).toBe(true);
   expect(admits("0.2.3-alpha.2")).toBe(false);
   expect(admits("0.2.2-rc.5")).toBe(false);
-  expect(admits("0.3.0-alpha.1")).toBe(false);
-  expect(admits("0.3.0")).toBe(false);
+  expect(admits("0.3.0-rc.4")).toBe(true);
+  expect(admits("0.3.0")).toBe(true);
+  expect(admits("0.4.0-alpha.1")).toBe(false);
+  expect(admits("0.4.0")).toBe(false);
   expect(readFileSync(path.join(root, "plugins", "dsh", "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
   expect(manifest.dependencies).toBeUndefined();
 });
