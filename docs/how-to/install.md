@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:39:38Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:23:45Z" }
 ---
 
 # Install
@@ -124,7 +124,7 @@ To load a checkout instead of the npm package, point `package` (or a plain strin
 
 The directory's `package.json` `exports` resolves the plugin, so no wrapper file is needed. OpenCode refuses a bare file path such as `plugins/opencode/src/kata.ts`. Keep `plugins/opencode` intact: every `.ts` file in its `src` and `core` folders is a required module.
 
-Plugin options (all optional) go in the `options` object: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `debugFile`. Each falls back to a variable in the server's environment (see the [reference](../reference/opencode.md#settings)):
+Plugin options (all optional) go in the `options` object: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `contract`, `refGuard`, `debugFile`. Each falls back to a variable in the server's environment (see the [reference](../reference/opencode.md#settings)):
 
 ```json
 { "package": "@dangerboi/kata-opencode", "options": { "defaultProject": "vault", "teammate": "lead" } }
@@ -132,7 +132,7 @@ Plugin options (all optional) go in the `options` object: `executable`, `ref`, `
 
 Variables you export in the shell that starts a client reach the plugin only with `opencode run --standalone`. The default background service does not see them, and a second client on the same server does not change them. Use plugin options, or set the variable in the service's environment.
 
-The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Kata's hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)), and the plugin writes none. Install it:
+Kata's hook is required unless the `contract` option is on: with it off (the default), the plugin does not inject Kata's contract, inbox or attention. Kata's hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)), and the plugin writes none. Install it:
 
 ```sh
 kata agent-hook install opencode
@@ -203,6 +203,15 @@ kata agent-hook install codex
 Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`; plugin hooks need no `[features]` entry. Check the install with the status command from the [plugin reference](../reference/codex.md#status).
 
 Install Kata's hook without `--contract=false` unless `KATA_CODEX_CONTRACT` is on: on Kata 0.26.0 or later that option installs attention only, which with the switch off leaves Codex with no contract, and the status script shows `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex`. With `KATA_CODEX_CONTRACT=on` in the environment Codex starts its hooks with, the plugin supplies the contract and `KATA_REF`'s session attention wherever Kata's hook does not ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#codex)).
+
+The model's own `kata` commands need the daemon, and Codex's `workspace-write` sandbox without network access blocks the daemon's socket: `kata close` fails with `operation not permitted`, so no step can be closed, though the plan still reaches Kata (hooks run outside the sandbox). Allow network access in that sandbox in `config.toml`:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
+
+This opens the network to every command the model runs in the sandbox, not only to `kata`. See the [reference](../reference/codex.md#the-models-kata-commands-under-the-sandbox).
 
 To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, and Kata 0.27.0 changed the hook's matchers to cover forked sessions, so rerun it after upgrading Kata too; the status script shows an older hook as `outdated`):
 
