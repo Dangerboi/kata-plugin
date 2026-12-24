@@ -5,7 +5,7 @@ import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, ask
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, spawnMarker, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf, qualifiedRef } from "./refs";
-import { isKataCode, isUnusable, KataError, NO_JOB, sendable, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, KataError, lastingRefusal, NO_JOB, sendable, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext, waitingDelegateContext } from "./delegate-context";
 import { Refusal, refusedOf, resemblanceOpen, resemblingItem, resolveSpawn, spawnTargets, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
@@ -77,6 +77,8 @@ export interface DelegateStore {
 	records(lead?: string): DelegateRecord[];
 	get(id: string): DelegateRecord | undefined;
 	put(record: DelegateRecord): void;
+	// A flag the record's own run set was just noted on it and put (see `noteFlagSet`): for a host whose lead reads another copy.
+	flagSet?(record: DelegateRecord): void;
 	of(ctx: any): DelegateRecord | undefined;
 	// The records of lead sessions the process left while their delegates ran, for a host that keeps them: their exits settle too.
 	left?(): DelegateRecord[];
@@ -1098,7 +1100,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const meta = issue.metadata ?? {}, before = r.restore?.meta;
 		const flag = meta[META.attention], message = meta[META.attentionMsg];
 		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
-		const own = isPluginAttention(message, runName(r)) || (!!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message);
+		// A message the run removed is noted as "", which Kata then shows as none.
+		const own = isPluginAttention(message, runName(r)) || (!!r.leftFlag && r.leftFlag.attention === flag && (r.leftFlag.message ?? "") === (message ?? ""));
 		const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
 		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
 		if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW)) return;
@@ -1136,14 +1139,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				let { issue } = await env.kata.show(job, ref, cwd);
 				const meta = issue.metadata ?? {}, asked = r.leftFlag;
 				if (issue.status === "open" && holding(r, issue) && asked && asked.attention !== "ok" && asked.attention !== "") {
-					const value = asked.attention ?? owed.attention;
+					// What the run asked for may be a value Kata refuses to write: the one it took off goes back then.
+					const value = asked.attention && ATTENTION_VALUES.includes(asked.attention) ? asked.attention : owed.attention;
 					if (owed.attention && meta[META.attention] === "ok") issue = await env.guard.work(job, ref, META.attention, value, cwd, issue);
 					if (owed.message && asked.message && meta[META.attentionMsg] === undefined) await env.guard.work(job, ref, META.attentionMsg, asked.message, cwd, issue);
 				}
 				break;
 			} catch (error) {
 				if (isKataCode(error, "issue_not_found")) break;
-				if (tries <= 1 || !isKataCode(error, "revision_conflict")) throw error;
+				const moved = isKataCode(error, "revision_conflict");
+				if (moved && tries > 1) continue;
+				// Owed until another try could not land either.
+				if (!lastingRefusal(error)) throw error;
+				env.debug(error);
+				break;
 			}
 		}
 		r.owedFlag = undefined; save(job, r);
@@ -1532,7 +1541,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A Workflow agent of a session that was left settles when that session is resumed: its run's held closes are there.
 		for (const r of [...unfinished(), ...(env.store.left?.().filter(r => r.run === undefined && !FINAL.has(r.state)) ?? [])]) {
 			if (!r.exited && !r.owedFlag) continue;
-			try { await giveBack(job, r); while (r.exited && await settleOne(job, r)); }
+			// A write-back that fails never keeps the exit from settling.
+			try { await giveBack(job, r).catch(env.debug); while (r.exited && await settleOne(job, r)); }
 			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}
 	}
@@ -1741,7 +1751,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
 		// A follow-up's first tool use waits for the marks to come off, so they are off before that tool writes. A slow Kata holds the tool
 		// only so long, and then, as for a second call beside the first, the clear runs alongside it: it leaves a flag whose value or message
-		// differs from what the run began with, but cannot tell one the run is setting again with the same words.
+		// differs from what the run began with, and gives back one a shell command asks again with the same words (see `askedBefore`). An MCP
+		// call that asks again with the same words is noted only from its result, so the clear can take that one off.
 		return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => undefined) : Promise.resolve();
 	}
 
@@ -1890,6 +1901,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r?.ref || !sameRef(r.ref, ref)) return;
 			r.leftFlag = { ...r.leftFlag, [key]: value };
 			env.store.put(r);
+			env.store.flagSet?.(r);
 		},
 		noteLeftTicket(record, ticket, content, told) {
 			const r = record as DelegateRecord;

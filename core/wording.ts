@@ -647,8 +647,8 @@ export function reminderText(parent: string | undefined, count: number, open: Ta
 
 // A held close whose open children no working agent will close: on the item's line of the plan and the reminder, and when the run ends.
 // `block`: whether there is a `todo` tool to block the item with.
-export const stalledHoldMark = (children: readonly string[], block: boolean) => ` — close held for ${children.join(", ")}, left open by ${children.length === 1 ? "an ended agent" : "ended agents"}: close ${children.length === 1 ? "it" : "them"} and the close runs${block ? ", or block this item to take it up" : ""}`;
-export const stalledHoldLine = (label: string, ref: string, children: readonly string[]) => `Kata: Workflow ${label} ended, and the close of ${ref} is still held for ${children.join(", ")}, which no agent closed: close ${children.length === 1 ? "it" : "them"} and the plugin runs that close, or block ${ref} to take it up.`;
+export const stalledHoldMark = (children: readonly string[], block: boolean) => ` — close held for ${children.join(", ")}, still open after the agents ended: close ${children.length === 1 ? "it" : "them"} and the close runs${block ? ", or block this item to take it up" : ""}`;
+export const stalledHoldLine = (label: string, ref: string, children: readonly string[], block: boolean) => `Kata: Workflow ${label} ended, and the close of ${ref} is still held for ${children.join(", ")}, which no agent closed: close ${children.length === 1 ? "it" : "them"} and the plugin runs that close${block ? `, or block ${ref} to take it up` : ""}.`;
 
 // Why Kata work on an issue is refused before anything is written (see `OwnershipRefused`).
 export const ownership = {

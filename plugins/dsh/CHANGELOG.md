@@ -107,7 +107,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
 - A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
-- A question a subagent asks again while its earlier one is being cleared stays.
+- A question a subagent asks again from the shell while its earlier one is being cleared stays.
 
 #### Inbox and attention
 

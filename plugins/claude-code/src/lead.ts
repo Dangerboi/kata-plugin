@@ -41,7 +41,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const exec = execOf($, () => rt.latest);
 	const planWrites = cardQueue();
 	const debug = debugTo(settings.debugFile, platform.appendFile);
-	const workflow = createWorkflowRuns({ trackItems: () => settings.on("workflowItems") });
+	const workflow = createWorkflowRuns({ trackItems: () => settings.on("workflowItems"), toolGone: () => rt.todoGone.refused });
 	const letGo = async ({ id, writer }: Session) => {
 		// A write queued while the last one landed (the session came back and was left again) is waited for as well.
 		for (let landed; landed !== writer.settled();) await (landed = writer.settled());

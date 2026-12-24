@@ -2045,7 +2045,7 @@ function reminderText(parent, count, open, plain, advice = TODO_ADVICE, note = (
   ].join(`
 `);
 }
-var stalledHoldMark = (children, block) => ` — close held for ${children.join(", ")}, left open by ${children.length === 1 ? "an ended agent" : "ended agents"}: close ${children.length === 1 ? "it" : "them"} and the close runs${block ? ", or block this item to take it up" : ""}`;
+var stalledHoldMark = (children, block) => ` — close held for ${children.join(", ")}, still open after the agents ended: close ${children.length === 1 ? "it" : "them"} and the close runs${block ? ", or block this item to take it up" : ""}`;
 var ownership = {
   changed: (ref) => `Kata issue ${ref} changed since the task was selected`,
   delegated: (ref) => `Kata issue ${ref} belongs to a delegate`,
@@ -2798,6 +2798,8 @@ var isUnusable = (error) => error instanceof KataError && error.unusable;
 var isKataCode = (error, code) => error instanceof KataError && error.code === code;
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
+var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
+var lastingRefusal = (error) => !!kataErrorOf(error) && !passingRefusal(error);
 var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
 var reasonOf = (error, max = 200, text = messageOf(error)) => {
   const check = kataErrorOf(error)?.info.check ?? "";
@@ -7833,7 +7835,7 @@ function createDelegates(env) {
     const meta = issue.metadata ?? {}, before = r.restore?.meta;
     const flag = meta[META.attention], message = meta[META.attentionMsg];
     const earlier = !before || before[META.attention] === flag && before[META.attentionMsg] === message;
-    const own = isPluginAttention(message, runName(r)) || !!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message;
+    const own = isPluginAttention(message, runName(r)) || !!r.leftFlag && r.leftFlag.attention === flag && (r.leftFlag.message ?? "") === (message ?? "");
     const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
     const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
     if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW))
@@ -7876,7 +7878,7 @@ function createDelegates(env) {
         let { issue } = await env.kata.show(job, ref, cwd);
         const meta = issue.metadata ?? {}, asked = r.leftFlag;
         if (issue.status === "open" && holding(r, issue) && asked && asked.attention !== "ok" && asked.attention !== "") {
-          const value = asked.attention ?? owed.attention;
+          const value = asked.attention && ATTENTION_VALUES.includes(asked.attention) ? asked.attention : owed.attention;
           if (owed.attention && meta[META.attention] === "ok")
             issue = await env.guard.work(job, ref, META.attention, value, cwd, issue);
           if (owed.message && asked.message && meta[META.attentionMsg] === undefined)
@@ -7886,8 +7888,13 @@ function createDelegates(env) {
       } catch (error) {
         if (isKataCode(error, "issue_not_found"))
           break;
-        if (tries <= 1 || !isKataCode(error, "revision_conflict"))
+        const moved = isKataCode(error, "revision_conflict");
+        if (moved && tries > 1)
+          continue;
+        if (!lastingRefusal(error))
           throw error;
+        env.debug(error);
+        break;
       }
     }
     r.owedFlag = undefined;
@@ -8291,7 +8298,7 @@ ${newer}` : cut(r.held);
       if (!r.exited && !r.owedFlag)
         continue;
       try {
-        await giveBack(job, r);
+        await giveBack(job, r).catch(env.debug);
         while (r.exited && await settleOne(job, r))
           ;
       } catch (error) {
@@ -8790,6 +8797,7 @@ ${newer}` : cut(r.held);
         return;
       r.leftFlag = { ...r.leftFlag, [key]: value };
       env.store.put(r);
+      env.store.flagSet?.(r);
     },
     noteLeftTicket(record, ticket, content, told) {
       const r = record;
@@ -13202,7 +13210,7 @@ function delegateHost(host, id) {
     ...host,
     isMain: () => false,
     appendEntry: () => {},
-    delegateStore: { records: () => [], get: (key) => key === id ? lead.get(key) : undefined, put: (record) => lead.put(record), of: (ctx) => {
+    delegateStore: { records: () => [], get: (key) => key === id ? lead.get(key) : undefined, put: (record) => lead.put(record), flagSet: (record) => lead.flagSet?.(record), of: (ctx) => {
       const own = lead.of(ctx);
       return own?.id === id ? own : lead.get(id);
     } }
@@ -15974,7 +15982,6 @@ ${task.content}` : task.ref || task.content;
   function noteSettled() {
     mem.linkNotes = new Set(loaded.flatMap((row) => doneEntries(row, mem.linkNotes)));
   }
-  const passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
   async function relink(job, cwd, again = false) {
     const parent = state.plan.parent;
     if (linksHeld || state.plan.local || state.plan.error || !parent)

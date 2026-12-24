@@ -142,7 +142,7 @@ export interface WorkflowRuns extends RunPlugin, RunEngine {
 	waitsEnded(ctx: unknown): void;
 }
 
-export function createWorkflowRuns(options: { trackItems(): boolean }): WorkflowRuns {
+export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?(): boolean }): WorkflowRuns {
 	let p: RunPorts | undefined;
 	const ports = (): RunPorts => p!;
 	// Waits and refused spawns are the lead session's: kept by its id, so a rebind to another session leaves them.
@@ -164,7 +164,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	});
 	const lead = () => ports().sessionId();
 	const records = () => ports().store.records().filter(r => r.leadSessionId === lead());
-	// A held close waits for good once every agent of its children's runs has settled and a child is still open: the agents' children the hold's last review read as open, and their runs.
+	// A held close waits for good once every agent of its children's runs has settled and a child is still open: every child the hold's last review read as open, the agents' and any other, and those runs.
 	// A Workflow whose run id is unknown may be one of those runs.
 	const stall = (ref: string): { children: string[]; runs: Set<string | undefined> } | undefined => {
 		const open = ports().held.openAt(ref);
@@ -174,14 +174,14 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		const runs = new Set(left.map(o => o.run));
 		if (!left.length || own(waits, lead()).some(w => w.run === undefined || runs.has(w.run))) return undefined;
 		if (all.some(o => runs.has(o.run) && !FINAL.has(o.state))) return undefined;
-		return { children: left.map(o => o.pluginIssue!.ref!), runs };
+		return { children: [...open], runs };
 	};
 	// The lines for the held closes a run that just ended left stalled: those of its own children, and those of items that waited on it.
 	const stalledLines = (wait: Wait) => {
 		const waitedOn = new Set(stillLed(wait.refs).map(t => t.held));
 		return ports().held.entries().flatMap(([ref]) => {
 			const found = stall(ref);
-			return found && (wait.run === undefined || found.runs.has(wait.run) || waitedOn.has(ref)) ? [{ ref, line: stalledHoldLine(wait.label, ref, found.children) }] : [];
+			return found && (wait.run === undefined || found.runs.has(wait.run) || waitedOn.has(ref)) ? [{ ref, line: stalledHoldLine(wait.label, ref, found.children, !options.toolGone?.()) }] : [];
 		});
 	};
 
@@ -521,9 +521,9 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const [wait] = list.splice(at, 1);
 			const failed = status !== undefined && status !== "completed";
 			const free: string[] = [], busy: string[] = [], others = new Set<string>();
-			// A task whose held close is stalled gets that line instead: it is not the lead's to mark yet.
+			// A task whose close is held is not the lead's to mark: a stalled one gets its own line, and one whose agents have not all settled gets none yet.
 			const stalled = stalledLines(wait!);
-			for (const { ref, name } of stillLed(wait!.refs).filter(t => !stalled.some(s => s.ref === t.held))) {
+			for (const { ref, name } of stillLed(wait!.refs).filter(t => !ports().held.has(t.held))) {
 				const holding = list.filter(w => w.refs.includes(ref));
 				if (!holding.length) free.push(name);
 				else if (failed) {
@@ -545,7 +545,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			for (const w of own(waits, lead()).splice(0)) {
 				const stalled = stalledLines(w).filter(s => !named.has(s.ref));
 				stalled.forEach(s => named.add(s.ref));
-				const tasks = stillLed(w.refs).filter(t => !named.has(t.ref) && !named.has(t.held));
+				const tasks = stillLed(w.refs).filter(t => !named.has(t.ref) && !ports().held.has(t.held));
 				tasks.forEach(t => named.add(t.ref));
 				const lines = [...(tasks.length ? [waitEndedLine(w.label, tasks.map(t => t.name))] : []), ...stalled.map(s => s.line)];
 				if (lines.length) ports().notices.tell(`wait-ended:${w.call}`, lines.join("\n"), lead());

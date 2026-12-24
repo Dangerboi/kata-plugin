@@ -11,7 +11,7 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL, type RawEnd } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -256,7 +256,7 @@ const answeredClaims = (text: string, quoted: boolean): { ref: string; short: st
 function delegateHost(host: CoreHost, id: string): CoreHost {
 	const lead = host.delegateStore;
 	return { ...host, isMain: () => false, appendEntry: () => {},
-		delegateStore: { records: () => [], get: key => key === id ? lead.get(key) : undefined, put: record => lead.put(record), of: ctx => { const own = lead.of(ctx); return own?.id === id ? own : lead.get(id); } } };
+		delegateStore: { records: () => [], get: key => key === id ? lead.get(key) : undefined, put: record => lead.put(record), flagSet: record => lead.flagSet?.(record), of: ctx => { const own = lead.of(ctx); return own?.id === id ? own : lead.get(id); } } };
 }
 
 export function createKataCore(host: CoreHost, options: CoreOptions): KataCore {
@@ -2596,8 +2596,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		mem.linkNotes = new Set(loaded.flatMap(row => doneEntries(row, mem.linkNotes)));
 	}
 
-	// Refusals that pass with no change to the link: the next rebuild tries again. Kata 0.24 to 0.26 report a hub outage as a plain failure with this code.
-	const passingRefusal = (error: unknown) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
 
 	// Writes the phase links the loaded rows lack under the phase order, and nothing when they lack none: among the submitted plan's tasks that this session or its
 	// subagents work, so none it left out, somebody else's, a Workflow agent's item, or closing. A link with no record, and a task with none, are left alone.

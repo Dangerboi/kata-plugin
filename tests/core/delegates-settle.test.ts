@@ -504,14 +504,64 @@ for (const withdrawn of [false, true]) test(`a write-back an outage stopped ${wi
   const { a, name, ref, ask, metadata } = await askedAndResumed(slug);
   let done = false;
   fault.holding = async args => { if (!done && args[0] === "meta" && args[1] === "unset" && args[3] === META.attentionMsg) { done = true; await ask("work.attention_msg", "Which API do I keep?"); } };
-  fault.failing = args => args[0] === "meta" && args[1] === "set" && (args[3] === META.attentionMsg || (args[3] === META.attention && !!args[4]?.includes("needs-human")));
+  fault.unreachable = args => args[0] === "meta" && args[1] === "set" && (args[3] === META.attentionMsg || (args[3] === META.attention && !!args[4]?.includes("needs-human")));
   await a.delegates.apply({ type: "ranTool", id: name });
-  fault.holding = fault.failing = undefined;
+  fault.holding = fault.unreachable = undefined;
   expect((await metadata())["work.attention_msg"]).toBeUndefined();
   if (withdrawn) await a.delegate(name).route(`kata meta unset ${ref} work.attention_msg`);
   await a.core.session.settle(a.ctx);
   expect((await metadata())["work.attention"]).toBe("needs-human");
   expect((await metadata())["work.attention_msg"]).toBe(withdrawn ? undefined : "Which API do I keep?");
+});
+
+// The run asks again while the clear removes the message, so the clear owes the question back.
+const askDuringClear = (again: () => Promise<unknown>) => {
+  let done = false;
+  fault.holding = async args => { if (!done && args[0] === "meta" && args[1] === "unset" && args[3] === META.attentionMsg) { done = true; await again(); } };
+};
+
+test("a write-back of a value Kata refuses puts back the flag the clear lowered", async () => {
+  const { a, name, ref, metadata } = await askedAndResumed("refused-value");
+  // Only the plugin's note: Kata refuses the command itself.
+  askDuringClear(() => a.delegate(name).route(`kata meta set ${ref} work.attention blocked`));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  fault.holding = undefined;
+  expect(await metadata()).toMatchObject(asked);
+});
+
+test("a write-back Kata refuses is dropped, not tried again at each settle", async () => {
+  const { a, name, ask, metadata } = await askedAndResumed("dropped");
+  askDuringClear(() => ask("work.attention_msg", "Which API do I keep?"));
+  fault.refuse = args => args[0] === "meta" && args[1] === "set" && args[3] === META.attention && args[4]?.includes("needs-human") ? { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "refused" } }) } : undefined;
+  await a.delegates.apply({ type: "ranTool", id: name });
+  fault.holding = fault.refuse = undefined;
+  await a.core.session.settle(a.ctx);
+  expect((await metadata())["work.attention"]).toBe("ok");
+});
+
+test("an exit settles while the write-back it still owes keeps failing", async () => {
+  const { a, name, ref, ask } = await askedAndResumed("unsettled");
+  askDuringClear(() => ask("work.attention_msg", "Which API do I keep?"));
+  fault.unreachable = args => args[0] === "meta" && args[1] === "set" && args[3] === META.attentionMsg && !!args[4]?.includes("Which API");
+  await a.delegates.apply({ type: "ranTool", id: name });
+  await a.delegates.apply({ type: "reported", id: name, text: "Second pass done." });
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+  expect(await reported(ref)).toContain("Second pass done.");
+});
+
+test("a follow-up takes off its flag though the run removed the message it had set", async () => {
+  const text = "Build the unsaid-flag widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  const run = async (command: string, args: string[]) => { await a.delegate("unsaid").route(command); await kata([...args, "--json"]); };
+  await worked(a, "unsaid", text, "I need an answer first.", async () => {
+    await run(`kata meta set ${ref} work.attention needs-human`, ["meta", "set", ref, "work.attention", "needs-human"]);
+    await run(`kata meta set ${ref} work.attention_msg "Which API?"`, ["meta", "set", ref, "work.attention_msg", "Which API?"]);
+    await run(`kata meta unset ${ref} work.attention_msg`, ["meta", "unset", ref, "work.attention_msg"]);
+  });
+  await a.delegates.apply(a.started("unsaid", text));
+  await a.delegates.apply({ type: "ranTool", id: "unsaid" });
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
 });
 
 test("a report with a NUL is known again as the one its record holds", async () => {

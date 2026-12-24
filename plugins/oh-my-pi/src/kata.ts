@@ -69,15 +69,18 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
 	bus.observePuts(left.put);
-	const store = recordStore(
-		lead => bus.records.of(lead ?? leadSession()),
-		ctx => {
-			const key = sessionKeyOf(ctx);
-			const record = key ? bus.records.at(key) : undefined;
-			return record?.id === ctx.agent?.id ? record : undefined;
-		},
-		bus.records.put,
-	);
+	const store = {
+		...recordStore(
+			lead => bus.records.of(lead ?? leadSession()),
+			ctx => {
+				const key = sessionKeyOf(ctx);
+				const record = key ? bus.records.at(key) : undefined;
+				return record?.id === ctx.agent?.id ? record : undefined;
+			},
+			bus.records.put,
+		),
+		flagSet: bus.records.flagSet,
+	};
 	const reload = async (ctx: any) => { stored = await loadPluginSettings(ctx.cwd, debug); };
 	const asides = createAsides({ branch: () => seen?.sessionManager?.getBranch?.(), idle: () => seen?.isIdle?.() });
 	const core = createKataCore({

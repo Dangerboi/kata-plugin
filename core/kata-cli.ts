@@ -49,6 +49,10 @@ export const isUnusable = (error: unknown) => error instanceof KataError && erro
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
+// Refusals that pass with no change to what was sent: another try may succeed. Kata 0.24 to 0.26 report a hub outage as a plain failure with `federation_offline`.
+export const passingRefusal = (error: unknown) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
+// Kata answered with a refusal another try would get again, so it also made nothing. An error that is not Kata's answer is not one.
+export const lastingRefusal = (error: unknown) => !!kataErrorOf(error) && !passingRefusal(error);
 // Text as Kata gets it: an argument cannot hold a NUL, so none is sent, and what Kata returns is compared with this.
 export const sendable = (text: string) => text.includes("\0") ? text.replaceAll("\0", "") : text;
 // A reason on one line, cut to `max` characters of Kata's words; the `check` naming a configured value is kept whole after them.
