@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:27:10Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:33:14Z" }
 ---
 
 # Install
@@ -132,7 +132,7 @@ Plugin options (all optional) go in the `options` object: `executable`, `ref`, `
 
 Variables you export in the shell that starts a client reach the plugin only with `opencode run --standalone`. The default background service does not see them, and a second client on the same server does not change them. Use plugin options, or set the variable in the service's environment.
 
-Kata's hook is required unless the `contract` option is on: with it off (the default), the plugin does not inject Kata's contract, inbox or attention. Kata's hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)), and the plugin writes none. Install it:
+Kata's hook is required unless the `contract` option is on: with it off (the default), the plugin does not inject Kata's contract, inbox or attention. Kata's hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)), and the plugin never writes that end. Install it:
 
 ```sh
 kata agent-hook install opencode
