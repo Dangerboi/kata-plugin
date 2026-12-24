@@ -78,9 +78,9 @@ test("/kata refresh does not say it refreshed when a ticket could not be read", 
 test("an init body with only ticket steps is told as not kept, and the plan replays", async () => {
   const folder = path.join(scratch, "spaced");
   mkdirSync(folder);
-  await kata(["init", "--project", "My Project", "--json"], folder);
+  await kata(["init", "--project", "Late App", "--json"], folder);
   const made = await kata(["create", "Spaced ticket", "--json"], folder);
-  const ticket = `My Project#${(made.issue ?? made).short_id}`;
+  const ticket = `Late App#${(made.issue ?? made).short_id}`;
   let failing = false;
   const app = await host({ before: () => failing ? down() : undefined });
   await app.event("session_start", { reason: "startup" });
