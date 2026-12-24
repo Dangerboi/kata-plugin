@@ -30,8 +30,7 @@ import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { itemTitle } from "./spawn-match";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs } from "./model";
-import { isHandBackAttention } from "./delegate-text";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type Names, type Reading } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -1644,19 +1643,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (task.ticket) { task.status = "blocked"; noteWrote(task.ticket, [reason, ...prs ?? []]); }
 			decision = await plan.writeWait(job, ref, cwd, decision, { kind: prs ? "review" : "block", prs: prs ?? [], reason: change.reason, message: reason }, false, "blocked");
 		} else if (to === "in_progress" || from === "blocked" || !OPEN.has(from) || waitRecord(decision.metadata ?? {})?.was) {
-			plan.sayStands(ref, {
 			if (to === "in_progress") {
 				const reviewed = await endReview(job, ref, decision, cwd, from !== "blocked");
 				if (reviewed !== decision) task.review = false;
 				decision = reviewed;
 			}
-			decision);
+			plan.sayStands(ref, decision);
 			decision = await plan.endWait(job, ref, cwd, decision);
 			if (task.leftOut) {
 				decision = await work(job, ref, META.leftOut, undefined, cwd, decision);
 				task.leftOut = undefined;
 			}
-		}
 		}
 		return work(job, ref, META.status, to, cwd, decision);
 	}
@@ -3706,7 +3703,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const key = pinning ? `${workspace}\0${ref}` : ref;
 			const note: ClaimNote | undefined = claiming && isRef && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true as const } : {} } : undefined;
 			if (note) mem.claimNotes.set(key, note);
-			const ttl = claiming && names && !!found.ttl;
+			const ttl = claiming && isRef && !!found.ttl;
 			if (ttl) mem.ttlClaims.add(ref);
 			// A hinted bare id has no note: its claim is saved as one record before any wait, so a hook that ends first still leaves the keep step to the next.
 			const savedHinted = pinning && !!found.proven && isRef && hintedRef(ref);
