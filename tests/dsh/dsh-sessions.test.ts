@@ -129,9 +129,11 @@ test("however old, startup removes only an ended record that no work keeps", asy
 	const local = await ended({ executable: down.path }, async (host, id) => { await host.callTool(id, "todo_write", todos(["Only here", "pending"])); });
 	const address = `${AUTHOR}/dsh-expiry`;
 	process.env.KATA_INBOX_USER = address;
-	await kata(["notify", await store.issue("Told before the end"), "--to", address, "--message", "dsh-expiry-ping", "--json"]);
-	const told = await ended({}, (host, id) => host.step(id));
-	delete process.env.KATA_INBOX_USER;
+	let told: string;
+	try {
+		await kata(["notify", await store.issue("Told before the end"), "--to", address, "--message", "dsh-expiry-ping", "--json"]);
+		told = await ended({}, (host, id) => host.step(id));
+	} finally { delete process.env.KATA_INBOX_USER; }
 	const records = storage.get("kata_dsh/leads")!;
 	setSystemTime(new Date(Date.now() + 31 * 86_400_000));
 	try { await sweeping(storage); } finally { setSystemTime(); }
