@@ -82,6 +82,8 @@ export interface ToolAdvice {
 	nextCall: string;
 	// Set by a host whose plugin reads only this parameter of a spawn (Codex): the lines about what a spawn named say it, not a `Kata task:` line or the task text.
 	spawnName?: string;
+	// A host that shows dropped items and refuses a list that leaves an open one out: how to drop a reopened one again (a clause). Absent: remove it.
+	dropAgain?: string;
 }
 
 export const TODO_ADVICE: ToolAdvice = {
@@ -401,8 +403,14 @@ export const markerParentClosedLine = (name: string, marker: SpawnMarker, parent
 export const markerRefusedLine = (name: string, marker: SpawnMarker, why: string) => `Kata: subagent ${name}'s ${marker.quoted} made no item and it ran untracked: it ${why}`;
 export const markerClosedLine = (name: string, marker: SpawnMarker, ref: string) => `Kata: subagent ${name}'s ${marker.quoted} names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${shellRef(ref)}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
 // The lead's line when this folder's open work is still in the stand-in project an earlier version made for the `.kata.toml` name.
-export const oldProjectRenameLine = (old: string, name: string) => `Kata: this folder's earlier plan is still open in project ${old}; .kata.toml names ${name}, where new plans go. Bring it over: \`kata projects rename ${name.startsWith("-") ? "-- " : ""}${shellRef(old)} ${shellRef(name)}\`.`;
-export const oldProjectMoveLine = (old: string, name: string, refs: readonly string[]) => `Kata: this folder's earlier work is still open in project ${old}, and project ${name} (.kata.toml) already exists. Move it: ${refs.map(ref => `\`kata move ${name.startsWith("-") ? "-- " : ""}${shellRef(ref)} ${shellRef(name)}\``).join(", ")}.`;
+export const oldProjectRenameLine = (old: string, name: string) => `Kata: this folder's earlier plan is still open in project ${old}; .kata.toml names ${name}, where new plans go. Bring it over: \`kata projects rename ${shellRef(old)} ${shellRef(name)}\`.`;
+const MOVES_NAMED = 5;
+// `create`: the written name has no project yet.
+export const oldProjectMoveLine = (old: string, name: string, refs: readonly string[], create: boolean) => {
+	const commands = [...create ? [`kata projects create -- ${shellRef(name)}`] : [], ...refs.slice(0, MOVES_NAMED).map(ref => `kata move ${shellRef(ref)} ${shellRef(name)}`)];
+	const more = refs.length - MOVES_NAMED;
+	return `Kata: this folder's earlier work is still open in project ${old}; .kata.toml names ${name}, where new plans go. Move it: ${commands.map(command => `\`${command}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+};
 
 // A held close the plugin dropped because the item has other open children, which no agent of the run closes: the note on the item and the lead's line.
 export const heldStuckNote = (ref: string, others: readonly string[]) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
@@ -532,7 +540,7 @@ export const delegatedKeepLine = (content: string, ref: string, name?: string) =
 // The list already deleted or dropped it (a person's edit), which cannot be refused. `by`: a delegate (`delegate`, its name if known), or else the `owner`, or another session.
 export const leftHeldLine = (content: string, ref: string, by: { delegate?: string } | { owner?: string }, dropped: boolean) => `"${content}" (${ref}) stays open in Kata: ${"delegate" in by ? `${by.delegate ? `subagent ${by.delegate}` : "a subagent"} works it` : "owner" in by && by.owner ? `${by.owner} owns it` : "another session holds it"}. To drop it once it is free, ${dropped ? "remove it from the list" : "add it to the list again, then drop it"}.`;
 // Issues a person changed in Kata under a plan or a host's list.
-export const reopenedLine = (content: string, ref: string, list: string, dropped: boolean) => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? "dropped. Send it as in progress to work it, or remove it from the list to close it again." : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
+export const reopenedLine = (content: string, ref: string, list: string, dropped: boolean, dropAgain = "remove it from the list") => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? `dropped. Send it as in progress to work it, or ${dropAgain} to close it again.` : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
 export const deletedItemLine = (content: string, ref: string) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
 export const deletedTicketLine = (content: string, ticket: string) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
 export const remadeItemLine = (content: string, ref: string, deleted: string) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
@@ -589,15 +597,15 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
 
 // A plan section in `limit` characters at most, cut at whole lines: the heading lines and the open items are kept before the finished ones, all in the
-// plan's order, and the last line says how many items are left out and how to read them.
+// plan's order, and the last line says how many items are left out and how to read them. An item's indented continuation lines go or stay with it.
 export function cutPlan(text: string, limit: number, wording: ToolWording): string {
-	const lines = text.split("\n");
+	const lines = text.split(/\n(?! {4})/);
 	const items = lines.filter(line => line.startsWith("  [")).length;
 	const last = (left: number) => `(${left} more plan ${left === 1 ? "item is" : "items are"} not shown here. ${wording.refresh})`;
 	const rank = (line: string) => !line.startsWith("  [") ? 0 : line.startsWith(`  ${MARK.completed}`) || line.startsWith(`  ${MARK.abandoned}`) ? 2 : 1;
