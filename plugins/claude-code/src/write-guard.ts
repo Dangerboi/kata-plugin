@@ -1,5 +1,6 @@
 import type { Hook } from "claude-code";
 import { contextOf } from "./context";
+import { subagentContext } from "./delegates";
 import { GUARDED, guardCall } from "./guard-call";
 import { runtime } from "./lead";
 
@@ -14,7 +15,7 @@ export const onWriteGuard: Hook<"tool.call"> = async ($, e, next) => {
 	if (!rt || !held) return next(e);
 	try {
 		const call = guardCall(String(e.tool), e);
-		const reason = call && await rt.core.tools.refGuard(contextOf($, rt, held, e.agentId), call);
+		const reason = call && await rt.core.tools.refGuard(e.agentId === undefined ? contextOf($, rt, held) : await subagentContext($, rt, held, e.agentId), call);
 		if (reason) return { deny: reason };
 	} catch (error) {
 		rt.debug(error);

@@ -1,9 +1,10 @@
 // Generated from core/mcp.ts; edit there.
 import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
-import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
+import { isStructuredRef, projectOf } from "./refs";
 import { meetsMinimum } from "./kata-cli";
 import { LIMITS } from "./limits";
+import { META } from "./model";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
@@ -110,7 +111,7 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 // Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema; a look-alike server's call is never given a teammate.
 // `release`: what the plugin's Kata probe last learned of the release; the other writes carry a teammate only when it is 0.27.0 or later (unknown: they do not).
 type McpRelease = { release?(): { version?: string } | undefined; now?(): number };
-export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf">, options: McpRelease = {}) {
+export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf" | "noteFlagSet">, options: McpRelease = {}) {
 	const known = mcpServers();
 	// A host that runs a process per event (Codex) keeps the version beside the learned servers and puts it back here.
 	let remembered: string | undefined;
@@ -121,7 +122,18 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 		known,
 		version,
 		remember(value: string | undefined) { remembered = value; },
-		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source, now()),
+		// A call's result. `flagger`: the subagent whose call it was. A flag it set is noted only from a successful result of Kata's shape,
+		// so a failed call and another server's look-alike are not.
+		learn(tool: string, source: McpSource, flagger?: { ctx: unknown; delegate: string }) {
+			mcpLearn(known, tool, source, now());
+			const { input } = source;
+			if (!flagger || mcpVerb(tool) !== "set_metadata" || !isRecord(input) || typeof input.ref !== "string" || !isRecord(input.patch) || failed(source) || !mcpOutcome("show", source)) return;
+			for (const [key, name] of [["attention", META.attention], ["message", META.attentionMsg]] as const) {
+				const value = input.patch[name];
+				// JSON null removes the key.
+				if (typeof value === "string" || value === null) delegates.noteFlagSet(flagger.ctx, flagger.delegate, { ref: input.ref, key, value: value ?? "" });
+			}
+		},
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
 			const evidence = { servers: known, since: since(), now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
@@ -142,12 +154,12 @@ export type McpRoute = ReturnType<typeof createMcpRoute>;
 // A repeated close or claim reports `changed: false`.
 export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };
 
-// Kata's `qualified_ref` is `<project>#<ref>` of the issue's own `ref`.
-const issueRef = (value: unknown): string | undefined => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && QUALIFIED_REF_ONLY.test(value.qualified_ref) && value.qualified_ref.endsWith(`#${value.ref}`) ? value.qualified_ref : undefined;
+// Kata's `qualified_ref` is `<project>#<ref>` of the issue's own `ref`. A server that covers several projects gives `ref` qualified too (Kata 0.28.0).
+const issueRef = (value: unknown): string | undefined => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && isStructuredRef(value.qualified_ref) && (value.ref === value.qualified_ref || value.qualified_ref.endsWith(`#${value.ref}`)) ? value.qualified_ref : undefined;
 const projectName = (value: unknown): string | undefined => isRecord(value) && typeof value.name === "string" && value.name ? value.name : undefined;
 
 // The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;
-// search `{results[].issue, project}`; comment `{comment, issue}`; notify none (it is no evidence of work or of a server).
+// search `{results[].issue, project}` (`projects[]` for several); comment `{comment, issue}`; notify none (it is no evidence of work or of a server).
 function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 	if (!isRecord(value)) return undefined;
 	const issue = issueRef(value.issue), project = projectName(value.project), changed = value.changed !== false;
@@ -162,9 +174,11 @@ function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 		default: return undefined; // the other writes name an issue the session already knows
 		case "list": case "search": {
 			const rows = verb === "list" ? value.issues : value.results;
-			if (!Array.isArray(rows) || !project) return undefined;
+			// A server that covers several projects names them in `projects` instead of `project`.
+			const projects = project ? [project] : Array.isArray(value.projects) ? value.projects.map(projectName).filter((name): name is string => !!name) : [];
+			if (!Array.isArray(rows) || !projects.length) return undefined;
 			const issues = rows.map(row => issueRef(verb === "list" ? row : isRecord(row) ? row.issue : undefined)).filter((ref): ref is string => !!ref);
-			return { verb, issue: undefined, issues, projects: [project], changed };
+			return { verb, issue: undefined, issues, projects, changed };
 		}
 	}
 }
@@ -179,7 +193,7 @@ function jsonBlocks(text: string): unknown[] {
 
 const textOfContent = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
 
-type McpSource = { structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
+type McpSource = { input?: unknown; structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
 function* candidates(source: McpSource): Generator<unknown> {
 	const holders = [source.structuredContent, source.result, source.details];
 	for (const holder of holders) {
@@ -204,15 +218,18 @@ export function mcpBlocks(verb: McpVerb, text: string): McpOutcome[] {
 	return jsonBlocks(text).flatMap(block => { const outcome = mcpShape(verb, block); return outcome ? [outcome] : []; });
 }
 
+// Whether a claim's MCP input sets an expiry.
+export const asksTtl = (input: unknown): boolean => isRecord(input) && input.ttl_seconds != null;
+
 // The Kata calls omp's bash tool reports it ran (`details.toolCommands`: `{ tool, mode, exitCode, args? }` per builtin call, `args` the parsed
 // input): each executed call that succeeded, with the issue it named (`ref`) when it names one. Undefined when the result carries no record, so the
 // caller falls back to reading the command text. Help calls and failed calls print no result.
-export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined }[] | undefined {
+export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined; ttl: boolean }[] | undefined {
 	const record = isRecord(details) ? details.toolCommands : undefined;
 	if (!Array.isArray(record)) return undefined;
 	return record.flatMap(entry => {
 		const verb = isRecord(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
 		const ref = verb && isRecord(entry) && isRecord(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
-		return verb ? [{ verb, ref }] : [];
+		return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args) }] : [];
 	});
 }

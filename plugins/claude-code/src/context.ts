@@ -2,10 +2,12 @@ import type { EngineInterface } from "claude-code";
 import { messageOf, waitAtMost, type Platform } from "../core/platform";
 import type { KataCore } from "../core/core-api";
 import { hostContext } from "../core/host-session";
+import { savedSnapshot } from "../core/saved-state";
 import type { HostSettings } from "../core/settings";
 import type { WorkflowRuns } from "../core/workflow-runs";
 import { timersOf, type RunContext, type Session } from "./host";
 import { planUi, type CardQueue } from "./plan";
+import { NAMESPACE } from "./settings";
 import type { TodoGone } from "./todo-gone";
 
 export interface Runtime {
@@ -22,6 +24,10 @@ export interface Runtime {
 	latest?: RunContext;
 	// The session the core is bound to, set only when the core switches to it (the host's `switched`); the core's own binding lags `latest` until its switch job has run.
 	bound?: Session;
+	// Sessions /clear, /resume or /branch left while agents of theirs ran, by id: those agents' reports and exits go to them.
+	left: Map<string, Session>;
+	// The sessions whose writer is still in use, by id: a return to one takes that writer, so no second one writes the same record. One goes once it was left and its writes have landed.
+	open: Map<string, Session>;
 	// The session a /branch's `session.load` is leaving: the next other id a hook finds binds as its fork. Set only while that
 	// load runs.
 	branching?: string;
@@ -58,7 +64,8 @@ export function waitFor<T>($: EngineInterface, rt: Runtime, promise: Promise<T>,
 
 export function contextOf($: EngineInterface, rt: Runtime, session: Session, delegate?: string): RunContext {
 	return {
-		...hostContext({ cwd: rt.state.cwd, id: session.id, entries: () => session.writer.entries, header: () => session.header, delegate }),
+		// A fork names its source only until it has a snapshot of its own: after that a return to it is no new fork.
+		...hostContext({ cwd: rt.state.cwd, id: session.id, entries: () => session.writer.entries, header: () => savedSnapshot(session.writer.entries, NAMESPACE, session.id) ? undefined : session.header, delegate }),
 		held: session,
 		run: (argv, init) => $.process.run(argv, init),
 		ui: planUi($, rt.debug, rt.planWrites),

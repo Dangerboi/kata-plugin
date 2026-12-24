@@ -5,7 +5,7 @@ import type { AgentView } from "./delegates";
 import type { Asked, SessionState } from "./engine-state";
 import { sessionIdOf as sid, type HostContext } from "./host-types";
 import { countInbox, createInboxFollower, createReplyStore, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxCounts, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
-import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata, reasonOf } from "./kata-cli";
 import { findKataToml } from "./kata-toml";
 import { LIMITS } from "./limits";
 import { digest, isSessionAddress } from "./model";
@@ -15,11 +15,11 @@ import { quoteIfNeeded } from "./shell-lex";
 import { LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import type { SessionView } from "./session-status";
 import { inboxPollMs } from "./settings";
-import { contractSourceMissingNotice, contractStubLine, contractUnreadNotice, derivedInboxLine, INBOX_EMPTY, personalInboxNotice, tagged } from "./wording";
+import { contractSourceMissingNotice, contractStubLine, contractUnreadNotice, derivedInboxLine, inboxAgain, INBOX_EMPTY, personalInboxNotice, tagged } from "./wording";
 
 // What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 // process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
-type PromptReads = { cwd: string; recipient: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
+type PromptReads = { cwd: string; recipient: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; missingSource?: string; inbox?: string; inboxAt?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
 // Where the inbox address comes from: KATA_INBOX_USER unset, a person's own inbox (a bare actor: requests written for them, read by
 // kata inbox and tern-kata's Attention Page, never instructions for this session), or a session inbox (`<actor>/<teammate>`).
 type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
@@ -33,7 +33,7 @@ export interface Turn {
 	address(): string | undefined;
 }
 // What a prompt carries of the inbox and the contract (see `PromptSections`).
-type InboxSections = { contract?: string; contractStub?: true; inbox?: string; inboxTold?: true };
+type InboxSections = { contract?: string; contractStub?: true; inbox?: string; inboxAt?: string; inboxTold?: true };
 
 // The inbox as the engine uses it: what a prompt and a tool result read of it, the address of the session, and the live follower's life around a session's start.
 export interface SessionInbox {
@@ -41,10 +41,12 @@ export interface SessionInbox {
 	warm(ctx: HostContext, options?: { inbox?: boolean; contract?: boolean }): Turn;
 	// The contract and inbox sections of the prompt the reads in `turn` made, as the prompt carries them; marks the inbox as delivered.
 	sections(ctx: HostContext, turn: Turn, options: { contract: boolean; inbox: boolean }): InboxSections;
-	toolNotice(ctx: HostContext): string | undefined;
+	toolNotice(ctx: HostContext, recipient?: string): string | undefined;
 	// The inbox text `ctx`'s model was last given; `inbox` records that a host told it some other way.
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	inboxIntervalMs(): number;
+	// Whether this session reads an inbox at all: a session address in KATA_INBOX_USER, or one of its own that the host derives.
+	reads(): boolean;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	sessionAddress(): string | undefined;
 	// The address the plugin derived for `forSid` (default: the bound session), when it applies: not an explicit `KATA_INBOX_USER`.
@@ -77,6 +79,8 @@ export interface SessionInbox {
 	// The contract the lead's reads hold: its text and the error that stopped it, and the configured source.
 	contractOf(ctx: HostContext): { contract?: string; error?: string };
 	contractSource(): string | undefined;
+	// Whether the configured contract source was missing, so the contract is Kata's built-in one (before a fetch: whether it is missing now).
+	contractMissing(ctx: HostContext): Promise<boolean>;
 }
 
 // What the inbox takes from the engine.
@@ -101,11 +105,16 @@ interface SessionInboxEngine {
 	delegateAgent(ctx: HostContext): AgentView | undefined;
 	// The host's address prefix while its session-inbox switch is on, else undefined.
 	sessionInbox(): string | undefined;
+	// Each event of the host is a process of its own.
+	perEventProcess?: boolean;
 	// The host follows its session inbox live: it spawns the event stream and delivers each request as an aside.
 	liveInbox: LiveInbox | undefined;
 	home(dir: string): string;
 	executable: string;
 	signals: InboxSignals;
+	// The name part of the address derived for this session, saved with its state: a resume reads there, from whatever folder.
+	derivedName(): string | undefined;
+	keepDerivedName(job: Job, name: string): void;
 	// What each recipient was last given of the inbox and when it was last polled; the core's clock dates the polls.
 	ledger: Ledger;
 	now(): number;
@@ -125,6 +134,8 @@ export const sessionName = (prefix: string, path: Pick<Platform["path"], "basena
 export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
 	const contractSourceSetting = () => { const value = e.setting("KATA_CONTRACT_SOURCE")?.trim(); return value ? e.home(value) : undefined; };
+	// Kata resolves a relative value against the session folder and keeps it inside; only this check resolves it here.
+	const sourceExists = (cwd: string, source: string) => platform.realpath(platform.path.resolve(cwd, source)).then(() => true, () => false);
 	const inboxIntervalMs = () => inboxPollMs(e.setting("KATA_INBOX_POLL_SECONDS"));
 	const { state, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead, signals, currentId, currentCtx } = e;
 	const leadReads = new Map<string, PromptReads>();
@@ -142,7 +153,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const failed = kataErrorOf(error);
 		// A custom source's reason is Kata's own text; the default fetch keeps the command that failed in front of it.
 		const text = custom && failed && !failed.info.killed && !failed.info.notRun && failed.info.detail ? failed.info.detail : messageOf(error);
-		return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
+		return reasonOf(error, 80, text) || "unknown error";
 	};
 
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
@@ -163,30 +174,43 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	};
 	function sessionAddress(): string | undefined { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; }
 	// A main session with no KATA_INBOX_USER reads its own address when the host opted in. Only an actor Kata confirmed makes one (never USER or git's name).
-	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
+	const wantsDerive = (ctx: HostContext) => {
 		const prefix = e.sessionInbox(), id = sid(ctx);
-		if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id) return;
-		const { answered, actor: who, source } = await whoami(job, ctx.cwd);
+		return main(ctx) && prefix && id && !setting("KATA_INBOX_USER") && derived?.sid !== id ? { prefix, id } : undefined;
+	};
+	async function deriveInbox(job: Job, ctx: HostContext, asked?: ReturnType<typeof whoami>): Promise<void> {
+		const wanted = wantsDerive(ctx);
+		if (!wanted) return;
+		const { prefix, id } = wanted;
+		const { answered, actor: who, source } = await (asked ?? whoami(job, ctx.cwd));
 		if (answered) { deriveTried = id; deriveBackoff = false; }
 		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
 		// The session moved on while Kata answered (or another one is being started, its bind queued behind this derive): this id's address is no one's now.
 		if (id !== (starting ?? currentId())) return;
 		// A daemon that named no actor is no source to blame: it reads as "did not say".
 		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
-		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
-		const name = setting("KATA_TEAMMATE") || sessionName(prefix, platform.path, ctx.cwd, id);
+		// A resume from another folder reads where the session read before. A session that saved no address has its teammate, when that is its
+		// own default name: a fork's inherited one, or a shared one such as `pi`, would have two sessions read one inbox.
+		const teammate = state.leadTeammate;
+		const own = teammate?.startsWith(`${prefix}-`) && teammate.endsWith(`-${digest(id).slice(0, 6)}`) ? teammate : undefined;
+		const named = setting("KATA_TEAMMATE");
+		const name = named || e.derivedName() || own || sessionName(prefix, platform.path, ctx.cwd, id);
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
 		signals.derived = address;
 		deriveWhy = undefined;
 		tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
+		// A save that fails costs the resume this name, never the address this session reads.
+		try { if (!named) e.keepDerivedName(job, name); } catch (error) { debug(error); }
 	}
 	// At most one derive per session id in flight; `session.start` and `branch` ask whatever came before, `warm` only outside the backoff after an unanswered `whoami`.
 	const deriveThenReconcile = (ctx: HostContext) => {
 		const id = sid(ctx);
 		if (deriveBusy === id) return;
 		deriveBusy = id;
-		const run: Promise<void> = serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId() || (follower && followed?.address !== liveAddress())) reconcileFollower(ctx); }).catch(debug)
+		// A host of one short process asks who Kata is beside the bind queued ahead, not after it.
+		const asked = e.perEventProcess && wantsDerive(ctx) ? whoami(NO_JOB, ctx.cwd) : undefined;
+		const run: Promise<void> = serial(job => deriveInbox(job, ctx, asked)).then(() => { if (derived?.sid === currentId() || (follower && followed?.address !== liveAddress())) reconcileFollower(ctx); }).catch(debug)
 			.finally(() => { if (deriveBusy === id) deriveBusy = undefined; if (derivePending === run) derivePending = undefined; });
 		derivePending = run;
 	};
@@ -220,15 +244,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			const configured = contractSourceSetting();
 			entry.pending = (async () => {
 				if (!await probe(job, cwd)) return;
-				if (configured) {
-					// Kata resolves a relative value against the session folder and keeps it inside; only the check resolves here.
-					try { await platform.realpath(platform.path.resolve(cwd, configured)); }
-					catch {
-						if (!entry.missingSourceWarned && uiOf(ctx)?.notify) {
-							entry.missingSourceWarned = true;
-							uiOf(ctx)?.notify?.(contractSourceMissingNotice(configured), "warning");
-						}
-					}
+				entry.missingSource = configured && !await sourceExists(cwd, configured) ? configured : undefined;
+				if (entry.missingSource && !entry.missingSourceWarned && uiOf(ctx)?.notify) {
+					entry.missingSourceWarned = true;
+					uiOf(ctx)?.notify?.(contractSourceMissingNotice(entry.missingSource), "warning");
 				}
 				const raw = await kata.run(job, ["agent-contract-hook", "--source", configured ?? "kata-agent-contract-hook"], cwd, { timeout: LIMITS.contractFetchMs, workspace: false });
 				let output: any;
@@ -247,7 +266,8 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 				if (!agent) warnContract(currentCtx(), entry);
 			}).finally(() => { entry.pending = undefined; });
 		}
-		if (main(ctx) && e.sessionInbox() && derived?.sid !== currentId() && deriveTried !== currentId() && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
+		// A session still being bound has not restored the name it saved: `begin` derives once it has.
+		if (main(ctx) && !starting && e.sessionInbox() && derived?.sid !== currentId() && deriveTried !== currentId() && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
 		// A delegate's core has no derived address of its own: the lead's current one (or the one its agent kept when it started) stands in for it.
 		const leadAddress = agent && e.sessionInbox() ? signals.derived ?? agent.leadInbox : undefined;
 		const lead = inboxMode();
@@ -270,12 +290,14 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			inboxRead = readInbox(entry, job, cwd, undefined, () => user);
 		}
 		const done = Promise.all([entry.pending && bounded(entry.pending, LIMITS.contractReadMs), inboxRead]).then(() => undefined);
-		return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), done, address: () => entry.address };
+		// With the switch on, no address means Kata has not named one yet (or the lead's is not known): nothing is known of the inbox, not that it is empty.
+		const unresolved = mode.kind === "unset" && !!e.sessionInbox();
+		return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), unresolved, done, address: () => entry.address };
 	}
 
-	type Held = { entry: PromptReads; showsInbox: boolean; inboxEligible: boolean };
+	type Held = { entry: PromptReads; showsInbox: boolean; inboxEligible: boolean; unresolved: boolean };
 	function sections(ctx: HostContext, turn: Turn, { contract, inbox: wantsInbox }: { contract: boolean; inbox: boolean }): InboxSections {
-		const { entry, showsInbox, inboxEligible } = turn as Turn & Held;
+		const { entry, showsInbox, inboxEligible, unresolved } = turn as Turn & Held;
 		const out: InboxSections = {};
 		if (contract && main(ctx)) {
 			if (entry.contract) out.contract = entry.contract;
@@ -286,9 +308,13 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		}
 		if (contract) warnContract(ctx, entry);
 		const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
-		if (showsInbox && wantsInbox) out.inbox = inboxEligible ? inbox : "";
+		if (showsInbox && wantsInbox) {
+			out.inbox = inboxEligible ? inbox : unresolved ? undefined : "";
+			// Whose text that is; `""`: no inbox is read.
+			out.inboxAt = !inboxEligible ? (unresolved ? undefined : "") : main(ctx) && liveInbox !== undefined ? followed?.address : entry.inboxAt;
+		}
 		if (main(ctx) && follower && liveRequests && liveRequests.told > 0) out.inboxTold = true;
-		if (out.inbox) e.ledger.inbox(entry.recipient).delivered = out.inbox;
+		if (out.inbox) Object.assign(e.ledger.inbox(entry.recipient), { delivered: out.inbox, at: out.inboxAt });
 		return out;
 	}
 
@@ -301,8 +327,9 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		// A verdict taken while Kata answered stands through an outage.
 		const kept = unboundFolders.get(folder);
 		if (kept !== undefined) return kept;
-		await probe(job, folder);
-		if (state.scope === "down") return undefined;
+		// `unknown` after an answer: it was for a state a bind has since replaced.
+		if (await probe(job, folder) && state.scope === "unknown") await probe(job, folder);
+		if (state.scope === "down" || state.scope === "unknown") return undefined;
 		let unbound = state.refusal !== undefined;
 		if (!unbound && state.scope === "bound") {
 			const asked = await e.askKata(job, folder);
@@ -344,6 +371,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 				const { mine, address, requests } = await readInboxRequests(job, cwd, who => entry.address = addressFor(who), ref);
 				await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups, replyStore.get).map(r => replyStore.load(r.ref, r.re, showFor(job, cwd))));
 				entry.inbox = trustedInbox(requests, mine, address, undefined, replyStore.get);
+				entry.inboxAt = address;
 			})().catch(debug).finally(() => { if (entry.inboxPending === running) entry.inboxPending = undefined; });
 			return entry.inboxPending = running;
 		};
@@ -449,16 +477,21 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 
 	// What a tool result tells of the inbox for `ctx`: the section as a notice when it changed since the model was told, and a fresh read when one is due.
-	function toolNotice(ctx: HostContext): string | undefined {
+	// `recipient`: the name the host's prompts keep this context's sections under in the ledger, when it is not the core's.
+	function toolNotice(ctx: HostContext, recipient?: string): string | undefined {
 		if (main(ctx) && follower) return undefined;
 		if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 		const { entry, agent } = readsOf(ctx);
-		const inbox = entry.inbox ?? "";
+		// Undefined until a read succeeded in this process: a saved mark is then no sign of a withdrawal.
+		const inbox = entry.inbox;
 		let notice: string | undefined;
 		const marks = e.ledger.inbox(entry.recipient);
-		if (inbox !== (marks.delivered ?? "")) {
-			marks.delivered = inbox;
-			notice = tagged("inbox", inbox || INBOX_EMPTY);
+		// What was delivered at another address is neither replaced nor cleared.
+		const held = marks.at === undefined || marks.at === entry.inboxAt ? marks.delivered : undefined;
+		if (inbox !== undefined && inbox !== (held ?? "")) {
+			notice = tagged("inbox", !inbox ? INBOX_EMPTY : held ? inboxAgain(inbox) : inbox);
+			e.ledger.toldInbox(entry.recipient, inbox, entry.inboxAt);
+			if (recipient !== undefined) e.ledger.toldInbox(recipient, inbox, entry.inboxAt);
 		}
 		const now = e.now(), polled = marks.polledAt;
 		const due = polled === undefined || (agent && signals.following ? signals.due.has(agent.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
@@ -468,12 +501,15 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 	return {
 		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor,
+		reads() {
+			const user = setting("KATA_INBOX_USER");
+			return user ? isSessionAddress(user) : !!e.sessionInbox();
+		},
 		delivered(ctx, inbox) {
 			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 			const { entry } = readsOf(ctx);
-			const marks = e.ledger.inbox(entry.recipient);
-			if (inbox !== undefined) marks.delivered = inbox;
-			return marks.delivered;
+			if (inbox !== undefined) e.ledger.toldInbox(entry.recipient, inbox, entry.inboxAt);
+			return e.ledger.inbox(entry.recipient).delivered;
 		},
 		idle: async () => { await Promise.all([derivePending, ...[...leadReads.values(), ...delegateReads.values()].flatMap(entry => [entry.pending, entry.inboxPending])]); },
 		ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => undefined) : Promise.resolve(),
@@ -483,9 +519,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			stopFollower();
 			for (const other of [...leadReads.keys()]) if (other !== leadKey(id)) leadReads.delete(other);
 			const address = liveAddress(id);
+			// Set first: a read the prefetch starts must not derive ahead of the bind.
+			starting = id;
 			prefetch();
 			if (address) startFollower(ctx, address);
-			starting = id;
 			const binding = bind();
 			void binding.catch(debug).finally(() => { if (starting === id) starting = undefined; });
 			deriveThenReconcile(ctx);
@@ -515,5 +552,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		},
 		contractOf(ctx) { const reads = leadReads.get(leadKey(sid(ctx))); return { contract: reads?.contract, error: reads?.contractError }; },
 		contractSource: contractSourceSetting,
+		async contractMissing(ctx) {
+			const configured = contractSourceSetting(), reads = leadReads.get(leadKey(sid(ctx)));
+			if (!configured) return false;
+			return reads?.contract ? reads.missingSource === configured : !await sourceExists(reads?.cwd ?? ctx.cwd, configured);
+		},
 	};
 }

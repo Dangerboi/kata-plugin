@@ -1,7 +1,7 @@
 import type { Hook } from "claude-code";
 import { PROMPT_SECTIONS, tagged } from "../core/wording";
 import { enter, runtime } from "./lead";
-import { LEAD_RECIPIENT, type Unsent } from "../core/session-ledger";
+import { inboxSection, LEAD_RECIPIENT, type Unsent } from "../core/session-ledger";
 import { forget, remember, sentOf, type Held } from "./sent";
 
 // A section counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
@@ -18,7 +18,7 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 		held = await sentOf($);
 		const { ledger } = rt.core.session;
 		ledger.importTold(held.value);
-		carried = ledger.unsent(LEAD_RECIPIENT, PROMPT_SECTIONS.map(name => ({ name, text: sections[name] && tagged(name, sections[name]!) })));
+		carried = ledger.unsent(LEAD_RECIPIENT, PROMPT_SECTIONS.map(name => name === "inbox" ? inboxSection(sections, text => tagged(name, text)) : { name, text: sections[name] && tagged(name, sections[name]!) }));
 		if (e.origin.kind === "task-notification") {
 			const status = /<status>([^<]+)<\/status>/.exec(e.text)?.[1].trim();
 			for (const tag of ["tool-use-id", "task-id"]) {
@@ -41,7 +41,8 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	if (entered && runLines.length && "drop" in done && done.drop) for (const r of runLines) entered.rt.core.todo.tell(entered.ctx, r.key, r.line);
 	if (hint && !("drop" in done && done.drop)) rt?.todoGone.told();
 	// On a version miss this prompt's own sections go unrecorded and are sent again with the next prompt, which costs tokens only.
-	if (held && entered && carried?.parts.length && !("drop" in done && done.drop)) {
+	// Marked with nothing to send too: a mark may only record the address what is held is of.
+	if (held && entered && carried && !("drop" in done && done.drop)) {
 		carried.mark();
 		await remember($, held, entered.rt.core.session.ledger).catch(runtime()?.debug);
 	}
@@ -70,6 +71,8 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 			const tasks = Array.isArray(e.background_tasks) ? e.background_tasks : undefined;
 			// No Workflow in flight any more: the tasks waiting on one are the lead's again.
 			if (tasks && !tasks.some(t => t.type === "workflow")) rt.workflow.waitsEnded(ctx);
+			// This runs before the turn end's scan: a `todo` refused in this turn must already word the reminder.
+			await rt.todoGone.scan(ctx.held.id).catch(rt.debug);
 			// A Workflow, a subagent or a shell that is running or pending holds the reminder back. A monitor can outlive every piece of work, so it alone does not.
 			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent" || t.type === "shell") && (t.status === "running" || t.status === "pending"));
 			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], { signal: next.signal, plain: true, waiting: busy });

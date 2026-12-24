@@ -1,6 +1,6 @@
 // Generated from core/held-close.ts; edit there.
 import type { Job } from "./kata-cli";
-import { delegateKeys, digest, META, teammateOf, type KataIssue, type KataShow } from "./model";
+import { renameRefs, delegateKeys, digest, editedSince, META, teammateOf, type KataIssue, type KataShow } from "./model";
 import { qualifiedRef } from "./refs";
 import { closeDroppedLine, heldStuckNote } from "./wording";
 import type { RunEngine } from "./core-api";
@@ -11,14 +11,17 @@ import type { RunEngine } from "./core-api";
 
 // What a held close stands on: the item's work status and teammate in Kata, and the identity of the last agent that took it up (its name, and the Workflow run and place
 // it has, joined by NUL). A block, a restart, another agent taking the item up, or any other write that moves one of them means the item is no longer the finished one the close was made for.
-export type HeldMark = { status: string; teammate: string; agent: string };
+// `content`: the item's `content_revision`, where Kata has one: an edit of its title or body asks for new evidence.
+export type HeldMark = { status: string; teammate: string; agent: string; content?: number };
 export const LEAD = "lead";
 // `args`: the close as it was written (`close <ref> --done --message …`) without the revision guard and the idempotency key, and its retry sends it whole.
 // `holder`: whose close it is, a delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
 // `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
+// `teammate`: the teammate of the agent whose own close this is, which the close is recorded under; absent, it is the plugin's or the lead's.
 // `cleared`: the attention (and message) the first attempt cleared from the item just before its close and a retry may clear again; see `clearedBy` in kata-core.ts.
 export type Cleared = { attention?: string; message?: string };
-export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared };
+// `open`: the item's open children as the last review of the hold read them.
+export type HeldClose = { key: string; args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared; failures?: number; open?: string[] };
 
 type HeldReview =
 	| { kind: "gone" }
@@ -52,11 +55,14 @@ export interface HeldCloses {
 	markOf(issue: KataIssue): HeldMark;
 	// The open children of `ref` that no agent of `run` closes.
 	stranded(view: KataShow, ref: string, run: string | undefined): string[];
-	hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark; cleared?: Cleared }): void;
+	hold(ref: string, cwd: string, request: { args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cleared?: Cleared }): void;
 	has(ref: string): boolean;
 	heldBy(ref: string): string | undefined;
+	openAt(ref: string): readonly string[] | undefined;
 	entries(): [string, HeldClose][];
 	cancel(ref: string): boolean;
+	// A project was renamed in Kata: the held closes follow their refs.
+	rename(moved: (ref: string) => string): void;
 	// Cancels the hold because its item changed (`reason` says how) and tells the lead; false when `ref` had none.
 	drop(ref: string, reason: string): boolean;
 	// The holder handed the item back itself: the hold now stands on the status and teammate that hand back wrote (the identity of the agent that took it up stays what it was).
@@ -75,10 +81,11 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		const values = new Map(identity);
 		return identityKeys.map(key => values.get(key) ?? "").join("\u0000");
 	};
-	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return [key, value === undefined ? undefined : String(value)] as const; })) });
+	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return [key, value === undefined ? undefined : String(value)] as const; })), ...(issue.content_revision === undefined ? {} : { content: issue.content_revision }) });
 	function changed(issue: KataIssue, mark: HeldMark): string | undefined {
 		const now = markOf(issue);
 		if (now.agent !== mark.agent) return "another agent took the item up";
+		if (editedSince(issue, mark.content)) return "its title or body changed";
 		if (now.status !== mark.status) return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;
 		if (now.teammate !== mark.teammate) return "its teammate changed in Kata";
 		return undefined;
@@ -92,15 +99,21 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		identityMark,
 		markOf,
 		stranded,
-		hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark; cleared?: Cleared }): void {
+		hold(ref: string, cwd: string, request: { args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cleared?: Cleared }): void {
 			const args: string[] = [];
 			for (let i = 0; i < request.args.length; i++) { if (GUARDS.has(request.args[i]!)) i++; else args.push(request.args[i]!); }
-			holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd, ...(request.cleared ? { cleared: request.cleared } : {}) });
+			holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.teammate ? { teammate: request.teammate } : {}), ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd, ...(request.cleared ? { cleared: request.cleared } : {}) });
 		},
 		has: (ref: string) => holds.has(ref),
 		heldBy: (ref: string) => holds.get(ref)?.holder,
+		openAt: (ref: string) => holds.get(ref)?.open,
 		entries: () => [...holds.entries()],
 		cancel: (ref: string) => holds.delete(ref),
+		rename(moved) {
+			const entries = [...holds];
+			holds.clear();
+			for (const [ref, held] of entries) holds.set(moved(ref), renameRefs(held, moved));
+		},
 		drop(ref: string, reason: string): boolean {
 			if (!holds.delete(ref)) return false;
 			deps.tell(`close-dropped:${ref}`, closeDroppedLine(ref, reason));
@@ -112,10 +125,11 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		},
 		review(view: KataShow, ref: string, held: HeldClose): HeldReview {
 			if (view.issue.status !== "open") return { kind: "gone" };
+			held.open = openChildren(view, ref);
 			if (deps.agentHolds(ref)) return { kind: "wait" };
 			const reason = changed(view.issue, held.mark);
 			if (reason) return { kind: "dropped", reason };
-			if (!openChildren(view, ref).length) return { kind: "ready" };
+			if (!held.open.length) return { kind: "ready" };
 			const others = held.holder === LEAD ? [] : stranded(view, ref, held.run);
 			return others.length ? { kind: "stuck", others } : { kind: "wait" };
 		},

@@ -9,6 +9,9 @@ const FILE_HOOK_MS = { antigravity: 20_000, codex: 8_000, codexEnd: 2_500 };
 // What a hook still does after its budget ends (settling, the last save) before its process is gone.
 const FILE_HOOK_SETTLE_MS = 10_000;
 
+// How long a saved session is kept after its last event: the hosts that run a process per event prune what is older, and dsh and OpenCode an ended one that no work keeps; and a subagent's end no lead has read.
+export const SESSION_KEEP_DAYS = 30;
+
 export const LIMITS = {
 	boundMs: 250,
 	// How long a kept claim's line waits for the pin that qualifies a bare id.
@@ -27,6 +30,8 @@ export const LIMITS = {
 	// How long a hook waits for its session's first binding to its plan before it carries on without the plan.
 	fileStartWaitAntigravityMs: 2_000,
 	fileStartWaitCodexMs: 1_500,
+	// What a Codex or Antigravity hook waits for the hand back of lost subagents: its own work and answer come first, and a later hook finishes the rest.
+	lostSettleMs: 1_500,
 	fileStartWaitHermesMs: 2_000,
 	// omp stops waiting for the shutdown handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
 	// waits for it with no limit of its own.
@@ -48,6 +53,8 @@ export const LIMITS = {
 	// omp gives the stop hook 30 s.
 	turnSettleMs: 15_000,
 	sessionReadyMs: 5000,
+	// A follow-up's first tool use waits this long for the earlier marks to come off its issue.
+	unmarkWaitMs: 3000,
 	// How long a hook waits for a session's first binding to its plan before it carries on without the plan.
 	planReadyMs: 10_000,
 	// Claude Code's engine raises `turn.complete` while it still shows the agent running, and `waiting` appears once the task is finalized.
@@ -78,6 +85,8 @@ export const LIMITS = {
 	messageFileBytes: 1 << 20,
 	parentReadMs: 3000,
 	probeMs: 15_000,
+	// How long an omp todo result asks a Kata known to be down whether it is back.
+	downProbeMs: 3000,
 	gitUserMs: 1000,
 	agentHookMs: 3000,
 	// A server still loading its plugins answers `rpc.unavailable`; each wait must outlast that plus the server's own work.
@@ -120,6 +129,10 @@ export const LIMITS = {
 	parkedPrSweepMs: 60_000,
 	parkedPrViewMs: 10_000,
 	parkedPrMax: 10,
+	// A `gh` call given less is not made: it would be cut off and yet count as asked.
+	parkedPrMinViewMs: 1_000,
+	// The same check in a host whose process ends with the event: the start waits for it inside the hook's own deadline.
+	parkedPrHookMs: 3_000,
 	// Kata takes a comment of up to 1 MiB per request (its HTTP default), and JSON spends at most 6 bytes on one UTF-16 unit, so 160,000 characters always fit; a longer report is cut rather than refused and lost.
 	reportChars: 160_000,
 	// The Workflow run plug-in's cap on plan items and child issues made for one run.

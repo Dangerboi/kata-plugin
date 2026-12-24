@@ -13,7 +13,10 @@ export async function runRewritten(rt: Runtime, e: ToolCallEvent, next: Next<"to
 export async function runChanged(next: Next<"tool.call">, changed: ToolCallEvent, exact: string, refuse: boolean): Promise<ToolCallResult> {
 	if (refuse) return { deny: exact };
 	const done = await next(changed);
-	return done.deny !== undefined && /changed this call's input/i.test(done.deny) ? { deny: exact } : done;
+	if (done.deny !== undefined) return /changed this call's input/i.test(done.deny) ? { deny: exact } : done;
+	// The refusal may also arrive as an error result, on its first line. A command that ran and failed starts `Exit code`, and its output may quote the refusal.
+	const said = done.isError ? done.text ?? done.result : undefined;
+	return typeof said === "string" && /^(?!Exit code )[^\n]*a hook changed this call's input after auto mode/i.test(said) ? { deny: exact } : done;
 }
 
 // `Runtime.rewrites` keeps the command each rewrite started from, by rewritten text: the permission check judges a rewritten call as the command the model wrote (`onShellCheck`).
