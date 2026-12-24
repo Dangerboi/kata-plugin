@@ -3,7 +3,7 @@ description: Installs one pinned Claude Code release under a throwaway HOME and 
 
 inputs:
   version:
-    description: The Claude Code release to install (for example 2.1.337).
+    description: The Claude Code release to install (for example 2.1.358).
     required: true
 
 runs:

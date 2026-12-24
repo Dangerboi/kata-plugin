@@ -14,13 +14,13 @@ Install Kata 0.24.0 or later, 0.25.0 or later for Antigravity and for Hermes ses
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
 | oh-my-pi | 19.3.0 | 19.8.14 | 0.24.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
-| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.28.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
-| OpenCode | 2.2.7 | 2.4.5 | 0.27.0 | 0.28.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. Kata's OpenCode hook keeps the contract and the lead's inbox out of delegates from 0.27.0; after upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. |
-| Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.28.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
-| Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). The tests feed hook payloads captured from Codex 0.174.0; Codex 0.179.0 was run live with Kata 0.28.0. |
+| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.11.0 | 0.24.0 | 0.28.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
+| OpenCode | 2.2.7 | 2.6.7 | 0.27.0 | 0.28.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. Kata's OpenCode hook keeps the contract and the lead's inbox out of delegates from 0.27.0; after upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. |
+| Claude Code | 2.1.334 | 2.1.358 | 0.24.0 | 0.28.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| Codex | 0.174.0 | 0.180.0 | 0.24.0 | 0.28.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). The tests feed hook payloads captured from Codex 0.174.0, and a fork's from 0.179.0; Codex 0.180.0 was run live. |
 | dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.3.0-0`; dsh checks it, see [dsh](#dsh)) | 0.2.3-alpha.4 | 0.24.0 | 0.27.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.3.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
 | Antigravity | 1.5.23 | 1.6.4 | 0.25.0 | 0.28.0 | The hooks need Node 22 or later ([Antigravity](#antigravity)). Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.6.4 was run live. |
-| Hermes Agent | 1.0.2 | 1.0.2 | 0.24.0 | 0.27.0 | Kata 0.28.0 was run live too. Session attention needs Kata 0.25.0, the first whose `hermes` harness writes it. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
+| Hermes Agent | 1.0.2 | 1.0.2 | 0.24.0 | 0.27.0 | Hermes 1.1.0 was run live too, with Kata 0.28.0. Session attention needs Kata 0.25.0, the first whose `hermes` harness writes it. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -264,7 +264,7 @@ The model's own `kata` commands need the daemon, and dsh's default `workspace-wr
 
 ## Antigravity
 
-Built for the hook payloads of Antigravity 1.5.23 and run live with Kata 0.27.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later, and Node 22 or later on the `PATH` agy starts its hooks with, since every hook runs as `node ./hook.mjs`. Install the plugin from a checkout and install Kata's contract and attention hook:
+Built for the hook payloads of Antigravity 1.5.23 (for the versions it was run live with, see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later, and Node 22 or later on the `PATH` agy starts its hooks with, since every hook runs as `node ./hook.mjs`. Install the plugin from a checkout and install Kata's contract and attention hook:
 
 ```sh
 agy plugin install /path/to/kata-plugin/plugins/antigravity
