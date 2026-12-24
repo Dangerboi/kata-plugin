@@ -28,6 +28,7 @@ const LOCK_WAIT_MS = HOOK_BUDGET_MS - 4_000;
 // A conversation with no event for this long was left and resumed (agy sends no SessionStart for a resume): Kata's hook is read again.
 const RESUME_GAP_MS = 10 * 60_000;
 const HOOK_RETRY_MS = 60_000;
+const TASK_UNREADABLE = "Kata could not read task.md after that edit, so none of it was recorded. Save task.md again.";
 
 export type HookEvent = Record<string, any>;
 type HookResult = Record<string, unknown>;
@@ -235,10 +236,11 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 	}
 	const file = taskFile(event);
 	if (file) {
-		const current = await readFile(file, "utf8").catch(() => "");
-		const proposed = applyEdit(current, args);
-		if (proposed === undefined) return ASK;
-		const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
+		const current = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "" : undefined);
+		const proposed = applyEdit(current ?? "", args);
+		// With no list to compare against (none mirrored, the file unreadable), the gate would take it for empty.
+		if (proposed === undefined || current === undefined && !state.mirrored) return ASK;
+		const previous = state.mirrored ?? parseTask(current!), next = parseTask(proposed);
 		const refusal = await core.todo.listRefusal(ctx, previous, next);
 		return refusal ? deny(refusal) : ASK;
 	}
@@ -275,7 +277,10 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 	}
 	const file = taskFile(event);
 	if (file) {
-		const list = parseTask(await readFile(file, "utf8").catch(() => ""));
+		const text = await readFile(file, "utf8").catch(files.debug);
+		// An unreadable list is not an empty one: nothing is mirrored, and the agent is told.
+		if (typeof text !== "string") { files.owed.owe(TASK_UNREADABLE, undefined, true); return; }
+		const list = parseTask(text);
 		await core.todo.mirror(ctx, list);
 		const notice = (await core.todo.result(ctx, list)).notice;
 		if (notice) files.owed.owe(notice, undefined, true);

@@ -13,7 +13,12 @@ export type DelegateState = "started" | "assigned" | "failed" | "untracked" | "h
 export const FINAL: ReadonlySet<DelegateState> = new Set(["handed-back", "settled", "recorded"]);
 export const isUntracked = (r: DelegateRecord | undefined): r is DelegateRecord & { state: "untracked" | "recorded" } => r?.state === "untracked" || r?.state === "recorded";
 
-export type Refused = { targets?: string[] };
+// `taken`: the one target is an item another agent already had, so the report goes on it as a comment.
+export type Refused = { targets?: string[]; taken?: true };
+
+// How a run ended, saved by a host before the core recorded it (dsh), for a later instance to record. `id`: the delegate; `end`: this end's own
+// identity, so it is never applied twice; `done`: called once the record holds it.
+export type RawEnd = { id: string; end: string; outcome: DelegateOutcome; report?: string; reason?: string; record?: SavedDelegate; done?(): void };
 
 // An issue a host's run plug-in made for an agent of its own. `child`: the agent shares the plan item `shares` with the agent that holds it and works `ref`, a child issue made under it
 // when the agent is decided. `item`: the agent named no item, so a plan item was made from its label. `key`: the idempotency key of the create; `asked`: the create went out and its answer
@@ -108,6 +113,10 @@ export interface DelegateRecord {
 	report?: string;
 	// The report of an earlier turn whose post failed; it goes ahead of the next exit's report.
 	held?: string;
+	// The settle of its exit posted `report`: a run that goes on does not post it again.
+	posted?: true;
+	// The last saved raw end (see `RawEnd`) that was recorded on it.
+	end?: string;
 	// The comment that holds its latest finding (see `findingHandle`), named to the lead once (`told`). `ref`: the issue it is on,
 	// `outcome`: how the run that left it ended. A later report replaces it, and so is told again.
 	// `key` and `after`: the idempotency key of the report that posted it and the handle that report replied to, so a retry of that post replies to the same one.
@@ -142,8 +151,8 @@ export type SavedDelegate = Omit<DelegateRecord, "text">;
 // finished record without either has nothing in Kata to resume, so it is not saved, unless the lead is still owed its line (see `saved`), and a later run starts a new record.
 export const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
-// An untracked record that exited with a report not posted yet (no `reportedOn`: the lead's plan parent was not available when it stopped): the report waits in the record, which a later bind posts.
-export const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" | "held" | "reportedOn" | "refused">): boolean => r.state === "untracked" && !!r.exited && !r.reportedOn && !r.refused && !!(r.report || r.held);
+// A record with no assignment that exited with a report not posted yet (no `reportedOn`: Kata, or the lead's plan parent, was not available when it stopped): the report waits in the record, which a later bind posts.
+export const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" | "held" | "reportedOn" | "refused">): boolean => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || r.held);
 
 // What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
@@ -154,7 +163,14 @@ export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[
 	return resumable(r) || owesLine ? [ended] : [];
 };
 
-export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
+// A record as a host carries it beside a saved end, so the end is recorded also where the lead saved nothing of it.
+export const carried = (stored: StoredDelegate): SavedDelegate => { const { text: _text, ...r } = stored as DelegateRecord; return r; };
+// An unfinished record the lead saves nothing of, for a host whose runs outlive the instance that holds them.
+export const unsavedRun = (stored: StoredDelegate): SavedDelegate | undefined =>
+	!FINAL.has((stored as DelegateRecord).state) && !savedForm(stored as DelegateRecord).length ? carried(stored) : undefined;
+
+// A Workflow agent with no label goes by its place in the run, which is also the title of an item made for it.
+export const nameOf = (r: Pick<DelegateRecord, "id" | "name" | "runAgent">) => r.name || (r.runAgent === undefined ? r.id : `Workflow agent ${r.runAgent}`);
 export const idles = (r: Pick<DelegateRecord, "isTeammate" | "waiting">) => !!r.isTeammate || !!r.waiting;
 // A delegate that reports like a teammate: it has gone idle, so its issue may close while it goes on, and a later turn's report is no news
 // once that turn left a comment of its own or the issue is closed.

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { KataCore } from "../core/core-api";
 import { randomUUID } from "node:crypto";
@@ -13,6 +13,7 @@ import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
 import { inboxSection, PLAN_CLEARED, type Unsent } from "../core/session-ledger";
 import { INBOX_EMPTY } from "../core/wording";
 import { spawnText } from "../core/delegates";
+import { describe } from "../core/delegate-record";
 import { debugTo, waitAtMost } from "../core/platform";
 import { hostSettings } from "../core/settings";
 import type { AgentHook } from "../core/agent-hook";
@@ -31,17 +32,19 @@ type Surface = "local" | "gateway" | "cron" | "kanban";
 export type Extra = { cwd: string; surface: Surface; oneshot?: boolean; waitMs?: number };
 // `kataHooks`: Kata's own hermes hooks Hermes runs (installed and approved); `hookCwd`: the folder they run in, Hermes's own.
 // `onStopBind`: called each time a child's stop starts a bind of the lead's session (a test counts them).
-export type Init = { pid: number; dataDir: string; options: Record<string, unknown>; kataHooks: KataHooks; hookCwd?: string; onStopBind?: () => void };
+// `start`: a random id the Hermes process made as it began; a shim from a release before sends none.
+// `onBeat`: given this process's beat refresh, which a timer also calls (a test calls it instead of waiting).
+export type Init = { pid: number; start?: string; dataDir: string; options: Record<string, unknown>; kataHooks: KataHooks; hookCwd?: string; onStopBind?: () => void; onBeat?: (beat: () => void) => void };
 type KataHooks = { contract: boolean; attention: boolean };
 const NO_HOOKS: KataHooks = { contract: false, attention: false };
 type Data = Record<string, unknown>;
 
 // What a root saves beside the shared file-backed state: `compacted` (history compressed, so the next prompt repeats the contract), `ended` (the last event was its end, so the CLI's `/new` finalize-then-reset ends once),
 // `lists` (each todo_list as Hermes last returned it, under "lead" or the child's subagent id).
-type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList> };
+type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList>; /** By subagent id, the start id of the Hermes process that runs it. */ runs?: Record<string, string> };
 // One per session id while it has events, so all share one queue. An ended root leaves memory once nothing waits behind its end; loaded again, it has no core until the resuming prompt builds one in `files` (a halted core cannot run again).
 // `cwd`: the lead's latest event's folder, where an end Hermes gives no folder for (the drain at exit) runs. `oneshot`: a finite run, so its exit ends the session. `stored`: false after a failed write.
-type Root = { id: string; /** The lead's first prompt in this core said Hermes had no earlier turns in the session (`is_first_turn`): a session started here, not resumed. */ fresh?: boolean; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
+type Root = { id: string; /** The lead's first prompt in this core said Hermes had no earlier turns in the session (`is_first_turn`): a session started here, not resumed. */ fresh?: boolean; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks; /** The session file's time as this process last wrote it, and when another last did. */ wrote?: number; written?: number };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
 // `at`: when it was written, for a route whose root left no file to age by (a session its surface setting leaves untracked).
 type Route = { root: string; child?: string; surface?: Surface; at?: number };
@@ -53,7 +56,7 @@ const REPLY_MARGIN_MS = 1_000;
 const deadlineOf = (extra: Extra) => extra.waitMs === undefined ? Infinity : Date.now() + extra.waitMs - REPLY_MARGIN_MS;
 // `pruneMs`: how long an ended session's file and routes outlive its last write (a background child outlives its lead's end and must still find it); `staleMs`: the same for a session that never ended (a crashed Hermes).
 const DAY = 24 * 3_600_000;
-const SIDECAR_LIMITS: Record<"drainMs" | "shutdownMs" | "pruneMs" | "staleMs" | "pruneEveryMs", number> = { drainMs: 5_000, shutdownMs: 10_000, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY };
+const SIDECAR_LIMITS: Record<"drainMs" | "shutdownMs" | "pruneMs" | "staleMs" | "pruneEveryMs" | "beatMs" | "goneMs", number> = { drainMs: 5_000, shutdownMs: 10_000, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY, beatMs: 30_000, goneMs: 5 * 60_000 };
 // A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
 const str = (value: unknown) => typeof value === "string" ? value : "";
 const block = (message: string) => ({ action: "block", message });
@@ -120,6 +123,13 @@ export function createSidecar(init: Init) {
 			return age >= SIDECAR_LIMITS.staleMs || (await store.read(name).then(text => JSON.parse(text ?? "{}")?.ended === true, () => false));
 		};
 		for (const name of await store.prune({ now, keep: name => !name.endsWith(".json") && !name.includes(".corrupt-") || name === "routes.json", held: name => held().has(name), minAgeMs: SIDECAR_LIMITS.pruneMs, expired: aged }).catch(error => { debug(error); return [] as string[]; })) gone.add(name);
+		// A killed process leaves its beat file; a missing one says the same.
+		try {
+			for (const name of readdirSync(init.dataDir)) {
+				const file = path.join(init.dataDir, name);
+				if (name.endsWith(".beat") && now - statSync(file).mtimeMs >= DAY) rmSync(file, { force: true });
+			}
+		} catch (error) { debug(error); }
 		// From here on synchronous. The log is moved aside first: what another process appends meanwhile starts a new one.
 		try { renameSync(routesLog, `${routesLog}.${process.pid}.fold`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
 		// This sweep's own log, and those of processes that died mid-sweep; a live process folds its own.
@@ -146,7 +156,17 @@ export function createSidecar(init: Init) {
 	}
 	void prune();
 	function save(root: Root) {
-		try { store.saveSync(root.id, root.files ? root.files.capture() : root.saved); root.stored = true; } catch (error) { debug(error); root.stored = false; }
+		// A run that is over needs no runner.
+		for (const id of Object.keys(root.saved.runs ?? {})) {
+			const record = root.files?.records.get(id);
+			if (root.files && (!record || describe(record).ended)) delete root.saved.runs![id];
+		}
+		try { store.saveSync(root.id, root.files ? root.files.capture() : root.saved); root.stored = true; root.wrote = writtenAt(root.id); } catch (error) { debug(error); root.stored = false; }
+	}
+
+	function writtenAt(id: string): number | undefined {
+		try { return statSync(path.join(init.dataDir, fileName(id))).mtimeMs; }
+		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); return undefined; }
 	}
 
 	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
@@ -183,7 +203,7 @@ export function createSidecar(init: Init) {
 		const known = roots.get(id);
 		if (known) { known.oneshot = extra.oneshot === true; return known; }
 		const kept = stored(id);
-		const saved: Saved = { entries: kept?.entries ?? [], delegates: kept?.delegates ?? [], ...(kept?.ledger ? { ledger: kept.ledger } : {}), ...(kept?.owed ? { owed: kept.owed } : {}), surface: kept?.surface ?? extra.surface, compacted: kept?.compacted ?? false, ended: kept?.ended === true, lists: kept?.lists ?? {} };
+		const saved: Saved = { entries: kept?.entries ?? [], delegates: kept?.delegates ?? [], ...(kept?.ledger ? { ledger: kept.ledger } : {}), ...(kept?.owed ? { owed: kept.owed } : {}), surface: kept?.surface ?? extra.surface, compacted: kept?.compacted ?? false, ended: kept?.ended === true, lists: kept?.lists ?? {}, ...(kept?.runs ? { runs: kept.runs } : {}) };
 		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: kept !== undefined, hooks: NO_HOOKS } as Root;
 		// An ended session gets its core only if a prompt resumes it.
 		if (!saved.ended) build(root);
@@ -202,7 +222,60 @@ export function createSidecar(init: Init) {
 			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wholeList: true, wording: WORDING, closeParent: "shutdown" },
 		});
 		Object.assign(root, { files, core: files.root, started: new Set(), stopBound: false, fresh: undefined });
+		freeGone(root);
 	}
+
+	// Hermes runs its subagents in its own process. Each process's sidecar writes the time into a file of its own while it lives, and removes it as
+	// Hermes exits. A run whose process left no file is gone with it. A file older than `goneMs` is judged only once this process has refreshed
+	// its own since first seeing it so: after a sleep or a clock change the other has had the same time to refresh. While this process cannot
+	// write its own, it judges nobody.
+	const beatOf = (start: string) => path.join(init.dataDir, `runner-${start.replace(/[^\w-]/g, "_")}.beat`);
+	let ownBeats = 0, canBeat = false;
+	const staleSeen = new Map<string, { seen: string; after: number }>();
+	function beat() {
+		try {
+			mkdirSync(init.dataDir, { recursive: true });
+			writeFileSync(beatOf(init.start!), String(Date.now()));
+			ownBeats++;
+			canBeat = true;
+		} catch (error) { canBeat = false; debug(error); }
+	}
+	function beating(start: string): boolean {
+		let seen: string, age: number;
+		try {
+			const { mtimeMs } = statSync(beatOf(start));
+			age = Date.now() - mtimeMs;
+			seen = `${mtimeMs} ${readFileSync(beatOf(start), "utf8")}`;
+		} catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+		if (age < SIDECAR_LIMITS.goneMs) return true;
+		const first = staleSeen.get(start);
+		if (first?.seen !== seen) { staleSeen.set(start, { seen, after: ownBeats }); return true; }
+		return ownBeats <= first.after;
+	}
+	let beats: ReturnType<typeof setInterval> | undefined;
+	if (init.start) {
+		beat();
+		beats = setInterval(beat, SIDECAR_LIMITS.beatMs);
+		beats.unref();
+		init.onBeat?.(beat);
+	}
+	function freeGone(root: Root): boolean {
+		// A shim from a release before names no process: nothing can be told apart, so nothing is freed.
+		if (!init.start || !canBeat) return false;
+		let lost = false;
+		const now = writtenAt(root.id);
+		if (now !== undefined && now !== root.wrote) root.written = Math.max(now, root.written ?? 0);
+		// A release before saved no runner, and its process may still run: its runs are gone once none but this process has written the session for `goneMs`.
+		const quiet = Date.now() - (root.written ?? 0) >= SIDECAR_LIMITS.goneMs;
+		root.core.delegates.loseRuns(id => {
+			const start = root.saved.runs?.[id], gone = start ? start !== init.start && !beating(start) : quiet;
+			lost ||= gone;
+			return gone;
+		});
+		return lost;
+	}
+	// A child's event reached this process, so it runs here.
+	const runsHere = (root: Root, child: string) => { if (init.start) (root.saved.runs ??= {})[child] = init.start; };
 
 	const ctxOf = (root: Root, cwd: string, child?: string): HostContext => root.files.contextOf({ cwd, id: child ?? root.id, ...(child ? { delegate: child } : {}) });
 
@@ -263,6 +336,7 @@ export function createSidecar(init: Init) {
 		if (late && root.fresh) await core.session.fresh(ctx).catch(debug);
 		const { ledger } = core.session;
 		if (child) {
+			runsHere(root, child);
 			await root.core.delegates.woken(child);
 			const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 			const answer = given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, inboxSection(sections)], PROMPT_BUDGET), deadline);
@@ -271,6 +345,8 @@ export function createSidecar(init: Init) {
 			return answer;
 		}
 		release(root);
+		// A Hermes process that went after this root was loaded leaves its runs to this prompt.
+		if (freeGone(root)) await core.session.settle(ctx).catch(debug);
 		core.session.input(request);
 		const { sections } = await core.session.beforePrompt(ctx, { contract: !root.hooks.contract || root.saved.compacted, inbox: true });
 		// The startup check reports through `ui.notify`, which owes the line to this prompt.
@@ -360,7 +436,7 @@ export function createSidecar(init: Init) {
 	async function preTool(root: Root, data: Data, extra: Extra, child?: string): Promise<unknown> {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		// A child running again after its stop (answered after a question) takes its record back.
-		if (child) await root.core.delegates.retryAssignment(child);
+		if (child) { runsHere(root, child); await root.core.delegates.retryAssignment(child); }
 		const tool = str(data.tool_name), args = isRecord(data.args) ? data.args : {};
 		if (!isChecked(tool) && !mcpVerb(tool)) return null;
 		switch (tool) {
@@ -472,6 +548,7 @@ export function createSidecar(init: Init) {
 		if (off(lead, extra)) return Promise.resolve();
 		const root = rootOf(rootId, extra);
 		return queued(root, async () => {
+			runsHere(root, id);
 			if (root.files.records.has(id)) return;
 			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`. A lead's spawn reserved its tasks; a child's own children run untracked.
 			// Read here, in the queue: the spawn's check came before this start and its call's result, which releases it, after.
@@ -600,6 +677,12 @@ export function createSidecar(init: Init) {
 				await root.files.log.flush();
 				save(root);
 			}));
+			// Removed last: until then another process must not take these runs for gone.
+			if (beats) {
+				clearInterval(beats);
+				beats = undefined;
+				try { rmSync(beatOf(init.start!), { force: true }); } catch (error) { debug(error); }
+			}
 		},
 	};
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, type Extra, type Init } from "../../plugins/hermes/src/sidecar";
 import { fixture, hermesTodo, type TodoItem } from "./hermes-fixtures";
@@ -18,7 +18,7 @@ const CONTRACT = "distinctive words";
 const LOCAL: Extra = { cwd, surface: "local" };
 
 function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scratch, "data-")), extra: Extra = LOCAL) {
-	const s = createSidecar({ pid: process.pid, dataDir, options: {}, kataHooks: { contract: false, attention: false }, ...init });
+	const s = createSidecar({ pid: process.pid, start: "hermes-start", dataDir, options: {}, kataHooks: { contract: false, attention: false }, ...init });
 	// The roots it saved, by file.
 	const files = () => readdirSync(dataDir).filter(name => name.endsWith(".json") && name !== "routes.json").sort();
 	// `surface`: the surface the next events report (a child's own context is no kanban worker's, nor a cron run's).
@@ -321,7 +321,7 @@ test("the sidecar process ends a one-shot run's session when Hermes closes its s
 	const dataDir = mkdtempSync(path.join(scratch, "data-")), id = `local-${unique()}-z`;
 	const node = spawn("node", [path.join(import.meta.dir, "../../plugins/hermes/sidecar.mjs")], { stdio: ["pipe", "pipe", "inherit"] });
 	const lines = [
-		{ id: 0, type: "hello", data: { pid: process.pid, dataDir, options: {}, kataHooks: { contract: false, attention: false } }, cwd, surface: "local" },
+		{ id: 0, type: "hello", data: { pid: process.pid, start: "hermes-start", dataDir, options: {}, kataHooks: { contract: false, attention: false } }, cwd, surface: "local" },
 		{ id: 1, type: "pre_llm_call", data: fixture("todo", "pre_llm_call", 0, { session_id: id, task_id: id }), cwd, surface: "local", oneshot: true },
 	];
 	try {
@@ -1261,4 +1261,128 @@ test("Hermes tells the model of a step Kata refused to create, on the call's res
 	wrapper.refuse("create*", { code: 1, stderr: "create refused by the test" });
 	const told = await l.todo(plan(["1", "Step one"], ["2", "Refused step"]));
 	expect(told.result).toContain("create refused by the test");
+});
+
+test("a restarted Hermes frees the item of a subagent that went with the old process", async () => {
+	const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+	const s = sidecar({ pid: gone }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	await l.delegate({ goal: 'Work on "Solo step".' }, async () => { await l.child(0); });
+	await s.drain();
+	const after = sidecar({ start: "hermes-again" }, s.dataDir), back = lead(after, l.id);
+	await back.prompt(false);
+	expect(await back.delegate({ goal: 'Work on "Solo step".' })).toBeNull();
+	await after.drain();
+});
+
+test("items completed while Kata is away are each named once, also on a plan that has its parent", async () => {
+	const flaky = kataWrapper(mkdtempSync(path.join(scratch, "away-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	const l = lead(sidecar({ options: { executable: flaky.path } }));
+	await l.prompt();
+	const list = (status: string) => ({ todos: [{ id: "1", content: "Read the parser", status }, { id: "2", content: "Write the parser", status }] });
+	await l.todo(list("pending"));
+	flaky.kataDown();
+	await l.todo(list("completed"));
+	flaky.kataDown(false);
+	// An unchanged list is not mirrored again, so the next write is a changed one.
+	const next = list("completed");
+	next.todos.push({ id: "3", content: "Report on the parser", status: "pending" });
+	const back = (await l.todo(next)).result ?? "";
+	for (const content of ["Read the parser", "Write the parser"]) expect(count(back, `"${content}" was completed while Kata was unreachable`)).toBe(1);
+});
+
+test.each([
+	["a container gives the new Hermes the old pid", (s: Sidecar, id: string) => {}],
+	["the release before saved no process for the subagent", (s: Sidecar, id: string) => {
+		const file = path.join(s.dataDir, `${id}.json`), { runs: _runs, ...saved } = JSON.parse(readFileSync(file, "utf8"));
+		writeFileSync(file, JSON.stringify(saved));
+		const earlier = new Date(Date.now() - 60 * 60_000);
+		utimesSync(file, earlier, earlier);
+	}],
+])("a restarted Hermes frees a subagent's item when %s", async (_name, before) => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	await l.delegate({ goal: 'Work on "Solo step".' }, async () => { await l.child(0); });
+	await s.drain();
+	before(s, l.id);
+	const after = sidecar({ start: "hermes-again" }, s.dataDir), back = lead(after, l.id);
+	await back.prompt(false);
+	expect(await back.delegate({ goal: 'Work on "Solo step".' })).toBeNull();
+	await after.drain();
+});
+
+// A lead whose subagent works "Solo step" under the sidecar of the Hermes process `start`, which is still running.
+async function running(start: string) {
+	const s = sidecar({ start }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	await l.delegate({ goal: 'Work on "Solo step".' }, async () => { await l.child(0); });
+	return { s, id: l.id, beat: path.join(s.dataDir, `runner-${start}.beat`) };
+}
+
+test("another Hermes process's subagent keeps its item until that process's file stays old through a refresh of this one's own", async () => {
+	const { s, id, beat } = await running("hermes-other");
+	let refresh = () => {};
+	const after = sidecar({ onBeat: beat => { refresh = beat; } }, s.dataDir), back = lead(after, id);
+	const solo = () => back.delegate({ goal: 'Work on "Solo step".' });
+	await back.prompt(false);
+	expect((await solo())?.action).toBe("block");
+	const earlier = new Date(Date.now() - 60 * 60_000);
+	utimesSync(beat, earlier, earlier);
+	await back.prompt(false);
+	expect((await solo())?.action).toBe("block");
+	refresh();
+	await back.prompt(false);
+	expect(await solo()).toBeNull();
+	await after.drain();
+});
+
+test("a process that cannot write its own beat file frees nothing", async () => {
+	const { s, id, beat } = await running("hermes-unwritable-peer");
+	rmSync(beat);
+	mkdirSync(path.join(s.dataDir, "runner-hermes-start.beat"));
+	const after = sidecar({}, s.dataDir), back = lead(after, id);
+	await back.prompt(false);
+	expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
+	await after.drain();
+});
+
+test("a beat file that cannot be removed does not stop the drain", async () => {
+	const s = sidecar({ start: "hermes-stuck" }, undefined, { ...LOCAL, oneshot: true }), o = lead(s);
+	await o.prompt();
+	const beat = path.join(s.dataDir, "runner-hermes-stuck.beat");
+	rmSync(beat);
+	mkdirSync(beat);
+	await s.drain();
+	expect(await hasEnded(restarted(s), o.id)).toBe(true);
+});
+
+test("the sweep removes a beat file older than a day", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), file = path.join(dataDir, "runner-killed.beat");
+	writeFileSync(file, "0");
+	const earlier = new Date(Date.now() - 48 * 60 * 60_000);
+	utimesSync(file, earlier, earlier);
+	sidecar({}, dataDir);
+	expect(await poll(async () => existsSync(file), there => !there, 5_000)).toBe(false);
+});
+
+test("a subagent saved by a release before keeps its item while the session file was just written", async () => {
+	const { s, id } = await running("hermes-before");
+	const file = path.join(s.dataDir, `${id}.json`), { runs: _runs, ...saved } = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify(saved));
+	const after = sidecar({}, s.dataDir), back = lead(after, id);
+	await back.prompt(false);
+	expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
+	await after.drain();
+});
+
+test("a shim that names no process frees nothing", async () => {
+	const { s, id, beat } = await running("hermes-old-shim");
+	rmSync(beat);
+	const after = sidecar({ start: undefined }, s.dataDir), back = lead(after, id);
+	await back.prompt(false);
+	expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
+	await after.drain();
 });

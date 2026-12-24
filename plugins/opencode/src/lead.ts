@@ -97,16 +97,19 @@ export function createLead(deps: LeadDeps): Lead {
 			if (state.kind === "owing") state.changed = false;
 			// Owing from here: a change saved during the awaits below ends the session again.
 			if (keep && state.kind === "live") state = { kind: "owing", changed: false };
-			await log.settled();
+			// A save that failed meanwhile is made good: the log writes its entries whole.
+			await log.flush();
 			if (keep) {
 				await storage.setEnded(id, true);
 				return false;
 			}
 			state = { kind: "ended" };
 			log.freeze();
-			for (const sessionID of records.keys()) await storage.clear(sessionID);
-			await storage.clear(id);
-			deps.forget();
+			// A lead whose log is frozen saves nothing more: it is forgotten even when a clear fails, so the session gets a new one.
+			try {
+				for (const sessionID of records.keys()) await storage.clear(sessionID);
+				await storage.clear(id);
+			} finally { deps.forget(); }
 			return true;
 		})().finally(() => {
 			ending = undefined;
@@ -150,7 +153,8 @@ export function createLead(deps: LeadDeps): Lead {
 			await again;
 			await bound;
 			await core.session.shutdown(ctx, { kind: "reload", quiet: deps.abandoned() });
-			await log.settled();
+			// Nothing saves after this instance: a save that failed earlier is made good now.
+			await log.flush();
 		},
 	};
 }

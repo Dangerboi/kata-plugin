@@ -199,7 +199,7 @@ for (const closed of [false, true]) test(`a delegate refused an issue another de
   expect(JSON.stringify(view)).not.toContain("mu-late");
 });
 
-test("a delegate whose assignment failed on an issue another teammate owns writes nothing to it when it exits", async () => {
+test("a delegate whose assignment failed on an issue another teammate owns leaves only its report on it when it exits", async () => {
   const a = lead(); const parent = await a.plan(["Build the nu gadget", "Lead step"]);
   const ref = await childRef(parent, "Build the nu gadget");
   // Another teammate of the lead's actor took the task. No delegate marker says so, so the spawn is not refused up front.
@@ -213,7 +213,7 @@ test("a delegate whose assignment failed on an issue another teammate owns write
   const view = await show(ref);
   expect(view.issue.metadata).toEqual(before.issue.metadata);
   expect(labels(view)).toEqual(labels(before));
-  expect(view.comments ?? []).toEqual(before.comments ?? []);
+  expect((view.comments ?? []).map((comment: any) => comment.body)).toEqual([expect.stringContaining("I could not take the task.")]);
   expect(await requestsFor(ref)).toBe(notified);
   expect(a.core.session.owes()).toBe(false);
 });

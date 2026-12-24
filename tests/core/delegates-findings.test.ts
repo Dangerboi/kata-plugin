@@ -246,15 +246,17 @@ for (const [outcome, word] of [["failed", "failed and reported on"], ["aborted",
   expectFinding(findingLines(await todoText(a, "Lead step")), `fc-${outcome}`, word, ref, report);
 });
 
-test("a delegate whose issue another delegate took over before it exited posts nothing and is not named", async () => {
+test("a delegate whose issue another delegate took over before it exited still leaves its report there, and it is named", async () => {
   const a = await withParent(["Build the fc3 widget"]);
   const ref = await childRef(a.parent, "Build the fc3 widget");
   await a.delegates.apply(a.started("fc3", "Build the fc3 widget"));
   await kata(["meta", "set", ref, DELEGATE.subagent, "someone-else", "--json"]);
   await a.delegates.apply({ type: "reported", id: "fc3", text: "Tried." });
   await a.delegates.apply({ type: "exited", id: "fc3", outcome: "completed" });
-  expect(await commentsBy(ref, "mate-fc3")).toEqual([]);
-  expect(findingLines(await todoText(a, "Lead step"))).toEqual([]);
+  const [report] = await commentsBy(ref, "mate-fc3");
+  expect(report.body).toContain("Tried.");
+  expectFinding(findingLines(await todoText(a, "Lead step")), "fc3", "finished", ref, report);
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("someone-else");
 });
 
 test("a follow-up that rolls back an idle assignment still names its posted report", async () => {

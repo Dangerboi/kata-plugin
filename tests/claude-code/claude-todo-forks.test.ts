@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { PROJECT, savedSessions, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, MESSAGE, unique } from "../support/kata-fixture";
 import { claudeTodo, originWrites, viewOf, ran, bareDone, SEEN, PR, fakeGh } from "./claude-todo-host";
+import { internalFailure } from "../support/kata-errors";
 
 // Which plan a /branch, a /resume, a /clear, a rewind and a --fork-session process bind.
 const { host, show, text, issue, sessionParents, parentOf, childrenOf, runs, childNamed } = claudeTodo();
@@ -374,4 +375,48 @@ test("the sent-plan record lasts with the transcript, so a rewind restores the r
 	expect(sentWrites(h).length).toBeGreaterThan(1);
 	expect(sentWrites(h).every(w => w.lasts === "transcript")).toBe(true);
 	expect(h.kept().has("sent")).toBe(true);
+});
+
+test("a /branch whose first bind fails still shows its source's items when it is resumed later", async () => {
+	const store = new Map<string, unknown>();
+	let failing = false;
+	const running = host({ store, before: async () => failing ? { exitCode: 1, stdout: "", stderr: internalFailure("the store is locked").stderr, isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	await running.start();
+	await running.todo({ op: "init", items: ["Shared before the failed bind"] });
+	failing = true;
+	await branch(running);
+	const fork = running.state.session;
+	await running.idle();
+	await running.end("prompt_input_exit");
+	failing = false;
+	const back = host({ store, session: fork });
+	await back.start();
+	expect(await viewOf(back)).toContain("Shared before the failed bind");
+});
+
+test("returning to a running branch ends the session it was branched from", async () => {
+	const store = new Map<string, unknown>();
+	const running = host({ store });
+	await running.start();
+	await running.todo({ op: "init", items: ["Shared with the running branch"] });
+	const source = running.state.session, saved = savedSessions(store);
+	await branch(running);
+	const fork = running.state.session;
+	await resume(running, source);
+	await eventually(async () => saved.isEnded(source), false);
+	await resume(running, fork);
+	await eventually(async () => saved.isEnded(source), true);
+	expect(saved.isEnded(fork)).toBe(false);
+	expect(await viewOf(running)).toContain("Shared with the running branch");
+});
+
+test("after a /clear a call that finds no plan leaves no error behind for the next view", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Left behind by the clear"] });
+	await load(h, { messages: [] }, crypto.randomUUID(), "clear");
+	expect((await h.todo({ op: "done", task: "Left behind by the clear" })).result).toContain("No todo plan yet");
+	const view = (await h.todo({ op: "view" })).result;
+	expect(view).toContain("No todo plan.");
+	expect(view).not.toContain("unavailable");
 });

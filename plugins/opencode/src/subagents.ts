@@ -11,6 +11,10 @@ export const SUBAGENT_PREFIX = "You are a subagent spawned by another session.\n
 interface Run {
 	childID: string;
 	startedAt: number;
+	// The id of the message that asked for this run: its report is what the child said after it.
+	request?: string;
+	// The run a follow-up replaced before its end was handled.
+	earlier?: Run;
 	over: boolean;
 }
 // A `subagent` call a lead made: read against the plan before it runs (the lead keeps what it reserved under the call's id),
@@ -69,7 +73,18 @@ export function install(seam: Seam): void {
 	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string, synthetic = false) {
 		if (run.over) return;
 		run.over = true;
-		if (runs.get(run.childID) === run) runs.delete(run.childID);
+		const current = runs.get(run.childID);
+		// A follow-up began since: this run's answer goes ahead of that one's, and ends nothing. The host's wording of a stop is no answer.
+		// Once the follow-up is over no later report takes it along, so it is posted now.
+		if (current && current !== run) {
+			if (report && !synthetic) {
+				if (current.over) await lead.core.delegates.lateReport(run.childID, report);
+				else lead.core.delegates.holdReport(run.childID, report);
+			}
+			return;
+		}
+		// An earlier run whose end has not been handled keeps the follow-up in place: its late event is found by its time.
+		if (!run.earlier || run.earlier.over) runs.delete(run.childID);
 		await lead.core.delegates.exit(run.childID, { outcome, report, ...(synthetic ? { synthetic } : {}) });
 	}
 
@@ -121,7 +136,8 @@ export function install(seam: Seam): void {
 		// lead holds no record of is not tracked.
 		const begins = !!call && (role.tracked || !call.followUp);
 		if (call && begins) {
-			runs.set(event.sessionID, call.run = { childID: event.sessionID, startedAt: Date.now(), over: false });
+			const last = runs.get(event.sessionID), before = last?.over ? last.earlier : last;
+			runs.set(event.sessionID, call.run = { childID: event.sessionID, startedAt: Date.now(), request: [...event.messages ?? []].reverse().find((message: { role?: string }) => message.role === "user")?.id, over: false, ...(before && !before.over ? { earlier: before } : {}) });
 			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, call: call.id, untracked: !!call.followUp });
 		}
 		// A background call has returned by now: nothing is left to wait for.
@@ -164,13 +180,24 @@ export function install(seam: Seam): void {
 		}
 		// A child's end ends the run it is in. With no run, a call's result ended it already; and an event OpenCode made
 		// before the run began is the end of an earlier run, handled late.
-		const run = runs.get(sessionID);
-		if (role.kind !== "delegate" || !run || (typeof event.created === "number" && event.created < run.startedAt)) return;
-		// Its last assistant text is its report. A session that is gone by now has none to read, and still exits.
+		let run = runs.get(sessionID);
+		// An event made before the current run began ends the run it replaced, when that one has not ended.
+		while (run && typeof event.created === "number" && event.created < run.startedAt) run = run.earlier;
+		if (run?.over) return;
+		if (role.kind !== "delegate" || !run) return;
+		// The last assistant text of this run is its report: of what follows its request, up to the request of a follow-up that began since. A session that is gone by now has none to read, and still exits.
 		let report: string | undefined;
 		try {
 			const messages = await seam.ctx.session.context({ sessionID });
-			report = lastText(messages.filter(message => message.type === "assistant").map(message => message.content));
+			const at = (id: string | undefined) => id ? messages.findIndex(message => message.id === id) : -1;
+			// The follow-up that replaced this run, not a later one: its request ends what this run said.
+			let next = runs.get(sessionID);
+			while (next && next !== run && next.earlier !== run) next = next.earlier;
+			const to = next && next !== run ? at(next.request) : -1;
+			const earlier = to < 0 ? messages : messages.slice(0, to);
+			// A request that cannot be found (no id, or a compaction dropped it): the latest one before the follow-up's stands in.
+			const own = at(run.request), from = own < 0 ? earlier.map(message => message.type).lastIndexOf("user") : own;
+			report = lastText(earlier.slice(from + 1).filter(message => message.type === "assistant").map(message => message.content));
 		} catch (error) { seam.debug(error); }
 		await exit(role.lead, run, EXECUTION_ENDED[event.type as keyof typeof EXECUTION_ENDED], report);
 	});

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
 
 // A session-local plan and its blockers across a resume, and the comment a done leaves on the closed task.
-const { outside, show, host, down, evidence, message, commentsOf } = piFixture();
+const { outside, show, host, down, evidence, message, commentsOf, sessionParents, issue } = piFixture();
 
 test("local plan and blockers survive extension recreation through session entries", async () => {
   const app = await host({ cwd: outside, before: down }); await app.event("session_start", { reason: "startup" });
@@ -24,4 +24,51 @@ test("a done plan task keeps its message and evidence as a comment, not only as 
   const child = (await show(ref)).children[0];
   expect(child.status).toBe("closed");
   expect(await commentsOf(child.short_id)).toEqual([`Done: ${message}\nEvidence: ${evidence.join(", ")}`]);
+});
+
+// Kata answers its probe and fails the one search for the session's own parent.
+const parentSearch = (args: string[]) => args[0] === "list" && args.includes("--meta");
+
+test("a first plan is local when only the search for the session's parent fails, and its replay keeps the body and records once", async () => {
+  let failing = true;
+  const app = await host({ before: args => failing && parentSearch(args) ? down() : undefined });
+  await app.event("session_start", { reason: "startup" });
+  const planned = await app.call({ op: "init", items: ["Kept while unreachable"], body: "Why this plan exists." });
+  expect(planned.isError).toBeUndefined();
+  expect(planned.content[0].text).toContain("Session-local plan");
+  failing = false;
+  const replayed = await app.call({ op: "view" });
+  await app.call({ op: "view" });
+  const shown = await show(replayed.details.kata.parent);
+  expect(shown.issue.body).toContain("Why this plan exists.");
+  expect(shown.children.map((c: any) => c.title)).toEqual(["Kept while unreachable"]);
+  expect(await sessionParents("pi", app.sid)).toHaveLength(1);
+});
+
+test("a call for a plan that does not exist yet leaves no error behind for the next view", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  expect((await app.call({ op: "done", task: "Nothing" })).content[0].text).toContain("No todo plan yet");
+  const view = (await app.call({ op: "view" })).content[0].text;
+  expect(view).toContain("No todo plan.");
+  expect(view).not.toContain("unavailable");
+});
+
+test("/kata refresh with no plan does not say it refreshed while Kata is unreachable", async () => {
+  let failing = false;
+  const app = await host({ before: () => failing ? down() : undefined });
+  await app.event("session_start", { reason: "startup" });
+  failing = true;
+  await app.commands.get("kata").handler("refresh", app.ctx);
+  expect(JSON.stringify(app.notices)).toContain("could not be refreshed");
+});
+
+test("/kata refresh does not say it refreshed when a ticket could not be read", async () => {
+  const ticket = `pitest#${await issue("Unreadable at refresh")}`;
+  let failing = false;
+  const app = await host({ before: args => failing && args[0] === "show" && args.includes(ticket) ? down() : undefined });
+  await app.event("session_start", { reason: "startup" });
+  await app.init([`${ticket}: follow it`, "Plain step"]);
+  failing = true;
+  await app.commands.get("kata").handler("refresh", app.ctx);
+  expect(JSON.stringify(app.notices)).toContain("could not be refreshed");
 });

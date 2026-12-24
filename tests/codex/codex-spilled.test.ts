@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { E, startHook, planFixture, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, spillDir, childPre } from "./codex-host";
 
@@ -153,4 +153,36 @@ test.concurrent("a spilled stop whose hook was cut off while its exit waited on 
     expect(commentsWith(f, "first turn report")).toHaveLength(1);
     expect(readdirSync(spillDir(f, "cut-wake-lead"))).toHaveLength(0);
   } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a kept stop that cannot be read now stays for a later hook, which posts it", { timeout: 90000 }, async () => {
+  const f = planFixture("missed-unreadable-lead"), kata = stuckKata(f);
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12", "turn-1");
+    await underLock(f, kata, "missed-unreadable-lead", stopOf("child-a", "turn-1", "Kept words."));
+    const dir = spillDir(f, "missed-unreadable-lead"), file = path.join(dir, "child-a-turn-1.json");
+    chmodSync(file, 0o000);
+    try {
+      f.run(E.prompt({ prompt: "Continue" }));
+      expect(readdirSync(dir)).toEqual(["child-a-turn-1.json"]);
+    } finally { chmodSync(file, 0o644); }
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(readdirSync(dir)).toEqual([]);
+    expect(record(f, "child-a")).toMatchObject({ report: "Kept words." });
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder of kept stops that cannot be listed keeps the names already taken in", { timeout: 90000 }, () => {
+  const f = planFixture("missed-unlisted-lead");
+  try {
+    f.run(E.prompt({ prompt: "Continue" }));
+    writeFileSync(f.stateFile, JSON.stringify({ ...f.state(), spilled: ["child-a-turn-1.json"] }));
+    const dir = spillDir(f, "missed-unlisted-lead");
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o000);
+    try { f.run(E.prompt({ prompt: "Continue" })); }
+    finally { chmodSync(dir, 0o755); }
+    expect(f.state().spilled).toEqual(["child-a-turn-1.json"]);
+  } finally { f.close(); }
 });

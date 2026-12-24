@@ -25,7 +25,7 @@ export type PlanParams = {
 // What establishing the plan parent reads of a call: the init's or append's own fields, or, with `list` naming only phases, a caller that makes the parent for items it has yet to add.
 // `delegated`: a delegate is about to need a parent. `claimed`: an issue the lead's shell claimed may become it.
 // `list`, `items`, `task`: the first plan task titles a parent that gets no message.
-export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace" | "items" | "task"> & { list?: { phase: string; items?: string[] }[]; delegated?: boolean; claimed?: boolean };
+export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace" | "items" | "task"> & { list?: { phase: string; items?: string[] }[]; delegated?: boolean; claimed?: boolean; replayed?: boolean };
 export type PlanFolder = { folder: string; project: string };
 export type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
 // `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
@@ -90,7 +90,7 @@ export interface EnginePlanOps {
 	apply(job: Job, params: PlanParams, ctx: HostContext, call?: Call): Promise<string>;
 	transition(job: Job, task: Task, to: Status, change: Change, cwd: string): Promise<void>;
 	load(job: Job, cwd: string): Promise<KataIssue[]>;
-	enterPlan(job: Job, ctx: HostContext, options?: { replay?: boolean }): Promise<void>;
+	enterPlan(job: Job, ctx: HostContext, options?: { replay?: boolean; first?: boolean }): Promise<void>;
 	replayLocal(job: Job, ctx: HostContext): Promise<void>;
 	reopenParent(job: Job): Promise<KataIssue | undefined>;
 }
@@ -121,10 +121,10 @@ export interface PlanOpsDeps {
 	wentDown(error: unknown): void;
 	workspaceProject(cwd: string): Promise<string | undefined>;
 	dropAutoParent(ref: string): void;
-	probedSession(job: Job, ctx: HostContext): Promise<Binding | "down" | undefined>;
+	probedSession(job: Job, ctx: HostContext, local?: boolean, first?: boolean): Promise<Binding | "down" | undefined>;
 	adopt(job: Job, ref: string, ctx: HostContext): Promise<void>;
 	adoptClaimed(job: Job, ctx: HostContext): Promise<boolean>;
-	goLocal(ctx: HostContext): void;
+	goLocal(ctx: HostContext, body?: string): void;
 	setParent(binding: Binding): void;
 	orForgotten(error: unknown, ref: string): void;
 	destination(job: Job, cwd: string): Promise<{ project?: string; label?: string; register?: boolean }>;
@@ -324,9 +324,9 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		const choice = await decidePlanParent({
 			...parentSources(ctx, request.ref),
 			// A Pi child may establish the automatic parent before the lead uses todo.
-			session: () => d.probedSession(job, ctx),
+			session: () => d.probedSession(job, ctx, false, true),
 		});
-		if (choice.parent && givenBody(request.body) !== undefined) throw new Error(BODY_NO_AUTO_PARENT);
+		if (choice.parent && !request.replayed && givenBody(request.body) !== undefined) throw new Error(BODY_NO_AUTO_PARENT);
 		// Refused before the plan takes another parent and its own items are removed; a local plan takes the items as they are.
 		if (choice.provenance !== "down") d.refuseUnread(job, requested(request));
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
@@ -334,7 +334,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			try { await d.adopt(job, choice.parent, ctx); }
 			catch (error) { state.bound = false; throw error; }
 		}
-		if (choice.provenance === "down") { d.goLocal(ctx); return; }
+		if (choice.provenance === "down") { d.goLocal(ctx, givenBody(request.body)); return; }
 		if (!state.plan.parent && choice.provenance === "session") { d.setParent({ ...choice.saved!, parent: choice.parent!, workspace: choice.workspace }); await d.load(job, choice.workspace); }
 		if (state.plan.parent) {
 			const ref = state.plan.parent;
@@ -368,7 +368,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (moved || !isUnusable(error)) throw error;
 			d.wentDown(error);
-			d.goLocal(ctx); return;
+			d.goLocal(ctx, givenBody(request.body)); return;
 		}
 		const { ref } = created;
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true } }));

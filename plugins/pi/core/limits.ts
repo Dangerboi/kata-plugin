@@ -83,6 +83,8 @@ export const LIMITS = {
 	messageFileBytes: 1 << 20,
 	parentReadMs: 3000,
 	probeMs: 15_000,
+	// How long an omp todo result asks a Kata known to be down whether it is back.
+	downProbeMs: 3000,
 	gitUserMs: 1000,
 	agentHookMs: 3000,
 	// A server still loading its plugins answers `rpc.unavailable`; each wait must outlast that plus the server's own work.
@@ -154,6 +156,9 @@ export const LIMITS = {
 } as const;
 
 const GO_UNITS: Record<string, number> = { ns: 1e-6, us: 1e-3, "µs": 1e-3, "μs": 1e-3, ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+
+// How long a saved session state, or a subagent's end no lead has read, stays on disk.
+export const SESSION_KEEP_DAYS = 30;
 
 /** A Go duration (`30s`, `2m`, `1m30s`), the form of Kata's `KATA_HTTP_TIMEOUT`. */
 export function goDurationMs(raw: string | undefined): number | undefined {

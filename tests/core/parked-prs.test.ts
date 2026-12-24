@@ -381,8 +381,8 @@ test("the sweep closes a ticket item's ticket without labelling the lead with it
   expect((await show(whole)).issue.status).toBe("closed");
   expect((await show(shared)).issue.status).toBe("open");
   const lines = ((await b.core.todo.apply(b.ctx, "append", { items: ["Something after"] })).text as string).split("\n").filter(l => l.startsWith("Kata: PR "));
-  expect(lines.some(l => l.includes(`${whole} ("${whole}: ship the whole")`) && l.includes("closed"))).toBe(true);
-  expect(lines.some(l => l.includes(`${shared} ("${shared}: ship part one")`) && l.includes("still open"))).toBe(true);
+  expect(lines.some(l => l.includes(`${whole} ("ship the whole")`) && l.includes("closed"))).toBe(true);
+  expect(lines.some(l => l.includes(`${shared} ("ship part one")`) && l.includes("still open"))).toBe(true);
   await b.core.tools.idle(IDLE_MS);
   expect(agentsview.labels.filter(l => l.includes(whole) || l.includes(shared))).toEqual([]);
 });

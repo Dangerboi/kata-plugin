@@ -10,6 +10,7 @@ import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
 import { sameRef } from "./refs";
+import { refAndRow } from "./wording";
 import { isRecord, OPEN } from "./status";
 
 // Claude Code's Workflow runs layered on the delegate lifecycle (delegates.ts): the agents of one run, the plan items and child issues the plugin makes for them,
@@ -93,8 +94,11 @@ const closeHeldLine = (name: string, ref: string, children: number) => `Kata: su
 const closeHeldAgentLine = (ref: string, open: readonly string[]) => `Your close of ${ref} is held: ${open.length === 1 ? "1 child issue" : `${open.length} child issues`} of this run ${open.length === 1 ? "is" : "are"} still open as far as the plugin knows (${open.join(", ")}). The plugin will run your close as written once ${open.length === 1 ? "it closes" : "they close"}; do not close ${ref} again, and end with your report.`;
 const autoCloseHeldLine = (name: string, ref: string, children: number) => `Kata: ${name}'s item ${ref} has ${children === 1 ? "a child issue" : `${children} child issues`} still open, so the plugin holds its close and runs it once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first.`;
 const autoCloseStuckLine = (name: string, ref: string, open: readonly string[], flagged = true) => `Kata: ${name}'s item ${ref} stays open: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} no agent of its run closes, so the plugin did not close it.${flagged ? " It is flagged stuck." : ""} Close ${open.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
-const waitEndedLine = (wait: { label: string; refs: readonly string[] }, status?: string) =>
-	`Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
+const waitEndedLine = (label: string, names: readonly string[], status?: string) =>
+	`Kata: Workflow ${label} ended${status ? ` (${status})` : ""}; ${names.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
+// A failed run whose tasks another run still waits on: they are not the lead's to mark yet.
+const failedWhileHeldLine = (label: string, names: readonly string[], status: string, others: readonly string[]) =>
+	`Kata: Workflow ${label} ended (${status}); ${names.join(", ")} waited on it and still ${names.length === 1 ? "waits" : "wait"} on Workflow ${others.join(" and ")}: review the failure.`;
 const agentNames = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
 const parentNamedLine = (run: string, parent: { ref: string; auto: boolean }, tracked: boolean) =>
 	`Kata: ${parent.ref} is this session's plan parent and can't be delegated (an agent of Workflow run ${run} named it); ${parent.auto ? "it closes when its children close (or close it yourself)" : "it never closes by itself, so close it yourself"}. ${tracked ? "The run's agents are tracked on items of their own instead." : "Plan the work as an item and delegate that."}`;
@@ -149,6 +153,12 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		return list;
 	};
 	const isLead = (ctx: unknown) => ports().isLead(ctx);
+	// Those of `refs` still open and the lead's, with the name a line gives each.
+	const stillLed = (refs: readonly string[]) => refs.flatMap(ref => {
+		const task = ports().plan.current().tasks.find(t => t.ref === ref && OPEN.has(t.status) && ports().plan.leads(t));
+		// The plan's ref of a ticket action is an internal id: the lead knows it by its ticket and row text.
+		return task ? [{ ref, name: task.ticket ? refAndRow(task) : ref }] : [];
+	});
 	const lead = () => ports().sessionId();
 	const records = () => ports().store.records().filter(r => r.leadSessionId === lead());
 
@@ -214,14 +224,14 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 
 	// The plugin's close of an agent's item. Kata closes an item only after its children, and its sibling throttle may refuse a close: either way the close is held as an agent's own held close is,
 	// and lands through the drain (which probes a throttled ref with `--dry` and backs off), while the item is handed back so it does not stay marked as the agent's.
-	// True when the close ran now.
-	async function closeOrHold(job: Job, r: DelegateRecord, ref: string, cwd: string, args: string[]): Promise<boolean> {
+	// True when the close ran now. `teammate`: the agent whose work the close records, now or when held; absent, the lead's.
+	async function closeOrHold(job: Job, r: DelegateRecord, ref: string, cwd: string, args: string[], teammate?: string): Promise<boolean> {
 		const { kata, held } = ports();
 		const view = await kata.show(job, ref, cwd);
 		const open = openChildren(view, ref);
 		const stranded = held.stranded(view, ref, r.run);
 		if (!open.length) {
-			try { await ports().guard.close(job, args, cwd); return true; }
+			try { await ports().guard.close(job, teammate ? [...args, "--teammate", teammate] : args, cwd); return true; }
 			catch (error) { if (!isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle")) throw error; }
 		} else if (stranded.length) {
 			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
@@ -232,7 +242,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			return false;
 		}
 		const content = view.issue.content_revision;
-		held.hold(ref, cwd, { args, holder: r.id, run: r.run, mark: { ...ports().assignedMark(r), ...(content === undefined ? {} : { content }) } });
+		held.hold(ref, cwd, { args, holder: r.id, teammate, run: r.run, mark: { ...ports().assignedMark(r), ...(content === undefined ? {} : { content }) } });
 		ports().persist(job);
 		if (open.length) ports().notices.tell(keys.closeHeld(ref, r.id), autoCloseHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 		await ports().handBack(job, r, ref, cwd, true, true);
@@ -248,11 +258,15 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		await ports().postReport(job, r, ref, cwd, shown, exited);
 		// The finding is this item's close, which the lead sees in the plan: no line per agent.
 		if (r.finding) r.finding.told = true;
-		const issue = (await kata.show(job, ref, cwd)).issue;
+		const view = await kata.show(job, ref, cwd), { issue } = view;
 		if (exited === "completed") {
-			const run = r.run ?? "", where = `Workflow agent ${name}, run ${run}`;
+			const run = r.run ?? "", where = `${r.name ? `Workflow agent ${name}` : name}, run ${run}`;
 			if (issue.status === "open") {
-				const closed = await closeOrHold(job, r, ref, cwd, doneCloseArgs(ref, issue.revision, `${name}, agent ${r.runAgent ?? "?"} of the Workflow run ${run}, finished; its report is on this issue. The plugin closed it for the agent.`, [`external:${where}`], { key: `${ports().namespace}-autoclose:${r.leadSessionId}:${r.id}` }));
+				// An agent that answered nothing (one that returns a schema, say) leaves a report only if it commented itself.
+				const reported = !!r.report || (view.comments ?? []).some(c => !!r.teammate && c.teammate === r.teammate);
+				const left = reported ? "its report is on this issue" : "no report or comment of its was found on this issue";
+				const who = r.name ? `${name}, agent ${r.runAgent ?? "?"}` : name;
+				const closed = await closeOrHold(job, r, ref, cwd, doneCloseArgs(ref, issue.revision, `${who} of the Workflow run ${run}, finished; ${left}. The plugin closed it for the agent.`, [`external:${where}`], { key: `${ports().namespace}-autoclose:${r.leadSessionId}:${r.id}` }), r.teammate);
 				if (closed) await ports().returnAfterClose(job, r, ref, cwd);
 			} else await ports().returnAfterClose(job, r, ref, cwd);
 			r.state = "settled"; ports().save(job, r);
@@ -290,7 +304,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		void ports().serial(async job => {
 			// The text the close was made on; a read that fails leaves the hold without that check.
 			const content = await ports().kata.show(job, ref, workspace).then(shown => shown.issue.content_revision, ports().debug);
-			ports().held.hold(ref, workspace, { args: close.args, holder: r.id, run: r.run, mark: { ...mark, ...(typeof content === "number" ? { content } : {}) } });
+			ports().held.hold(ref, workspace, { args: close.args, holder: r.id, teammate: r.teammate, run: r.run, mark: { ...mark, ...(typeof content === "number" ? { content } : {}) } });
 			ports().persist(job);
 			ports().notices.tell(keys.closeHeld(ref, r.id), closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 		}, within).catch(ports().debug);
@@ -327,7 +341,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			// A local plan or none: the per-run line tells the lead the agent ran untracked.
 			if (src.local || !src.parent) { r.unnamed = {}; return undefined; }
 			if (capped(r)) return undefined;
-			const title = (r.name?.replace(/\s+/g, " ").trim() || `Workflow agent ${r.runAgent ?? r.id}`).slice(0, TITLE_MAX);
+			const title = (r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined })).slice(0, TITLE_MAX);
 			const key = `${r.run}:${r.id}`;
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true };
@@ -481,17 +495,30 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const at = list.findIndex(w => w.call === id || w.task === id);
 			if (at < 0) return undefined;
 			const [wait] = list.splice(at, 1);
-			const held = new Set(list.flatMap(w => w.refs));
-			const refs = wait!.refs.filter(ref => !held.has(ref) && ports().plan.current().tasks.some(t => t.ref === ref && OPEN.has(t.status) && ports().plan.leads(t)));
-			return refs.length ? waitEndedLine({ label: wait!.label, refs }, status) : undefined;
+			const failed = status !== undefined && status !== "completed";
+			const free: string[] = [], busy: string[] = [], others = new Set<string>();
+			for (const { ref, name } of stillLed(wait!.refs)) {
+				const holding = list.filter(w => w.refs.includes(ref));
+				if (!holding.length) free.push(name);
+				else if (failed) {
+					busy.push(name);
+					// Two runs of one script share a label: the task or call id tells them apart.
+					for (const w of holding) others.add(w.label === wait!.label ? `${w.label} (${w.task ?? w.call})` : w.label);
+				}
+			}
+			const lines = [
+				...(free.length ? [waitEndedLine(wait!.label, free, status)] : []),
+				...(busy.length ? [failedWhileHeldLine(wait!.label, busy, status!, [...others])] : []),
+			];
+			return lines.join("\n") || undefined;
 		},
 		waitsEnded(ctx) {
 			if (!isLead(ctx)) return;
 			const named = new Set<string>();
 			for (const w of own(waits, lead()).splice(0)) {
-				const refs = w.refs.filter(ref => !named.has(ref) && ports().plan.current().tasks.some(t => t.ref === ref && OPEN.has(t.status) && ports().plan.leads(t)));
-				refs.forEach(ref => named.add(ref));
-				if (refs.length) ports().notices.tell(`wait-ended:${w.call}`, waitEndedLine({ label: w.label, refs }), lead());
+				const tasks = stillLed(w.refs).filter(t => !named.has(t.ref));
+				tasks.forEach(t => named.add(t.ref));
+				if (tasks.length) ports().notices.tell(`wait-ended:${w.call}`, waitEndedLine(w.label, tasks.map(t => t.name)), lead());
 			}
 		},
 		waitLabel: ref => own(waits, lead()).find(w => w.refs.includes(ref))?.label,

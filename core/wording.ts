@@ -465,6 +465,12 @@ export const MARK: Record<Status, string> = { pending: "[ ]", in_progress: "[/]"
 export const withRef = (task: Task) => `${task.content} (${task.ticket ?? task.ref})`;
 const startsWithRef = (task: Task) => task.content.startsWith(task.ticket ?? task.ref);
 export const listedName = (task: Task) => startsWithRef(task) ? task.content : withRef(task);
+// An item named by its ref and row text, the ref said once.
+export const refAndRow = (task: Task) => {
+	const ref = task.ticket ?? task.ref;
+	const row = startsWithRef(task) ? task.content.slice(ref.length).replace(/^\s*:/, "") : task.content;
+	return `${ref} ("${row.replace(/\s+/g, " ").trim()}")`;
+};
 const whyDropped = (change: Change) => change.message || change.reason || "no longer needed";
 // The reason as a sentence: one that already ends one gets no second mark.
 const reasonSentence = (change: Change) => whyDropped(change).replace(/(?<![.!?\u3002\uff01\uff1f])$/u, ".");
@@ -816,6 +822,8 @@ export function mergedCloseUrls(message: string | undefined, evidence: readonly 
 export const retireFailedMessage = (old: string, why: string) => `could not retire the empty automatic parent ${old}: ${why}`;
 export const ticketItemDoneComment = (content: string, proof: string, evidence: readonly string[]) => `Todo item done: "${content}"\n${proof}\nEvidence: ${evidence.join(", ")}`;
 export const COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
+export const completedWhileDownLine = (content: string, ref: string) => `"${content}" was completed while Kata was unreachable: ${ref} stays open until it is closed with a message and evidence.`;
+export const LIST_NOT_RECORDED = "Kata is unreachable: this list is not all recorded there yet.";
 export const replacedByPlanMessage = (moved?: { project: string; parent: string }) => moved ? `replaced by a new todo plan in ${moved.project} (${moved.parent})` : "replaced by a new todo plan";
 // What a refused done says of the attachments it had already linked: they stay linked and a retry reuses them. `attachments`: their evidence forms.
 export const linkedKeptNote = (attachments: readonly string[], issue: string) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}.`;

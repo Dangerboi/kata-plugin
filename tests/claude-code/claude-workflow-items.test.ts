@@ -4,7 +4,7 @@ import { eventually } from "../support/kata-fixture";
 import { workflowKata, launch, ran, tagged, view, labelled } from "./claude-workflow-host";
 
 // Workflow agents tracked by default, against a real Kata: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
-const { host, show, sh, commentsOf, sessionParents, issue, binary, started, itemsOf, itemOfLabel } = workflowKata();
+const { host, show, sh, commentsOf, closesOf, sessionParents, issue, binary, started, itemsOf, itemOfLabel } = workflowKata();
 
 test("nine agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
 	const h = await started();
@@ -34,6 +34,38 @@ test("nine agents of one run that name nothing each get an item from their label
 	expect(told).toHaveLength(1);
 	expect(told[0]).toContain("9 plan items");
 	expect((await view(h)).includes("Workflow run wf_nine")).toBe(false);
+});
+
+test("an item whose agent answered nothing is closed without claiming a report on it", async () => {
+	const h = await started();
+	await labelled(h, "wf_mute", 1, "read:mute", "wf-mute");
+	await h.agentCall("wf-mute", "Read");
+	await h.agentTurn("wf-mute", "");
+	await eventually(async () => (await itemOfLabel(h, "read:mute"))?.status, "closed");
+	const item = await itemOfLabel(h, "read:mute");
+	const closes = JSON.stringify(await closesOf(item.qualified_id ?? item.short_id));
+	expect(closes).toContain("no report or comment of its was found on this issue");
+	expect(closes).not.toContain("its report is on this issue");
+});
+
+test("an agent with no label goes by its item's title, and the plugin's close of the item is under its teammate", async () => {
+	const h = await started();
+	await labelled(h, "wf_anon", 3, "", "wf-anon");
+	await ran(h, "wf-anon");
+	await eventually(async () => (await itemOfLabel(h, "Workflow agent 3"))?.status, "closed");
+	const item = await itemOfLabel(h, "Workflow agent 3");
+	const ref = item.qualified_id ?? item.short_id;
+	const report = (await show(ref)).comments[0];
+	expect(report.body).toContain("Workflow agent 3");
+	expect(report.body).not.toContain("toolu_");
+	const [close] = await closesOf(ref);
+	expect(close.attributed_teammate).toBe(report.teammate);
+	const said = JSON.stringify(close);
+	expect(said).toContain("Workflow agent 3 of the Workflow run wf_anon, finished");
+	expect(said).toContain("Workflow agent 3, run wf_anon");
+	// The close's idempotency key still holds the agent's own id.
+	expect(close.attributed_teammate).not.toContain("toolu_");
+	expect(close.payload.message).not.toContain("toolu_");
 });
 
 test("two agents with the same label, and an agent relaunched under the same label, each get their own item", async () => {

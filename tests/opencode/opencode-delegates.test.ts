@@ -1011,3 +1011,158 @@ test("a subagent call that ends in an error with no tool used leaves the host's 
 	expect(issue.metadata["opencode.subagent_id"]).toBeUndefined();
 	expect(((await show(qref(issue))).comments ?? []).map((c: any) => c.body).join("\n")).not.toContain("boom");
 });
+
+test("a follow-up that says nothing does not post the previous run's answer as its report", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	await spawn(host, id, { prompt: "Now finish the rest.", sessionID: first.child.id, detached: true });
+	await host.context(first.child.id);
+	await useTool(host, first.child);
+	await host.emit("session.execution.interrupted", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	expect((await commentsOf(ref)).join("\n").match(/The first answer\./g)).toHaveLength(1);
+});
+
+test("a follow-up that begins while the earlier run's answer is read keeps each run's answer once", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	const read = host.ctx.session.context.bind(host.ctx.session), gate = Promise.withResolvers<void>(), reading = Promise.withResolvers<void>();
+	let held = false;
+	host.ctx.session.context = (async (input: any) => { if (!held) { held = true; reading.resolve(); await gate.promise; } return read(input); }) as typeof host.ctx.session.context;
+	const ending = host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await reading.promise;
+	await spawn(host, id, { prompt: "Now finish the rest.", sessionID: first.child.id, detached: true });
+	await host.context(first.child.id);
+	gate.resolve();
+	await ending;
+	host.addAssistantText(first.child.id, "The second answer.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	const posted = (await commentsOf(ref)).join("\n");
+	expect(posted.match(/The first answer\./g)).toHaveLength(1);
+	expect(posted.match(/The second answer\./g)).toHaveLength(1);
+});
+
+test("a save that failed earlier is made good when the instance goes away", async () => {
+	const { host, id } = await startLead();
+	const storage = host.ctx.storage, set = storage.set.bind(storage);
+	let failing = true;
+	storage.set = (async (key: string, value: any) => { if (failing && key.endsWith("/entries")) throw new Error("storage is down"); return set(key, value); }) as typeof storage.set;
+	await write(host, id, todos(["Saved after a storage error", "pending"]));
+	failing = false;
+	await host.shutdown();
+	expect(JSON.stringify(await storage.get(`session/${id}/entries`))).toContain("Saved after a storage error");
+});
+
+test("the end of an earlier run that is handled after a follow-up began keeps its answer", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	// OpenCode makes the end event now; the plugin gets to it after the follow-up began.
+	const ended = Date.now();
+	await until(() => Date.now() > ended);
+	await spawn(host, id, { prompt: "Now finish the rest.", sessionID: first.child.id, detached: true });
+	await host.context(first.child.id);
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
+	host.addAssistantText(first.child.id, "The second answer.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	const posted = (await commentsOf(ref)).join("\n");
+	expect(posted.match(/The first answer\./g)).toHaveLength(1);
+	expect(posted.match(/The second answer\./g)).toHaveLength(1);
+});
+
+test("a failed call a follow-up overtook does not post the host's wording as the subagent's answer", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const gate = Promise.withResolvers<void>(), begun = Promise.withResolvers<void>();
+	let child: FakeSession | undefined;
+	const first = host.callTool(id, "subagent", { agent: "general", description: "Work item", prompt: 'Work on "Implement parser module".' }, {
+		execute: async given => {
+			child = host.createSession({ parentID: id, messages: [subagentMessage(given.prompt)] });
+			await host.context(child.id);
+			begun.resolve();
+			await gate.promise;
+			throw new Error("the model went away");
+		},
+	});
+	await begun.promise;
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, child!);
+	await spawn(host, id, { prompt: "Now finish the rest.", sessionID: child!.id, detached: true });
+	await host.context(child!.id);
+	gate.resolve();
+	await first;
+	host.addAssistantText(child!.id, "The second answer.");
+	await host.emit("session.execution.succeeded", { sessionID: child!.id });
+	await turnEnd(host, id);
+	const posted = (await commentsOf(ref)).join("\n");
+	expect(posted).toContain("The second answer.");
+	expect(posted).not.toContain("the model went away");
+});
+
+test("a lead whose clear fails at an archive is forgotten all the same, and saves again", async () => {
+	const { host, id } = await startLead();
+	const storage = host.ctx.storage, remove = storage.remove.bind(storage);
+	let failing = true;
+	storage.remove = (async (key: string) => { if (failing) throw new Error("storage is down"); return remove(key); }) as typeof storage.remove;
+	host.sessions.get(id)!.archived = Date.now();
+	await host.emit("session.archived", { sessionID: id });
+	failing = false;
+	host.sessions.get(id)!.archived = undefined;
+	await write(host, id, todos(["Written after the failed clear", "pending"]));
+	expect(JSON.stringify(await storage.get(`session/${id}/entries`))).toContain("Written after the failed clear");
+});
+
+test("the end of a run that two follow-ups replaced still keeps its answer", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	const ended = Date.now();
+	await until(() => Date.now() > ended);
+	for (const prompt of ["Now the next part.", "And the last part."]) {
+		await spawn(host, id, { prompt, sessionID: first.child.id, detached: true });
+		await host.context(first.child.id);
+	}
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
+	host.addAssistantText(first.child.id, "The last answer.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	expect((await commentsOf(ref)).join("\n").match(/The first answer\./g)).toHaveLength(1);
+});
+
+test("an earlier run whose end is handled after its foreground follow-up returned keeps its answer", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	const ended = Date.now();
+	await until(() => Date.now() > ended);
+	await spawn(host, id, { prompt: "Now the next part.", sessionID: first.child.id }, async () => "The last answer.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
+	await turnEnd(host, id);
+	expect((await commentsOf(ref)).join("\n").match(/The first answer\./g)).toHaveLength(1);
+});

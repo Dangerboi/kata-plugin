@@ -118,18 +118,24 @@ export async function spillStop(session: string, stop: MissedStop, outcome?: "wa
   try { const kept = JSON.parse(await readFile(path.join(sessionStore().dir, name), "utf8")); if (kept && typeof kept === "object") prior = { ...stop, ...Number.isFinite(kept.at) ? { at: kept.at } : {}, ...Number.isInteger(kept.attempts) ? { attempts: kept.attempts } : {} }; } catch { /* no file yet */ }
   await sessionStore().write(name, JSON.stringify({ ...stop, ...tried(prior, outcome) }));
 }
-// The spilled stops, oldest name first. Only finished `.json` files count: a `.tmp` is a write in progress.
-async function missedStops(session: string): Promise<{ stop: MissedStop; file: string }[]> {
-  const dir = missedDir(session), out: { stop: MissedStop; file: string }[] = [];
-  for (const name of (await readdir(dir).catch(() => [] as string[])).filter(name => name.endsWith(".json")).sort()) {
+// The spilled stops, oldest name first, and the names of their files. Only finished `.json` files count: a `.tmp` is a write in progress.
+// A file goes only when what it holds is no stop: one that cannot be read now keeps its name, for a later hook. Undefined when the folder cannot be read.
+async function missedStops(session: string): Promise<{ names: string[]; stops: { stop: MissedStop; file: string }[] } | undefined> {
+  const dir = missedDir(session), stops: { stop: MissedStop; file: string }[] = [];
+  let names: string[];
+  try { names = (await readdir(dir)).filter(name => name.endsWith(".json")).sort(); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { names: [], stops } : undefined; }
+  for (const name of names) {
     const file = path.join(dir, name);
-    try {
-      const stop = JSON.parse(await readFile(file, "utf8"));
-      if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") out.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {}, ...typeof stop.turn === "string" && stop.turn ? { turn: stop.turn } : {}, ...Number.isFinite(stop.at) ? { at: stop.at } : {}, ...Number.isInteger(stop.attempts) ? { attempts: stop.attempts } : {} }, file });
-      else await rm(file, { force: true });
-    } catch { await rm(file, { force: true }).catch(() => undefined); }
+    let text: string;
+    try { text = await readFile(file, "utf8"); }
+    catch { continue; }
+    let stop: any;
+    try { stop = JSON.parse(text); } catch { /* not JSON */ }
+    if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") stops.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {}, ...typeof stop.turn === "string" && stop.turn ? { turn: stop.turn } : {}, ...Number.isFinite(stop.at) ? { at: stop.at } : {}, ...Number.isInteger(stop.attempts) ? { attempts: stop.attempts } : {} }, file });
+    else await rm(file, { force: true }).catch(() => undefined);
   }
-  return out;
+  return { names, stops };
 }
 
 // Whether this hook may take spilled stops in: one that guards nothing, so the other child's settlement never costs a guarded tool its answer. The lead's prompt, stop and session start, and a child's
@@ -222,9 +228,9 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // A finished child's next turn whose start was missed: its record is resumed before the event is handled, as its SubagentStart would. A replay of a stop already taken in is not a new turn.
     const again = !!agent && !!known?.finished && name !== "SubagentStart" && !quiet && !!turn && !!seen?.starts?.length && !seen.starts.includes(turn) && !(name === "SubagentStop" && seen.stops?.includes(turn));
     const taking = takesSpill(name, tool, agent, fast);
-    const spilled = taking ? await missedStops(id) : [];
+    const found = taking ? await missedStops(id) : undefined, spilled = found?.stops ?? [];
     // A name whose file is gone is forgotten; one whose file is still there was taken in by a hook that did not get to remove it, and is only removed.
-    if (taking && state.spilled) { state.spilled = state.spilled.filter(file => spilled.some(spill => path.basename(spill.file) === file)); if (!state.spilled.length) delete state.spilled; }
+    if (found && state.spilled) { state.spilled = state.spilled.filter(file => found.names.includes(file)); if (!state.spilled.length) delete state.spilled; }
     const pending = spilled.filter(({ stop, file }) => !state.spilled?.includes(path.basename(file)) && !(stop.turn && state.turns?.[stop.agent]?.stops?.includes(stop.turn)));
     inStage("session start");
     if (agent && (name === "SubagentStart" || unknown || again || pending.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);

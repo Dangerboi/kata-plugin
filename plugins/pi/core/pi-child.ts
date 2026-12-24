@@ -1,7 +1,7 @@
 // Generated from core/pi-child.ts; edit there.
 import { teammateFor, TEAMMATE } from "./delegates";
-import { Refusal, type Reservation } from "./spawn-match";
-import { type Refused } from "./delegate-record";
+import { Refusal, refusedOf, type Reservation } from "./spawn-match";
+import { carried, FINAL, type DelegateRecord, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable } from "./kata-cli";
 import { archiveId } from "./settings";
@@ -25,6 +25,16 @@ function childName(sessionName: string | undefined, reserved: Reservation | unde
 // What a join decided: the child's identity, to set for every later Kata call (bash included) before `begin` runs; `parent`, when the join had to
 // find or make the lead's automatic parent, to keep on the lead's marker; and `begin`, which applies the lead's record of the child and binds its session.
 type Joined = { teammate: string; inbox: string; parent?: { ref: string; label?: string }; begin(): Promise<void> };
+
+// A child's end as it saves it for its lead, which records it through the delegates' `restore`.
+export type ChildEnd = { record: SavedDelegate; end: RawEnd };
+export const childEnd = (record: StoredDelegate, report: string | undefined, end: string): ChildEnd => {
+	return { record: carried(record), end: { id: record.id, end, outcome: "ended", ...(report ? { report } : {}) } };
+};
+// Whether the record is settled with that very end.
+export const endRecorded = (record: StoredDelegate, end: string) => { const r = record as DelegateRecord; return FINAL.has(r.state) && r.end === end; };
+// Whether the report the record settled with holds `report`, an earlier run's.
+export const carriesReport = (record: StoredDelegate, report: string) => !!(record as DelegateRecord).report?.includes(report);
 
 interface PiChildDeps {
 	namespace: string;
@@ -59,7 +69,7 @@ export function createPiChild(deps: PiChildDeps) {
 		// A check Kata could not run decides nothing: the child starts undecided and its next use decides it.
 		let reserved: Reservation | undefined, untracked = false, refused: Refused | undefined;
 		try { reserved = (await core.delegates.check([prompt], id, { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, leadImplicit: parent.implicit, leadSession: parent.sessionId }))[0]; }
-		catch (error) { deps.debug(error); if (error instanceof Refusal) refused = { targets: error.targets }; else if (!isUnusable(error)) untracked = true; }
+		catch (error) { deps.debug(error); if (error instanceof Refusal) { refused = refusedOf(error); untracked = !refused; } else if (!isUnusable(error)) untracked = true; }
 		const name = childName(deps.sessionName(), reserved, id);
 		const teammate = kept ?? teammateFor(name, salt);
 		const inbox = await core.child.inbox(teammate, binding.workspace, binding.parent);
@@ -68,5 +78,15 @@ export function createPiChild(deps: PiChildDeps) {
 		return { teammate, inbox, parent: made && { ref: made.ref, label }, begin: async () => { await core.delegates.apply(started); await core.child.bind(ctx); } };
 	}
 
-	return { join };
+	// The record of a child that never joined: it worked no item of its own, so only its report is left to keep.
+	function unjoined(ctx: HostContext, parent: ChildParent): StoredDelegate | undefined {
+		const id = sessionIdOf(ctx);
+		if (!id) return undefined;
+		const name = childName(deps.sessionName(), undefined, id);
+		const record = { id, sessionId: id, leadSessionId: parent.sessionId, leadTeammate: parent.teammate, teammate: teammateFor(name, `${parent.teammate || deps.namespace}:${parent.sessionId}:${id}`),
+			name, text: "", state: "untracked", parent: parent.ref, workspace: parent.workspace, parentLabel: parent.label } satisfies DelegateRecord;
+		return record;
+	}
+
+	return { join, unjoined };
 }

@@ -85,7 +85,9 @@ export function createVerdicts(deps: VerdictDeps) {
 	function arm(): void {
 		const session = deps.session();
 		if (deps.cursor.get() !== undefined || head?.session === session && head) return;
-		const ready: Promise<void> = deps.head().then(id => {
+		// A head read later would skip what is written meanwhile, and Kata gives no head by time: a failed lookup is tried again at once.
+		const lookup = (tries: number): Promise<number> => deps.head().catch(error => tries < LIMITS.verdictAttempts ? lookup(tries + 1) : Promise.reject(error));
+		const ready: Promise<void> = lookup(1).then(id => {
 			// A head that came back for another session is dropped, so arming again (the session came back) asks for it again.
 			if (deps.session() === session) { if (deps.cursor.get() === undefined) deps.cursor.set(id); } else if (head?.ready === ready) head = undefined;
 		}, error => { deps.debug(error); if (head?.ready === ready) head = undefined; });
