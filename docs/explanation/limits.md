@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:23Z" }
 ---
 
 # Limits
@@ -91,6 +91,7 @@ The limits above that name no host apply to the Codex plugin too. These are its 
 - **Ref guard under a busy lock — by design.** While another hook of the session holds its lock, a read-only command or patch is judged from the last saved state ([Codex reference](../reference/codex.md#time-and-the-session-lock)), so the ref guard can be one hook behind: a ref that hook is about to learn is not refused yet. Antigravity has no such path: each of its hooks waits for the lock.
 - **Hooks Kata's status cannot see — Kata CLI.** With `KATA_CODEX_CONTRACT` on, the plugin learns what Kata's hook supplies only from `kata agent-hook status codex`. A Kata hook Codex loads from a file that status does not report is invisible to it, so the plugin supplies that feature too and the session gets the contract twice, or two writers of `KATA_REF`'s attention. Remove that hook or leave the switch off. The Antigravity plugin has the same limit with `KATA_ANTIGRAVITY_CONTRACT` ([Antigravity reference](../reference/antigravity.md#limits)).
 - **Shell results — host API.** Codex's `PostToolUse` for `Bash` carries the command's output text and no exit code, so the plugin cannot tell a failed `kata` command from a successful one by its status. A `kata claim` that Kata refused is therefore never adopted as the plan parent on the strength of its output alone.
+- **The model's `kata` commands under the sandbox — host API.** Codex's `workspace-write` sandbox has no network access unless you allow it, which blocks the daemon's socket, so `kata close` and a subagent's `kata comment` fail there. The plugin's own calls run in hooks, outside the sandbox. Set `network_access = true`; see the [reference](../reference/codex.md#the-models-kata-commands-under-the-sandbox).
 
 ## dsh
 

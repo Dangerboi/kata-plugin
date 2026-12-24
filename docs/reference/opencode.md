@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:23Z" }
 ---
 
 # OpenCode reference

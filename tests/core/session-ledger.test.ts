@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createLedger, inboxSection, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
-import { cutPlan, MARK, NATIVE_WORDING } from "../../core/wording";
+import { cutPlan, MARK, NATIVE_WORDING, render } from "../../core/wording";
+import type { Task } from "../../core/model";
 import { inboxAgain, INBOX_EMPTY, INBOX_SECTION_CLEARED } from "../../core/wording";
 
 const plan = "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)";
@@ -131,6 +132,17 @@ test("a plan cut to fit keeps open items before finished ones and counts what it
   const shown = kept.filter(line => line.startsWith("  [")).length;
   expect(out.split("\n").at(-1)).toContain(`${40 - shown} more`);
   expect(out).toContain(NATIVE_WORDING.refresh);
+});
+
+test("a plan cut to fit keeps every line of a shown item's blocker and none of a left-out one's", () => {
+  const tasks: Task[] = Array.from({ length: 12 }, (_, i) => ({ ref: `demo#a${i}`, content: `Step ${i}.`, phase: "Plan", status: "blocked", blocker: `first ${i}.\nwhy ${i}.\n\nnext ${i}.` }));
+  const out = cutPlan(render({ parent: "demo#p1", workspace: "/w", tasks, auto: false, local: false }, NATIVE_WORDING, () => "", () => false), 500, NATIVE_WORDING);
+  expect(out.length).toBeLessThanOrEqual(500);
+  const shown = tasks.map((_, i) => out.includes(`Step ${i}.`));
+  expect(shown).toContain(true);
+  expect(shown).toContain(false);
+  for (const line of ["why", "next"]) expect(tasks.map((_, i) => out.includes(`${line} ${i}.`))).toEqual(shown);
+  expect(out).toContain(`${shown.filter(s => !s).length} more`);
 });
 
 test("a person's prompt starts the reminder count again, and a reminder waits for progress", () => {

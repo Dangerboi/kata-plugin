@@ -1001,15 +1001,16 @@ test("a pi child's own items take the lead's repo label under KATA_DEFAULT_PROJE
   expect((await show(step.qualified_id)).labels.map((l: any) => l.label)).toContain("pi-child-label");
 });
 
-for (const sessionName of ["Lead named session", undefined]) test(`a pi child titles the parent it makes for a lead ${sessionName ? "from the lead's session name" : "with no name by the lead's session id"}, not from its own prompt`, async () => {
+for (const sessionName of ["Lead named session", undefined]) test(`a pi child titles the parent it makes for a lead ${sessionName ? "from the lead's session name" : "with no name so that its delegates may title it"}, never as its own plan`, async () => {
   const lead = await host({ sessionName }); await lead.event("session_start", { reason: "startup" });
   expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBeUndefined();
   const child = await childOf({ sessionName: "Child own name" });
   await child.event("before_agent_start", { prompt: "Survey the child only request", systemPromptOptions: { sections: {} } });
   const parents = await sessionParents("pi", lead.sid, true);
   expect(parents).toHaveLength(1);
-  expect(parents[0].title).toBe(sessionName ?? `pi session ${lead.sid.replace(/[^a-z0-9]/gi, "").slice(-8)}`);
-  // Only the fallback stays open to a title from later delegates.
+  // Only a fallback title is open to one from the delegates that run under it, this child the first.
+  if (sessionName) expect(parents[0].title).toBe(sessionName);
+  expect(parents[0].title).not.toBe("Child own name");
   expect((await show(parents[0].qualified_id)).issue.metadata["pi.parent_title_from_delegates"] !== undefined).toBe(!sessionName);
 });
 

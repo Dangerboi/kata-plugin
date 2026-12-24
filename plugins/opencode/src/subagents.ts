@@ -190,6 +190,8 @@ export function install(seam: Seam): void {
 		// OpenCode 2.4.2 has no `background` input: a result that is still running says the call is a background one.
 		if (running) call.background = call.running = true;
 		if (running && !call.run) {
+			// A follow-up names a child that ran before: its run is still to begin.
+			if (call.followUp) return;
 			const child: unknown = event.result?.metadata?.sessionID ?? event.result?.output?.sessionID;
 			if (typeof child !== "string") return;
 			call.child = child;

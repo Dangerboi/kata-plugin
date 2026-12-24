@@ -75,6 +75,16 @@ test("a /todo done that leaves no open task does not use up the parent's line: t
   expect(next).toContain(`Kata: the plan has no open task left. Parent ${parent}`); expect(next).toContain("stays open");
 });
 
+test("a /todo done of a closed item says in its reply how it was closed", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const parent = await app.init(["Closed elsewhere", "Still open"]);
+  const child = (await show(parent)).children.find((c: any) => c.title === "Closed elsewhere");
+  await kata(["close", `pitest#${child.short_id}`, "--wontfix", "--message", "Closed outside the plan: this work is not needed any more, as agreed with its owner.", "--json"]);
+  await app.call({ op: "view" });
+  await app.command("done Closed elsewhere");
+  expect(app.messages.at(-1)[0].content).toContain('"Closed elsewhere" is already closed as wontfix; nothing recorded');
+});
+
 test("an explicit rm of a task parked on its PR's merge closes it as wontfix", async () => {
   const parent = `pitest#${await issue("Parked task removed")}`;
   const app = await host(); await app.event("session_start", { reason: "startup" });

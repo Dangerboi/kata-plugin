@@ -260,7 +260,7 @@ SCENARIOS.push({
 	},
 });
 // The child runs the commands its assignment hands it, through the `shell` tool: plain `kata` stands for the quoted executable.
-const ASSIGNED = /Run Kata as: ('kata' --workspace .*? --teammate '[^']*') <command>\n.*?: comment ('[^']*') --body-stdin /s;
+const ASSIGNED = /Run Kata as: ('kata' --workspace .*? --teammate '[^']*') <command>[^\n]*\n.*?: comment ('[^']*') --body-stdin /s;
 const assigned = (ctx: { system: string }) => {
 	const m = ASSIGNED.exec(ctx.system);
 	return { prefix: m ? m[1].replace(/^'kata'/, "kata") : "kata", ref: m?.[2] ?? "''" };
@@ -300,6 +300,7 @@ SCENARIOS.push({
 		const resend = [...lead].reverse().find(r => r.roles.at(-1) === "tool")?.results.at(-1)?.text ?? "";
 		const asResult = child[1]?.results[0]?.text ?? "";
 		return [
+			{ name: "the scripted delegate could read its assignment (ASSIGNED still fits the wording)", ok: ASSIGNED.test(child[0]?.system ?? ""), detail: child[0] ? child[0].system.slice(Math.max(0, child[0].system.indexOf("You are subagent"))).slice(0, 600) : "no delegate request" },
 			{ name: "the lead made all calls and the delegate ran three shell calls and ended with text", ok: lead.length >= 4 && child.length === 4 && child[0].tools.includes("shell"), detail: `${lead.length} lead, ${child.length} child requests, ${JSON.stringify(child[0]?.tools)}` },
 			{ name: "the --as call ended as an error and ran nothing", ok: /--as is not permitted/.test(asResult) && !all.includes("DC-AS"), detail: asResult },
 			{ name: "item 1 closed done with the delegate's message and evidence", ok: one?.status === "closed" && closed?.reason === "done" && String(closed?.message).includes(DC_MESSAGE) && closeEvidence(one).some(e => e.type === "test" && e.command === "bun test parser"), detail: JSON.stringify(closed) },

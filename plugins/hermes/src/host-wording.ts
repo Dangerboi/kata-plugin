@@ -29,6 +29,7 @@ export const WORDING: ToolWording = {
 		reminderStop: "If the user asked you to stop or pause, keep the remaining items pending and stop.",
 		tasks: "todo_list items",
 		nextCall: "todo_list call",
+		dropAgain: "send it pending, then cancelled",
 	},
 	// What todo_list does in Kata, which Hermes's own description of the tool cannot say: the rules nothing refuses and the commands the tool
 	// cannot carry. It goes to the lead's prompt once; a subagent's assignment says what it needs.

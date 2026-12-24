@@ -1242,7 +1242,7 @@ var sweepMarked = (issue) => issue.metadata?.[META.attention] === "needs-human" 
 var swept = (issue) => !issue.owner && sweepMarked(issue);
 var asksPerson = (meta) => meta[META.attention] === "needs-human" && !oursToChange(meta);
 var TITLE_MAX = 120;
-var DANGLING = /[\ud800-\udbff\u200d\ufe00-\ufe0f]/;
+var DANGLING = /[\ud800-\udbff]|\u200d|[\ufe00-\ufe0f]/;
 function clip(text, max) {
   if (text.length <= max)
     return text;
@@ -1853,8 +1853,13 @@ var markerWaitingLine = (name, marker, ref, pr) => `Kata: subagent ${name}'s ${m
 var markerParentClosedLine = (name, marker, parent, advice) => `Kata: subagent ${name}'s ${marker.quoted} made no item and it ran untracked, because ${parent} is closed. ${advice}`;
 var markerRefusedLine = (name, marker, why) => `Kata: subagent ${name}'s ${marker.quoted} made no item and it ran untracked: it ${why}`;
 var markerClosedLine = (name, marker, ref) => `Kata: subagent ${name}'s ${marker.quoted} names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${shellRef(ref)}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
-var oldProjectRenameLine = (old, name) => `Kata: this folder's earlier plan is still open in project ${old}; .kata.toml names ${name}, where new plans go. Bring it over: \`kata projects rename ${name.startsWith("-") ? "-- " : ""}${shellRef(old)} ${shellRef(name)}\`.`;
-var oldProjectMoveLine = (old, name, refs) => `Kata: this folder's earlier work is still open in project ${old}, and project ${name} (.kata.toml) already exists. Move it: ${refs.map((ref) => `\`kata move ${name.startsWith("-") ? "-- " : ""}${shellRef(ref)} ${shellRef(name)}\``).join(", ")}.`;
+var oldProjectRenameLine = (old, name) => `Kata: this folder's earlier plan is still open in project ${old}; .kata.toml names ${name}, where new plans go. Bring it over: \`kata projects rename ${shellRef(old)} ${shellRef(name)}\`.`;
+var MOVES_NAMED = 5;
+var oldProjectMoveLine = (old, name, refs, create) => {
+  const commands = [...create ? [`kata projects create -- ${shellRef(name)}`] : [], ...refs.slice(0, MOVES_NAMED).map((ref) => `kata move ${shellRef(ref)} ${shellRef(name)}`)];
+  const more = refs.length - MOVES_NAMED;
+  return `Kata: this folder's earlier work is still open in project ${old}; .kata.toml names ${name}, where new plans go. Move it: ${commands.map((command) => `\`${command}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+};
 var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 function todoNoticeLine(n, advice = TODO_ADVICE) {
   switch (n.kind) {
@@ -1938,7 +1943,7 @@ var leftPlan = (verb, task, change) => `${verb} from the todo plan: "${task.cont
 var delegatedMessage = (kind, ref, wording, name) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it.${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
 var delegatedKeepLine = (content, ref, name) => `"${content}" (${ref}) is worked by ${name ? `subagent ${name}` : "a subagent"}: keep it in the list, not cancelled, until that finishes.`;
 var leftHeldLine = (content, ref, by, dropped) => `"${content}" (${ref}) stays open in Kata: ${"delegate" in by ? `${by.delegate ? `subagent ${by.delegate}` : "a subagent"} works it` : "owner" in by && by.owner ? `${by.owner} owns it` : "another session holds it"}. To drop it once it is free, ${dropped ? "remove it from the list" : "add it to the list again, then drop it"}.`;
-var reopenedLine = (content, ref, list, dropped) => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? "dropped. Send it as in progress to work it, or remove it from the list to close it again." : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
+var reopenedLine = (content, ref, list, dropped, dropAgain = "remove it from the list") => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? `dropped. Send it as in progress to work it, or ${dropAgain} to close it again.` : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
 var deletedItemLine = (content, ref) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
 var deletedTicketLine = (content, ticket) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
 var remadeItemLine = (content, ref, deleted) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
@@ -1997,14 +2002,14 @@ function render(plan, wording, delegation, isDelegated, order = []) {
   for (const phase of phases) {
     lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
     for (const t of phase.tasks)
-      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, `
+    `)}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
   }
   return lines.join(`
 `);
 }
 function cutPlan(text, limit, wording) {
-  const lines = text.split(`
-`);
+  const lines = text.split(/\n(?! {4})/);
   const items = lines.filter((line) => line.startsWith("  [")).length;
   const last = (left) => `(${left} more plan ${left === 1 ? "item is" : "items are"} not shown here. ${wording.refresh})`;
   const rank = (line) => !line.startsWith("  [") ? 0 : line.startsWith(`  ${MARK.completed}`) || line.startsWith(`  ${MARK.abandoned}`) ? 2 : 1;
@@ -6165,14 +6170,15 @@ var EMPTY = digest("");
 var HELD = "?";
 var CUT = "cut:";
 var PLAN_CLEARED = "The current Kata plan has been cleared; earlier plan messages no longer apply.";
-var LINE_MARKS = /^(?:(?:#{1,6}|[-*+]|\d{1,9}[.)])\s+|>\s*)+/;
+var LINE_MARKS = /^(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\](?:\s+|$))?|>\s*)+/;
 var FENCE_LINE = /^(?:`{3,}[^`]*|~{3}.*)$/;
+var WRAPPED = /^(\*{1,3}|_{1,3})(?=\S)((?:(?!\1).)*\S)\1$/;
 var openingLine = (text) => {
   for (const raw of text?.split(/\r?\n/) ?? []) {
     const trimmed = raw.trim();
     if (trimmed.startsWith("/"))
       continue;
-    const line = trimmed.replace(LINE_MARKS, "");
+    const line = trimmed.replace(LINE_MARKS, "").replace(WRAPPED, "$2");
     if (!FENCE_LINE.test(line) && /[\p{L}\p{N}]/u.test(line))
       return line;
   }
@@ -9757,15 +9763,22 @@ function localProjects({ kata, platform }) {
       return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
     },
     marked: async (job, folder, cwd) => markedIn(await fresh(job, cwd), folder.root),
-    async openWork(job, name, folder, cwd) {
-      const issues = await issuesOf(job, name, cwd), root = { root: await canonicalPath(platform, folder, cwd), repo: true };
+    async openWork(job, project, folder, cwd) {
+      const issues = await issuesOf(job, project.name, cwd), root = { root: await canonicalPath(platform, folder, cwd), repo: true };
       const plans = new Set;
+      let sole = project.folder === undefined || project.folder === root.root;
       for (const issue of issues)
-        for (const file of foldersOf(issue))
+        for (const file of foldersOf(issue)) {
           if (await within(root, file, cwd))
             plans.add(issue.uid);
+          else
+            sole = false;
+        }
       const open = issues.filter((issue) => issue.status === "open" && (plans.has(issue.uid) || plans.has(issue.parent?.uid ?? "")));
-      return open.filter((issue) => !open.some((other) => other.uid === issue.parent?.uid)).map((issue) => issue.qualified_id ?? `${name}#${issue.short_id}`);
+      const refs = open.filter((issue) => !open.some((other) => other.uid === issue.parent?.uid)).map((issue) => issue.qualified_id ?? `${project.name}#${issue.short_id}`);
+      if (sole && refs.length)
+        sole = (await kata.aliases(job, project, cwd)).every((alias) => alias === `local://${root.root}` || alias === `local://${folder}`);
+      return { refs, sole };
     },
     async take(job, folder, before, cwd) {
       let held = await fresh(job, cwd);
@@ -9857,7 +9870,11 @@ function createLeadNotices() {
       return true;
     },
     untell(key) {
+      queue = queue.filter((n) => n.key !== key);
       told.delete(key);
+    },
+    unqueue(prefix) {
+      queue = queue.filter((n) => !n.key.startsWith(prefix));
     },
     told(key) {
       queue = queue.filter((n) => n.key !== key);
@@ -10725,7 +10742,13 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
       continue;
     }
     if (fresh.has(content) && !task.ticket && !OPEN.has(task.status) && nativeOpen(wanted)) {
-      adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
+      const last = group.filter((t) => t.phase === item.phase).at(-1);
+      if (last?.status !== "abandoned")
+        adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
+      else if (wanted === "in_progress")
+        starts.push({ step: "start", task: last });
+      else
+        adds.push({ step: "append", phase: item.phase, content, reopen: last });
       continue;
     }
     if (task.owner && OPEN.has(task.status)) {
@@ -10761,7 +10784,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
         continue;
       const last = task.ticket ? task : group.at(-1);
       if (wanted === "pending")
-        adds.push({ step: "append", phase: task.phase, content, ...!task.ticket && last.status === "completed" ? { reopen: last } : {} });
+        adds.push({ step: "append", phase: task.phase, content, ...!task.ticket ? { reopen: last } : {} });
       else
         starts.push({ step: "start", task: last });
     } else if (wanted === "in_progress") {
@@ -11009,6 +11032,7 @@ function createNativeMirror(e) {
       task.status = "completed";
       task.blocker = undefined;
     }
+    delete task.reopened;
     memory().flagged.add(flag);
   }
   async function writeTicketStatus(job, ticket, cwd, value, decision) {
@@ -11634,8 +11658,10 @@ function createNativeMirror(e) {
     const rephased = renamedPhases(state.native.phase, phaseNow, new Set(phases.map((phase) => phase.name || "Tasks")));
     if (rephased.size) {
       const titles = new Map(listedTasks().map((t) => [t.ref, t.content]));
-      for (const from of await renamePhases(job, state.plan.workspace, rephased, (task) => phaseNow.get(titles.get(task.ref) ?? task.content)))
+      for (const { from, error, content } of await renamePhases(job, state.plan.workspace, rephased, (task) => phaseNow.get(titles.get(task.ref) ?? task.content))) {
         unrenamed.set(rephased.get(from), from);
+        failures.push(failureOf(error, { content }));
+      }
     }
     const unwritten = new Set([...followed.away.keys(), ...followed.unread, ...twins.map(([from]) => from)]);
     const written = items.filter((item) => !unwritten.has(item.content));
@@ -11658,12 +11684,16 @@ function createNativeMirror(e) {
     if (stayed.length)
       memory().lead.push({ key: `left-waiting:${digest(...stayed.map((t) => t.ref))}`, line: stayedOpenLine(stayed.map((t) => `${t.ref} ("${t.content}")`)) });
     for (const t of isLeadCall(job) && !state.plan.local ? listedTasks() : []) {
-      const dropped = asked.get(t.content) === "abandoned";
-      if (!OPEN.has(t.status) || waitsOnPr(t) || leads(t) || !nativeOpen(known.get(t.content)) || asked.has(t.content) && !dropped)
+      const ref = t.ticket ?? t.ref, key = `stays:${ref}:${t.content}`, dropped = asked.get(t.content) === "abandoned";
+      if (asked.has(t.content) && !dropped) {
+        memory().lead.untell(key);
         continue;
-      const ref = t.ticket ?? t.ref;
+      }
+      const waiting = waitsOnPr(t), was = known.get(t.content);
+      if (!OPEN.has(t.status) || leads(t) || !(waiting ? was && was !== "abandoned" : nativeOpen(was)))
+        continue;
       const by = delegatedTask(t) ? { delegate: delegates.liveHolder(ref) } : { owner: t.owner };
-      memory().lead.push({ key: `stays:${ref}:${t.content}`, line: leftHeldLine(t.content, ref, by, dropped) });
+      memory().lead.push({ key, line: waiting ? stayedOpenLine([`${ref} ("${t.content}")`]) : leftHeldLine(t.content, ref, by, dropped) });
     }
     const releaseLinks = holdLinks();
     try {
@@ -11967,6 +11997,7 @@ function createNativeMirror(e) {
     } finally {
       nameCompletedAway(ctx, nativeItems(phases), failures);
       passing = false;
+      e.tellReopened(job);
       if (renames.length)
         pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
       if (persist(job))
@@ -12308,6 +12339,7 @@ function createNativeMirror(e) {
   };
   return {
     pastOf: (snapshot) => ({ ...nativeMemory(undefined), past: nativeMemory(snapshot?.native).past }),
+    passing: () => passing,
     moved,
     made,
     renameRefs,
@@ -13083,11 +13115,15 @@ function repoName(path, data, cwd) {
   return (text(data.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, "");
 }
 var usedAsWritten = (name) => !!name && !name.startsWith("-");
-function inferredName(path, data, cwd) {
+function inferredName(path, data, cwd, readable) {
   if (typeof data.named === "string")
     return data.named;
-  if (typeof data.project === "string" && usedAsWritten(data.project) && (typeof data.alias !== "string" || data.alias.startsWith("local://")))
-    return data.project;
+  if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
+    if (usedAsWritten(data.project))
+      return data.project;
+    if (readable)
+      return refName(data.project);
+  }
   return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
 function blockersFor(phase, tasks, order) {
@@ -13674,7 +13710,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   }
   const runMade = (t) => !!options.workflow?.owns(t.phase);
   const defaultPhase = () => [...state.plan.tasks].reverse().find((t) => !runMade(t))?.phase ?? "Tasks";
-  const planTasks = (children, parent) => tasksOf(children.filter((c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
+  const finishedSinceRemoval = (c) => c.status === "closed" && c.closed_reason === "done" && c.metadata?.[META.removed] === true && c.metadata[META.status] === "abandoned";
+  const planTasks = (children, parent) => tasksOf(children.filter((c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true || finishedSinceRemoval(c))), parent, {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
     holder: (c) => heldBySession(c, state.ownSessions),
     owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref)
@@ -13692,6 +13729,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         task.blocker = undefined;
       } else if (task.status !== "completed")
         continue;
+      delete task.reopened;
       task.shut = true;
     }
   }
@@ -13854,7 +13892,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   }
   async function tidyChildren(job, children, parent, cwd, done) {
     for (const child of children) {
-      if (child?.status !== "closed")
+      if (child?.status !== "closed" || finishedSinceRemoval(child))
         continue;
       const ref = qualifiedRef(child, parent);
       if (done.has(ref))
@@ -13910,7 +13948,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     if (!isLeadCall(job))
       return;
     for (const child of children) {
-      if (child.status === "closed" || child.metadata?.[META.removed] !== true)
+      if (child.status === "closed" && !finishedSinceRemoval(child) || child.metadata?.[META.removed] !== true)
         continue;
       const ref = qualifiedRef(child, parent);
       if (delegates.holds(ref) || heldBySession(child, state.ownSessions))
@@ -14029,14 +14067,15 @@ ${task.content}` : task.ref || task.content;
     }
   }
   function tellReopened(job) {
-    if (!options.mirror || !isLeadCall(job))
+    if (!options.mirror || nativeMirror.passing() || !isLeadCall(job))
       return;
+    mem.lead.unqueue("reopened:");
     for (const task of state.plan.tasks) {
       const key = `reopened:${windowKey(task)}`;
       if (!task.reopened)
         mem.lead.untell(key);
       else if (OPEN.has(task.status) && leads(task) && task.reopened === state.native.prev.get(task.content))
-        tellLead(key, reopenedLine(task.content, task.ticket ?? task.ref, wording.list, task.reopened === "abandoned"));
+        tellLead(key, reopenedLine(task.content, task.ticket ?? task.ref, wording.list, task.reopened === "abandoned", wording.advice.dropAgain));
     }
   }
   async function load(job, cwd) {
@@ -14079,9 +14118,9 @@ ${task.content}` : task.ref || task.content;
       await learnActor(job, cwd, state.plan.parent, children);
       const done = new Set;
       const followed = await followTickets(job, cwd, children, done);
+      await unmarkReopened(job, children, state.plan.parent, cwd);
       await tidyChildren(job, children, state.plan.parent, cwd, done);
       await rewaitChildren(job, children, state.plan.parent, cwd);
-      await unmarkReopened(job, children, state.plan.parent, cwd);
       state.plan.tasks = byPhase(withNamed(planTasks(children, state.plan.parent)), loadedPhases);
       noteAppeared();
       tellRecordedStates(job);
@@ -14226,7 +14265,7 @@ ${task.content}` : task.ref || task.content;
     const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
     if (configured)
       return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
-    return { project: inferredName(path, state.refusal, cwd), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
+    return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
   }
   async function tellOldProject(job, ctx, cwd, planned) {
     if (!isCurrentLead(ctx))
@@ -14234,22 +14273,37 @@ ${task.content}` : task.ref || task.content;
     try {
       const found = await findKataToml(platform, path.resolve(cwd));
       const name = found && projectOfToml(found.text);
-      if (!name || !usedAsWritten(name) || refName(name) === name || mem.lead.known(`old-project:${name}`))
+      if (!name || !usedAsWritten(name) || refName(name) === name)
+        return;
+      const nothing = `old-project-none:${found.folder}:${name}`;
+      if (mem.lead.known(nothing))
         return;
       if (planned === undefined ? state.refusal && setting("KATA_DEFAULT_PROJECT")?.trim() : planned !== name)
         return;
       const former = new Set([refName(name), slug(name.replace(/\.git$/, ""), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace"]);
       former.delete(name);
       const held = await kata.projects(job, cwd, true);
+      let exists = held.some((p) => p.name === name), left = false;
       for (const old of former) {
-        if (!held.some((p) => p.name === old))
+        const project = held.find((p) => p.name === old);
+        if (!project)
           continue;
-        const open = await folders.openWork(job, old, found.folder, cwd);
-        if (!open.length)
+        const move = `old-project-move:${name}:${old}`, rename = `old-project-rename:${name}:${old}`;
+        if (mem.lead.known(move) || !exists && mem.lead.known(rename)) {
+          left = exists = true;
           continue;
-        tellLead(`old-project:${name}`, held.some((p) => p.name === name) ? oldProjectMoveLine(old, name, open) : oldProjectRenameLine(old, name), ctx);
-        return;
+        }
+        const { refs, sole } = await folders.openWork(job, project, found.folder, cwd);
+        if (!refs.length)
+          continue;
+        if (!exists && sole)
+          tellLead(rename, oldProjectRenameLine(old, name), ctx);
+        else
+          tellLead(move, oldProjectMoveLine(old, name, refs, !exists), ctx);
+        left = exists = true;
       }
+      if (!left)
+        mem.lead.once(nothing);
     } catch (error) {
       debug(error);
     }
@@ -15037,7 +15091,9 @@ ${task.content}` : task.ref || task.content;
   }
   const finished = (issue) => closedTaskStatus(issue.closed_reason) === "completed";
   const restorable = (issue, title) => !finished(issue) && issue.title.trim() === title.trim() && loaded.some((c) => c.uid === issue.uid);
-  async function otherStep(job, { ref, issue, replayed, adopted }, content, cwd, open, since) {
+  async function otherStep(job, { ref, issue, replayed, adopted }, phase, content, cwd, open, since) {
+    if ((replayed || adopted) && typeof issue.metadata?.[META.phase] === "string" && issue.metadata[META.phase] !== phase)
+      return true;
     if (issue.status === "closed")
       return (open || Date.parse(issue.closed_at ?? "") < since) && !restorable(issue, content);
     if (!replayed && !adopted)
@@ -15109,7 +15165,7 @@ ${task.content}` : task.ref || task.content;
         continue;
       }
       const past = created.issue.uid;
-      if (keyed || spent.has(past) || !await otherStep(job, created, content, cwd, OPEN.has(status), since))
+      if (keyed || spent.has(past) || !await otherStep(job, created, phase, content, cwd, OPEN.has(status), since))
         break;
       spent.add(past);
       key = `${base}:after:${past}`;
@@ -15340,6 +15396,8 @@ ${task.content}` : task.ref || task.content;
     }
     task.revision = decision.revision;
     task.status = to;
+    if (!OPEN.has(to))
+      delete task.reopened;
     if (to === "in_progress")
       touched.seen.start(windowKey(task));
     if (!change.remove)
@@ -15850,8 +15908,22 @@ ${task.content}` : task.ref || task.content;
     state.plan.tasks = byPhase(state.plan.tasks, order);
   }
   async function renamePhases(job, cwd, renames, listedAs) {
-    const order = lastOrder(), refused = new Set;
+    const refused = [];
     let wrote = false;
+    const write = async (ref, content, from, to) => {
+      try {
+        await kata.run(job, ["meta", "set", ref, META.phase, "--", to], cwd);
+        wrote = true;
+        await rebaseClose(job, ref, cwd, 1);
+        return true;
+      } catch (error) {
+        if (outageOf(error))
+          throw error;
+        debug(error);
+        refused.push({ from, error, content });
+        return false;
+      }
+    };
     for (const task of [...state.plan.tasks.filter((t) => !t.ticket), ...state.named]) {
       const from = task.phase, to = renames.get(from), now = listedAs(task);
       if (to === undefined || runMade(task) || now !== undefined && now !== to || OPEN.has(task.status) && (task.owner || task.holder))
@@ -15866,27 +15938,23 @@ ${task.content}` : task.ref || task.content;
           mem.toldDone.add(noteKey(task, "native-done"));
         continue;
       }
-      if (!state.plan.local) {
-        try {
-          await kata.run(job, ["meta", "set", task.ref, META.phase, to], cwd);
-          wrote = true;
-          await rebaseClose(job, task.ref, cwd, 1);
-        } catch (error) {
-          if (outageOf(error))
-            throw error;
-          debug(error);
-          refused.add(from);
-          continue;
-        }
-      }
-      task.phase = to;
+      if (state.plan.local || await write(task.ref, task.content, from, to))
+        task.phase = to;
+    }
+    for (const row of state.plan.local || !state.plan.parent ? [] : loaded) {
+      const from = row.metadata?.[META.phase], to = typeof from === "string" ? renames.get(from) : undefined;
+      if (to === undefined || row.status !== "closed" || row.metadata?.[META.removed] !== true)
+        continue;
+      const ref = qualifiedRef(row, state.plan.parent), now = listedAs({ ref, content: row.title });
+      if (now === undefined || now === to)
+        await write(ref, row.title, from, to);
     }
     if (wrote)
       await load(job, cwd);
-    const kept = new Set(state.plan.tasks.map((t) => t.phase));
-    await keepShape(job, cwd, [...new Set(order.flatMap((phase) => {
+    const kept = new Set(state.plan.tasks.map((t) => t.phase)), stuck = new Set(refused.map((r) => r.from));
+    await keepShape(job, cwd, [...new Set(lastOrder().flatMap((phase) => {
       const to = renames.get(phase);
-      return to === undefined ? [phase] : kept.has(phase) ? [to, phase] : [to];
+      return to === undefined ? [phase] : stuck.has(phase) ? [phase, to] : kept.has(phase) ? [to, phase] : [to];
     }))]);
     return refused;
   }
@@ -16277,7 +16345,7 @@ ${task.content}` : task.ref || task.content;
         pending = undefined;
       if (pending) {
         try {
-          await kata.run(job, ["meta", "set", where.parent, keys.title, pending, "--if-match", String(now.revision)], where.workspace);
+          await kata.run(job, ["meta", "set", where.parent, keys.title, "--if-match", String(now.revision), "--", pending], where.workspace);
           pending = undefined;
         } catch (error) {
           debug(error);
@@ -18129,6 +18197,7 @@ ${planText}` : planText;
     holdLinks,
     renamePhases,
     followList,
+    tellReopened,
     issues,
     plan,
     unassigned,
@@ -19118,7 +19187,8 @@ var WORDING = {
     reminderTicket: "Ticket action: finish it and mark its item completed; the ticket stays open for its review, so do not close it.",
     reminderStop: "If the user asked you to stop or pause, keep the remaining items pending and stop.",
     tasks: "todo_list items",
-    nextCall: "todo_list call"
+    nextCall: "todo_list call",
+    dropAgain: "send it pending, then cancelled"
   },
   todoRules: (lead) => listRules({
     list: "todo_list",
