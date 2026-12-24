@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -17,11 +19,13 @@ import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } fro
 import { registerKataCommand } from "../core/kata-command";
 import { guardCall } from "./guard-call";
 import { DESCRIPTION, TODO_WORDING } from "../core/wording";
-import { createPiChild, type ChildParent } from "../core/pi-child";
-import { debugTo, transcriptEnv, type Platform } from "../core/platform";
+import { carriesReport, childEnd, createPiChild, endRecorded, type ChildEnd, type ChildParent } from "../core/pi-child";
+import { isUnusable, NO_JOB } from "../core/kata-cli";
+import { debugTo, transcriptEnv, waitAtMost, type Platform } from "../core/platform";
+import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
 import { hostSettings, INTERNAL_ENV, type HostId } from "../core/settings";
 import { PLUGIN_VERSION } from "../core/version";
-import { execKata, nodePlatform, spawnEvents } from "../core/node-host";
+import { execKata, nodePlatform, processAlive, spawnEvents } from "../core/node-host";
 import { recordStore, spawnText } from "../core/delegates";
 import { describe, type StoredDelegate } from "../core/delegate-record";
 import { delegateKeys, isSessionAddress, lastText, textOf } from "../core/model";
@@ -62,7 +66,37 @@ function nativeActive(cwd: string, capability: "contract" | "attention"): boolea
 	return false;
 }
 
-type PiParent = ChildParent & { pid: number; provider?: string; model?: string; thinking?: string };
+// `ends`: the lead session that reads the ends saved by a child of this child, which no one else does.
+type PiParent = ChildParent & { pid: number; ends?: string; provider?: string; model?: string; thinking?: string };
+
+const agentDir = () => process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+// Where a child leaves an end Kata has not recorded, for its lead session.
+const endsDir = (leadSession: string) => path.join(agentDir(), "kata-ends", encodeURIComponent(leadSession));
+// Removes this child's older files in `dir` whose reports `record`, now settled, posted with its own: the lead would post them a second time.
+function dropCarried(dir: string, record: StoredDelegate, debug: (error: unknown) => void) {
+	try {
+		for (const name of readdirSync(dir)) {
+			if (!name.startsWith(`${encodeURIComponent(record.id)}.`) || !name.endsWith(".json")) continue;
+			const { end }: ChildEnd = JSON.parse(readFileSync(path.join(dir, name), "utf8"));
+			if (end.report && carriesReport(record, end.report)) rmSync(path.join(dir, name), { force: true });
+		}
+	} catch (error) { debug(error); }
+}
+// Drops the ends, half-written files and folders no lead has read for `SESSION_KEEP_DAYS`, and `own`'s folder once empty.
+function pruneEnds(own: string) {
+	const root = path.dirname(endsDir(own)), before = Date.now() - SESSION_KEEP_DAYS * 86_400_000;
+	let folders: string[];
+	try { folders = readdirSync(root); } catch { return; }
+	for (const folder of folders) {
+		const dir = path.join(root, folder);
+		try {
+			const idle = statSync(dir).mtimeMs < before;
+			for (const name of readdirSync(dir)) if (statSync(path.join(dir, name)).mtimeMs < before) rmSync(path.join(dir, name), { force: true });
+			// Fails while the folder holds anything.
+			if (idle || dir === endsDir(own)) rmdirSync(dir);
+		} catch { /* not empty, or removed by another process first */ }
+	}
+}
 
 // The marker a main session exports to the children it starts; a child accepts one that names another process.
 const [PARENT_VAR] = INTERNAL_ENV;
@@ -87,8 +121,7 @@ function boundParent(): PiParent | undefined {
 
 // pi-subagents' API for loading this file into the children a session starts. Found next to kata-pi, else in pi's package folder; none when pi-subagents is not installed.
 async function requiredChildApi(): Promise<((input: { sessionId: string; extensions: { id: string; path: string }[] }) => { dispose(): void }) | undefined> {
-	const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
-	for (const from of [import.meta.url, path.join(agentDir, "npm", "package.json")]) {
+	for (const from of [import.meta.url, path.join(agentDir(), "npm", "package.json")]) {
 		// The specifier resolves at run time from either folder, so a static import cannot name it.
 		try { return (await import(pathToFileURL(createRequire(from).resolve("pi-subagents/required-child-extensions")).href)).registerRequiredChildExtensions; }
 		catch { /* not installed there */ }
@@ -106,7 +139,9 @@ const runsInOmp = (pi: ExtensionAPI): boolean => !!(pi as any).zod;
 // A child pi started without its own model flags runs on the parent's model,
 // not on the configured default (which may have no working login).
 function inheritsModel(argv: string[]): { model: boolean; thinking: boolean } {
-	return { model: !argv.some(a => /^--(?:model|models|provider)(?:=|$)/.test(a)), thinking: !argv.some(a => /^--thinking(?:=|$)/.test(a)) };
+	// Everything after `--` is the prompt.
+	const end = argv.indexOf("--"), flags = end < 0 ? argv : argv.slice(0, end);
+	return { model: !flags.some(a => /^--(?:model|models|provider)(?:=|$)/.test(a)), thinking: !flags.some(a => /^--thinking(?:=|$)/.test(a)) };
 }
 
 // A command that runs pi (by name or path) in command position, behind any prefix the shell lexer skips (`env`, `nohup`, `timeout 5`, assignments),
@@ -175,14 +210,19 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const { parentMarker: marker, ...record } = data;
 		return { record, marker };
 	}
+	// A lead's: the records of the ends its children left for it.
+	const left = new Map<string, StoredDelegate>();
 	const store = recordStore(
-		() => new Map<string, StoredDelegate>(current ? [[current.id, current]] : []),
+		() => role.kind === "child" ? new Map<string, StoredDelegate>(current ? [[current.id, current]] : []) : left,
 		ctx => {
 			const session = ctx.sessionManager.getSessionId();
 			if (!current || describe(current).sessionId !== session) current = savedOf(ctx)?.record ?? current;
 			return current && describe(current).sessionId === session ? current : undefined;
 		},
-		record => { current = record; pi.appendEntry(DELEGATE_ENTRY, { ...record, parentMarker: childParent() }); },
+		record => {
+			if (role.kind !== "child") { left.set(record.id, record); return; }
+			current = record; pi.appendEntry(DELEGATE_ENTRY, { ...record, parentMarker: childParent() });
+		},
 	);
 	const { Type } = await import("typebox");
 	const piVersion = await import("@earendil-works/pi-coding-agent").then(host => host.VERSION, () => undefined);
@@ -214,6 +254,75 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 
 	const piChild = createPiChild({ namespace: NAMESPACE, core, sessionName: () => pi.getSessionName(), chosenTeammate: () => instanceEnv.get("KATA_TEAMMATE"), debug });
 
+	// What started a child whose join has not succeeded, to join with at its next tool call.
+	let unjoined: string | undefined, joining: { text: string; done: Promise<void> } | undefined;
+	// Set once the child's session ends: a join still in flight then makes no assignment.
+	let ending = false;
+	// A prompt started a run in this instance. Without one, a child whose record is settled has no end to save: its last text is an earlier run's report.
+	let ran = false;
+	// A join that succeeded only at a tool call: the assignment goes with that call's result.
+	let untold = false;
+	// One join at a time. A prompt that arrives while one runs is joined with after it, not taken for joined by it.
+	function join(ctx: ExtensionContext): Promise<void> {
+		const text = unjoined!;
+		if (joining?.text === text) return joining.done;
+		const before = joining?.done.catch(() => undefined);
+		const attempt = async () => {
+			await before;
+			// A join that waited behind another may find the session ended.
+			if (ending) return;
+			const child = childParent()!;
+			// The child's teammate and inbox go to every later Kata call (bash included) before its record is applied and its session binds.
+			const joined = await piChild.join(ctx, child, text);
+			if (ending) return;
+			instanceEnv.set("KATA_TEAMMATE", joined.teammate);
+			instanceEnv.set("KATA_INBOX_USER", joined.inbox);
+			if (joined.parent) { child.ref = joined.parent.ref; child.label ??= joined.parent.label; }
+			await joined.begin();
+			if (unjoined === text) unjoined = undefined;
+			syncTodoTool(ctx);
+		};
+		const entry: NonNullable<typeof joining> = { text, done: attempt().finally(() => { if (joining === entry) joining = undefined; }) };
+		joining = entry;
+		return entry.done;
+	}
+	const rejoin = async (ctx: ExtensionContext) => {
+		if (!childParent() || unjoined === undefined) return;
+		try { await join(ctx); exportParent(ctx); untold = true; }
+		catch (error) { debug(error); }
+	};
+
+	// The child's end goes to a file before the settle is tried, so that neither an outage nor a killed process loses it.
+	function saveEnd(leadSession: string, saved: ChildEnd): string | undefined {
+		const file = path.join(endsDir(leadSession), `${encodeURIComponent(saved.record.id)}.${saved.end.end}.json`);
+		try {
+			mkdirSync(path.dirname(file), { recursive: true });
+			writeFileSync(`${file}.tmp`, JSON.stringify({ pid: process.pid, ...saved }));
+			renameSync(`${file}.tmp`, file);
+			return file;
+		} catch (error) { debug(error); return undefined; }
+	}
+	// Ends this process has handed to the core.
+	const takenEnds = new Set<string>();
+	// `all`: the lead is shutting down, so it also takes the end of a child still exiting: a file is complete once it has its name.
+	function recordEnds(ctx: ExtensionContext, all = false) {
+		if (role.kind === "child" || shared) return;
+		const dir = endsDir(ctx.sessionManager.getSessionId());
+		let names: string[];
+		try { names = readdirSync(dir).filter(name => name.endsWith(".json")); }
+		catch { return; }
+		for (const name of names) {
+			const file = path.join(dir, name);
+			try {
+				const { pid, record, end }: ChildEnd & { pid: number } = JSON.parse(readFileSync(file, "utf8"));
+				// A child still running is still settling it.
+				if (takenEnds.has(end.end) || !all && pid !== process.pid && processAlive(pid)) continue;
+				takenEnds.add(end.end);
+				core.delegates.restore([record], NO_JOB, undefined, [{ ...end, done: () => rmSync(file, { force: true }) }]);
+			} catch (error) { debug(error); }
+		}
+	}
+
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
 	// pi diffs the `kata_todo` section against the last one the conversation holds and appends a changed one. `placed`: the text last given to pi (null: none, undefined: not known since the conversation changed).
 	// `held`: the plan section text of the lead's last `todo` result, which the model already read.
@@ -227,6 +336,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const own = agent();
 		if (child && !own?.ref) return { ...child, via: instanceEnv.get("KATA_TEAMMATE") };
 		return { pid: process.pid, sessionId: ctx.sessionManager.getSessionId(),
+			...(child ? { ends: child.ends ?? child.sessionId } : shared && initial ? { ends: initial.ends ?? initial.sessionId } : {}),
 			ref: child ? own?.ref : lead.parent || explicit,
 			workspace: child ? own?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? own?.binding?.label || child.label : lead.label,
@@ -339,6 +449,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		await waitAtMost(rejoin(ctx), LIMITS.unmarkWaitMs, debug, platform);
 		if (childParent() && current) await core.delegates.used(current.id);
 		const guarded = guardCall(event.toolName, event.input);
 		const refused = guarded && await core.tools.refGuard(ctx, guarded);
@@ -362,7 +473,12 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (subagent) { const refused = await subagentCall(event, ctx); if (refused) return refused; }
 		if (!bash || !childParent()) return;
 		const own = agent();
-		if (!own) return { block: true, reason: CHILD_UNBOUND };
+		if (!own) {
+			// The join keeps failing: work that needs no Kata goes on untracked, and each later call tries the join again.
+			if (core.shell.runsKata(event.input.command as string)) return { block: true, reason: CHILD_UNBOUND };
+			if (shared) event.input.command = `${sharedPrefix(ctx)}${event.input.command}`;
+			return;
+		}
 		try {
 			const command = await core.shell.route(ctx, event.input.command as string, { delegate: own.id, ...(shared ? { env: { KATA_INBOX_USER: instanceEnv.get("KATA_INBOX_USER") ?? "" } } : {}) });
 			// Any process this command starts inherits the lead's environment: give it this child's identity, not the lead's.
@@ -370,15 +486,23 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		}
 		catch (error) { return { block: true, reason: String(error) }; }
 	});
-	pi.on("tool_result", async (event, ctx) => {
+	// A call another extension blocked or the user aborted ends with no `tool_result`: what it reserved is freed when its execution ends.
+	const released = (event: { toolName: string; toolCallId: string }) => {
 		if (event.toolName === "subagent" || event.toolName === "subagent_launch") { core.delegates.release(event.toolCallId); reservedCalls.delete(event.toolCallId); }
+	};
+	pi.on("tool_execution_end", released);
+	pi.on("tool_result", async (event, ctx) => {
+		released(event);
+		if (event.toolName === "subagent" || event.toolName === "subagent_launch") recordEnds(ctx);
 		const next = await core.tools.result(ctx, { ...toolResultOf(event), details: undefined });
 		if (role.kind !== "child") lead = next;
 		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 		const kept = role.kind === "child" || event.parentToolCallId || event.toolName === TODO ? undefined : await core.tools.keptClaim(ctx);
 		// Under Kata's native adapter the inbox is Kata's to deliver.
 		const notice = event.parentToolCallId || role.kind === "fell-back" || nativeSupplies(ctx.cwd) ? undefined : core.tools.inbox(ctx);
-		const added = [kept, notice].filter((text): text is string => !!text);
+		const assignment = untold ? (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.assignment : undefined;
+		untold = false;
+		const added = [assignment, kept, notice].filter((text): text is string => !!text);
 		if (added.length) return { content: [...event.content, ...added.map(text => ({ type: "text" as const, text }))], structuredContent: event.structuredContent };
 	});
 
@@ -402,19 +526,17 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const prepare = async () => {
 			const child = childParent();
 			if (child) {
-				// The child's teammate and inbox go to every later Kata call (bash included) before its record is applied and its session binds.
-				const joined = await piChild.join(ctx, child, startingText(event));
-				instanceEnv.set("KATA_TEAMMATE", joined.teammate);
-				instanceEnv.set("KATA_INBOX_USER", joined.inbox);
-				if (joined.parent) { child.ref = joined.parent.ref; child.label ??= joined.parent.label; }
-				await joined.begin();
-				syncTodoTool(ctx);
+				ran = true;
+				unjoined = startingText(event);
+				untold = false;
+				await join(ctx).catch(error => { if (!isUnusable(error)) throw error; debug(error); });
 			}
 			exportParent(ctx);
 			const native = nativeSupplies(ctx.cwd);
 			if (native) core.session.stopInbox();
 			const { sections: text, lead: next } = await core.session.beforePrompt(ctx, { contract: !native, inbox: !native });
 			if (role.kind !== "child") lead = next;
+			recordEnds(ctx);
 			const sections = event.systemPromptOptions.sections;
 			if (text.contract) sections[PROMPT_TAGS.contract] = text.contract;
 			if (text.inbox) sections[PROMPT_TAGS.inbox] = text.inbox;
@@ -504,6 +626,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			if (switched && inherit.thinking && parent.thinking) pi.setThinkingLevel(parent.thinking as any);
 		}
 		follow(next, ctx);
+		recordEnds(ctx);
+		if (role.kind !== "child" && !shared) pruneEnds(ctx.sessionManager.getSessionId());
 		if (role.kind === "main" && !shared) {
 			childLoading?.dispose(); childLoading = undefined;
 			const register = await requiredChildApi();
@@ -531,18 +655,34 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		asides.contextLost();
 		childLoading?.dispose(); childLoading = undefined;
 		// The transcript pair is not cleared here: pi fires this on the old instance for reload/new/resume/fork, then the new instance's session_start in the same process, and a slow cleanup would delete the new pair. session_start overwrites it and process exit ends the rest.
+		const reloading = event?.reason === "reload";
+		const assistant = (ctx.sessionManager.getBranch() as any[]).filter(e => e.type === "message" && e.message?.role === "assistant");
+		const report = lastText(assistant.map(e => e.message.content));
+		// The end is on disk before anything asks Kata. A child that never joined is not joined now: the lead places its report.
+		const child = reloading ? undefined : childParent();
+		const end = randomUUID();
+		let file: string | undefined;
+		if (child) {
+			ending = true;
+			const ended = current ?? (unjoined !== undefined && report ? piChild.unjoined(ctx, child) : undefined);
+			if (ended && (ran || !describe(ended).settled)) file = saveEnd(child.ends ?? child.sessionId, childEnd(ended, report, end));
+		} else if (!reloading) recordEnds(ctx, true);
 		const record = childParent() ? current : undefined;
 		// A fork into a saved session gets the source's tasks at its start (its header names the source); an in-memory one cannot, so they are released.
 		const closing: ShutdownReason = event?.reason === "reload" ? { kind: "reload" } : event?.reason === "fork" && !!event.targetSessionFile ? { kind: "fork", leave: tasks => { forkSources.set(tasks.session, tasks); } } : { kind: "end" };
-		const assistant = (ctx.sessionManager.getBranch() as any[]).filter(e => e.type === "message" && e.message?.role === "assistant");
-		const report = lastText(assistant.map(e => e.message.content));
 		// A reload continues the same session: the child reports what it has said and has not exited.
 		const settle = async () => {
-			if (event?.reason === "reload") { if (report) await core.delegates.apply({ type: "reported", id: record!.id, text: report }); }
-			else await core.delegates.exit(record!.id, { outcome: "ended", report });
+			if (reloading) { if (report) await core.delegates.apply({ type: "reported", id: record!.id, text: report }); }
+			else await core.delegates.exit(record!.id, { outcome: "ended", report, end });
 		};
 		// pi goes on with both in this process, so neither ends the attention; a fork it cannot hand tasks to keeps it too.
 		if (event?.reason === "reload" || event?.reason === "fork") closing.keepAttention = kept => { keptAttention.value = kept; };
 		await core.session.shutdown(ctx, record ? { kind: "end", delegate: { settle } } : closing);
+		// Only whoever recorded this very end removes it; a child that never joined recorded nothing.
+		if (file && record && unjoined === undefined && endRecorded(record, end)) {
+			rmSync(file, { force: true });
+			dropCarried(path.dirname(file), record, debug);
+		}
+		if (!childParent() && !reloading && !shared) pruneEnds(ctx.sessionManager.getSessionId());
 	});
 }

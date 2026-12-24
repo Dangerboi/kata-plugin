@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { KataExec } from "../core/plan-lead";
 import type { SavedEntry } from "../core/host-types";
 import { readable } from "../core/saved-state";
+import type { RawEnd, SavedDelegate } from "../core/delegate-record";
 import type { HostId, HostSettings } from "../core/settings";
 
 import type { UserMessage } from "@deepseek-ai/dsh-llm";
@@ -44,12 +45,14 @@ export function createKataExec(subprocess: Subprocess, settings: HostSettings, s
 
 // What the adapter saves per lead session: the core's entries, the folder they belong to, the contents of the last list Kata
 // accepted from each session that plans (the lead, a delegate under its issue), and whether the session ended with work left.
-export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; /** What the lead's model holds of the inbox section (`Ledger.exportTold`): a resumed conversation still has it. */ inbox?: Record<string, string>; ended?: true; /** When it ended with no work left, kept only for a told inbox request: the sweep removes the record `SESSION_KEEP_DAYS` later. */ endedAt?: number; /** The session's end started and has not finished: a start that finds it finishes the end (the automatic parent's close is no pending work of its own). */ ending?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
+export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; /** What the lead's model holds of the inbox section (`Ledger.exportTold`): a resumed conversation still has it. */ inbox?: Record<string, string>; ended?: true; /** When it ended with no work left, kept only for a told inbox request: the sweep removes the record `SESSION_KEEP_DAYS` later. */ endedAt?: number; /** The session's end started and has not finished: a start that finds it finishes the end (the automatic parent's close is no pending work of its own). */ ending?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number; /** Ends of subagents the core has not recorded yet. */ ends?: RawEnd[]; /** Runs still going at a reload of which the entries hold nothing. */ running?: SavedDelegate[] };
 
 const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;
 	return !!saved && typeof saved === "object" && typeof saved.directory === "string" && Array.isArray(saved.entries)
 		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string" && readable(NAMESPACE, entry))
+		&& (saved.ends === undefined || (Array.isArray(saved.ends) && saved.ends.every(end => !!end && typeof end.id === "string" && typeof end.end === "string" && typeof end.outcome === "string")))
+		&& (saved.running === undefined || (Array.isArray(saved.running) && saved.running.every(record => !!record && typeof record.id === "string")))
 		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
 };
 // The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`). Version 1 is the first that stored anything.

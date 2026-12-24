@@ -33,6 +33,13 @@ test("an operation reads an issue once until something in the process writes; ou
   expect(shows).toEqual(["p#a", "p#a", "p#a", "p#a", "p#a"]);
 });
 
+test("a call that names its own teammate is not given the session's, which Kata would take instead", () => {
+  const kata = createKata({ path: nodePlatform.path, exec: async () => ({ code: 0, stdout: "" }), executable: "kata", teammate: () => "lead-1", ctx: () => "latest", session: () => "session", debug() {} });
+  const teammates = (args: string[]) => kata.argv(args, "/w").filter((_, i, all) => all[i - 1] === "--teammate");
+  expect(teammates(["comment", "p#a", "--teammate", "agent-1", "--body", "done"])).toEqual(["agent-1"]);
+  expect(teammates(["comment", "p#a", "--body", "done"])).toEqual(["lead-1"]);
+});
+
 test("a job held after its operation ended reads Kata again", async () => {
   const { kata, shows } = client();
   // Like a retry timer armed during a tool call: the callback holds the operation's job.

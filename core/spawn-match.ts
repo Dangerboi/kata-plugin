@@ -1,7 +1,7 @@
 import { heldMessage, type Plan, type Task } from "./model";
 import { OPEN } from "./status";
 import { taskMarker, taskMarkers } from "./delegate-text";
-import type { Resemblance } from "./delegate-record";
+import type { Refused, Resemblance } from "./delegate-record";
 import type { ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef, itemPrefix, ticketAction } from "./refs";
 
@@ -67,10 +67,13 @@ export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<
 	return { tasks: namedTasks(tasks, text, parent, former), tickets: qualifiedRefs(text, projects).filter(ref => !isParent(ref, parent) && !former?.has(ref) && !tasks.some(t => isIssue(ref, t.ref) || (OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket)))) };
 }
 
-// Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
+// Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one. `taken`: the item another agent already has.
 export class Refusal extends Error {
-	constructor(message: string, readonly targets?: string[], readonly missing?: string) { super(message); }
+	constructor(message: string, readonly targets?: string[], readonly missing?: string, readonly taken?: string) { super(message); }
 }
+// What a refused delegate's record keeps of why, which says where its report goes.
+// None for a refusal that names no item to report on: that run is an untracked one, which reports on the plan parent.
+export const refusedOf = ({ targets, taken }: Refusal): Refused | undefined => taken ? { targets: [taken], taken: true } : targets && { targets };
 
 // What a spawn works. No `ref`: nothing, so its delegate is untracked. `blocked`: the spawn named a blocked item, which is not claimed, started or moved,
 // so its delegate is untracked and reports on that item's issue (its ticket for a ticket item); `workspace` is where that issue lives, set by whoever
@@ -196,8 +199,8 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 		// An agent of the holder's own group works an issue of the item instead.
 		// A blocked item takes no one: its agent runs untracked and reports on it.
 		if (!task.holder && shares?.(task.ref)) return task.status === "blocked" ? (plan.local ? {} : { blocked: { ref: task.ref } }) : { shares: task.ref, title: task.content, ...contextOf(task.ref) };
-		if (taken.has(task.ref) || task.delegated) throw new Refusal(ALREADY("Plan task", task.ref, wording));
-		if (task.holder) throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`);
+		if (taken.has(task.ref) || task.delegated) throw new Refusal(ALREADY("Plan task", task.ref, wording), undefined, undefined, task.ref);
+		if (task.holder) throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`, undefined, undefined, task.ref);
 		if (task.status === "blocked") return plan.local ? {} : { blocked: { ref: task.ref } };
 		return plan.local ? { wait: true, ...contextOf(task.ref) } : { ref: task.ref, title: task.content, ...contextOf(task.ref) };
 	}
@@ -206,7 +209,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	const item = named.find(t => text.toLowerCase().includes(t.content.toLowerCase())) ?? (named.length === 1 ? named[0] : undefined);
 	// A ticket item's second agent of the holder's own group works an issue of the ticket, which closes only itself; a ticket outside the plan is not shared.
 	if (taken.has(ticket) && !others[0] && item && shares?.(ticket)) return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTitle(item), ...contextOf(ticket) };
-	if (taken.has(ticket)) throw new Refusal(ALREADY("Ticket", ticket, wording));
+	if (taken.has(ticket)) throw new Refusal(ALREADY("Ticket", ticket, wording), undefined, undefined, ticket);
 	// The delegate closes the whole ticket, which would strand the lead's other open items on it.
 	const siblings = plan.tasks.filter(t => t !== item && t.ticket === ticket && OPEN.has(t.status));
 	if (siblings.length) throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map(t => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);

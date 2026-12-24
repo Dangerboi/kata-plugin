@@ -7,10 +7,13 @@ import os
 import re
 import shutil
 import threading
+import uuid
 from pathlib import Path
 
 from .client import PLUGIN_DIR, Sidecar
 
+# Names this Hermes process to the sidecar: a pid alone repeats across restarts in a container.
+PROCESS_START = uuid.uuid4().hex
 OFF_WORDS = {"0", "false", "off", "no"}
 # Large, or the conversation itself: the sidecar reads none of them.
 DROPPED = ("conversation_history", "middleware_trace", "tool_call_history")
@@ -132,7 +135,7 @@ class Plugin:
                     hook_cwd = os.getcwd()
                 except OSError:
                     hook_cwd = ""
-                hello = {"pid": os.getpid(), "dataDir": str(data_dir), "options": options, "kataHooks": self._kata_hooks(), "hookCwd": hook_cwd}
+                hello = {"pid": os.getpid(), "start": PROCESS_START, "dataDir": str(data_dir), "options": options, "kataHooks": self._kata_hooks(), "hookCwd": hook_cwd}
                 self.sidecar = Sidecar(self._argv(node), dict(os.environ), str(data_dir / "sidecar.log"), hello)
             sidecar = self.sidecar
         if sidecar is not None and sidecar.problem:

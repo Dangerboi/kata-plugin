@@ -10,8 +10,9 @@ import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt";
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
+import { randomUUID } from "node:crypto";
 import { spawnText } from "../core/delegates";
-import type { DelegateOutcome } from "../core/delegate-record";
+import { carried, type DelegateOutcome } from "../core/delegate-record";
 import { guardCall } from "./guard-call";
 import { nodePlatform } from "../core/node-host";
 import { messageOf, waitAtMost } from "../core/platform";
@@ -20,7 +21,7 @@ import { hostSettings } from "../core/settings";
 import { PLUGIN_SETS } from "../core/wording";
 import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shellOutcome, type KataMessage } from "./host";
-import { createLead, LEAD_LIMITS, type Lead } from "./lead";
+import { createLead, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
 import { owes, savedSnapshot } from "../core/saved-state";
 import { inboxSection } from "../core/session-ledger";
@@ -79,16 +80,15 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const ending = new Set<Promise<unknown>>();
 	const endingBy = new Map<string, Promise<void>>();
 	const endingLeads = new Set<Lead>();
-	// Ends of subagents that cannot be recorded yet, with their lead: an earlier exit is being taken back, or the lead's records are not back yet.
-	const unrecorded = new Map<Promise<void>, Lead>();
-	const endsRecorded = (lead: Lead) => waitAtMost(Promise.all([...unrecorded].filter(([, of]) => of === lead).map(([end]) => end)), LEAD_LIMITS.endsRecordedMs, debug, nodePlatform);
+	// By subagent, its end still being recorded: an earlier exit is being taken back, or the lead's records are not back yet. A later run takes up the record after it.
+	const recording = new Map<string, Promise<void>>();
 	let closed = false;
 	const track = <T>(work: Promise<T>): Promise<T> => { ending.add(work); void work.finally(() => ending.delete(work)); return work; };
 	// Ends the lead's session (`end`), or only lets go of it while dsh keeps it running (`suspend`).
 	const leave = (lead: Lead, how: "end" | "suspend") => {
 		if (endingLeads.has(lead)) return;
 		endingLeads.add(lead);
-		const left = track(lead[how](() => endsRecorded(lead)).catch(report.step("end")));
+		const left = track(lead[how]().catch(report.step("end")));
 		endingBy.set(lead.id, left);
 		void left.finally(() => { endingLeads.delete(lead); if (endingBy.get(lead.id) === left) endingBy.delete(lead.id); });
 	};
@@ -167,7 +167,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const seen = new Set<string>();
 	const sweeping = track((async () => {
 		await Promise.race([sweepGo, new Promise(resolve => nodePlatform.setTimer(() => resolve(undefined), SWEEP_DELAY_MS))]);
-		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !seen.has(id) && !!saved && (saved.ending || (saved.ended && owes(savedSnapshot(saved.entries, NAMESPACE)))); })
+		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !seen.has(id) && !!saved && (saved.ending || (saved.ended && (!!saved.ends?.length || owes(savedSnapshot(saved.entries, NAMESPACE))))); })
 			.sort((a, b) => (store.get(a)!.swept ?? 0) - (store.get(b)!.swept ?? 0)).slice(0, SWEEP_LIMIT);
 		for (const id of due) {
 			const saved = store.get(id);
@@ -288,7 +288,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!lead.child(agent.id).tracked) return;
 		// Taken up at a reload: its record may still be woken.
 		if (child.adopted) child.woken ??= takeBack(lead, agent.id);
-		const again = child.stepped ? lead.core.delegates.retryAssignment(agent.id, { wake: false }) : undefined;
+		// A child taken up at a reload may have lost its first step's assignment to it: it is retried too.
+		const again = child.stepped || child.adopted ? lead.core.delegates.retryAssignment(agent.id, { wake: false }) : undefined;
 		const after = child.woken && again ? Promise.all([child.woken, again]) : child.woken ?? again;
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
 		const sent = lead.core.session.ledger.unsent(agent.id, [{ name: "assignment", text: sections.assignment }]);
@@ -474,12 +475,13 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const child: Child = { local: info.local, lead, bound, bind };
 		// A child the lead already tracks (the lead's message continued it, in this process or after a restart) has no spawn call to
 		// wait for: it is bound at once, and the exit its last run recorded is taken back.
-		const continued = lead.child(info.id).tracked;
+		const earlier = recording.get(info.id), continued = !!earlier || lead.child(info.id).tracked;
 		// A child started with no `subagent` call of the lead in flight (a Workflow's agent, a continued child the lead does not track) has
 		// no spawn call to wait for either.
 		const spawned = [...spawns.values()].some(spawn => spawn.leadId === lead.id);
 		if (!info.local || continued || !spawned || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
-		if (continued) child.woken = takeBack(lead, info.id);
+		// An earlier run's end that still waits is recorded first, or it would be taken for this run's.
+		if (continued) child.woken = earlier ? earlier.then(() => takeBack(lead, info.id)) : takeBack(lead, info.id);
 		children.set(info.id, child);
 	});
 	// The lead's bind can return before its records are loaded when it is slow; a job queued behind the bind runs after it.
@@ -487,24 +489,37 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
-		const child = children.get(info.id);
+		let child = children.get(info.id);
+		// A subagent dsh listed only after the lead read which agents run: its start was never seen here, and it is taken up like the listed ones.
+		const parent = child ? undefined : leads.get(info.parentSessionId);
+		if (!child && parent && info.local) child = { ...deferred(), local: true, lead: parent, adopted: true };
 		if (!child) return;
+		const { lead, adopted, woken } = child;
 		children.delete(info.id);
 		child.bind();
+		// The child's own hand-back to the lead is its report; else its last assistant text.
+		const text = child.sent ?? blocksText(info.lastAssistantMessage);
+		const outcome = OUTCOME[info.stopReason ?? ""] ?? "failed";
+		const end = { id: info.id, end: randomUUID(), outcome, report: text, ...(outcome === "failed" ? { reason: info.stopReason ?? "the run ended" } : {}) };
+		const record = lead.records.get(info.id);
+		// Saved with the lead before anything is waited for: a plugin that unloads before it is recorded leaves it to the next instance.
+		const saved = info.local && (adopted || lead.child(info.id).tracked) ? lead.saveEnd({ ...end, ...(record ? { record: carried(record) } : {}) }).catch(report.step("store")) : undefined;
+		const earlier = recording.get(info.id);
 		// A child registered when the plugin loaded again has its record once the lead's start has put the saved ones back; one that has it does not wait for the lead's
 		// other work, unless the lead had continued it. The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
-		const recordable = (async () => { if (child.adopted && !child.lead.child(info.id).tracked) await loaded(child.lead); await (child.woken ?? (child.adopted ? takeBack(child.lead, info.id) : undefined)); })();
-		unrecorded.set(recordable, child.lead);
-		await recordable;
-		unrecorded.delete(recordable);
-		const { lead } = child;
-		// The teardown stopped waiting and let go of the lead: its state is no longer saved, so this end is dropped.
-		if (closed && leads.get(lead.id) !== lead) return;
-		if (!lead.child(info.id).tracked) return;
-		// The child's own hand-back to the lead is its report; else its last assistant text.
-		const report = child.sent ?? blocksText(info.lastAssistantMessage);
-		const outcome = OUTCOME[info.stopReason ?? ""] ?? "failed";
-		await lead.core.delegates.exit(info.id, { outcome, report, ...(outcome === "failed" ? { reason: info.stopReason ?? "the run ended" } : {}) });
+		const recorded = (async () => {
+			await earlier;
+			if (adopted && !lead.child(info.id).tracked) await loaded(lead);
+			await (woken ?? (adopted ? takeBack(lead, info.id) : undefined));
+			await saved;
+			// The teardown let go of the lead: its state is no longer saved, so this end is left to the next instance.
+			if (closed && leads.get(lead.id) !== lead) return;
+			if (lead.child(info.id).tracked) await lead.core.delegates.exit(info.id, end);
+			await lead.dropEnd(end.end);
+		})();
+		recording.set(info.id, recorded);
+		try { await recorded; }
+		finally { if (recording.get(info.id) === recorded) recording.delete(info.id); }
 	}, () => undefined));
 
 	try { ctx.commands.register({

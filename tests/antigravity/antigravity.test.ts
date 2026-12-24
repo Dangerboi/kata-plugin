@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, injected, firstTurn, shell, withBound, later } from "./antigravity-host";
@@ -353,4 +353,35 @@ test("Antigravity tells the model of a step Kata refused to create", async () =>
   const content = "- [ ] Count files\n- [ ] Refused step\n";
   await withKata(refusing.path, () => written(c, writeTask(c, content), content, "Created file."));
   expect(injected(await firstTurn(c, 1))).toContain("create refused by the test");
+});
+
+test("a task.md that cannot be read after an edit mirrors nothing, and the agent is told", async () => {
+  const c = await planned("- [ ] Count files\n- [ ] Write summary\n");
+  const write = writeTask(c, "- [ ] Count files\n");
+  await write.pre();
+  rmSync(c.task);
+  mkdirSync(c.task);
+  await write.post("Created file.");
+  expect((await childrenOf(c.id)).map(child => child.status)).toEqual(["open", "open"]);
+  expect(injected(await firstTurn(c))).toContain("could not read task.md");
+});
+
+test("an item completed while Kata was down is replayed once, stays open for its proof, and the lead is told", async () => {
+  const wrapper = wrapKata("completed-while-down");
+  await withKata(wrapper.path, async () => {
+    const c = conversation();
+    await c.event("SessionStart");
+    wrapper.kataDown();
+    const post = async (content: string) => {
+      writeFileSync(c.task, content);
+      await writeTask(c, content).post("Created file.");
+      return injected(await firstTurn(c));
+    };
+    expect(await post("- [ ] Count files\n")).toContain("not all recorded");
+    await post("- [x] Count files\n");
+    wrapper.kataDown(false);
+    expect(await post("- [x] Count files\n")).toContain("was completed while Kata was unreachable");
+    await post("- [x] Count files\n");
+    expect((await childrenOf(c.id)).map(child => [child.title, child.status])).toEqual([["Count files", "open"]]);
+  });
 });

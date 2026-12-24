@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
-import { savedSessions, type ClaudeHost } from "./claude-fixture";
+import { PROJECT, savedSessions, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, MESSAGE, unique } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
+import { daemonUnavailable } from "../support/kata-errors";
 import { claudeTodo, bash, running } from "./claude-todo-host";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
@@ -667,6 +668,33 @@ test("a task-notification prompt that is dropped leaves its wait-ended line for 
 	expect(((await h.todo({ op: "view" })).result as string)).toContain("Workflow research ended (failed)");
 });
 
+test("a failed run is told while another run holds the task, naming that run, though the host drops the notification", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reviewed task"] });
+	await h.todo({ op: "start", task: "Reviewed task" });
+	await launchWorkflow(h, "toolu_fail_a", "first");
+	await launchWorkflow(h, "toolu_fail_b", "second");
+	await h.fire("prompt.submit", { text: "<tool-use-id>toolu_fail_a</tool-use-id><status>failed</status>", wait: true, origin: { kind: "task-notification" } }, () => ({ drop: "busy" }));
+	const result = (await h.todo({ op: "view" })).result as string;
+	const line = result.split("\n").find(l => l.includes("Workflow first ended (failed)"));
+	expect(line).toContain("still waits on Workflow second");
+	expect(line).not.toContain("mark each done");
+});
+
+test("the line for an ended run names a ticket action by its ticket and row text", async () => {
+	const h = host();
+	await h.start();
+	const ticket = `${PROJECT}#${await issue("Parser ticket")}`;
+	await h.todo({ op: "init", items: [`${ticket}: build the parser`] });
+	await h.todo({ op: "start", task: `${ticket}: build the parser` });
+	await launchWorkflow(h, "toolu_row");
+	const ended = await h.prompt("<task-notification>\n<tool-use-id>toolu_row</tool-use-id>\n<status>completed</status>\n</task-notification>", "task-notification");
+	const line = ended.context.join("\n");
+	expect(line).toContain(`${ticket} ("build the parser") waited on it`);
+	expect(line).not.toContain("item:");
+});
+
 test("a Stop that ends two waits over one task names the task once", async () => {
 	const h = host();
 	await h.start();
@@ -677,4 +705,10 @@ test("a Stop that ends two waits over one task names the task once", async () =>
 	await stopWith(h, []);
 	const result = (await h.todo({ op: "view" })).result as string;
 	expect(result.split("\n").filter(line => line.includes("waited on it"))).toHaveLength(1);
+});
+
+test("todo view names the outage while Kata is unreachable", async () => {
+	const h = host({ before: async argv => argv[0] === "gh" || argv[0] === "agentsview" ? undefined : daemonUnavailable() as never });
+	await h.start();
+	expect((await h.todo({ op: "view" })).result).toContain("Kata is unreachable");
 });

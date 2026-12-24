@@ -9,7 +9,7 @@ const FILE_HOOK_MS = { antigravity: 20_000, codex: 8_000, codexEnd: 2_500 };
 // What a hook still does after its budget ends (settling, the last save) before its process is gone.
 const FILE_HOOK_SETTLE_MS = 10_000;
 
-// How long a saved session is kept after its last event (the hosts that run a process per event), or after it ended (dsh).
+// How long a saved session is kept after its last event (the hosts that run a process per event), or after it ended (dsh), and a subagent's end no lead has read.
 export const SESSION_KEEP_DAYS = 30;
 
 export const LIMITS = {
@@ -83,6 +83,8 @@ export const LIMITS = {
 	messageFileBytes: 1 << 20,
 	parentReadMs: 3000,
 	probeMs: 15_000,
+	// How long an omp todo result asks a Kata known to be down whether it is back.
+	downProbeMs: 3000,
 	gitUserMs: 1000,
 	agentHookMs: 3000,
 	// A server still loading its plugins answers `rpc.unavailable`; each wait must outlast that plus the server's own work.

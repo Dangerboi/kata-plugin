@@ -87,6 +87,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - Every pull request that tasks wait on is checked over successive session starts, not only the first ten. Thanks to @salmonumbrella ([#553](https://github.com/Dangerboi/kata-plugin/issues/553)).
 - Replacing or removing `work.pr_url` updates what the task says it waits for. Thanks to @salmonumbrella ([#524](https://github.com/Dangerboi/kata-plugin/issues/524)).
 - When two steps of one ticket wait for different pull requests, finishing one leaves the ticket waiting for the other. Thanks to @salmonumbrella ([#555](https://github.com/Dangerboi/kata-plugin/issues/555)).
+- When Kata does not answer, `todo view` says so instead of reporting that there is no plan yet. Thanks to @salmonumbrella ([#505](https://github.com/Dangerboi/kata-plugin/issues/505)).
+- A first plan made after Kata went away is kept in the session and written once Kata answers. Thanks to @salmonumbrella ([#797](https://github.com/Dangerboi/kata-plugin/issues/797)).
 
 #### Delegates
 
@@ -109,6 +111,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
 - The line that a subagent runs untracked comes with the `Agent` call's result, also when that result is ready before the spawn is. Thanks to @salmonumbrella ([#521](https://github.com/Dangerboi/kata-plugin/issues/521)).
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
+- A Workflow run that failed is told to the lead when its notification never came, and its items are free again. Thanks to @salmonumbrella ([#635](https://github.com/Dangerboi/kata-plugin/issues/635)).
+- The lines about a Workflow run name the ticket step an agent worked, not only its item id. Thanks to @salmonumbrella ([#637](https://github.com/Dangerboi/kata-plugin/issues/637)).
+- A Workflow item closes with "its report is on this issue" only when there is one. Thanks to @salmonumbrella ([#719](https://github.com/Dangerboi/kata-plugin/issues/719)).
+- The close of a Workflow agent's item is recorded under the agent's name, also when it was held back. Thanks to @salmonumbrella ([#773](https://github.com/Dangerboi/kata-plugin/issues/773)).
+- A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 
 #### Inbox and attention
 
@@ -118,6 +125,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A reread that failed after a reset, a deletion or a restore is tried again, and an update that arrived earlier no longer overwrites a newer read. Thanks to @salmonumbrella ([#611](https://github.com/Dangerboi/kata-plugin/issues/611), [#658](https://github.com/Dangerboi/kata-plugin/issues/658)).
 - The suggested `kata notify` command works when the user name has a space. Thanks to @salmonumbrella ([#804](https://github.com/Dangerboi/kata-plugin/issues/804)).
 - A `needs-human` or `stuck` mark that a person or another tool set or edited stays through start, block, done, drop, resume and the session's end. The agent is told that the question stands. Thanks to @salmonumbrella ([#529](https://github.com/Dangerboi/kata-plugin/issues/529), [#564](https://github.com/Dangerboi/kata-plugin/issues/564)).
+- The first new verdict is delivered also when the first lookup of the event log failed. Thanks to @salmonumbrella ([#627](https://github.com/Dangerboi/kata-plugin/issues/627)).
 
 #### Repository content
 
@@ -135,6 +143,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - `/kata inbox` says why the session has no inbox address of its own. Thanks to @salmonumbrella ([#778](https://github.com/Dangerboi/kata-plugin/issues/778)).
 - A request whose title is not known is listed without one instead of with an empty title. Thanks to @salmonumbrella ([#722](https://github.com/Dangerboi/kata-plugin/issues/722)).
 - A `kata close` with another command behind it labels the session in AgentsView when its output, or the session Kata recorded with it, shows that it worked. Thanks to @salmonumbrella ([#805](https://github.com/Dangerboi/kata-plugin/issues/805)).
+- `/kata refresh` says when a ticket could not be read, and which. Thanks to @salmonumbrella ([#697](https://github.com/Dangerboi/kata-plugin/issues/697)).
 
 ## [3.12.0] - 2026-12-20
 

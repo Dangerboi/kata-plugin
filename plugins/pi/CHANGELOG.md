@@ -81,6 +81,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - Every pull request that tasks wait on is checked over successive session starts, not only the first ten. Thanks to @salmonumbrella ([#553](https://github.com/Dangerboi/kata-plugin/issues/553)).
 - Replacing or removing `work.pr_url` updates what the task says it waits for. Thanks to @salmonumbrella ([#524](https://github.com/Dangerboi/kata-plugin/issues/524)).
 - When two steps of one ticket wait for different pull requests, finishing one leaves the ticket waiting for the other. Thanks to @salmonumbrella ([#555](https://github.com/Dangerboi/kata-plugin/issues/555)).
+- When Kata does not answer, `todo view` says so instead of reporting that there is no plan yet. Thanks to @salmonumbrella ([#505](https://github.com/Dangerboi/kata-plugin/issues/505)).
+- A first plan made after Kata went away is kept in the session and written once Kata answers. Thanks to @salmonumbrella ([#797](https://github.com/Dangerboi/kata-plugin/issues/797)).
 
 #### Delegates
 
@@ -98,6 +100,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - "Leave every (or any, or all) Kata issue open" in a subagent's task keeps its issue open, as "leave the Kata issue open" does. Thanks to @salmonumbrella ([#551](https://github.com/Dangerboi/kata-plugin/issues/551)).
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
+- A subagent launch that was blocked or aborted before it ran no longer leaves its item "already delegated". Thanks to @salmonumbrella ([#648](https://github.com/Dangerboi/kata-plugin/issues/648)).
+- A child whose prompt mentions `--model` after `--` keeps the lead's model. Thanks to @salmonumbrella ([#652](https://github.com/Dangerboi/kata-plugin/issues/652)).
+- A subagent that ends while Kata is unreachable has its report posted and its item handed back once Kata answers. Thanks to @salmonumbrella ([#806](https://github.com/Dangerboi/kata-plugin/issues/806)).
+- A subagent started while Kata was unreachable can run shell commands, and joins its item once Kata answers. Thanks to @salmonumbrella ([#807](https://github.com/Dangerboi/kata-plugin/issues/807)).
+- Two background subagents cannot both start on one item, and the report of a refused one is kept. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
+- A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 
 #### Inbox and attention
 
@@ -124,6 +132,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - `/kata inbox` says why the session has no inbox address of its own. Thanks to @salmonumbrella ([#778](https://github.com/Dangerboi/kata-plugin/issues/778)).
 - A request whose title is not known is listed without one instead of with an empty title. Thanks to @salmonumbrella ([#722](https://github.com/Dangerboi/kata-plugin/issues/722)).
 - A `kata close` with another command behind it labels the session in AgentsView when its output, or the session Kata recorded with it, shows that it worked. Thanks to @salmonumbrella ([#805](https://github.com/Dangerboi/kata-plugin/issues/805)).
+- `/kata refresh` says when a ticket could not be read, and which. Thanks to @salmonumbrella ([#697](https://github.com/Dangerboi/kata-plugin/issues/697)).
 
 ## [4.4.0] - 2026-12-20
 

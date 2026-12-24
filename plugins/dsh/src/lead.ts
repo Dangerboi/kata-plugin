@@ -4,7 +4,7 @@ import { PLUGIN_VERSION } from "../core/version";
 import { entryLog } from "../core/host-session";
 import { digest } from "../core/model";
 import { createPlanLead, type KataExec, type PlanLead, type Planner as BasePlanner } from "../core/plan-lead";
-import { describe, type StoredDelegate } from "../core/delegate-record";
+import { describe, unsavedRun, type RawEnd, type StoredDelegate } from "../core/delegate-record";
 import type { HostSettings } from "../core/settings";
 import type { LeadStore, SavedLead } from "./host";
 import { WORDING } from "./host-wording";
@@ -16,18 +16,18 @@ interface Accepting {
 }
 export type Planner = BasePlanner & Accepting;
 
-// How long a lead that ends waits for the ends of its subagents that cannot be recorded yet: dsh gives an exit 5 s in all.
-export const LEAD_LIMITS = { endsRecordedMs: 2000 };
-
 // dsh runs a lead and its subagents in one process, so each lead has its own core and saved record (see host.ts SavedLead).
 export interface Lead extends PlanLead<Accepting>, Accepting {
 	readonly directory: string;
 	// The session went away (`agent/disposed`): it ends as a session that may be resumed; what the core must keep stays saved, flagged as ended, else its record is removed.
-	// `endsRecorded` waits for the ends of its subagents that are still to be recorded; it runs once the lead is marked as ending, so a process that dies meanwhile leaves a record the next start finishes.
-	end(endsRecorded: () => Promise<unknown>): Promise<void>;
+	// It is marked as ending first, so a process that dies meanwhile leaves a record the next start finishes. A subagent's end not recorded yet keeps the record.
+	end(): Promise<void>;
 	// The plugin is going away while dsh keeps the session running (a config edit or reload): the session is not ended, so its delegates and plan carry on in the next instance, which takes it up as a resume.
 	// It is marked as ending, so a start that finds no taker (dsh exited too) ends it.
-	suspend(endsRecorded: () => Promise<unknown>): Promise<void>;
+	suspend(): Promise<void>;
+	// Saves a subagent's raw end at once, until the core has recorded it (`dropEnd`): the next instance records what this one did not.
+	saveEnd(end: RawEnd): Promise<void>;
+	dropEnd(end: string): Promise<void>;
 	// The session came back (`agent/created` with `source: resume`): it is no ended session any more.
 	revive(): Promise<void>;
 	// Saves what the lead's model holds of the inbox when that changed.
@@ -62,6 +62,19 @@ export function createLead(deps: LeadDeps): Lead {
 	const saved: SavedLead = structuredClone(store.get(id) ?? { directory, entries: [], accepted: {} });
 	const persist = () => store.put(id, structuredClone(saved));
 	let gone = false;
+	// The ends an earlier instance left: this one's own are recorded by their events.
+	const earlier = saved.ends ?? [];
+	// The next save drops the list: the records are this instance's from here.
+	const running = saved.running ?? [];
+	delete saved.running;
+	const dropEnd = async (end: string) => {
+		// The record that holds it is written first.
+		await log.settled();
+		if (gone || !saved.ends?.some(other => other.end === end)) return;
+		saved.ends = saved.ends.filter(other => other.end !== end);
+		if (!saved.ends.length) delete saved.ends;
+		await persist().catch(report.step("store"));
+	};
 	const log = entryLog({
 		entries: saved.entries,
 		save: async (entries: SavedEntry[]) => { if (gone) return; saved.entries = entries; await persist(); },
@@ -75,6 +88,8 @@ export function createLead(deps: LeadDeps): Lead {
 			// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
 			detached: (file, args, options) => spawnDetached(file, args, options, error => report.step("attention start")(new Error(`Kata attention skipped: ${String(error)}`))),
 			appendEntry: (type, data) => log.append(type, data),
+			ends: () => earlier.map(end => ({ ...end, done: () => void dropEnd(end.end) })),
+			leftBehind: () => ({ records: running, done: [] }),
 		},
 		recorded: record => pruneAccepted(saved, record),
 		entries: () => log.entries, settled: () => log.settled(), debug,
@@ -99,18 +114,23 @@ export function createLead(deps: LeadDeps): Lead {
 			saved.inbox = { ...(inbox === undefined ? {} : { inbox }), ...(inboxAt === undefined ? {} : { inboxAt }) };
 			if (!gone) await persist().catch(report.step("store"));
 		},
-		async end(endsRecorded) {
+		async saveEnd(end) {
+			if (gone) return;
+			saved.ends = [...saved.ends ?? [], end];
+			await persist();
+		},
+		dropEnd,
+		async end() {
 			core.delegates.releaseAll();
 			await bound;
 			try {
 				// Marked as ending before the end runs: dsh exiting (or Kata going away) in the middle, the audit of a plan with every item
 				// closed included, leaves a record the next start's sweep finishes.
 				if (!saved.ending) { saved.ending = true; await persist().catch(report.step("store")); }
-				await endsRecorded();
 				const keep = await core.session.end(ctx, { resumable: true });
 				await log.settled();
-				// Only a record that no work keeps gets a date to be removed by: open tasks, an owed close and a local plan stay.
-				if (keep || standing()) { saved.ended = true; saved.endedAt = keep ? undefined : Date.now(); delete saved.ending; await persist(); }
+				// Only a record that no work keeps gets a date to be removed by: open tasks, an owed close, an unrecorded end and a local plan stay.
+				if (keep || standing() || saved.ends) { saved.ended = true; saved.endedAt = keep || saved.ends ? undefined : Date.now(); delete saved.ending; await persist(); }
 				else await store.delete(id);
 			} finally {
 				// Kept or not, this lead is done, even when a save failed: a resume, like the next start's sweep, builds a fresh one that starts its session.
@@ -119,12 +139,13 @@ export function createLead(deps: LeadDeps): Lead {
 				deps.forget();
 			}
 		},
-		async suspend(endsRecorded) {
+		async suspend() {
 			core.delegates.releaseAll();
 			await bound;
 			try {
+				const unsaved = [...plan.records.values()].flatMap(record => unsavedRun(record) ?? []);
+				if (unsaved.length) saved.running = unsaved;
 				if (!saved.ending) { saved.ending = true; await persist().catch(report.step("store")); }
-				await endsRecorded();
 				await core.session.shutdown(ctx, { kind: "reload", quiet: true });
 				await log.settled();
 			} finally {

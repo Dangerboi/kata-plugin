@@ -12,6 +12,7 @@ test("the first agent's own done on an item whose children are open is held, rai
 	const first = await spawnOf(h, "wf_o", 1, "Implement parser module", "wf-o1");
 	const second = await spawnOf(h, "wf_o", 2, "Implement parser module", "wf-o2");
 	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	const agent = (await show(item)).issue.metadata.teammate;
 	await ran(h, "wf-o2");
 	await h.agentCall("wf-o1", "Read");
 	const closed = await agentClose(h, "wf-o1", item, "Parser written by the first agent.");
@@ -32,7 +33,8 @@ test("the first agent's own done on an item whose children are open is held, rai
 	await h.idle();
 	expect((await show(item)).issue.status).toBe("closed");
 	expect((await show(item)).issue.closed_reason).toBe("done");
-	expect((await commentsOf(item)).some(body => body.includes("Parser written by the first agent."))).toBe(true);
+	// The close, made later by the lead's process, is still the agent's.
+	expect((await show(item)).comments.find((c: { body: string; teammate?: string }) => c.body.includes("Parser written by the first agent."))?.teammate).toBe(agent);
 });
 
 test("an agent's command with more in it than the close, and a dry run, hold nothing", async () => {

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Delegates } from "../../core/delegates";
 import { EVIDENCE, expectRejection, finishes, holdKata, memoryDelegateStore, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
@@ -8,7 +9,7 @@ import { NO_JOB } from "../../core/kata-cli";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
-const { kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack } = delegatesFixture();
+const { kata, show, run, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack, resume, reportsOf, heldByAnotherDelegate } = delegatesFixture();
 
 for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
@@ -367,21 +368,10 @@ for (const [value, message] of [["needs-human", "Which API do I keep?"], ["stuck
   expect(labels(view)).toContain("needs-review");
   expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toHaveLength(1);
   expect((await bodies(ref)).join("\n")).toContain("I need an answer first.");
-  // A look that runs nothing leaves the question; a later run that works answers it, also once the lead cleared the notice.
+  // A later run that works takes the hand back's label off.
   await a.delegates.apply(a.started("own", text));
-  expect((await show(ref)).issue.metadata["work.attention"]).toBe(value);
-  for (const key of Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))) await kata(["notify", ref, "--to", key.slice("notify.".length), "--clear", "--json"]);
   await a.delegates.apply({ type: "ranTool", id: "own" });
-  const working = await show(ref);
-  expect(labels(working)).not.toContain("needs-review");
-  expect(working.issue.metadata["work.attention"]).toBe("ok");
-  expect(working.issue.metadata["work.attention_msg"]).toBeUndefined();
-  // A flag this run sets is its own question and is kept by its hand back.
-  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
-  await kata(["meta", "set", ref, "work.attention_msg", "A second question.", "--json"]);
-  await a.delegates.apply({ type: "ranTool", id: "own" });
-  await a.delegates.apply({ type: "exited", id: "own", outcome: "completed" });
-  expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe("A second question.");
+  expect(labels(await show(ref))).not.toContain("needs-review");
 });
 
 // Claude Code, OpenCode and dsh report no result of a subagent's command to the core: the route before it is all they share.
@@ -634,4 +624,179 @@ test("a follow-up takes up an item reopened after its PR merged, though a person
   await a.delegates.apply(a.started("again", text));
   await a.delegates.apply({ type: "ranTool", id: "again" });
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+// What the reports on an issue say, without their headings.
+const reported = async (ref: string) => (await reportsOf(ref)).map(comment => comment.body.slice(comment.body.indexOf("\n\n") + 2));
+
+test("the report of a delegate whose assignment failed is kept until it is posted, also by a resumed lead", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omicron widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the omicron widget");
+  fault.failing = args => args[0] === "show" && args[1] === ref;
+  await a.delegates.apply(a.started("omicron", "Build the omicron widget"));
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("omicron", { outcome: "completed", report: "Omicron findings." });
+  fault.failing = undefined;
+  const b = await resume(a);
+  await b.view();
+  expect(await reported(ref)).toEqual(["Omicron findings."]);
+});
+
+test("a delegate whose assignment failed before it was bound leaves its report on the plan parent after a restart", async () => {
+  const a = lead(); const parent = await a.plan(["Build the pi widget", "Lead step"]);
+  await a.delegates.check(["Build the pi widget"], "pi-call", undefined);
+  fault.unreachable = () => true;
+  await a.delegates.apply(a.started("pi-unbound", "Build the pi widget", { call: "pi-call" }));
+  await a.delegates.exit("pi-unbound", { outcome: "completed", report: "Pi findings." });
+  fault.unreachable = undefined;
+  const b = await resume(a);
+  await b.view();
+  expect(await reported(parent)).toEqual(["Pi findings."]);
+});
+
+test("a follow-up of a delegate whose first run left nothing to resume posts its report on the plan parent", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
+  await a.delegates.apply(a.started("quiet-scout", "Look around the repository"));
+  await a.delegates.apply({ type: "exited", id: "quiet-scout", outcome: "completed" });
+  await a.delegates.woken("quiet-scout");
+  await a.delegates.exit("quiet-scout", { outcome: "completed", report: "Found it on the second look." });
+  expect(await reported(parent)).toEqual(["Found it on the second look."]);
+});
+
+test("a tool a continued delegate runs before its queued wake counts for the new run", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the phi widget");
+  await a.delegates.apply(a.started("phi", "Build the phi widget"));
+  await a.delegates.used("phi");
+  await a.delegates.exit("phi", { outcome: "completed" });
+  await kata(["label", "rm", ref, "needs-review", "--json"]);
+  const again = a.delegates.apply(a.started("phi", "Carry on"));
+  await a.delegates.used("phi");
+  await again;
+  await a.delegates.exit("phi", { outcome: "completed" });
+  expect(labels(await show(ref))).toContain("needs-review");
+});
+
+test("a report the refused settle never posted goes with the report of the run that goes on", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi2 widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the chi2 widget");
+  await a.delegates.apply(a.started("chi2", "Build the chi2 widget"));
+  await a.delegates.used("chi2");
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("chi2", { outcome: "completed", report: "First run." });
+  fault.failing = undefined;
+  await a.delegates.woken("chi2");
+  await a.delegates.exit("chi2", { outcome: "completed", report: "Second run." });
+  expect(await reported(ref)).toEqual(["First run.\n\nSecond run."]);
+});
+
+test("after a refused settle, a run that goes on posts its report beside the first run's own comment, and not the first run's report", async () => {
+  const a = lead(); const parent = await a.plan(["Build the psi2 widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the psi2 widget");
+  await a.delegates.apply(a.started("psi2", "Build the psi2 widget"));
+  await a.delegates.used("psi2");
+  await kata(["comment", ref, "--body", "My own note.", "--teammate", "mate-psi2", "--json"]);
+  fault.failing = args => args[0] === "label";
+  await a.delegates.exit("psi2", { outcome: "completed", report: "First run." });
+  fault.failing = undefined;
+  await a.delegates.woken("psi2");
+  await a.delegates.exit("psi2", { outcome: "completed", report: "Second run." });
+  expect(await reported(ref)).toEqual(["Second run."]);
+});
+
+test("a hand back whose last write landed unanswered does not lose the next run's report", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the omega widget");
+  await a.delegates.apply(a.started("omega", "Build the omega widget"));
+  await a.delegates.used("omega");
+  fault.refuse = async (args, opts) => args[0] === "meta" && args[1] === "unset" && args[3] === DELEGATE.subagent ? (await run(args, opts.cwd), { code: 1, stdout: "", stderr: "the answer was lost" }) : undefined;
+  await a.delegates.exit("omega", { outcome: "completed", report: "First run." });
+  fault.refuse = undefined;
+  await a.delegates.woken("omega");
+  await a.delegates.exit("omega", { outcome: "completed", report: "Second run." });
+  expect(await reported(ref)).toEqual(["First run.", "Second run."]);
+});
+
+test("a woken idle teammate whose issue another took keeps the report of its next turn", async () => {
+  const a = lead(); const parent = await a.plan(["Build the san widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the san widget");
+  await a.delegates.apply(a.started("san", "Build the san widget", { isTeammate: true }));
+  await a.delegates.used("san");
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("san", { outcome: "completed", report: "First turn." });
+  fault.failing = undefined;
+  await heldByAnotherDelegate(ref, "other-holder");
+  await a.delegates.woken("san");
+  await a.delegates.exit("san", { outcome: "completed", report: "Second turn." });
+  expect(await reported(ref)).toEqual(["First turn.", "Second turn."]);
+});
+
+test("a delegate restored as lost that goes on keeps its answer, also when the rollback of the restore was refused", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sho widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the sho widget");
+  await a.delegates.apply(a.started("sho", "Build the sho widget"));
+  fault.failing = args => args[0] === "meta" && args[1] === "unset";
+  const b = await resume(a);
+  await b.view();
+  fault.failing = undefined;
+  await b.delegates.woken("sho");
+  await b.delegates.exit("sho", { outcome: "completed", report: "Answered after all." });
+  expect(await reported(ref)).toEqual(["Answered after all."]);
+});
+
+test("a report held for a run that goes on keeps the session owed", async () => {
+  const a = lead(); await a.plan(["Build the qoppa widget"]);
+  await a.delegates.apply(a.started("survey", "Look around the repository"));
+  // The session as a whole also owes its automatic parent's close.
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
+  a.delegates.holdReport("survey", "An earlier turn's findings.");
+  expect((a.delegates as unknown as Delegates).owes()).toBe(true);
+});
+
+test("a follow-up that works leaves a question a person set", async () => {
+  const text = "Build the asked widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "asked", text, "First pass.");
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
+  await a.delegates.apply(a.started("asked", text));
+  await a.delegates.apply({ type: "ranTool", id: "asked" });
+  expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" });
+});
+
+test("a report that arrives while a settle posts the one before is posted by the run that goes on", async () => {
+  const a = lead(); const parent = await a.plan(["Build the dzeta widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the dzeta widget");
+  await a.delegates.apply(a.started("dzeta", "Build the dzeta widget"));
+  await a.delegates.used("dzeta");
+  let arrived = false;
+  fault.holding = async args => { if (args[0] === "comment" && !arrived) { arrived = true; await a.delegates.apply({ type: "reported", id: "dzeta", text: "Later words." }); } };
+  fault.failing = args => args[0] === "label";
+  await a.delegates.exit("dzeta", { outcome: "completed", report: "First words." });
+  fault.holding = fault.failing = undefined;
+  await a.delegates.woken("dzeta");
+  await a.delegates.exit("dzeta", { outcome: "completed" });
+  expect((await reported(ref)).join("\n")).toContain("Later words.");
+});
+
+test("a finished record that starts over keeps the line the lead was not told", async () => {
+  const a = lead(); await a.plan(["Build the stigma widget", "Lead step"]);
+  await a.delegates.apply(a.started("wanderer", "Look around the repository"));
+  await a.delegates.apply({ type: "exited", id: "wanderer", outcome: "completed" });
+  await a.delegates.apply(a.started("wanderer", "Look around the repository"));
+  expect(await todoText(a, "Lead step")).toContain("wanderer");
+});
+
+test("a question a person set while the subagent ran stays through its follow-up", async () => {
+  const text = "Build the questioned widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "quizzed", text, "First pass.", async () => {
+    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+    await kata(["meta", "set", ref, "work.attention_msg", "Which release is this for?", "--json"]);
+  });
+  await a.delegates.apply(a.started("quizzed", text));
+  await a.delegates.apply({ type: "ranTool", id: "quizzed" });
+  expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which release is this for?" });
 });

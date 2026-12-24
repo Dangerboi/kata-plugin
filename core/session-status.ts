@@ -209,7 +209,7 @@ export function inboxText(result: InboxView): string {
 type KataStatusSource = {
 	view(ctx: any, opts?: ViewOptions): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
-	refreshPlan(ctx: any): Promise<boolean>;
+	refreshPlan(ctx: any): Promise<boolean | string[]>;
 };
 
 /** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. */
@@ -220,7 +220,11 @@ export async function kataCommand(session: KataStatusSource, ctx: any, args: str
 	return answerKataCommand(async () => {
 		const sub = parseKataCommand(args);
 		if (!sub) return { text: USAGE, failed: false };
-		if (sub === "refresh") return await session.refreshPlan(ctx) ? { text: PLAN_REFRESHED, failed: false } : { text: PLAN_NOT_REFRESHED, failed: true };
+		if (sub === "refresh") {
+			const read = await session.refreshPlan(ctx);
+			if (!read) return { text: PLAN_NOT_REFRESHED, failed: true };
+			return { text: Array.isArray(read) ? `${PLAN_REFRESHED} Kata would not show ${read.join(", ")}.` : PLAN_REFRESHED, failed: false };
+		}
 		if (sub === "inbox") return { text: inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox, harness: opts.harness, adapterLoaded: opts.adapterLoaded })), failed: false };
 		return { text: statusText(await session.view(ctx, opts)), failed: false };
 	});

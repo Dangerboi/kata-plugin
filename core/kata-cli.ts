@@ -193,9 +193,10 @@ export function createKata(env: {
 	function argv(args: string[], cwd: string, workspace = true, bare = false): string[] {
 		// --json makes every failure carry Kata's error code; the contract hook prints its own format.
 		const plain = args[0] === "agent-contract-hook" || args[0] === "version";
-		const teammate = bare ? undefined : env.teammate();
 		// Options end at `--`: what follows (a title, an item) is data, even when it reads `--json`.
 		const at = args.indexOf("--"), end = at < 0 ? args.length : at;
+		// A call that names its own teammate (a delegate's report or held close) keeps it: Kata takes the last one given.
+		const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
 		const flags = [...(plain || args.slice(0, end).includes("--json") ? [] : ["--json"]), ...(teammate !== undefined && !plain ? ["--teammate", teammate] : []), ...(workspace ? ["--workspace", env.path.resolve(cwd)] : [])];
 		return [...args.slice(0, end), ...flags, ...args.slice(end)];
 	}

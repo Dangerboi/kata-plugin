@@ -91,7 +91,7 @@ interface PlanLeadInit<P> {
 	wording: ToolWording;
 	exec: KataExec;
 	// The host's own parts of the core: where entries are appended, the transcript of a context, detached processes and the live inbox.
-	host: Pick<CoreHost, "appendEntry" | "transcript" | "detached" | "liveInbox">;
+	host: Pick<CoreHost, "appendEntry" | "transcript" | "detached" | "liveInbox" | "ends" | "leftBehind">;
 	// true once the host's cleanup deadline has passed.
 	abandoned?(): boolean;
 	// Whether the lead's session had a life before this process (a resume): false only for a session the host knows starts empty. Absent: resumed.

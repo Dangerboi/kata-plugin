@@ -72,7 +72,8 @@ export interface StartOptions {
 export interface StopOptions { signal?: AbortSignal; plain?: boolean; waiting?: boolean }
 
 export interface SessionApi {
-	refreshPlan(ctx: HostContext): Promise<boolean>;
+	// False: Kata could not be read. A list: the plan is read but for these tickets, which Kata would not show.
+	refreshPlan(ctx: HostContext): Promise<boolean | string[]>;
 	view(ctx: HostContext, options?: ViewOptions): Promise<SessionView>;
 	// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text. Undefined: Kata answers,
 	// a delegate's context, or this core already checked. Never rejects for a Kata failure. `hook`: also read Kata's agent hook for this harness and report a contract it does not supply.
@@ -222,7 +223,7 @@ export interface ChildApi {
 }
 
 // The shell as a host sees it: what reads a command, and `route`, the one call that says what a lead's or a delegate's command runs as.
-export type HostShell = Pick<KataShell, "variableCommand"> & { route: ShellRoute };
+export type HostShell = Pick<KataShell, "variableCommand"> & { route: ShellRoute; runsKata(command: string): boolean };
 
 // What the engine asks of a host's run plug-in beside the lifecycle: the core reads these where it plans, closes and lists, never the delegate lifecycle.
 export interface RunEngine {
@@ -241,7 +242,7 @@ export interface RunEngine {
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
 export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "reservedFor" | "markerBinds" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
-	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport">;
+	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport" | "restore" | "loseRuns">;
 
 export interface KataCore {
 	shell: HostShell;

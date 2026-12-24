@@ -158,6 +158,43 @@ test("a result does not wait for the plan while Kata is down, and carries none",
   await app.event("session_shutdown");
 });
 
+test("in an outage an unchanged recorded list is quiet, a changed one says it is not recorded, and the first result after recovery does not", async () => {
+  let away = false;
+  const app = host({ before: () => away ? daemonUnavailable() : undefined });
+  await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one", "Plan two"]);
+  await app.call({ op: "start", task: "Plan one" });
+  await app.settled();
+  away = true;
+  expect(textOf(await app.call({ op: "start", task: "Plan two" }))).toContain("not all recorded");
+  // Back to the list Kata holds.
+  expect(textOf(await app.call({ op: "start", task: "Plan one" }))).not.toContain("not all recorded");
+  away = false;
+  expect(textOf(await app.call({ op: "start", task: "Plan two" }))).not.toContain("not all recorded");
+  await app.event("session_shutdown");
+});
+
+test("a Kata that hangs after an outage holds a todo result for a few seconds, not for the whole apply wait", shortened(LIMITS, "todoApplyMs", 8000, shortened(LIMITS, "downProbeMs", 200, async () => {
+  let away = false, hanging = false;
+  const hung: (() => void)[] = [];
+  const app = host({ before: (args: string[]) => {
+    if (hanging && args[0] === "list") return new Promise(resolve => hung.push(() => resolve(daemonUnavailable())));
+    return away ? daemonUnavailable() : undefined;
+  } });
+  await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one"]);
+  away = true;
+  await app.call({ op: "append", items: ["Plan two"] });
+  await app.settled();
+  // Kata hangs from the moment the call is let through: only the result meets it.
+  app.beforeCommit = () => { hanging = true; return false; };
+  expect(await promptly(app.call({ op: "append", items: ["Plan three"] }))).toBe(true);
+  app.beforeCommit = undefined;
+  hanging = away = false;
+  for (const release of hung) release();
+  await app.event("session_shutdown");
+})), 30_000);
+
 test("a todo result with a Kata notice and the plan section puts the Kata lines first and the plan last", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);

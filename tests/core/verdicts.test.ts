@@ -10,14 +10,14 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 	return { event_id: id, type: "issue.commented", project_name: "proj", ...o.attributed !== undefined ? { attributed_teammate: o.attributed } : {}, issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: o.uid ?? uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no", ...o.payloadAttributed !== undefined ? { attributed_teammate: o.payloadAttributed } : {} } };
 }
-function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean; lead?: string } = {}) {
+function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean; lead?: string; headFails?: () => boolean } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
 	const timers: { fn: () => void; ms: number; session: string | undefined }[] = [];
 	const fetching: { n: number; reached: () => void }[] = [];
 	const events = o.events ?? [];
 	const deps: VerdictDeps = {
-		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } },
+		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; if (o.headFails?.()) throw new Error("head failed"); return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } },
 		events: async (after, limit) => {
 			reads.push(after);
 			for (const w of fetching.filter(w => reads.length >= w.n)) w.reached();
@@ -403,4 +403,11 @@ test("a reply written before the record was made is never hidden by it", async (
 	t.tick(2000); t.v.ownReply(uid(1), "run");
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
+});
+
+test("a head lookup that fails once is tried again at once, so a reply written before the next poll is not taken for history", async () => {
+	let failures = 1;
+	const t = harness({ events: [replyEvent(5, 1)], authors, head: 3, headFails: () => failures-- > 0 });
+	t.v.arm(); await t.v.idle();
+	expect(t.cursor()).toBe(3);
 });
