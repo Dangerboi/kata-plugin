@@ -40,7 +40,7 @@ import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
 import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls } from "./wording";
-import { isHandBackAttention } from "./delegate-text";
+import { isHandBackAttention, isStrandedAttention } from "./delegate-text";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
 import { type AgentHook } from "./agent-hook";
@@ -746,8 +746,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		try {
 			const questioned = questionedWait(meta);
 			if (questioned) { await work(job, ticket, META.wait, JSON.stringify(questioned), cwd, await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET })); return; }
-			// Somebody working on the ticket keeps its flag clear; a question, a hand back and an expired claim stay as they are.
-			if (items.some(t => t.status === "in_progress") || standingQuestion(meta) || isHandBackAttention(message) || message === CLAIM_EXPIRED) return;
+			// Somebody working on the ticket keeps its flag clear; a question, a hand back, an open-children mark and an expired claim stay as they are.
+			if (items.some(t => t.status === "in_progress") || standingQuestion(meta) || isHandBackAttention(message) || isStrandedAttention(message) || message === CLAIM_EXPIRED) return;
 			const url = meta[META.prUrl], next = blocked.find(t => t.pr && t.pr === url) ?? [...blocked].reverse().find(t => t.pr) ?? blocked.at(-1);
 			if (!next) {
 				// The wait of an item that went while another was working; a close still owed keeps its park.
@@ -762,7 +762,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const ours = typeof url === "string" && (items.some(t => t.wrote?.includes(url) || waitedPrs(t).includes(url)) || wroteReviewWait(meta, url));
 			if (next.pr && url !== undefined && !ours) return;
 			let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
-			if (!next.pr && ours) decision = await work(job, ticket, META.prUrl, undefined, cwd, decision);
 			const prs = next.pr ? waitedPrs(next) : [], opening = `${waitingOnReviewReason(prs.join(", "))}: `, said = next.blocker!;
 			const recorded = meta[META.prState], old = (moved || url !== next.pr) && typeof recorded === "string" ? recorded : record?.old;
 			await plan.writeWait(job, ticket, cwd, decision, { kind: next.pr ? "review" : "block", prs, reason: !next.pr ? said : said.startsWith(opening) ? said.slice(opening.length) : undefined, message: said, old }, true);
@@ -1641,7 +1640,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			task.prs = several;
 			task.prState = undefined;
 			// A ticket's items are what its wait is written from, so this one holds before the writes: cut short, the next plan read writes it.
-			if (task.ticket) { task.status = "blocked"; noteWrote(task.ticket, [reason, ...prs ?? []]); }
+			if (task.ticket) { task.status = "blocked"; noteWrote(task.ticket, [reason, ...prs ?? []]); persist(job); }
 			decision = await plan.writeWait(job, ref, cwd, decision, { kind: prs ? "review" : "block", prs: prs ?? [], reason: change.reason, message: reason }, false, "blocked");
 		} else if (to === "in_progress" || from === "blocked" || !OPEN.has(from) || waitRecord(decision.metadata ?? {})?.was) {
 			if (to === "in_progress") {

@@ -1073,6 +1073,7 @@ var isHandBackAttention = (text) => typeof text === "string" && HAND_BACK_ATTENT
 var handedBackBy = (text) => typeof text === "string" ? HAND_BACK_ATTENTION.exec(text)?.[1] : undefined;
 var isHandBackNotice = (text) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
 var STRANDED = "'s item has open child issues no agent of its run closes (";
+var isStrandedAttention = (text) => typeof text === "string" && text.includes(STRANDED);
 var failedRunAttention = (name, reason) => `${name} failed: ${reason}`;
 var endedRunAttention = (name) => `${name} ended with the session`;
 var stoppedRunAttention = (name, reason) => `${name} was stopped${reason ? `: ${reason}` : ""}`;
@@ -7627,6 +7628,7 @@ function createDelegates(env) {
     const meta = issue.metadata ?? {}, before = r.restore?.meta;
     const flag = meta[META.attention], message = meta[META.attentionMsg];
     const earlier = !before || before[META.attention] === flag && before[META.attentionMsg] === message;
+    const left = r.leftFlag;
     const own = isPluginAttention(message, runName(r)) || !!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message;
     const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
     const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
@@ -7640,7 +7642,8 @@ function createDelegates(env) {
       current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
     if (flagged || marked)
       await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
-    r.leftFlag = undefined;
+    if (r.leftFlag === left)
+      r.leftFlag = undefined;
     for (const { to, from } of notices)
       await clearSlot(job, ref, cwd, to, from);
   }
@@ -9885,7 +9888,8 @@ function createPlanOps(d) {
   async function writeWait(job, ref, cwd, decision, { was, ...wait }, quiet = false, status) {
     const flag = waitFlag(wait.kind), record = (value) => work(job, ref, META.wait, JSON.stringify(value), cwd, decision);
     const written = waitRecord(decision.metadata ?? {});
-    if (status === "blocked" && written && !written.was && written.message === wait.message && decision.metadata?.[META.attention] === flag)
+    const shown = decision.metadata ?? {};
+    if (status === "blocked" && written && !written.was && written.message === wait.message && shown[META.attention] === flag && typeof shown[META.attentionMsg] === "string" && !standingQuestion(shown))
       return decision;
     decision = await keepText(job, ref, cwd, decision);
     const meta = decision.metadata ?? {}, held = meta[META.attention], message = meta[META.attentionMsg];
@@ -13111,7 +13115,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         await work(job, ticket, META.wait, JSON.stringify(questioned), cwd, await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }));
         return;
       }
-      if (items.some((t) => t.status === "in_progress") || standingQuestion(meta) || isHandBackAttention(message) || message === CLAIM_EXPIRED)
+      if (items.some((t) => t.status === "in_progress") || standingQuestion(meta) || isHandBackAttention(message) || isStrandedAttention(message) || message === CLAIM_EXPIRED)
         return;
       const url = meta[META.prUrl], next = blocked.find((t) => t.pr && t.pr === url) ?? [...blocked].reverse().find((t) => t.pr) ?? blocked.at(-1);
       if (!next) {
@@ -13128,8 +13132,6 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
       if (next.pr && url !== undefined && !ours)
         return;
       let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
-      if (!next.pr && ours)
-        decision = await work(job, ticket, META.prUrl, undefined, cwd, decision);
       const prs = next.pr ? waitedPrs(next) : [], opening = `${waitingOnReviewReason(prs.join(", "))}: `, said = next.blocker;
       const recorded = meta[META.prState], old = (moved || url !== next.pr) && typeof recorded === "string" ? recorded : record?.old;
       await plan.writeWait(job, ticket, cwd, decision, { kind: next.pr ? "review" : "block", prs, reason: !next.pr ? said : said.startsWith(opening) ? said.slice(opening.length) : undefined, message: said, old }, true);
@@ -14168,6 +14170,7 @@ ${task.content}` : task.ref || task.content;
       if (task.ticket) {
         task.status = "blocked";
         noteWrote(task.ticket, [reason, ...prs ?? []]);
+        persist(job);
       }
       decision = await plan.writeWait(job, ref, cwd, decision, { kind: prs ? "review" : "block", prs: prs ?? [], reason: change.reason, message: reason }, false, "blocked");
     } else if (to === "in_progress" || from === "blocked" || !OPEN.has(from) || waitRecord(decision.metadata ?? {})?.was) {

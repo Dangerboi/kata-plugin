@@ -398,6 +398,26 @@ test("a flag a subagent's routed command sets is its own, so its follow-up takes
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
 });
 
+test("a flag a follow-up sets while its old marks are still coming off stays its own", async () => {
+  const text = "Build the overlapping-flag widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  const ask = () => a.delegate("overlap").route(`kata meta set ${ref} work.attention needs-human`);
+  const answered = () => kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await worked(a, "overlap", text, "I need an answer first.");
+  await a.delegates.apply(a.started("overlap", text));
+  let asked: Promise<unknown> | undefined;
+  fault.holding = async args => { if (args[0] === "label" && args[1] === "rm") asked ??= ask(); };
+  await a.delegates.apply({ type: "ranTool", id: "overlap" });
+  fault.holding = undefined;
+  await asked;
+  await answered();
+  await a.delegates.apply({ type: "exited", id: "overlap", outcome: "completed" });
+  await a.delegates.apply(a.started("overlap", text));
+  await a.delegates.apply({ type: "ranTool", id: "overlap" });
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
+});
+
 test("a follow-up takes up an item whose merge wait somebody cleared by hand", async () => {
   const text = "Build the withdrawn-merge widget";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);

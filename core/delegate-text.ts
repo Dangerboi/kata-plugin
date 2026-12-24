@@ -46,6 +46,7 @@ export const handedBackBy = (text: unknown) => typeof text === "string" ? HAND_B
 export const isHandBackNotice = (text: unknown) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
 // The `stuck` messages the plugin leaves on a Workflow agent's item (see core/workflow-runs.ts).
 const STRANDED = "'s item has open child issues no agent of its run closes (";
+export const isStrandedAttention = (text: unknown) => typeof text === "string" && text.includes(STRANDED);
 export const strandedAttention = (name: string, refs: readonly string[]) => `${name}${STRANDED}${refs.join(", ")}), so the plugin did not close it.`;
 export const failedRunAttention = (name: string, reason: string) => `${name} failed: ${reason}`;
 export const endedRunAttention = (name: string) => `${name} ended with the session`;

@@ -1061,6 +1061,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const meta = issue.metadata ?? {}, before = r.restore?.meta;
 		const flag = meta[META.attention], message = meta[META.attentionMsg];
 		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
+		// A flag the run sets while this clears is recorded anew, and stays its own.
+		const left = r.leftFlag;
 		const own = isPluginAttention(message, runName(r)) || (!!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message);
 		const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
 		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
@@ -1071,7 +1073,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		current = await env.guard.work(job, ref, META.handedBack, undefined, cwd, current);
 		if (flagged) current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
 		if (flagged || marked) await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
-		r.leftFlag = undefined;
+		if (r.leftFlag === left) r.leftFlag = undefined;
 		for (const { to, from } of notices) await clearSlot(job, ref, cwd, to, from);
 	}
 

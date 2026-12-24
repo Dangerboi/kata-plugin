@@ -193,7 +193,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		const flag = waitFlag(wait.kind), record = (value: Wait) => work(job, ref, META.wait, JSON.stringify(value), cwd, decision);
 		// The same block again, as a host's resent list asks for it: a text somebody wrote over it since stays.
 		const written = waitRecord(decision.metadata ?? {});
-		if (status === "blocked" && written && !written.was && written.message === wait.message && decision.metadata?.[META.attention] === flag) return decision;
+		const shown = decision.metadata ?? {};
+		if (status === "blocked" && written && !written.was && written.message === wait.message && shown[META.attention] === flag && typeof shown[META.attentionMsg] === "string" && !standingQuestion(shown)) return decision;
 		decision = await keepText(job, ref, cwd, decision);
 		const meta = decision.metadata ?? {}, held = meta[META.attention], message = meta[META.attentionMsg];
 		const url = typeof meta[META.prUrl] === "string" ? meta[META.prUrl] as string : undefined;

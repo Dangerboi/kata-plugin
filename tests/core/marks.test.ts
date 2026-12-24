@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
+import { strandedAttention } from "../../core/delegate-text";
 import { LIMITS } from "../../core/limits";
 import { isPrWaitMessage, mergeWaiting, META, oursToChange, sessionParentKeys, type Wait } from "../../core/model";
 import { EVIDENCE, labelNames, MESSAGE, withBound } from "../support/kata-fixture";
@@ -369,4 +370,53 @@ test("a wait a person cleared by hand does not hold a follow-up off, and one und
   const released = { ...flag("needs-human", `Waiting on review of ${PR}: again`, wait("review", `Waiting on review of ${PR}: again`)), [META.prWait]: `Waiting on review of ${PR}: before` };
   expect(isPrWaitMessage(released, PR)).toBe(true);
   expect(mergeWaiting({ ...flag("ok", undefined, wait("merge", `Waiting on merge of ${PR}`)), [META.prUrl]: PR })).toBe(false);
+});
+
+test("the same block sent again restores a removed message and leaves a text somebody wrote over it", async () => {
+  const a = lead(); const parent = await a.plan(["Resent widget", "Edited widget"]);
+  const resent = await childRef(parent, "Resent widget"), edited = await childRef(parent, "Edited widget");
+  const block = (task: string) => call(a, "block", { task, reason: "The vendor is down" });
+  await block("Resent widget");
+  await block("Edited widget");
+  await kata(["meta", "unset", resent, META.attentionMsg, "--json"]);
+  await set(edited, { [META.attentionMsg]: "The vendor, and legal" });
+  await block("Resent widget");
+  await block("Edited widget");
+  expect(await metaOf(resent)).toMatchObject({ [META.attention]: "stuck", [META.attentionMsg]: "The vendor is down" });
+  expect(await metaOf(edited)).toMatchObject({ [META.attentionMsg]: "The vendor, and legal" });
+});
+
+test("a ticket block whose process died at its first write is written after a resume", async () => {
+  const { a, ticket, items } = await ticketSteps("Killed block", ["one"]);
+  let saved: any[] | undefined;
+  fault.failing = args => {
+    if (args[0] !== "meta" || args[2] !== ticket || args[3] !== META.wait) return false;
+    saved ??= structuredClone(a.entries);
+    return true;
+  };
+  await a.core.todo.apply(a.ctx, "block", { task: items[0]!, reason: "review", evidence: [`pr:${PR}`] });
+  fault.failing = undefined;
+  const b = await resume(a, { entries: saved! });
+  await call(b, "view", {});
+  expect(await metaOf(ticket)).toMatchObject(onReview(PR));
+});
+
+test("a plain block brought back to a ticket keeps the PR URL an unblock left", async () => {
+  const { a, ticket, items, block } = await ticketSteps("Kept URL", ["one", "two", "three"]);
+  await block(0, PR);
+  await call(a, "unblock", { task: items[0]! });
+  await block(1, undefined, "Legal");
+  await call(a, "start", { task: items[2]! });
+  await call(a, "done", { task: items[2]!, message: MESSAGE, evidence: EVIDENCE });
+  await call(a, "view", {});
+  expect(await metaOf(ticket)).toMatchObject({ [META.attention]: "stuck", [META.attentionMsg]: "Legal", [META.prUrl]: PR });
+});
+
+test("a blocked step's wait is not written over a Workflow agent's mark for open child issues", async () => {
+  const { a, ticket, block } = await ticketSteps("Stranded mark", ["one"]);
+  await block(0, undefined, "Legal");
+  const mark = { [META.attention]: "stuck", [META.attentionMsg]: strandedAttention("builder", ["kata#1"]) };
+  await set(ticket, mark);
+  await call(a, "view", {});
+  expect(await metaOf(ticket)).toMatchObject(mark);
 });
