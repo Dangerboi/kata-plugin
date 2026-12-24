@@ -46,7 +46,7 @@ test("an item titled with a todo word is listed as written in every host's remin
 });
 
 test("a host with no takeover names the command that frees another session's item, with its ref", () => {
-	const ref = "my app#ab12", command = 'kata meta unset "my app#ab12" todo.session';
+	const ref = "my app#ab12", command = "kata meta unset 'my app#ab12' todo.session";
 	const task = { content: "Ship", ref, holder: "dead" };
 	for (const [name, wording] of HOSTS.filter(([name]) => name !== "opencode")) {
 		for (const line of [ownership.held(ref, "dead", wording.retryTakeover)[1], heldRefusalLine(task, wording), heldLeftOutLine(task, wording)]) {

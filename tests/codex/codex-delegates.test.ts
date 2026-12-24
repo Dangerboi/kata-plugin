@@ -267,6 +267,9 @@ function hooked(session: string) {
   const startUnder = (who: Under) => {
     spawnUnder(who, "call-a");
     under(who, E.subStart({ agent_id: "child-a", agent_type: "default", transcript_path: f.rollout("child-a", "/root/demo_ab12") }));
+    // A run that used a tool is handed back for review; one that never did only frees its item.
+    under(who, E.bashPre({ agent_id: "child-a", tool_use_id: "work", tool_input: { command: "ls" } }));
+    under(who, E.bashPost({ agent_id: "child-a", tool_use_id: "work", tool_input: { command: "ls" }, tool_response: "" }));
   };
   const reviewed = () => f.log().some(line => line.includes("needs-review") && line.includes("demo#ab12"));
   const refused = (stdout: string) => stdout.includes('"deny"') && stdout.includes("demo#ab12");

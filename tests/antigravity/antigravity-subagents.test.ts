@@ -265,19 +265,21 @@ test("a subagent that works again on an ordinary item clears its attention flags
 // The hooks' process lookups, faked: each runs under `sh` under the agy process `pid`, and only the agy processes in `alive` are running.
 const realProcesses = { ...processes };
 afterEach(() => { Object.assign(processes, realProcesses); });
-function underAgy(pid: number | undefined, { alive = pid ? [pid] : [], host = "here", start = "1" }: { alive?: number[]; host?: string; start?: string } = {}) {
+function underAgy(pid: number | null, { alive = pid ? [pid] : [], host = "here", start = "1" }: { alive?: number[]; host?: string; start?: string } = {}) {
   const rows: Record<number, ProcessInfo> = { 90: { ppid: pid ?? 1, command: "sh", start: "1" } };
   for (const each of alive) rows[each] = { ppid: 1, command: "agy", start };
   Object.assign(processes, { platform: "linux", hostname: () => host, parent: () => 90, table: () => (id: number) => rows[id], alive: (id: number) => id in rows });
 }
 /** A lead whose subagent holds "Count files", started under agy process 500. */
-async function heldByChild(pid: number | undefined = 500, host = "here") {
+async function heldByChild(pid: number | null = 500, host = "here") {
   underAgy(pid, { host });
   const lead = await planned("- [ ] Count files\n");
   const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
   await (await spawning(lead, COUNT_FILES)).bind(child);
-  await child.event("SessionStart");
+  await firstTurn(child);
+  // A run that used a tool is handed back for review; one that never did only frees its item.
+  await shell(child, "ls").pre();
   const holder = async () => (await show(ref)).issue.metadata[DELEGATE.subagent];
   expect(await holder()).toBeDefined();
   return { lead, child, ref, holder };
@@ -291,7 +293,7 @@ for (const { name, later } of [
   later();
   await firstTurn(lead);
   expect(await holder()).toBeUndefined();
-  expect((await show(ref)).labels).toContain("needs-review");
+  expect((await show(ref)).labels.map((l: { label: string }) => l.label)).toContain("needs-review");
   expect(await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre()).toEqual({ decision: "ask" });
 });
 
@@ -305,7 +307,7 @@ test("a spawn frees the item of a dead process's subagent it asks for", async ()
 test("an item stays with its subagent while its agy process lives, or when that cannot be judged", async () => {
   for (const [pid, host, later] of [
     [500, "here", () => underAgy(600, { alive: [500, 600] })],
-    [undefined, "here", () => underAgy(600)],
+    [null, "here", () => underAgy(600)],
     [500, "other", () => underAgy(600)],
   ] as const) {
     const { lead, holder } = await heldByChild(pid, host);
