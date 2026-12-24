@@ -364,13 +364,17 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const key = `${r.run}:${r.id}`;
 			const owner = await ports().guard.actor(job, src.workspace, src.parent);
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
+			const unanswered = r.pluginIssue?.asked;
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };
 			ports().save(job, r);
 			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true, meta: ports().marks(r), owner }).catch(error => {
-				// Refused for good, so Kata made none and there is nothing to look for under the key later. After any other failure it may hold the item.
-				if (lastingRefusal(error)) r.pluginIssue = undefined;
-				throw error;
+				// Refused for good with no earlier try unanswered, so Kata holds nothing under the key: the agent runs untracked.
+				// Else the item may be there, and the record stays owed.
+				if (unanswered || !lastingRefusal(error)) throw error;
+				ports().debug(error);
+				r.pluginIssue = undefined; r.unnamed = {};
 			});
+			if (!made) return undefined;
 			if (made.gone) { r.pluginIssue = undefined; return undefined; }
 			// The plan's explicit parent is closed: the answer's ref is that parent, which the agent is not bound to.
 			if (made.parentClosed) {

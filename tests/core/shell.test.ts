@@ -36,6 +36,8 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "git branch -av | grep kata", "git branch --list 'kata*'", "git branch --merged main --sort -committerdate | grep kata",
     "kata list | cut -c1-20 | tr a-z A-Z | uniq -c", "uniq -f 1 kata.txt", "diff -u kata.toml other", "stat .kata.toml", "sleep 2 && kata list",
     "kata list | while read -r line; do echo \"$line\"; done", "sed -n '$p' kata.txt", "sed \"s/kata$//\" f", "sed -n \"\\$p\" kata.txt",
+    "rg kata \"src/$d\"", "sort kata/\"$f\"", "diff 'kata$x' \"a/$f\"", "git grep -n kata -- \"core/$f\"", "grep \"$p\" kata.txt",
+    "printf -v out %s kata", "printf '%s' \"$kata\"", "for r in PATH $kata; do echo $r; done",
   ];
   const held = [
     "kata claim demo#ab12", "kata close ab12 --done", "kata comment ab12 --body x", "kata --as other close ab12", "kata meta set ab12 work.attention stuck", "kata $VERB ab12", "kata show ab12 && kata close ab12",
@@ -55,6 +57,8 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "git branch kata-fix", "git branch -D kata", "git branch -m kata", "git branch --edit-description kata", "git branch --set-upstream-to=origin/kata",
     "uniq kata.txt out.txt", "uniq -c -- kata.txt out", "diff -l kata a", "diff --paginate kata a", "sort --comp=./kata-x f",
     "read PATH <<< /tmp/kata; ls", "echo kata | read -r 'a[$(kata close ab12)]'",
+    "x='-e1e kata close ab12'; sed -n p \"$x\" f", "rg \"$o\" kata", "rg $o kata", "sort \"$o\" kata.txt", "sort \"\"$o kata.txt", "diff \"$(cat o)\" kata.txt a", "diff `cat o` kata.txt a", "git grep \"${o}\" kata",
+    "printf -v PATH %s /tmp/kata; ls", "printf -vPATH %s /tmp/kata; ls", "printf -v 'a[$(kata close ab12)]' x", "for PATH in /tmp/kata; do ls; done", "for GIT_EXTERNAL_DIFF in ./kata.sh; do git diff; done",
   ];
   for (const command of free) expect(needsNone(command), command).toBe(true);
   for (const command of held) expect(needsNone(command), command).toBe(false);

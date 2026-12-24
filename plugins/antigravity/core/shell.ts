@@ -140,6 +140,11 @@ const QUOTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g;
 const expands = (source: string) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, part => part[0] === '"' ? part.replace(/\\[^]/g, "") : ""));
 // Variables that change what a reader runs.
 const EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
+// A variable a builtin is told to set: one of those, or a name the shell evaluates (`a[$(…)]`).
+const unsafeName = (name: string) => /[[$`]/.test(name) || EXEC_VARS.test(name);
+// A word that starts with an expansion may be any option, one that runs a program included.
+const LEADS_EXPANSION = /^(?:""|'')*"?(?:`|\$[\w{(@*])/;
+const filledOption = (args: ShellWord[], command: string) => args.some(({ start, end }) => LEADS_EXPANSION.test(command.slice(start, end)));
 // A `sed` command that only prints, deletes, quits or substitutes (no `e` or `w`, as a command or a flag), behind at most an address or a range.
 const SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
 const SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
@@ -160,6 +165,7 @@ function sedReads(args: ShellWord[], command: string): boolean {
 // Whether one of the allowed programs, run with `args` (words of `command`), only reads.
 function readerRuns(program: string, args: ShellWord[], command: string): boolean {
 	if (!READERS.has(program)) return false;
+	if (/^(?:sed|rg|sort|diff)$/.test(program) && filledOption(args, command)) return false;
 	if (program === "sed") return sedReads(args, command);
 	if (program === "rg") return !args.some(arg => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg.value));
 	// `sort` takes any shortening of `--compress-program`.
@@ -167,8 +173,12 @@ function readerRuns(program: string, args: ShellWord[], command: string): boolea
 	if (program === "uniq") return uniqReads(args);
 	// `-l`, `--paginate`: runs `pr`.
 	if (program === "diff") return !args.some(arg => /^(?:-[^-]*l|--pag)/.test(arg.value));
-	// A name that changes what a later reader runs, or one the shell evaluates (`a[$(…)]`).
-	if (program === "read") return !args.some(arg => /[[$`]/.test(arg.value) || EXEC_VARS.test(arg.value.replace(/^-[ers]*a/, "")));
+	if (program === "read") return !args.some(arg => unsafeName(arg.value.replace(/^-[ers]*a/, "")));
+	if (program === "for") return !unsafeName(args[0]?.value ?? "");
+	if (program === "printf") {
+		const flag = args[0]?.value;
+		return !flag?.startsWith("-v") || !unsafeName(flag === "-v" ? args[1]?.value ?? "" : flag.slice(2));
+	}
 	if (program !== "git") return true;
 	let at = 0;
 	while (args[at]?.value === "-C" || args[at]?.value === "--no-pager") at += args[at].value === "-C" ? 2 : 1;
@@ -176,7 +186,9 @@ function readerRuns(program: string, args: ShellWord[], command: string): boolea
 	if (!GIT_READS.has(verb)) return false;
 	if (verb === "branch") return branchLists(args.slice(at + 1));
 	// `-O`, `--open-files-in-pager` and `--textconv` run a program.
-	return verb !== "grep" || !args.slice(at + 1).some(arg => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
+	if (verb !== "grep") return true;
+	const rest = args.slice(at + 1);
+	return !filledOption(rest, command) && !rest.some(arg => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
 }
 
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);

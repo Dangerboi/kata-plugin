@@ -5,7 +5,7 @@ import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, ask
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, spawnMarker, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf, projectOf, qualifiedRef, qualifiedRefs } from "./refs";
-import { isKataCode, isUnusable, KataError, lastingRefusal, NO_JOB, sendable, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, KataError, NO_JOB, sendable, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext, waitingDelegateContext } from "./delegate-context";
 import { Refusal, refusedOf, resemblanceOpen, resemblingItem, resolveSpawn, spawnTargets, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
@@ -315,6 +315,8 @@ export interface Delegates {
 	tidyClosed(job: Job, ref: string, cwd: string, issue: KataIssue, by: TidyBy): Promise<number>;
 	// Started and not exited, tracked or not.
 	running(): boolean;
+	// An unfinished one, exited or not, whose item is still to be made.
+	itemsOwed(): boolean;
 	cleanupPending(): boolean;
 	// The ids of those delegates: a turn end that waits for them stops once a pass leaves the same ones.
 	pendingIds(): string[];
@@ -889,11 +891,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.parent && live !== undefined && r.leadSessionId !== live) return;
 		r.error = undefined;
 		try { await decide(job, r); r.itemDue = undefined; }
-		catch (error) {
-			r.state = "failed"; r.error = messageOf(error); env.debug(error);
-			// Another try of the item's create gets the same refusal: the item is given up for good, and the agent runs untracked, the lead told.
-			if (r.itemDue && !r.binding && lastingRefusal(error)) { r.state = "untracked"; r.itemDue = undefined; r.unnamed ??= {}; }
-		}
+		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
 		save(job, r);
 		await tellFolder(r);
 		if (r.state === "untracked") await describeRun(job, r);
@@ -2016,6 +2014,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		returnClosed,
 		tidyClosed,
 		running: () => env.store.records().some(r => !r.exited),
+		itemsOwed: () => unfinished().some(r => !!r.itemDue),
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
 		owes: () => unfinished().some(r => r.binding || r.reportedOn || r.held || unposted(r)),

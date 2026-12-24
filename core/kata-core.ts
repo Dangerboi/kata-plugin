@@ -399,7 +399,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return () => timers.clearTimer(handle);
 		},
 		due: () => { void serial(drain).catch(debug); },
-		delegatesRunning: () => delegates.running(),
+		// The work of an ended delegate whose item is still to be made is not settled either.
+		delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
 		performTask, performTicket, ticketDropped,
 		performHeld: (job, ref, hold) => closeHeld(job, ref, hold),

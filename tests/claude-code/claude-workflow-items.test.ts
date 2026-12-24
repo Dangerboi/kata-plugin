@@ -338,6 +338,49 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	for (const i of [1, 4, 5, 6]) await eventually(async () => (await itemOfLabel(h, `read:${i}`))?.status, "closed");
 });
 
+test("an automatic parent stays open while the items of ended agents are still to be made", async () => {
+	const held: (() => void)[] = [];
+	let holding = false;
+	const h = host({ before: async (argv: string[]) => {
+		if (holding && argv.includes("create") && argv.some(arg => arg.startsWith("read:"))) {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			held.push(resolve);
+			await promise;
+		}
+		return undefined;
+	} });
+	await h.start();
+	pausedClock(h.$);
+	holding = true;
+	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_auto", i + 1, `read:${i + 1}`), `wf-a${i + 1}`)));
+	await eventually(async () => held.length, 1);
+	// Agent 1's item lands; the next create is under way.
+	held.shift()!();
+	await eventually(async () => held.length, 1);
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const ends: Promise<unknown>[] = [];
+	for (const i of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+		await h.agentCall(`wf-a${i}`, "Read");
+		ends.push(h.agentTurn(`wf-a${i}`, `Done by ${i}.`));
+	}
+	await h.agentCall("wf-a1", "Read");
+	ends.push(h.agentTurn("wf-a1", "Done by 1."));
+	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: { exited?: unknown }) => r.exited).length;
+	await eventually(async () => exits(), 12);
+	// Creates land one by one until agent 1's settle has had its turn between two of them; the next create under way says it is over.
+	const children = async () => (await show(parent.short_id)).children as { title: string; status: string }[];
+	while (!(await children()).some(c => c.title === "read:1" && c.status === "closed")) {
+		held.shift()!();
+		await eventually(async () => held.length, 1);
+	}
+	expect((await show(parent.short_id)).issue.status).toBe("open");
+	holding = false;
+	for (const go of held.splice(0)) go();
+	await Promise.all(ends);
+	await h.idle();
+	await eventually(async () => (await children()).filter(c => c.status === "closed").length, 12);
+});
+
 test("a /clear while items are still to be made makes them under the plan of the session it leaves", async () => {
 	let holding = false;
 	const gate = holdKata(args => holding && args.includes("create"));
@@ -425,23 +468,41 @@ test("a create Kata refuses when the agent ends leaves its record owed, and the 
 	await eventually(async () => (await itemOfLabel(h, "read:owed"))?.closed_reason, "done");
 });
 
-test("a create Kata refuses once with a passing error leaves the record owed, and the item is made", async () => {
-	const internal = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"internal","message":"something went wrong","exit_code":1}}\n' };
+const INTERNAL = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"internal","message":"something went wrong","exit_code":1}}\n' };
+const INVALID = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","code":"validation","message":"title is not allowed here","exit_code":3}}\n' };
+const UNAVAILABLE = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"access_unavailable","message":"federation access decision unavailable","exit_code":1}}\n' };
+// A `kata` that dies answers with no error envelope, after it may have made the item.
+const DIED = { ...REFUSED, exitCode: 2, stderr: "panic: runtime error\n" };
+for (const [name, failure] of [["a passing error", INTERNAL], ["a code the plugin does not know", UNAVAILABLE], ["no answer from Kata", DIED]] as const) {
+	test(`a create that fails once with ${name} leaves the record owed, and the item is made`, async () => {
+		let creates = 0;
+		const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:once") && creates++ === 0 ? failure : undefined });
+		await h.start();
+		await h.todo({ op: "init", items: ["Implement parser module"] });
+		await labelled(h, "wf_once", 1, "read:once", "wf-once1");
+		await h.agentTurn("wf-once1", "The parser reads one line at a time.");
+		await eventually(async () => (await itemOfLabel(h, "read:once"))?.closed_reason, "done");
+		const item = await itemOfLabel(h, "read:once");
+		expect((await commentsOf(item.qualified_id ?? item.short_id)).some(body => body.includes("one line at a time"))).toBe(true);
+	});
+}
+
+test("a refusal after a create that got no answer does not give the item up: it may have been made", async () => {
 	let creates = 0;
-	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:once") && creates++ === 0 ? internal : undefined });
+	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:twice") ? [DIED, INVALID][creates++] : undefined });
 	await h.start();
 	await h.todo({ op: "init", items: ["Implement parser module"] });
-	await labelled(h, "wf_once", 1, "read:once", "wf-once1");
-	await h.agentTurn("wf-once1", "The parser reads one line at a time.");
-	await eventually(async () => (await itemOfLabel(h, "read:once"))?.closed_reason, "done");
-	const item = await itemOfLabel(h, "read:once");
-	expect((await commentsOf(item.qualified_id ?? item.short_id)).some(body => body.includes("one line at a time"))).toBe(true);
+	await labelled(h, "wf_twice", 1, "read:twice", "wf-twice1");
+	await h.agentCall("wf-twice1", "Read");
+	await h.agentTurn("wf-twice1", "The parser reads one line at a time.");
+	await h.idle();
+	await h.stop();
+	await eventually(async () => (await itemOfLabel(h, "read:twice"))?.closed_reason, "done");
 });
 
 test("an item Kata answers it cannot make is given up for good: no later tool call creates it or offers todo, and the report goes to the plan parent", async () => {
-	const invalid = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","code":"validation","message":"title is not allowed here","exit_code":3}}\n' };
 	let creates = 0;
-	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:never") ? (creates++, invalid) : undefined });
+	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:never") ? (creates++, INVALID) : undefined });
 	await h.start();
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	await labelled(h, "wf_never", 1, "read:never", "wf-never1");

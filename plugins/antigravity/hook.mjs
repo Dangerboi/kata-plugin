@@ -2784,7 +2784,7 @@ var isKataCode = (error, code) => error instanceof KataError && error.code === c
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
 var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-var lastingRefusal = (error) => !!kataErrorOf(error) && !passingRefusal(error);
+var LASTING = new Set(["validation", "issue_not_found", "project_not_found"]);
 var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
 var reasonOf = (error, max = 200, text = messageOf(error)) => {
   const check = kataErrorOf(error)?.info.check ?? "";
@@ -4054,6 +4054,9 @@ function uniqReads(args) {
 var QUOTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g;
 var expands = (source) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, (part) => part[0] === '"' ? part.replace(/\\[^]/g, "") : ""));
 var EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
+var unsafeName = (name) => /[[$`]/.test(name) || EXEC_VARS.test(name);
+var LEADS_EXPANSION = /^(?:""|'')*"?(?:`|\$[\w{(@*])/;
+var filledOption = (args, command) => args.some(({ start, end }) => LEADS_EXPANSION.test(command.slice(start, end)));
 var SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
 var SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
 function sedReads(args, command) {
@@ -4079,6 +4082,8 @@ function sedReads(args, command) {
 function readerRuns(program, args, command) {
   if (!READERS.has(program))
     return false;
+  if (/^(?:sed|rg|sort|diff)$/.test(program) && filledOption(args, command))
+    return false;
   if (program === "sed")
     return sedReads(args, command);
   if (program === "rg")
@@ -4090,7 +4095,13 @@ function readerRuns(program, args, command) {
   if (program === "diff")
     return !args.some((arg) => /^(?:-[^-]*l|--pag)/.test(arg.value));
   if (program === "read")
-    return !args.some((arg) => /[[$`]/.test(arg.value) || EXEC_VARS.test(arg.value.replace(/^-[ers]*a/, "")));
+    return !args.some((arg) => unsafeName(arg.value.replace(/^-[ers]*a/, "")));
+  if (program === "for")
+    return !unsafeName(args[0]?.value ?? "");
+  if (program === "printf") {
+    const flag = args[0]?.value;
+    return !flag?.startsWith("-v") || !unsafeName(flag === "-v" ? args[1]?.value ?? "" : flag.slice(2));
+  }
   if (program !== "git")
     return true;
   let at = 0;
@@ -4101,7 +4112,10 @@ function readerRuns(program, args, command) {
     return false;
   if (verb === "branch")
     return branchLists(args.slice(at + 1));
-  return verb !== "grep" || !args.slice(at + 1).some((arg) => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
+  if (verb !== "grep")
+    return true;
+  const rest = args.slice(at + 1);
+  return !filledOption(rest, command) && !rest.some((arg) => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
 }
 var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 var MAX_NESTING = 32;
@@ -7608,11 +7622,6 @@ function createDelegates(env) {
       r.state = "failed";
       r.error = messageOf(error);
       env.debug(error);
-      if (r.itemDue && !r.binding && lastingRefusal(error)) {
-        r.state = "untracked";
-        r.itemDue = undefined;
-        r.unnamed ??= {};
-      }
     }
     save(job, r);
     await tellFolder(r);
@@ -8899,6 +8908,7 @@ ${newer}` : cut(r.held);
     returnClosed,
     tidyClosed,
     running: () => env.store.records().some((r) => !r.exited),
+    itemsOwed: () => unfinished().some((r) => !!r.itemDue),
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.held || unposted(r)),
@@ -13418,7 +13428,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     due: () => {
       serial(drain).catch(debug);
     },
-    delegatesRunning: () => delegates.running(),
+    delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
     itemsOpen: (ticket) => state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)),
     performTask,
     performTicket,
