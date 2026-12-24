@@ -532,6 +532,21 @@ test("an item Kata answers it cannot make is given up for good: no later tool ca
 	expect(await toldOver(h)).toContain("of Workflow run wf_never ran untracked");
 });
 
+test("an issue the agent made under the plan parent is not taken for its item when Kata refuses the item", async () => {
+	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:own") ? INVALID : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const agent = await labelled(h, "wf_own", 1, "read:own", "wf-own1");
+	expect(tagged(agent.prompt)).not.toContain("Your Kata issue is");
+	const command = `kata create "Bug the agent found" --parent ${parent.qualified_id ?? parent.short_id} --priority 1`;
+	await h.agentCall("wf-own1", "Bash", { command }, async (e: { command: string }) => ({ ...e, isError: (await sh(e.command)).code !== 0 }));
+	await h.agentTurn("wf-own1", "Found a bug.");
+	await h.idle();
+	expect((await itemOfLabel(h, "Bug the agent found")).status).toBe("open");
+	expect(await itemOfLabel(h, "read:own")).toBeUndefined();
+});
+
 test("a tool call does not wait for the item of an agent whose first create failed", async () => {
 	let failing = false, holding = false;
 	const gate = holdKata(args => holding && args.includes("create"));

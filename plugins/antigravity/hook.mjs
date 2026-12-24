@@ -13437,7 +13437,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     due: () => {
       serial(drain).catch(debug);
     },
-    delegatesRunning: () => workLeft(),
+    delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
     itemsOpen: (ticket) => state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)),
     performTask,
     performTicket,
@@ -13497,6 +13497,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         if (closedParent)
           return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
         let out;
+        const madeFrom = (ref, fresh, issue) => ({ ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" });
         if (item.distinct)
           itemReadsOf(job).set(item.title, {});
         else {
@@ -13510,14 +13511,14 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         }
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
-            out = { ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" };
+            out = madeFrom(ref, fresh, issue);
           } });
           await load(job, cwd);
         } catch (error) {
-          const teammate = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key === META.teammate)?.[1] : undefined;
-          const landed = out ? undefined : teammate && loaded.find((c) => teammateOf(c) === teammate);
+          const marks = Object.entries({ [META.phase]: phase, ...Object.fromEntries(item.meta ?? []) }).filter(([, value]) => value !== undefined);
+          const landed = !out && item.distinct && lastingRefusal(error) ? loaded.find((c) => c.title === item.title && marks.every(([key, value]) => c.metadata?.[key] === value)) : undefined;
           if (landed)
-            return { ref: qualifiedRef(landed, state.plan.parent), fresh: false };
+            out = madeFrom(qualifiedRef(landed, state.plan.parent), false, landed);
           if (!out)
             throw error;
           debug(error);
@@ -17192,12 +17193,13 @@ ${view}` : view;
     const ownerDue = !delegate && on.ownerChecked !== parent, closeDue = !open && !on.namedParentTold && hasPlanned();
     return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
   }
-  const workLeft = () => delegates.running() || delegates.itemsOwed();
   const planOpen = () => state.plan.tasks.some((t) => OPEN.has(t.status));
   const keptKey = (ref, kept) => `kept-claim:${ref}:${kept?.next ?? ""}`;
   function planKeeps() {
-    if (workLeft())
-      return { why: "a subagent's work is not finished", next: "Wait for it to finish" };
+    if (delegates.running())
+      return { why: "a subagent is still running", next: "Wait for it to finish" };
+    if (delegates.itemsOwed())
+      return { why: "an ended subagent's item is still to be made", next: "Wait for the plugin to make it" };
     const named = (tasks) => tasks.map((t) => t.ticket ?? t.ref).join(", ");
     const own = state.plan.tasks.filter((t) => !t.owner && !t.holder);
     const waiting = own.filter(waitsOnPr), open = own.filter((t) => OPEN.has(t.status) && !waitsOnPr(t));

@@ -400,7 +400,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		},
 		due: () => { void serial(drain).catch(debug); },
 		// The work of an ended delegate whose item is still to be made is not settled either.
-		delegatesRunning: () => workLeft(),
+		delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
 		performTask, performTicket, ticketDropped,
 		performHeld: (job, ref, hold) => closeHeld(job, ref, hold),
@@ -435,6 +435,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const closedParent = await closedExplicitParent(job);
 				if (closedParent) return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
 				let out: { ref: string; fresh: boolean; gone?: "closed" | "removed" } | undefined;
+				const madeFrom = (ref: string, fresh: boolean, issue: Pick<KataIssue, "status" | "metadata">): typeof out => ({ ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" });
 				// No blockers: the agent works the item now, not after an earlier phase.
 				// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
 				// so the spawn counts it as made, and the next plan read shows it.
@@ -454,13 +455,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				try {
-					await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" }; } });
+					await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = madeFrom(ref, fresh, issue); } });
 					await load(job, cwd);
 				} catch (error) {
-					// An earlier try whose answer was lost may have made the agent's item: the read before this one has it, under the agent's own teammate.
-					const teammate = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key === META.teammate)?.[1] : undefined;
-					const landed = out ? undefined : teammate && loaded.find(c => teammateOf(c) === teammate);
-					if (landed) return { ref: qualifiedRef(landed, state.plan.parent!), fresh: false };
+					// An earlier try whose answer was lost may have made the agent's item: the read before this one has it. The agent's own issues have its
+					// teammate too, so all the plugin wrote on the item is compared.
+					const marks = Object.entries({ [META.phase]: phase, ...Object.fromEntries(item.meta ?? []) }).filter(([, value]) => value !== undefined);
+					const landed = !out && item.distinct && lastingRefusal(error) ? loaded.find(c => c.title === item.title && marks.every(([key, value]) => c.metadata?.[key] === value)) : undefined;
+					if (landed) out = madeFrom(qualifiedRef(landed, state.plan.parent!), false, landed);
 					if (!out) throw error;
 					debug(error);
 				}
@@ -3676,14 +3678,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const ownerDue = !delegate && on.ownerChecked !== parent, closeDue = !open && !on.namedParentTold && hasPlanned();
 		return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
 	}
-	// A subagent still runs, or one that ended still waits for its item.
-	const workLeft = () => delegates.running() || delegates.itemsOwed();
 	const planOpen = () => state.plan.tasks.some(t => OPEN.has(t.status));
 	// A kept claim is told once per reason: claimed again when something else keeps the plan, it says so.
 	const keptKey = (ref: string, kept: Kept | undefined) => `kept-claim:${ref}:${kept?.next ?? ""}`;
 	// What keeps a plan that has had work from moving to a newly claimed issue; nothing once it is finished.
 	function planKeeps(): Kept | undefined {
-		if (workLeft()) return { why: "a subagent's work is not finished", next: "Wait for it to finish" };
+		if (delegates.running()) return { why: "a subagent is still running", next: "Wait for it to finish" };
+		if (delegates.itemsOwed()) return { why: "an ended subagent's item is still to be made", next: "Wait for the plugin to make it" };
 		const named = (tasks: Task[]) => tasks.map(t => t.ticket ?? t.ref).join(", ");
 		// What somebody else owns or another live session holds is not this session's to finish: it stays under the old parent.
 		const own = state.plan.tasks.filter(t => !t.owner && !t.holder);

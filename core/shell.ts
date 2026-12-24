@@ -141,7 +141,7 @@ const expands = (source: string) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, p
 const EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
 // A variable a builtin is told to set: one of those, or a name the shell evaluates (`a[$(…)]`).
 const unsafeName = (name: string) => /[[$`]/.test(name) || EXEC_VARS.test(name);
-// A word an expansion fills may be any option, one that runs a program included, unless its literal text starts as none does (`src/$dir`).
+// A word an expansion fills may be any option, one that runs a program included, unless its literal text starts as none does (`src/$dir`, taken for the one word it nearly always is).
 const PLAIN_START = /^["']?[^-"'`${\\]/, BRACES = /(?:^|[^$])\{/;
 const filledOption = (args: ShellWord[], command: string) => args.some(({ start, end }) => {
 	const word = command.slice(start, end);
