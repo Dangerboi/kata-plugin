@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
 import { createActorRecord, provenRuns } from "../../core/actor-record";
-import { citedTests } from "../../core/cited-tests";
+import { citedEvidence, citedTests } from "../../core/cited-tests";
 import { kataShell } from "../../core/shell";
 import { LIMITS } from "../../core/limits";
 import { delegateContext } from "../../core/delegate-context";
@@ -342,6 +342,7 @@ test("a run in one folder does not prove a cite that names another, and an unkno
     ["cd client && bun test", "bun test", false],
     ["cd \"$D\" && bun test", "cd server && bun test", false],
     ["cd client && bun test", "cd ../server && bun test", false],
+    ["cd C:/repo/pkg && bun test", "cd C:/repo/pkg && bun test", false, "C:/repo"],
   ] as const) expect(citing(command, cited, cwd), `${command} / ${cited}`).toBe(noted);
 });
 
@@ -378,4 +379,8 @@ test("a todo done that cites a test nobody ran says so in its own result, to the
   const own = await mine.todo.apply(sub, "done", { task: "Zeta sub step", message: MESSAGE, evidence: ["test:bun test --sub"] });
   expect(own.failed).toBeUndefined();
   expect(own.text).toContain("cites test:bun test --sub");
+});
+
+test("a todo done's test that the shell would expand says nothing of the command it was", () => {
+  expect(citedEvidence("demo#9", ["test:bun test $(ls a)", "test:bun test `ls a`"])).toEqual([]);
 });

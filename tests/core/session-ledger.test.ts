@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createLedger, inboxSection, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
-import { INBOX_EMPTY, INBOX_SECTION_CLEARED } from "../../core/wording";
+import { inboxAgain, INBOX_EMPTY, INBOX_SECTION_CLEARED } from "../../core/wording";
 
 const plan = "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)";
 
@@ -42,6 +42,35 @@ test("an inbox request goes once, its withdrawal is told once, and an unread inb
   expect(send({ inbox: "- hold" })).toBe("- hold");
   // Requests delivered as messages still stand, so only the section is withdrawn.
   expect(send({ inbox: "", inboxTold: true })).toBe(INBOX_SECTION_CLEARED);
+});
+
+test("an inbox sent again says it replaces the earlier one, so a request it dropped is withdrawn", () => {
+  const ledger = createLedger(() => 0);
+  const send = (inbox: string, inboxTold?: true) => { const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox, inboxTold })]); sent.mark(); return sent.text; };
+  expect(send("- hold\n- check")).not.toContain("Replaces");
+  expect(send("- check")).toBe(inboxAgain("- check"));
+  expect(send("- check\n- more", true)).toBe(inboxAgain("- check\n- more", true));
+  // Nothing to replace after a withdrawal.
+  send("");
+  expect(send("- check")).toBe("- check");
+});
+
+test("a saved state that kept only the delivered mark still withdraws it", () => {
+  const ledger = createLedger(() => 0);
+  ledger.load({ inbox: { [LEAD_RECIPIENT]: { polledAt: 0, delivered: "- hold" } } });
+  const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox: "" })]);
+  expect(sent.text).toBe(INBOX_EMPTY);
+});
+
+test("an inbox switched off or at another address is not told as emptied", () => {
+  for (const address of ["", "me/other"]) {
+    const ledger = createLedger(() => 0);
+    const send = (inbox: string, at: string) => { ledger.addressed(LEAD_RECIPIENT, at); const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox })]); sent.mark(); return sent.text; };
+    ledger.polled(LEAD_RECIPIENT, "- hold");
+    expect(send("- hold", "me/session")).toBe("");
+    expect(send("", address), address).toBe("");
+    expect(ledger.inbox(LEAD_RECIPIENT).delivered, address).toBeUndefined();
+  }
 });
 
 test("what a poll delivered is what the prompt's inbox section compares with", () => {

@@ -38,6 +38,16 @@ test("the finding line reads: the delegate, what it did, its issue, and the hand
   expect(findingLines(await todoText(a, "Lead step"))).toEqual([`Kata: fa0 finished ${ref}; its finding is ${ref}:${report.handle.slice("c:".length)}`]);
 });
 
+test("a delegate told to leave its issue open is named as having reported on it, not finished it", async () => {
+  const a = await withParent(["Build the fa0b widget"]);
+  const ref = await childRef(a.parent, "Build the fa0b widget");
+  await a.delegates.apply(a.started("fa0b", "Build the fa0b widget. Leave the Kata issue open."));
+  await a.delegates.apply({ type: "ranTool", id: "fa0b" });
+  await a.delegates.apply({ type: "reported", id: "fa0b", text: "Built the fa0b widget." });
+  await a.delegates.apply({ type: "exited", id: "fa0b", outcome: "completed" });
+  expect(findingLines(await todoText(a, "Lead step"))).toEqual([expect.stringContaining(`fa0b reported on ${ref}`)]);
+});
+
 test("a delegate that left no comment gets its posted report named, by the comment the post returned", async () => {
   const a = await withParent(["Build the fa2 widget"]);
   const ref = await childRef(a.parent, "Build the fa2 widget");

@@ -33,8 +33,10 @@ export function shellOptions(words: ShellWord[]) {
 export const DRY_FLAGS = new Set(["--dry-run", "--dry"]);
 const flagOn = ({ options, value }: ReturnType<typeof shellOptions>, flag: string) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!);
 export const isDryRun = (parsed: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => flagOn(parsed, flag));
-// A read across projects, or of a project named by id: Kata refuses `--project` or `--workspace` beside it. `wait --all` means every ref, not every project.
-const spansProjects = (parsed: ReturnType<typeof shellOptions>) => parsed.options.has("--project-id") || (parsed.args[0] !== "wait" && flagOn(parsed, "--all"));
+// A read across projects, or of a project named by id: Kata refuses `--project` or `--workspace` beside it.
+// `wait --all` means every ref and `cron export --all` every job of the project, not every project.
+const spansProjects = (parsed: ReturnType<typeof shellOptions>) => parsed.options.has("--project-id")
+	|| (flagOn(parsed, "--all") && parsed.args[0] !== "wait" && !(parsed.args[0] === "cron" && parsed.args[1] === "export"));
 
 // Ref-bearing operands and options, as named by Kata's command forms.
 export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntries([
@@ -362,11 +364,10 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		return !project || project === projectOf(binding.parent) || project === where!.workspaceProject;
 	}
 
-	function teammateEdits(command: string, parsed: ReturnType<typeof shellOptions>, teammate: string): { edits: Edit[]; flag: string } {
-		const own = parsed.occurrences.get("--teammate") ?? [], edits: Edit[] = [];
-		if (own.length === 1 && parsed.value("--teammate") === teammate) return { edits, flag: "" };
-		// Each word of the pair goes on its own, so a redirection between them stays; words separated only by blanks go as one cut.
-		for (const previous of own) {
+	// Each word of an option pair goes on its own, so a redirection between them stays; words separated only by blanks go as one cut.
+	function cutOptions(command: string, found: readonly ShellWord[][]): Edit[] {
+		const edits: Edit[] = [];
+		for (const previous of found) {
 			let start = previous[0].start, end = previous[0].end;
 			for (const word of previous.slice(1)) {
 				if (command.slice(end, word.start).trim()) { edits.push({ start, end, value: "" }); start = word.start; }
@@ -374,7 +375,19 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			}
 			edits.push({ start, end, value: "" });
 		}
-		return { edits, flag: ` --teammate ${quote(teammate)}` };
+		return edits;
+	}
+
+	function teammateEdits(command: string, parsed: ReturnType<typeof shellOptions>, teammate: string): { edits: Edit[]; flag: string } {
+		const own = parsed.occurrences.get("--teammate") ?? [];
+		if (own.length === 1 && parsed.value("--teammate") === teammate) return { edits: [], flag: "" };
+		return { edits: cutOptions(command, own), flag: ` --teammate ${quote(teammate)}` };
+	}
+
+	// The plan's own pins as the delegate typed them (its assignment prints them), cut where Kata refuses them. Any other value is the delegate's choice.
+	function planPinCuts(command: string, parsed: ReturnType<typeof shellOptions>, binding: Binding): Edit[] {
+		const own = [["--workspace", binding.workspace], ["--project", projectOf(binding.parent)]];
+		return cutOptions(command, own.flatMap(([flag, value]) => (parsed.occurrences.get(flag) ?? []).filter(pair => (pair[1]?.value ?? pair[0].value.slice(flag.length + 1)) === value)));
 	}
 
 	// A `kata inbox` that names no address: Kata would read the one `KATA_INBOX_USER` gives, which a delegate inherits from its lead.
@@ -389,6 +402,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			if (parsed.options.has("--as")) throw new Error("Kata subagents keep the current actor. Use your assigned --teammate; --as is not permitted.");
 			const pin = teammateEdits(command, parsed, teammate);
 			edits.push(...pin.edits);
+			if (binding && spansProjects(parsed)) edits.push(...planPinCuts(command, parsed, binding));
 			let flags = pin.flag;
 			if (binding && pinsToPlan(invocation, parsed, binding, where, inited)) {
 				if (!parsed.options.has("--workspace")) flags += ` --workspace ${quote(binding.workspace)}`;

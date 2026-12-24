@@ -212,9 +212,12 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		/** The system-prompt text dsh assembles for a session from the registered sections. */
 		system: (sessionId: string) => [...sections].sort((a, b) => a.order - b.order).map(section => section.text({ session: { id: sessionId } })).filter(Boolean).join("\n\n"),
 		/** One proposed step; returns the messages that enter it. */
-		async step(agentId: string, step = 1, turn = 1): Promise<string[]> {
+		/** `admit: false`: dsh drops the step after the plugins' hooks, so its messages never reach the session log. */
+		async step(agentId: string, step = 1, turn = 1, admit = true): Promise<string[]> {
 			const decision: any = await waterfall("agent/pre-step", [{ agent: agentOf(agentId), messages: [], turn, step, signal: new AbortController().signal } satisfies Omit<PreStepPayload, "agent" | "modelSelection"> & { agent: Agent }], async () => ({ kind: "enter", messages: [] }) satisfies PreStepDecision);
-			return decision.kind === "enter" ? decision.messages.map((message: any) => message.content.map((block: any) => block.text).join("")) : [];
+			const entered: UserMessage[] = decision.kind === "enter" ? decision.messages : [];
+			if (admit) for (const message of entered) await emit("session/event", { id: agentId }, { type: "user/message", seq: sessionEvents.length, time: Date.now(), data: message });
+			return entered.map(message => message.content.map(block => "text" in block ? block.text : "").join(""));
 		},
 		callTool,
 		/** The lead's `subagent` call, in the capture's order. Returns the child's id, or the refusal. */

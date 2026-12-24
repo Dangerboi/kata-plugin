@@ -456,7 +456,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	}
 
 	async function readOnce(gen: number, forceQuiet: boolean) {
-		const since = streamed, quiet = forceQuiet || !seededOnce;
+		// A read that delivers is owed until one succeeds, whoever asks for the next one.
+		const since = streamed, quiet = !seededOnce || (forceQuiet && !retryLoud);
 		let requests: unknown;
 		try { requests = inboxRequests(await deps.read()); } catch (error) { deps.debug(error); return scheduleReadRetry(gen, quiet); }
 		if (gen !== generation || !Array.isArray(requests)) return scheduleReadRetry(gen, quiet);

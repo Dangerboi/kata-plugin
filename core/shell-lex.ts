@@ -381,7 +381,7 @@ export function commandSegments(command: string): Segment[] {
 
 type Folder = string | null | undefined;
 // `dir` below `base`: an absolute or home path as is, a path under an unknown folder unknown (`null`), else joined onto `base`.
-export const foldDir = (base: Folder, dir: string): Folder => dir.startsWith("/") || dir.startsWith("~") ? dir : base === null ? null : !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
+export const foldDir = (base: Folder, dir: string): Folder => dir.startsWith("/") || dir.startsWith("~") || /^[A-Za-z]:[\\/]/.test(dir) ? dir : base === null ? null : !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
 export const foldDirs = (base: Folder, dirs: readonly string[]): Folder => dirs.reduce(foldDir, base);
 
 // Where `cd`'s operands lead from `base`; unchanged for an option we do not know, unknown (`null`) for what the text does not show:

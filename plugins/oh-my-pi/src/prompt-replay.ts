@@ -5,7 +5,7 @@ import { INBOX_SECTION_CLEARED, PROMPT_TAGS, tagged } from "../core/wording";
 
 const PROMPT_MESSAGE = "kata-prompt";
 // `apart`: requests delivered to the model as separate messages still stand, as far as it knows.
-type Details = { inbox: string; plan: string; apart?: boolean };
+type Details = { inbox: string; plan: string; apart?: boolean; at?: string };
 
 // The first line of a request the live inbox delivers as a message of its own (`deliveryText` in core/inbox.ts).
 const DELIVERED = /^Message from [^\n]*, sent to you through kata:/;
@@ -78,7 +78,9 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
 
 			const { previous, crossed } = told(ctx);
-			const inbox = sections.inbox ?? previous.inbox;
+			const inbox = sections.inbox ?? previous.inbox, at = sections.inboxAt ?? previous.at;
+			// Switched off, or another address's: what the model holds of the earlier inbox is neither withdrawn nor replaced.
+			const moved = sections.inboxAt !== undefined && (sections.inboxAt === "" || (previous.at !== undefined && previous.at !== sections.inboxAt));
 			// A plan the core has not read yet (a rebind still running, Kata unreachable) keeps the last snapshot; only a known empty plan, or another todo backend, announces a clear.
 			const plan = useTodo ? sections.plan ?? previous.plan : "";
 			const updates: string[] = [];
@@ -86,17 +88,17 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			// Requests the live inbox delivered to the model as separate messages are not in the section, and they still stand. Once the last
 			// one clears, the model is told so, though the section itself may not have changed.
 			const stands = !!sections.inboxTold, known = sections.inbox !== undefined;
-			const withdrawn = !!previous.apart && known && !stands;
+			const withdrawn = !!previous.apart && known && !stands && !moved;
 			const inboxDue = withdrawn || send(inbox, previous.inbox);
-			if (inboxDue) updates.push(inbox
-				? tagged("inbox", `Current Kata inbox (replaces earlier inbox section messages${stands ? "; requests delivered to you as separate messages still stand" : withdrawn ? "; no request delivered to you as a separate message stands beyond those listed here" : ""}):\n${inbox}`)
+			if (inboxDue && (inbox || !moved)) updates.push(inbox
+				? tagged("inbox", `Current Kata inbox${moved ? "" : ` (replaces earlier inbox section messages${stands ? "; requests delivered to you as separate messages still stand" : withdrawn ? "; no request delivered to you as a separate message stands beyond those listed here" : ""})`}:\n${inbox}`)
 				: stands ? INBOX_SECTION_CLEARED
-				: `The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.${withdrawn ? " No request delivered to you as a separate message stands either." : ""}`);
+				: `The Kata inbox is now empty; earlier inbox messages no longer apply.${withdrawn ? " No request delivered to you as a separate message stands either." : ""}`);
 			if (send(plan, previous.plan)) updates.push(plan ? planMessage(plan) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
 			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);
 			const apart = inboxDue && (stands || known) ? stands : !!previous.apart;
-			const details: Details = { inbox, plan, ...(apart ? { apart } : {}) };
+			const details: Details = { inbox, plan, ...(apart ? { apart } : {}), ...(at ? { at } : {}) };
 			const message = updates.length ? { customType: PROMPT_MESSAGE, content: updates.join("\n\n"), display: false, attribution: "agent", details } : undefined;
 			if (!out.length && !message) return;
 			return { ...(out.length ? { systemPrompt: [...base, out.join("\n\n")] } : {}), ...(message ? { message } : {}) };

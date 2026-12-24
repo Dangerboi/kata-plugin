@@ -38,7 +38,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
+import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain } from "./wording";
 import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -333,7 +333,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const isDelegate = (job: Job) => !leadCore || actorOfJob(job) !== LEAD_ACTOR || !!state.assignedRef;
 	const box = createSessionInbox({ state, currentId: () => currentId, currentCtx: () => currentCtx, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead,
 		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable,
-		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll) });
+		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll),
+		derivedName: () => mem.inboxName, keepDerivedName: (job, name) => { if (mem.inboxName !== name) { mem.inboxName = name; persist(job); } } });
 	const verdicts = createLeadVerdicts({ now, intervalMs: () => box.inboxIntervalMs(), kata, debug, currentId: () => currentId, memory: () => mem, workingDir: () => workingDir(), actor, delegates: late, leadTeammate: ownTeammate,
 		tell: (key, line, on) => tellLead(key, line, undefined, { keep: true, on }), setTimer: (fire, ms) => platform.setTimer(fire, ms), clearTimer: handle => platform.clearTimer(handle),
 		deliverLive: (text, report) => box.deliver(text, report) });
@@ -444,7 +445,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
-		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], native: savedNative(state.native), moved: mem.moved,
+		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], native: savedNative(state.native), inboxName: mem.inboxName, moved: mem.moved,
 		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList), listed: kata.names().listed });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
@@ -1032,6 +1033,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		mem.planned ||= saved.planned;
 		for (const name of saved.names) mem.names.add(name);
+		// A fork derives an address of its own.
+		if (isNew && !source && main(ctx)) mem.inboxName = saved.inboxName;
 		// A resumed lead takes its queue and told keys back; a fork takes the told keys only: the queued lines are its source's to show.
 		if (isNew && main(ctx)) mem.lead.restore(saved.lead, { toldOnly: !!source });
 		// A fork has no delegates of its own, so it reads no verdicts; a resumed lead goes on from the saved cursor.
@@ -3037,6 +3040,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await bounded(kata.learnNames(NO_JOB, refs.map(ref => ref.includes("#") ? projectOf(ref) : undefined), cwd).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
 	}
 
+	// Whether Kata's close row says this session's actor closed the issue within `LIMITS.closeJustNowMs`; undefined when nothing tells.
+	async function closedHereJustNow(job: Job, issue: KataIssue, ref: string, cwd: string): Promise<boolean | undefined> {
+		const at = Date.parse(issue.closed_at ?? "");
+		if (!Number.isFinite(at)) return undefined;
+		if (now() - at > LIMITS.closeJustNowMs) return false;
+		try {
+			const { rows } = JSON.parse(await kata.run(job, ["audit", "closes", "--project", projectOf(ref), "--since", new Date(at).toISOString()], cwd));
+			const row = (rows as { issue?: string; actor?: string; event_id: number }[]).filter(r => r.issue === issue.short_id).sort((a, b) => b.event_id - a.event_id)[0];
+			return row?.actor ? row.actor === await actor(job, cwd, ref) : undefined;
+		} catch (error) { debug(error); return undefined; }
+	}
+
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
 		// The ledger is the lead's: a delegate's tool calls are not its progress.
 		if (leadCore) ledger.progress();
@@ -3092,17 +3107,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				continue;
 			}
-			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the issue's status says whether the lead labels it.
+			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the lead labels it only when Kata shows this actor closed it just now.
 			if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
-				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
-					const bound = currentId;
+				if (workspace && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) {
+					const bound = currentId, memory = mem;
 					await bounded(serial(async job => {
 						if (bound !== currentId) return;
 						const shown = (await kata.show(job, ref, workspace)).issue;
 						if (shown.status === "open") return;
 						const resolved = await kata.qualify(job, shown, workspace, ref);
-						if (bound === currentId && !isPlanTask(resolved)) labelLead(resolved, ctx);
+						if (bound !== currentId || isPlanTask(resolved)) return;
+						// No close row to go by: an issue last read open was closed since, and this command names its close.
+						const ours = await closedHereJustNow(job, shown, resolved, workspace) ?? memory.ticketClosed.get(resolved) === false;
+						if (ours && bound === currentId) labelLead(resolved, ctx);
 					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;
@@ -3466,7 +3484,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				marks.delivered = forgets === ledger.forgets(recipient) ? delivered : undefined; marks.polledAt = polledAt;
 				const inbox = sections.inbox;
 				if (inbox === undefined || inbox === (marks.delivered ?? "")) return { text: "", mark: () => ledger.polled(recipient) };
-				return { text: inbox || INBOX_EMPTY, mark: () => ledger.polled(recipient, inbox) };
+				return { text: !inbox ? INBOX_EMPTY : marks.delivered ? inboxAgain(inbox, sections.inboxTold) : inbox, mark: () => ledger.polled(recipient, inbox) };
 			},
 			// A pending close, a delegate still to settle, or an automatic parent's close the last audit still means to make; a parent left open on purpose (flagged for a person) is not owed.
 			owes: owing,
@@ -3494,6 +3512,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async beforePrompt(ctx, prompt = {}) {
 				see(ctx);
 				const contract = prompt.contract !== false, wantsInbox = prompt.inbox !== false;
+				// Queued before the reads, so that a derive they start runs after this bind has restored the session's saved state.
+				const entering = main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined;
 				// A delegate cannot learn its assignment later, so its prompt waits for it (`after`) up to `LIMITS.delegateBindMs`. The
 				// contract and inbox reads keep their usual budget; a slower read lands in the cache for the next turn.
 				if (!main(ctx)) await bounded(Promise.resolve(prompt.after), LIMITS.delegateBindMs);
@@ -3501,7 +3521,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
-					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
+					entering,
 					main(ctx) && spoke && carriesEnd !== undefined && carriesEnd === currentId ? serial(job => reclaimEnded(job)) : undefined,
 					turnReads?.done,
 					read,

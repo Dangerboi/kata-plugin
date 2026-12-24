@@ -318,6 +318,8 @@ test("with the live inbox off a request enters the conversation once, and its wi
 	const ref = await store.issue("Per-step dsh request");
 	await kata(["notify", ref, "--to", address, "--message", "dsh-step-ping", "--json"]);
 	const step = async () => (await host.step(id)).join("\n");
+	// A step dsh drops leaves what it would have told due.
+	expect((await host.step(id, 1, 1, false)).join("\n")).toContain("dsh-step-ping");
 	expect(await step()).toContain("dsh-step-ping");
 	expect(await step()).toBe("");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);

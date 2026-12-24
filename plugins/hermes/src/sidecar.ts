@@ -307,7 +307,8 @@ export function createSidecar(init: Init) {
 		if (tool === "terminal" && typeof args.command === "string") {
 			let output: unknown = data.result, exitCode: number | null = null;
 			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
-			event = { shell: { command: args.command, cwd: str(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
+			// Only the call's own folder: the terminal may have left the session's (the core reads that one from the context where it needs it).
+			event = { shell: { command: args.command, cwd: str(args.workdir) }, content: output, details: { exitCode } };
 		} else if (mcpVerb(tool)) event = { mcp: tool, input: args, content: data.result };
 		// Any other tool is still work done in the turn, which a stop reminder waits for.
 		else event = {};

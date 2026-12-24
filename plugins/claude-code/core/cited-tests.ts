@@ -12,9 +12,9 @@ const written = (value: string) => !!value && !/[$`]/.test(value);
 
 const TEST = "test:";
 
-// The tests a `todo done`'s evidence cites for the issue it closed. The shell expands none of these values.
+// The tests a `todo done`'s evidence cites for the issue it closed.
 export function citedEvidence(ref: string, evidence: readonly string[] = []): CitedTests[] {
-	const tests = evidence.map(value => value.trim()).flatMap(value => value.startsWith(TEST) && value.slice(TEST.length).trim() ? [value.slice(TEST.length).trim()] : []);
+	const tests = evidence.map(value => value.trim()).flatMap(value => value.startsWith(TEST) ? [value.slice(TEST.length).trim()] : []).filter(written);
 	return tests.length ? [{ ref, tests }] : [];
 }
 

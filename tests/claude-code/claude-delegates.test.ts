@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { KEYS, PROJECT, SESSION_KEYS, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, MESSAGE } from "../support/kata-fixture";
+import { KEYS, pausedClock, PROJECT, SESSION_KEYS, type ClaudeHost } from "./claude-fixture";
+import { assignmentOf, EVIDENCE, eventually, MESSAGE } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { quote } from "../../core/shell-lex";
 import { delegatesKata, tagged, agentCall } from "./claude-delegates-host";
@@ -241,6 +241,35 @@ test("an Agent call answered before its spawn hook is done still carries the unt
 		setImmediate(held.resolve);
 		return { text: "Async agent launched successfully." };
 	});
+	await spawning;
+	expect((launched.context as string[] | undefined ?? []).filter(line => line.includes("untracked"))).toHaveLength(1);
+});
+
+test("an Agent call waits for a spawn hook that is still at work seconds after the call was answered", async () => {
+	const h = await started();
+	const clock = pausedClock(h.$);
+	const tool_use_id = "toolu_agent_slow";
+	const input = { tool_use_id, prompt: "Please implement the parsing module carefully.", description: "Slow scan" };
+	const reached = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+	let spawning: Promise<unknown> | undefined, armed = 0;
+	const calling = h.fire("tool.call", { tool: "Agent", ...input }, async () => {
+		spawning = h.spawn(input, "agent-slow-scan", async e => {
+			reached.resolve();
+			await held.promise;
+			h.agents.push({ id: "agent-slow-scan", status: "running", cwd: h.state.cwd });
+			return { model: "haiku", agentId: "agent-slow-scan", prompt: e.prompt };
+		});
+		await reached.promise;
+		armed = clock.pending;
+		return { text: "Async agent launched successfully." };
+	});
+	await reached.promise;
+	await eventually(async () => clock.pending > armed, true);
+	// The spawn takes 4 s more; a wait that gives up earlier answers the call without the line.
+	let released = false;
+	h.$.clock.after(4000, () => { released = true; held.resolve(); });
+	while (!released && clock.fireNext());
+	const launched = await calling;
 	await spawning;
 	expect((launched.context as string[] | undefined ?? []).filter(line => line.includes("untracked"))).toHaveLength(1);
 });

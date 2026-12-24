@@ -24,7 +24,10 @@ export const isExitNote = (body: string) => /^Subagent .+ without closing its Ka
 export const LEAVE_OPEN = "leave the Kata issue open";
 const PHRASE = escapeRegExp(LEAVE_OPEN).replace("the Kata issue", "(?:the|every|any|all(?: of)?(?: the)?) Kata issues?").replace(/ /g, "\\s+"), SOFT = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<]+", HARD = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<,:\\-\u2013\u2014]+";
 const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:(?:${HARD}ever[)\\]}>]*)?(?:${SOFT}to)?|${SOFT}to${SOFT}ever[)\\]}>]*)${SOFT}`;
-const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
+// The phrase asks only as an instruction: not within a few words after `if`, `when`, `unless` or `should you`, and not in a sentence that ends in a question mark.
+const CONDITION = `(?:\\bif|\\bwhen|\\bunless|\\bshould[ \\t]+(?:you|we))(?:[ \\t]+[\\w'\u2019-]+){0,4}?${SOFT}`;
+const QUESTION = "(?=(?:[^.!?\\n]|[.!?](?![\\s\"')\\]]|$))*\\?(?:[\\s\"')\\]]|$))";
+const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})(?<!${CONDITION})${PHRASE}(?!${QUESTION})`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
 export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);
 export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);
 // The two sentences a hand-back leaves on an issue the delegate did not close: `work.attention_msg` beside needs-human, and the `kata notify` to the lead.

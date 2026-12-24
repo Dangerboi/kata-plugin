@@ -40,7 +40,7 @@ export interface TodoResult { text: string; body: string; told: string[]; notice
 // inbox is omitted when unknown or not requested, empty when known empty or disabled, otherwise rendered trusted inbox text.
 // plan (a host with its own todo tracker): omitted while the session's plan is not known yet (a rebind still running, Kata unreachable), empty when known empty.
 // contractStub: the contract section is the failure stub, not Kata's contract.
-export type PromptSections = { contract?: string; inbox?: string; /** The live inbox delivered requests to the session that its section leaves out: they still stand. */ inboxTold?: true; todo?: string; assignment?: string; todoRules?: string; plan?: string; contractStub?: true };
+export type PromptSections = { contract?: string; inbox?: string; /** The address `inbox` is of; `""`: the session reads none. */ inboxAt?: string; /** The live inbox delivered requests to the session that its section leaves out: they still stand. */ inboxTold?: true; todo?: string; assignment?: string; todoRules?: string; plan?: string; contractStub?: true };
 
 export interface StartOptions {
 	// Host work (a delegate's assignment retry) the first context read waits for. Only a delegate's start (a context that is not main) takes it.

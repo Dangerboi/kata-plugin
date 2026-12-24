@@ -627,6 +627,19 @@ test("a failed reread after a reset, a delete or a restore is retried, and only 
 	}
 });
 
+test("a quiet read does not cancel the delivery a failed read after a reset still owes", async () => {
+	let failing = false, requests: unknown[] = [];
+	const t = follower({ read: async () => { if (failing) throw new Error("kata slow"); return { kata_api_version: 1, requests }; } });
+	t.follow.start(); await tick();
+	failing = true;
+	requests = [{ ref: "abcd", title: "T", ...slot("found") }];
+	t.streams[0].push('{"reset_required":true,"reset_after_id":9}'); await tick();
+	failing = false;
+	t.streams[0].push('{"type":"issue.soft_deleted"}'); await tick();
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
 test("an event counts from when it arrived: a later read wins over one still waiting on the actor", async () => {
 	let slow: PromiseWithResolvers<string> | undefined;
 	let requests: unknown[] = [];

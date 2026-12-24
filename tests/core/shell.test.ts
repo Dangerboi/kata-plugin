@@ -794,7 +794,20 @@ test("a delegate's read across projects or by project id gets no plan pin; wait 
   for (const command of ["kata list --all", "kata ready --all=true", "kata events --project-id 3", "kata digest --since 24h --project-id=3"]) {
     expect(shell.delegate(command, "tm-1", BINDING), command).toBe(command.replace("kata", "kata --teammate 'tm-1'"));
   }
-  for (const command of ["kata wait ab12 --all", "kata list --all=false"]) expect(shell.delegate(command, "tm-1", BINDING), command).toContain(PLAN_FLAGS);
+  for (const command of ["kata wait ab12 --all", "kata cron export --all", "kata list --all=false"]) expect(shell.delegate(command, "tm-1", BINDING), command).toContain(PLAN_FLAGS);
+});
+
+test("the plan's pins a delegate typed itself are cut from a read across projects or by project id, and another value stays", () => {
+  for (const rest of ["list --all", "inbox --all", "events --project-id 3"]) {
+    const routed = shell.delegate(`${PROMPT_PREFIX("tm-1")} ${rest}`, "tm-1", BINDING);
+    expect(routed, rest).not.toContain("--workspace");
+    expect(routed, rest).not.toContain("--project '");
+    expect(routed, rest).toContain("--teammate 'tm-1'");
+    expect(routed, rest).toEndWith(rest);
+  }
+  expect(shell.delegate("kata --project=proj list --all", "tm-1", BINDING)).not.toContain("--project");
+  for (const own of ["kata --project other list --all", "kata --workspace /elsewhere list --all"]) expect(shell.delegate(own, "tm-1", BINDING)).toBe(own.replace("kata", "kata --teammate 'tm-1'"));
+  expect(shell.delegate("kata --project proj list", "tm-1", BINDING)).toContain("--project proj");
 });
 
 // The folders the pin decision reads, as real `.kata.toml` files under a throwaway home.

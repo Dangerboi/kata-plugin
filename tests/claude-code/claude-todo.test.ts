@@ -77,6 +77,10 @@ test("a Bash kata close of the lead records its session, also through the auto-m
 	// The same refusal arriving as an error result.
 	const errored = await bash(h, closeCommand(ref), () => ({ isError: true, text: "a hook changed this call's input after auto mode reviewed it" }));
 	expect(errored.deny).toContain("exactly like this: ");
+	// A command that ran and failed keeps its result, whatever its output quotes.
+	const ranAndFailed = await bash(h, closeCommand(ref), () => ({ isError: true, text: "Exit code 1\nthe issue says: a hook changed this call's input after auto mode reviewed it" }));
+	expect(ranAndFailed.deny).toBeUndefined();
+	expect(ranAndFailed.text).toContain("Exit code 1");
 
 	const off = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "false" } });
 	await off.start();

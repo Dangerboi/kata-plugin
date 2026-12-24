@@ -2,12 +2,12 @@
 type: Guide
 title: Give plugin delegates their own Kata inbox
 description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on each host.
-generated: { by: omp/claude-sonnet-5-6, at: "2026-12-23T23:41:19Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-24T00:18:02Z" }
 ---
 
 # Give delegates an inbox
 
-A delegate has an inbox of its own, `<actor>/<its teammate>`, so a request written for it reaches it while it works. Delegates read an inbox only when the lead has one, and on OpenCode and dsh they have none ([below](#what-each-host-does)). With `KATA_INBOX_USER` unset, a main session whose actor Kata's daemon names (`kata whoami`) gets its own address, `<actor>/<prefix>-<folder>-<id6>` (`<prefix>` is `cc` on Claude Code, else the host's name: `omp`, `pi`, `codex`, `dsh` or `hermes`; `<id6>` is six hex digits of a hash of the session id), or `<actor>/<KATA_TEAMMATE>` when that is set. Claude Code, oh-my-pi and pi have a switch that turns this off (`KATA_CLAUDE_SESSION_INBOX`, `KATA_OMP_SESSION_INBOX`, `KATA_PI_SESSION_INBOX`); Codex, dsh and Hermes have none. OpenCode and Antigravity derive no address: set `KATA_INBOX_USER` there. A lead with no address (none derived, the switch off, an actor Kata does not confirm, or a bare `<actor>` in `KATA_INBOX_USER`, a personal inbox) leaves a fleet with no delegate inbox. Versions: see [compatibility](install.md#compatibility).
+A delegate has an inbox of its own, `<actor>/<its teammate>`, so a request written for it reaches it while it works. Delegates read an inbox only when the lead has one, and on OpenCode and dsh they have none ([below](#what-each-host-does)). With `KATA_INBOX_USER` unset, a main session whose actor Kata's daemon names (`kata whoami`) gets its own address, `<actor>/<prefix>-<folder>-<id6>` (`<prefix>` is `cc` on Claude Code, else the host's name: `omp`, `pi`, `codex`, `dsh` or `hermes`; `<id6>` is six hex digits of a hash of the session id), or `<actor>/<KATA_TEAMMATE>` when that is set. A resumed session keeps the address it had, from whatever folder; a fork gets its own. A request list sent again says that it replaces the earlier one, and an inbox switched off or moved to another address is not reported as emptied. Claude Code, oh-my-pi and pi have a switch that turns this off (`KATA_CLAUDE_SESSION_INBOX`, `KATA_OMP_SESSION_INBOX`, `KATA_PI_SESSION_INBOX`); Codex, dsh and Hermes have none. OpenCode and Antigravity derive no address: set `KATA_INBOX_USER` there. A lead with no address (none derived, the switch off, an actor Kata does not confirm, or a bare `<actor>` in `KATA_INBOX_USER`, a personal inbox) leaves a fleet with no delegate inbox. Versions: see [compatibility](install.md#compatibility).
 
 ## Set it up
 

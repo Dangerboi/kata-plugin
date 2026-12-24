@@ -449,6 +449,16 @@ test("a /kata command before the first prompt leaves the session unknown, and a 
 	expect(await noticeAfter(false)).not.toContain("cites test:");
 });
 
+test("a test run with no workdir is recorded in no folder, so a cite naming one is not doubted", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"]));
+	const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+	await l.tool({ args: { command: "bun test" }, result: JSON.stringify({ output: "", exit_code: 0 }) });
+	const close = await l.shell(`kata close ${alpha} --done --message '${MESSAGE}' --test 'cd server && bun test'`);
+	expect([close.notice ?? "", await l.prompt(false)].join("\n")).not.toContain("cites test:");
+});
+
 test("a result queued behind an end and a resume is learned by the core the resume built", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();

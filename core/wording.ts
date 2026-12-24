@@ -773,6 +773,8 @@ export const refGuardRefusal = (kind: "shell" | "write", found: readonly string[
 // What a recipient is told when its inbox section was non-empty and is empty now.
 export const INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
 export const INBOX_SECTION_CLEARED = "The Kata inbox section no longer lists any request. Requests delivered to you as separate messages still stand.";
+// An inbox given again: a request it no longer lists is withdrawn.
+export const inboxAgain = (inbox: string, told?: true) => `Replaces the earlier Kata inbox${told ? "; requests delivered to you as separate messages still stand" : ""}.\n${inbox}`;
 
 // The blocked reason a task keeps: its PR's review, or the lead's own words, else the plan's tool says it is blocked.
 export const blockedInPlanReason = (tool: string) => `Blocked in the ${tool} plan.`;

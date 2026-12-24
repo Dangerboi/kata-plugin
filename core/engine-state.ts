@@ -80,6 +80,8 @@ export const newState = (workspace: string): SessionState => ({
 });
 
 export type Memory = {
+	// The name part of the session inbox address derived for this session (see `SessionInboxEngine.derivedName`).
+	inboxName?: string;
 	// The mirror's warnings already shown (see `report`).
 	notices: Set<string>;
 	// The ref of the closed automatic parent the session started on and did not bind: the next work that creates a child issue starts a new one.

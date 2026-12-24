@@ -106,7 +106,8 @@ export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
 		const done = await next(e);
 		const rt = runtime();
 		const spawning = callSpawns.get(e.tool_use_id);
-		if (rt && spawning) await waitFor($, rt, spawning, SPAWN_MS);
+		// The spawn hook may use all of its own budget; this wait leaves this hook room for `toldAtSpawn`.
+		if (rt && spawning) await waitFor($, rt, spawning, SPAWN_HOOK_MS - ENGINE_MS - RETURN_MS);
 		const told = untrackedLines.get(e.tool_use_id);
 		if (!told || !done || done.deny !== undefined || done.isError) return done;
 		const out = { ...done, context: [...(done.context ?? []), told.line] };

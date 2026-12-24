@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createLabels } from "../../core/agentsview";
 import { LIMITS } from "../../core/limits";
+import { learnProjects } from "../../core/refs";
 import { finishes, MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { kataMcp } from "../support/mcp-fixture";
@@ -124,6 +125,31 @@ test("a close piped to another command labels the lead only once Kata shows the 
   for (const ref of [closed, open]) await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
   await a.core.tools.idle(IDLE_MS);
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${closed}`]);
+});
+
+test("a piped close labels nothing when somebody else closed the issue, or it was closed long before", async () => {
+  const a = lead();
+  const theirs = await ticketRef("Their ticket"), old = await ticketRef("Old ticket");
+  const message = "Closed by the pipe fixture; no work was done on this ticket at all.";
+  const piped = (ref: string) => a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await kata(["close", theirs.split("#").pop()!, "--wontfix", "--message", message, "--as", "someone-else", "--json"]);
+  await piped(theirs);
+  await kata(["close", old.split("#").pop()!, "--wontfix", "--message", message, "--json"]);
+  fault.skew = LIMITS.closeJustNowMs + 60_000;
+  try { await piped(old); await a.core.tools.idle(IDLE_MS); }
+  finally { fault.skew = undefined; }
+  expect(labelsNow()).toEqual([]);
+});
+
+test("a piped close in a project the ref grammar cannot read is labelled too", async () => {
+  const a = lead(), name = "delegates+test";
+  await kata(["projects", "create", name, "--json"]);
+  const ref = `${name}#${(await kata(["create", "Plus ticket", "--project", name, "--json"])).issue.short_id}`;
+  learnProjects([name]);
+  await kata(["close", ref, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${ref}`]);
 });
 
 test("the lead is labelled with an issue it closes through MCP, once: a failed or a repeated MCP close labels nothing more", async () => {

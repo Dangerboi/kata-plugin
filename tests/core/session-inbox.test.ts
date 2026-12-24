@@ -17,7 +17,7 @@ function inboxOf(options: { pollSeconds?: string; delegate?: boolean; following?
 		setting: name => name === "KATA_INBOX_USER" ? "me/session" : name === "KATA_INBOX_POLL_SECONDS" ? options.pollSeconds ?? "1000" : undefined,
 		serial: fn => fn({} as any), bounded: promise => promise, probe: async () => true, actor: async () => "me", whoami: async () => ({ answered: true, actor: "me" }),
 		wentDown: () => {}, tellLead: () => {}, assignment: () => undefined, delegateAgent: () => options.delegate ? { id: "d1", name: "d1", teammate: "mate" } as any : undefined, sessionInbox: () => "omp", liveInbox: undefined, home: dir => dir,
-		executable: "kata", signals: { keys: new Map(), due, following: !!options.following, derived: undefined } as any, ledger, now: () => clock.at, askKata: async (_job, folder) => { asked.push(folder); return options.ask ? options.ask() : { kind: "ok" }; }, pollVerdicts: () => undefined,
+		executable: "kata", derivedName: () => undefined, keepDerivedName: () => {}, signals: { keys: new Map(), due, following: !!options.following, derived: undefined } as any, ledger, now: () => clock.at, askKata: async (_job, folder) => { asked.push(folder); return options.ask ? options.ask() : { kind: "ok" }; }, pollVerdicts: () => undefined,
 	});
 	return { box, ctx, ledger, clock, reads, due, inboxCalls, asked };
 }
@@ -44,6 +44,13 @@ test("a failed first inbox read after a restart is no withdrawal of the request 
 	down = false;
 	box.toolNotice(ctx); await box.idle();
 	expect(box.toolNotice(ctx)).toContain("please check");
+});
+
+test("a tool result that gives a changed inbox again says it replaces the earlier one", async () => {
+	const { box, ctx, ledger } = inboxOf();
+	ledger.inbox(LEAD_RECIPIENT).delivered = "a request cleared since";
+	box.toolNotice(ctx); await box.idle();
+	expect(box.toolNotice(ctx)).toContain("Replaces the earlier Kata inbox");
 });
 
 test("the derived inbox line quotes an address a shell would split", () => {

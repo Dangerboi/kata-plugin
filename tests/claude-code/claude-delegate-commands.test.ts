@@ -454,3 +454,15 @@ test("a subagent's close that cites a test it never ran is noted in its own tool
 	const results = [await run("ls"), await run(`kata close ${ref} --done --message '${MESSAGE}' --test 'bun test'`), await run("ls")];
 	expect(results.flatMap(result => result.context ?? []).join("\n")).toContain("cites test:bun test");
 });
+
+test("a tracked subagent that writes in another project's folder tells the lead once", async () => {
+	const other = repoOf("elsewhere");
+	try {
+		const h = await started();
+		await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-writes");
+		for (const name of ["a.ts", "b.ts"]) await h.agentCall("agent-writes", "Write", { file_path: path.join(other, name), content: "export {};" });
+		const lines = (await h.todo({ op: "view" })).result.split("\n").filter((line: string) => line.startsWith("Kata: this work is in elsewhere"));
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(other);
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
