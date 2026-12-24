@@ -393,7 +393,7 @@ export interface Delegates {
 	// The record of the delegate running in `ctx`, to hand back to the core (`noteLeftTicket`); a host that holds records by something other than id keeps the one it means.
 	recordOf(ctx: unknown): StoredDelegate | undefined;
 	// A delegate's own command set `work.attention` or its message on its issue.
-	noteFlagSet(ctx: unknown, id: string, flagged: NonNullable<KataCall["flagged"]>): void;
+	noteFlagSet(ctx: unknown, id: string | StoredDelegate, flagged: NonNullable<KataCall["flagged"]>): void;
 	// Notes on `record` that its delegate marked `ticket` done without being assigned it; `told`: that delegate was already told.
 	noteLeftTicket(record: StoredDelegate, ticket: string, content: string, told?: boolean): void;
 	// The lines this lead is owed about its delegates, each told once (a finding, a failure before any tool ran, a run that named nothing, an item a `Kata task:` line made); `tasks`: the plan as it is now.
@@ -1707,10 +1707,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// The record of a delegate a host named by a record or an id: the record itself, else the live lead session's.
 	const resolve = (delegate: string | StoredDelegate): DelegateRecord | undefined => typeof delegate === "string" ? env.store.get(delegate) : delegate as DelegateRecord;
 
+	// Before the run's wake is queued, so a flag its first tool sets while that waits is told from one the run before left.
+	const beginsRun = (r: DelegateRecord) => { if (r.leftFlag?.since) r.leftFlag = { ...r.leftFlag, since: undefined }; };
 	function open(job: Job, event: Started, held?: DelegateRecord): Promise<void> {
 		env.began();
 		const known = held ?? env.store.get(event.id);
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
+			if (known.exited || FINAL.has(known.state)) beginsRun(known);
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
 			if (event.dir && known.dir !== event.dir) { known.dir = event.dir; save(job, known); void tellFolder(known); }
@@ -1738,7 +1741,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				return r;
 			case "ranTool":
 				// What an earlier clear still owed is this run's to clear.
-				if (r && !r.ranTool) { r.ranTool = true; if (r.leftFlag) r.leftFlag = { ...r.leftFlag, since: undefined }; r.owedFlag = undefined; save(job, r); labelSession(r); }
+				if (r && !r.ranTool) { r.ranTool = true; r.owedFlag = undefined; save(job, r); labelSession(r); }
 				return r;
 			case "exited":
 				if (!r) return r;
@@ -1968,9 +1971,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		recordOf: ctx => env.store.of(ctx),
 		noteFlagSet(ctx, id, { ref, key, value }) {
-			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
+			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
 			if (!r?.ref || !sameRef(r.ref, ref)) return;
-			r.leftFlag = { ...r.leftFlag, [key]: value, ...(r.ranTool ? { since: true as const } : {}) };
+			r.leftFlag = { ...r.leftFlag, [key]: value, since: true };
 			env.store.put(r);
 			env.store.flagSet?.(r);
 		},
@@ -2049,6 +2052,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// can finish the record, so the run that goes on starts it again, and its end waits for that as for every wake.
 			const idle = idleTeammate(r) && !r.queuedExit;
 			endedSince.delete(r);
+			beginsRun(r);
 			await track(idle ? assigning : waking, r, env.serial(async queued => {
 				// An id is looked up again in the queue, as the settle it waited for may have moved the live session on.
 				const now = typeof delegate === "string" ? env.store.get(delegate) : r;

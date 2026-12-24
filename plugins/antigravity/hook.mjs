@@ -8467,10 +8467,16 @@ ${newer}` : cut(r.held);
     return work;
   }
   const resolve = (delegate) => typeof delegate === "string" ? env.store.get(delegate) : delegate;
+  const beginsRun = (r) => {
+    if (r.leftFlag?.since)
+      r.leftFlag = { ...r.leftFlag, since: undefined };
+  };
   function open(job, event, held) {
     env.began();
     const known = held ?? env.store.get(event.id);
     if (known && (!FINAL.has(known.state) || resumable(known))) {
+      if (known.exited || FINAL.has(known.state))
+        beginsRun(known);
       if (known.sessionId !== event.sessionId) {
         known.sessionId = event.sessionId;
         save(job, known);
@@ -8511,8 +8517,6 @@ ${newer}` : cut(r.held);
       case "ranTool":
         if (r && !r.ranTool) {
           r.ranTool = true;
-          if (r.leftFlag)
-            r.leftFlag = { ...r.leftFlag, since: undefined };
           r.owedFlag = undefined;
           save(job, r);
           labelSession(r);
@@ -8847,10 +8851,10 @@ ${newer}` : cut(r.held);
     },
     recordOf: (ctx) => env.store.of(ctx),
     noteFlagSet(ctx, id, { ref, key, value }) {
-      const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
+      const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
       if (!r?.ref || !sameRef(r.ref, ref))
         return;
-      r.leftFlag = { ...r.leftFlag, [key]: value, ...r.ranTool ? { since: true } : {} };
+      r.leftFlag = { ...r.leftFlag, [key]: value, since: true };
       env.store.put(r);
       env.store.flagSet?.(r);
     },
@@ -8947,6 +8951,7 @@ ${newer}` : cut(r.held);
         return;
       const idle = idleTeammate(r) && !r.queuedExit;
       endedSince.delete(r);
+      beginsRun(r);
       await track(idle ? assigning : waking, r, env.serial(async (queued) => {
         const now = typeof delegate === "string" ? env.store.get(delegate) : r;
         if (!now)

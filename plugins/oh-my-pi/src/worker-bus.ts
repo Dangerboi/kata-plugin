@@ -281,7 +281,7 @@ async function answerWorker(message: Wire) {
 	}
 	if (message.kind === "leftFlag") {
 		const { ref, ...flag } = message.flag;
-		for (const key of ["attention", "message"] as const) if (flag[key] !== undefined) lead?.noteFlagSet(undefined, record.id, { ref, key, value: flag[key] });
+		for (const key of ["attention", "message"] as const) if (flag[key] !== undefined) lead?.noteFlagSet(undefined, record, { ref, key, value: flag[key] });
 		return;
 	}
 	if (message.kind === "ranTool") await lead?.used(record);

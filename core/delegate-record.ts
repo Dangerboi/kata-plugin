@@ -110,7 +110,7 @@ export interface DelegateRecord {
 	error?: string;
 	restore?: Restore;
 	// The flag its own shell commands set on its issue: a later run of this agent takes it off, as it does the hand back's.
-	// `since`: set after the current run's first tool, so a clear of what an earlier run left does not take it.
+	// `since`: set in the current run, so a clear of what an earlier run left does not take it (see `beginsRun`).
 	leftFlag?: { attention?: string; message?: string; since?: true };
 	// What a follow-up's clear took off a question the run had asked again, until it is written back: the flag it lowered, and whether it removed the message.
 	owedFlag?: { attention?: string; message?: true };

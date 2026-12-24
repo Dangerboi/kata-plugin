@@ -558,6 +558,24 @@ for (const [key, value, tail] of [
   expect(await metadata()).toMatchObject(asked);
 });
 
+test("a question asked while the follow-up's wake is still queued stands", async () => {
+  const text = "Build the early-flag widget", name = "early";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, name, text, "Done for now.");
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let holding = true;
+  fault.holding = async () => { if (holding) await held; };
+  const slow = a.core.session.settle(a.ctx), started = a.delegates.apply(a.started(name, text)), used = a.delegates.apply({ type: "ranTool", id: name });
+  a.delegates.noteFlagSet(undefined, name, { ref, key: "attention", value: "needs-human" });
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  holding = false; release();
+  await Promise.all([slow, started, used]);
+  await a.core.session.settle(a.ctx);
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+});
+
 test("a question a follow-up's first tool asks stays when another process assigns the follow-up later", async () => {
   const text = "Build the relayed-flag widget", name = "relayed";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
@@ -571,7 +589,7 @@ test("a question a follow-up's first tool asks stays when another process assign
   await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
   await a.core.session.settle(a.ctx);
   const b = await resume(a, { live: [name] });
-  await b.delegates.apply({ type: "nextUse", id: name });
+  await b.delegates.retryAssignment(name);
   await b.core.session.settle(b.ctx);
   const { labels: left, issue } = await show(ref);
   expect(left.map((l: { label: string }) => l.label)).not.toContain("needs-review");
