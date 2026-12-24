@@ -503,6 +503,29 @@ test("a subagent continued while its first exit settles keeps its follow-up repo
 	expect((await commentsOf(qref(task))).join("\n").match(/FIRST-REPORT|FOLLOW-UP-REPORT/g)).toEqual(["FIRST-REPORT", "FOLLOW-UP-REPORT"]);
 }, 60_000);
 
+test("a question a continued subagent asks while its first exit still settles stands", async () => {
+	const { host, id, childId, task } = await startChild("Asks during the settle");
+	const { teammate } = (await show(qref(task))).issue.metadata;
+	const { denied } = await host.callTool(childId, "bash", { command: `kata meta set ${qref(task)} work.attention needs-human`, description: "ask" });
+	const command = denied!.slice(denied!.lastIndexOf("\n") + 1);
+	kataBehind.holdCalls();
+	kataBehind.forgetCalls();
+	const first = host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	expect(await until(() => kataCalls().length > 0)).toBe(true);
+	await host.continueChild(id, childId);
+	const asked = await host.callTool(childId, "bash", { command, description: "ask" });
+	expect(asked.denied).toBeUndefined();
+	await kata(["meta", "set", qref(task), "work.attention", "needs-human", "--json"]);
+	kataBehind.releaseCalls();
+	await first;
+	await host.step(childId);
+	await host.callTool(childId, "bash", { command: "echo on", description: "work" });
+	await host.turnStopping(id);
+	const { issue } = await show(qref(task));
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(issue.metadata["work.attention"]).toBe("needs-human");
+}, 60_000);
+
 test("an end its instance could not record is recorded by the next one, once", async () => {
 	const { host: first, id, childId, task, load } = await startChild("Take-back outlasts the wait");
 	await first.endSubagent(id, childId, "completed", "FIRST-REPORT");

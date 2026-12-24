@@ -111,7 +111,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
 - Two `subagent` calls with the same prompt no longer get each other's item: they are told apart by their description, and where nothing tells them apart the subagent runs untracked and the lead is told. Thanks to @salmonumbrella ([#856](https://github.com/Dangerboi/kata-plugin/issues/856)).
 - A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
-- A question a subagent asks again from the shell while its earlier one is being cleared stays.
+- A question a subagent asks stays when its earlier one is still being cleared, or when Kata is slow to take the subagent up again.
+- With a slow Kata, a subagent that is asked again keeps its item when an earlier run ends late, and one that ends early is handed back.
 - A flag a subagent sets through Kata's MCP tools counts as its own once Kata accepted it, as one set in the shell does.
 
 #### Inbox and attention

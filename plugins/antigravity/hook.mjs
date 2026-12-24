@@ -7914,7 +7914,7 @@ function createDelegates(env) {
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
-      const left = r.leftFlag?.since ? undefined : r.leftFlag;
+      const left = (r.leftFlag?.runNo ?? -1) >= (toolRun.get(r) ?? r.runNo ?? 0) ? undefined : r.leftFlag;
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
@@ -8338,15 +8338,15 @@ ${newer}` : cut(r.held);
     }
   }
   function fresh(event, into) {
-    const { type: _type, call, index, untracked, context, ...fields } = event;
+    const { type: _type, call, index, untracked, context, runNo: _run, ...fields } = event;
     const reserved = call === undefined ? undefined : take(call, index ?? 0);
     let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
     if (into) {
       keepLines(into);
-      const { end } = into;
+      const { end, runNo, endedRun } = into;
       for (const key of Object.keys(into))
         delete into[key];
-      r = Object.assign(into, r, end ? { end } : {});
+      r = Object.assign(into, r, end ? { end } : {}, { runNo, endedRun });
       spawnOf.delete(r);
     }
     if (reserved?.shares)
@@ -8467,16 +8467,22 @@ ${newer}` : cut(r.held);
     return work;
   }
   const resolve = (delegate) => typeof delegate === "string" ? env.store.get(delegate) : delegate;
-  const beginsRun = (r) => {
-    if (r.leftFlag?.since)
-      r.leftFlag = { ...r.leftFlag, since: undefined };
-  };
+  function beginRun(r) {
+    const run = r.runNo ?? 0;
+    const ended = r.endedRun === undefined ? r.runNo === undefined && (!!r.exited || FINAL.has(r.state)) : r.endedRun >= run;
+    return ended ? r.runNo = run + 1 : run;
+  }
+  function endRun(r, run = r.runNo ?? 0) {
+    r.endedRun = Math.max(run, r.endedRun ?? 0);
+    return run;
+  }
+  const exitRun = new WeakMap;
+  const toolRun = new WeakMap;
+  const exitIsOf = (r, run) => !!r.exited && (exitRun.get(r) ?? -1) >= run;
   function open(job, event, held) {
     env.began();
     const known = held ?? env.store.get(event.id);
     if (known && (!FINAL.has(known.state) || resumable(known))) {
-      if (known.exited || FINAL.has(known.state))
-        beginsRun(known);
       if (known.sessionId !== event.sessionId) {
         known.sessionId = event.sessionId;
         save(job, known);
@@ -8518,6 +8524,7 @@ ${newer}` : cut(r.held);
         if (r && !r.ranTool) {
           r.ranTool = true;
           r.owedFlag = undefined;
+          toolRun.set(r, event.runNo ?? 0);
           save(job, r);
           labelSession(r);
         }
@@ -8539,6 +8546,8 @@ ${newer}` : cut(r.held);
         }
         if (event.end && taken)
           r.end = event.end;
+        if (taken || r.queuedExit)
+          exitRun.set(r, event.runNo ?? 0);
         if (event.unstarted && !r.ranTool && !r.report && !r.held) {
           r.neverRan = true;
           r.itemDue = undefined;
@@ -8562,7 +8571,7 @@ ${newer}` : cut(r.held);
         return r;
       }
       case "nextUse":
-        if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) {
+        if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) {
           keepReport(r);
           clearExit(r);
           save(job, r);
@@ -8571,11 +8580,15 @@ ${newer}` : cut(r.held);
     }
   }
   function apply(event, job = NO_JOB) {
+    const r = resolve(event.record ?? event.id);
+    return deliver(r ? { ...event, runNo: event.type === "exited" ? endRun(r, event.runNo) : event.type === "started" || event.type === "nextUse" ? beginRun(r) : r.runNo ?? 0 } : event, job);
+  }
+  function deliver(event, job) {
     const held = event.record;
     const known = held ?? env.store.get(event.id);
     const woken = known && waking.get(known);
     if (woken)
-      return woken.then(() => apply(event, job));
+      return woken.then(() => deliver(event, job));
     if (event.type === "started") {
       const { record: _held, ...start } = event;
       return open(job, start, held);
@@ -8592,7 +8605,7 @@ ${newer}` : cut(r.held);
     if (event.type === "nextUse") {
       const queued = assigning.get(r);
       if (queued)
-        return queued.then(() => undecided(r) ? apply(event, job) : undefined);
+        return queued.then(() => undecided(r) ? deliver(event, job) : undefined);
       if (r.state !== "started" && r.state !== "failed")
         return Promise.resolve();
     }
@@ -8614,12 +8627,12 @@ ${newer}` : cut(r.held);
       return Promise.resolve();
     return open(within, startedOf(r, ""), r);
   }
-  function used(delegate, within = NO_JOB) {
+  function used(delegate, within = NO_JOB, run) {
     const r = resolve(delegate);
     const queued = !!r && waking.has(r);
     if (!r || r.ranTool && !queued)
       return Promise.resolve();
-    const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
+    const done = deliver({ type: "ranTool", id: r.id, ...typeof delegate === "string" ? {} : { record: r }, runNo: run ?? r.runNo ?? 0 }, within);
     return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {
       return;
     }) : Promise.resolve();
@@ -8736,7 +8749,15 @@ ${newer}` : cut(r.held);
         env.debug(error);
       }
     },
-    used,
+    used: (delegate, within) => used(delegate, within),
+    begins(delegate) {
+      const r = resolve(delegate);
+      return r && beginRun(r);
+    },
+    ends(delegate) {
+      const r = resolve(delegate);
+      return r && endRun(r);
+    },
     agent: (delegate) => {
       const r = resolve(delegate);
       return r && viewOf(r);
@@ -8757,11 +8778,10 @@ ${newer}` : cut(r.held);
       unreplayed.clear();
       answered.clear();
     },
-    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted }, within = NO_JOB) {
+    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted, runNo }, within = NO_JOB) {
       const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
-      if (report?.trim())
-        await apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
-      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {}, ...unstarted ? { unstarted } : {} }, within);
+      const told = report?.trim() ? apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within) : undefined;
+      await Promise.all([told, apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {}, ...unstarted ? { unstarted } : {}, ...runNo === undefined ? {} : { runNo } }, within)]);
     },
     itemDue: (id) => !!env.store.get(id)?.itemDue,
     loseRuns(gone) {
@@ -8769,6 +8789,7 @@ ${newer}` : cut(r.held);
         if (!r.exited && gone(r.id)) {
           r.exited = "aborted";
           r.lostExit = true;
+          endRun(r);
           env.store.put(r);
         }
     },
@@ -8806,6 +8827,7 @@ ${newer}` : cut(r.held);
         if (lost) {
           clearExit(r);
           r.exited = "ended";
+          endRun(r);
           save(job, r);
         }
         return true;
@@ -8814,7 +8836,10 @@ ${newer}` : cut(r.held);
     holdReport: hold,
     resume(id, text, within = NO_JOB) {
       const r = env.store.get(id);
-      return r ? open(within, startedOf(r, text)) : Promise.resolve();
+      if (!r)
+        return Promise.resolve();
+      beginRun(r);
+      return open(within, startedOf(r, text));
     },
     roster: (lead = env.sessionId()) => own(lead).map((r) => ({ teammate: r.teammate, name: nameOf(r) })),
     refs(purpose, ctx) {
@@ -8854,7 +8879,7 @@ ${newer}` : cut(r.held);
       const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
       if (!r?.ref || !sameRef(r.ref, ref))
         return;
-      r.leftFlag = { ...r.leftFlag, [key]: value, since: true };
+      r.leftFlag = { ...r.leftFlag, [key]: value, runNo: r.runNo ?? 0 };
       env.store.put(r);
       env.store.flagSet?.(r);
     },
@@ -8928,6 +8953,7 @@ ${newer}` : cut(r.held);
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
+      const run = r && beginRun(r);
       const pending = !!r && (assigning.has(r) || waking.has(r));
       if (wake && r?.itemDue && (!r.exited || pending)) {
         used(delegate, within);
@@ -8939,19 +8965,22 @@ ${newer}` : cut(r.held);
         await wakeSettled(r, within);
         r = resolve(delegate);
         if (r)
-          await used(delegate, within);
+          await used(delegate, within, run);
       }
       if (r && (!wake || r.exited || r.state === "started" || r.state === "failed"))
-        await apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
+        await deliver({ type: "nextUse", id: r.id, ...typeof delegate === "string" ? {} : { record: r }, runNo: run ?? 0 }, within);
     },
     async woken(delegate, within = NO_JOB) {
-      await wakeSettled(resolve(delegate), within);
-      const r = resolve(delegate);
-      if (!r?.exited)
+      let r = resolve(delegate);
+      const run = r && beginRun(r);
+      if (r && (waking.has(r) || FINAL.has(r.state))) {
+        await wakeSettled(r, within);
+        r = resolve(delegate);
+      }
+      if (!r?.exited || exitIsOf(r, run ?? 0))
         return;
       const idle = idleTeammate(r) && !r.queuedExit;
       endedSince.delete(r);
-      beginsRun(r);
       await track(idle ? assigning : waking, r, env.serial(async (queued) => {
         const now = typeof delegate === "string" ? env.store.get(delegate) : r;
         if (!now)
@@ -9013,7 +9042,7 @@ ${newer}` : cut(r.held);
     },
     saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live, ends = []) {
-      const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true } : {} });
+      const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true, endedRun: r.runNo ?? 0 } : {} });
       const known = new Set(records.map((r) => r.id));
       const extra = new Map(ends.flatMap((end) => end.record && !known.has(end.id) ? [[end.id, end.record]] : []));
       const lost = [...records, ...extra.values()].filter((r) => !env.store.get(r.id));
@@ -9034,14 +9063,15 @@ ${newer}` : cut(r.held);
         if (replayed.has(r.id) && !FINAL.has(r.state))
           env.store.put({ ...r, text: "" });
       for (const end of replays) {
-        const r = env.store.get(end.id);
-        beginsRun(r);
+        const r = env.store.get(end.id), ended = endRun(r);
+        if (live?.has(r.id))
+          beginRun(r);
         track(waking, r, env.serial(async (job) => {
           if (FINAL.has(r.state) || r.exited)
             await wake(job, startedOf(r, ""), r);
           if (end.report)
             note(job, { type: "reported", id: r.id, text: end.report }, r);
-          note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end }, r);
+          note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end, runNo: ended }, r);
           end.done?.();
           if (!live?.has(r.id))
             return;
@@ -9056,7 +9086,7 @@ ${newer}` : cut(r.held);
             env.store.put(r);
           if (!r.exited || idleTeammate(r))
             continue;
-          beginsRun(r);
+          beginRun(r);
           track(waking, r, env.serial(async (job) => {
             if (!FINAL.has(r.state))
               await env.plan.drain(job);
@@ -9078,6 +9108,7 @@ ${newer}` : cut(r.held);
           r.exited = "ended";
           r.waiting = undefined;
           r.queuedExit = undefined;
+          endRun(r);
           save(job, r);
         }
     },

@@ -480,6 +480,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		// no spawn call to wait for either.
 		const spawned = [...spawns.values()].some(spawn => spawn.leadId === lead.id);
 		if (!info.local || continued || !spawned || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
+		if (continued) lead.core.delegates.begins(info.id);
 		// An earlier run's end that still waits is recorded first, or it would be taken for this run's.
 		if (continued) child.woken = earlier ? earlier.then(() => takeBack(lead, info.id)) : takeBack(lead, info.id);
 		children.set(info.id, child);
@@ -501,7 +502,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const text = child.sent ?? blocksText(info.lastAssistantMessage);
 		const outcome = OUTCOME[info.stopReason ?? ""] ?? "failed";
 		const end = { id: info.id, end: randomUUID(), outcome, report: text, ...(outcome === "failed" ? { reason: info.stopReason ?? "the run ended" } : {}) };
-		const record = lead.records.get(info.id);
+		const record = lead.records.get(info.id), runNo = lead.core.delegates.ends(info.id);
 		// Saved with the lead before anything is waited for: a plugin that unloads before it is recorded leaves it to the next instance.
 		const saved = info.local && (adopted || lead.child(info.id).tracked) ? lead.saveEnd({ ...end, ...(record ? { record: carried(record) } : {}) }).catch(report.step("store")) : undefined;
 		const earlier = recording.get(info.id);
@@ -514,7 +515,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			await saved;
 			// The teardown let go of the lead: its state is no longer saved, so this end is left to the next instance.
 			if (closed && leads.get(lead.id) !== lead) return;
-			if (lead.child(info.id).tracked) await lead.core.delegates.exit(info.id, end);
+			if (lead.child(info.id).tracked) await lead.core.delegates.exit(info.id, { ...end, runNo });
 			await lead.dropEnd(end.end);
 		})();
 		recording.set(info.id, recorded);

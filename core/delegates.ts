@@ -66,7 +66,9 @@ export type DelegateEvent =
 	| { type: "reported"; id: string; text: string; turn?: boolean; synthetic?: boolean; record?: StoredDelegate }
 	// `reason`: why a run that ended `failed` with no answer did (the host's own words, else its code).
 	// `end`: the identity of a raw end the host saved (see `RawEnd`), kept on the record.
-	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string; end?: string; unstarted?: boolean; record?: StoredDelegate };
+	// `runNo`: the run that ended, for a host that reports the end later than it learned of it (see `HostDelegates.ends`); without it, the current one.
+	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string; end?: string; unstarted?: boolean; runNo?: number; record?: StoredDelegate };
+type Numbered<E> = E & { runNo?: number };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "leadImplicit" | "teammate">;
 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding; leaveOpen?: boolean };
@@ -364,7 +366,11 @@ export interface Delegates {
 	spawnText(call: string, index?: number): string | undefined;
 	// The agent ended its run: its report (when it has text) and then its exit, in the order that saves the report.
 	// `turn`, `synthetic`: see the `reported` event; `waiting`, `reason`, `end`: see `exited`.
-	exit(delegate: string | StoredDelegate, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string; end?: string; unstarted?: boolean }, within?: Job): Promise<void>;
+	exit(delegate: string | StoredDelegate, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string; end?: string; unstarted?: boolean; runNo?: number }, within?: Job): Promise<void>;
+	// For a host that waits before it calls `woken` or `exit`: a run of the delegate began, or ended, just now. `ends` returns the run's number, which
+	// that `exit` passes on. Every other call that reports a start or an end notes it itself.
+	begins(delegate: string | StoredDelegate): number | undefined;
+	ends(delegate: string | StoredDelegate): number | undefined;
 	// Whether the delegate `start` just began gets an item made for it while it runs: it is told nothing of the item, so the host waits for neither.
 	itemDue(id: string): boolean;
 	// The process that ran these unfinished runs is gone: each is exited as aborted, for the next drain to settle.
@@ -1182,8 +1188,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unmark(job: Job, r: DelegateRecord) {
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
-			// Only a flag an earlier run left is taken off: one set since this run began stays.
-			const left = r.leftFlag?.since ? undefined : r.leftFlag;
+			// Only a flag left before the run that used the tool is taken off: one set since that run began stays.
+			const left = (r.leftFlag?.runNo ?? -1) >= (toolRun.get(r) ?? r.runNo ?? 0) ? undefined : r.leftFlag;
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
 			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
 		} catch (error) { env.debug(error); }
@@ -1594,15 +1600,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	type Started = Extract<DelegateEvent, { type: "started" }>;
 	type NextUse = { type: "nextUse"; id: string; record?: StoredDelegate };
 	// The record of a run's start. With `into`, that record is reset to it: no field of its earlier run stays, and the references held to it follow the new run.
-	function fresh(event: Started, into?: DelegateRecord): DelegateRecord {
-		const { type: _type, call, index, untracked, context, ...fields } = event;
+	function fresh(event: Numbered<Started>, into?: DelegateRecord): DelegateRecord {
+		const { type: _type, call, index, untracked, context, runNo: _run, ...fields } = event;
 		const reserved = call === undefined ? undefined : take(call, index ?? 0);
 		let r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}) };
 		if (into) {
 			keepLines(into);
-			const { end } = into;
+			const { end, runNo, endedRun } = into;
 			for (const key of Object.keys(into)) delete (into as unknown as Record<string, unknown>)[key];
-			r = Object.assign(into, r, end ? { end } : {});
+			r = Object.assign(into, r, end ? { end } : {}, { runNo, endedRun });
 			spawnOf.delete(r);
 		}
 		if (reserved?.shares) env.workflow!.share(r, reserved.shares, reserved.title ?? "");
@@ -1707,13 +1713,26 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// The record of a delegate a host named by a record or an id: the record itself, else the live lead session's.
 	const resolve = (delegate: string | StoredDelegate): DelegateRecord | undefined => typeof delegate === "string" ? env.store.get(delegate) : delegate as DelegateRecord;
 
-	// Before the run's wake is queued, so a flag its first tool sets while that waits is told from one the run before left.
-	const beginsRun = (r: DelegateRecord) => { if (r.leftFlag?.since) r.leftFlag = { ...r.leftFlag, since: undefined }; };
+	// Runs are numbered when the host reports their start or end, before anything is waited for: what is read after a wait can already be a later run's.
+	// A start only counts after an end, so a run reported twice stays one. A record an earlier version saved has no numbers: its exit tells.
+	function beginRun(r: DelegateRecord): number {
+		const run = r.runNo ?? 0;
+		const ended = r.endedRun === undefined ? r.runNo === undefined && (!!r.exited || FINAL.has(r.state)) : r.endedRun >= run;
+		return ended ? r.runNo = run + 1 : run;
+	}
+	function endRun(r: DelegateRecord, run = r.runNo ?? 0): number {
+		r.endedRun = Math.max(run, r.endedRun ?? 0);
+		return run;
+	}
+	// The run whose exit a record holds: only a later run takes that exit back. An exit restored from a saved state has none, and is an earlier run's.
+	const exitRun = new WeakMap<DelegateRecord, number>();
+	// The run whose first tool use a record holds (`ranTool`): a later run can have begun before the marks come off for it.
+	const toolRun = new WeakMap<DelegateRecord, number>();
+	const exitIsOf = (r: DelegateRecord, run: number) => !!r.exited && (exitRun.get(r) ?? -1) >= run;
 	function open(job: Job, event: Started, held?: DelegateRecord): Promise<void> {
 		env.began();
 		const known = held ?? env.store.get(event.id);
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
-			if (known.exited || FINAL.has(known.state)) beginsRun(known);
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
 			if (event.dir && known.dir !== event.dir) { known.dir = event.dir; save(job, known); void tellFolder(known); }
@@ -1734,14 +1753,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return track(assigning, r, env.serial(async queued => { if (undecided(r) || r.itemDue) await assign(queued, r); }, job, !!r.itemDue).catch(env.debug));
 	}
 
-	function note(job: Job, event: Exclude<DelegateEvent | NextUse, Started>, r: DelegateRecord | undefined): DelegateRecord | undefined {
+	function note(job: Job, event: Numbered<Exclude<DelegateEvent | NextUse, Started>>, r: DelegateRecord | undefined): DelegateRecord | undefined {
 		switch (event.type) {
 			case "archived":
 				if (r && r.archiveId !== event.archiveId) { r.archiveId = event.archiveId; save(job, r); labelSession(r); }
 				return r;
 			case "ranTool":
 				// What an earlier clear still owed is this run's to clear.
-				if (r && !r.ranTool) { r.ranTool = true; r.owedFlag = undefined; save(job, r); labelSession(r); }
+				if (r && !r.ranTool) { r.ranTool = true; r.owedFlag = undefined; toolRun.set(r, event.runNo ?? 0); save(job, r); labelSession(r); }
 				return r;
 			case "exited":
 				if (!r) return r;
@@ -1754,6 +1773,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r.exited) { if (idleTeammate(r)) r.queuedExit = { outcome: event.outcome, waiting, reason: event.reason && oneLine(event.reason) }; }
 				else { r.exited = event.outcome; r.waiting = waiting; r.failure = event.reason ? { reason: oneLine(event.reason) } : undefined; }
 				if (event.end && taken) r.end = event.end;
+				if (taken || r.queuedExit) exitRun.set(r, event.runNo ?? 0);
 				if (event.unstarted && !r.ranTool && !r.report && !r.held) { r.neverRan = true; r.itemDue = undefined; }
 				save(job, r);
 				return r;
@@ -1774,16 +1794,21 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			case "nextUse":
 				// An idle teammate's exit stays for the settle queued behind it, which posts that turn's report.
-				if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) { keepReport(r); clearExit(r); save(job, r); }
+				if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) { keepReport(r); clearExit(r); save(job, r); }
 				return r;
 		}
 	}
 
 	function apply(event: DelegateEvent | NextUse, job = NO_JOB): Promise<void> {
+		const r = resolve(event.record ?? event.id);
+		return deliver(r ? { ...event, runNo: event.type === "exited" ? endRun(r, event.runNo) : event.type === "started" || event.type === "nextUse" ? beginRun(r) : r.runNo ?? 0 } : event, job);
+	}
+	// An event with the number of the run it is of.
+	function deliver(event: Numbered<DelegateEvent | NextUse>, job: Job): Promise<void> {
 		const held = event.record as DelegateRecord | undefined;
 		const known = held ?? env.store.get(event.id);
 		const woken = known && waking.get(known);
-		if (woken) return woken.then(() => apply(event, job));
+		if (woken) return woken.then(() => deliver(event, job));
 		if (event.type === "started") { const { record: _held, ...start } = event; return open(job, start, held); }
 		const firstTool = event.type === "ranTool" && !known?.ranTool;
 		// Read before the event is noted, which can clear `itemDue`.
@@ -1795,7 +1820,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (event.type === "nextUse") {
 			// A queued attempt that leaves a running delegate unassigned gets one retry before this use goes on.
 			const queued = assigning.get(r);
-			if (queued) return queued.then(() => undecided(r) ? apply(event, job) : undefined);
+			if (queued) return queued.then(() => undecided(r) ? deliver(event, job) : undefined);
 			if (r.state !== "started" && r.state !== "failed") return Promise.resolve();
 		}
 		const work = env.serial(async queued => {
@@ -1816,15 +1841,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return open(within, startedOf(r, ""), r);
 	}
 
-	function used(delegate: string | StoredDelegate, within = NO_JOB): Promise<void> {
+	function used(delegate: string | StoredDelegate, within = NO_JOB, run?: number): Promise<void> {
 		const r = resolve(delegate);
 		// While a wake is queued, `ranTool` is still the earlier run's: the event waits for the wake and counts for the new run.
 		const queued = !!r && waking.has(r);
 		if (!r || (r.ranTool && !queued)) return Promise.resolve();
-		const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
+		const done = deliver({ type: "ranTool", id: r.id, ...(typeof delegate === "string" ? {} : { record: r }), runNo: run ?? r.runNo ?? 0 }, within);
 		// A follow-up's first tool use waits for the marks to come off, so they are off before that tool writes. A slow Kata holds the tool
 		// only so long, and then, as for a second call beside the first, the clear runs alongside it: it leaves a flag whose value or message
-		// differs from what the run began with, and gives back one a shell command asks again with the same words (see `leftFlag.since`). An MCP
+		// differs from what the run began with, and gives back one a shell command asks again with the same words (see `leftFlag.runNo`). An MCP
 		// call that asks again with the same words is noted only from its result, so the clear can take that one off.
 		return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => undefined) : Promise.resolve();
 	}
@@ -1895,21 +1920,24 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				env.debug(error);
 			}
 		},
-		used,
+		used: (delegate, within) => used(delegate, within),
+		begins(delegate) { const r = resolve(delegate); return r && beginRun(r); },
+		ends(delegate) { const r = resolve(delegate); return r && endRun(r); },
 		agent: delegate => { const r = resolve(delegate); return r && viewOf(r); },
 		agentOf: ctx => { const r = env.store.of(ctx); return r && viewOf(r); },
 		teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
 		renamePlan(moved) { for (const r of env.store.records()) env.store.put(renameRefs(r, moved)); },
 		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); answered.clear(); },
-		async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted }, within = NO_JOB) {
+		async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted, runNo }, within = NO_JOB) {
 			const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
-			if (report?.trim()) await apply({ type: "reported", ...target, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
-			await apply({ type: "exited", ...target, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}), ...(end ? { end } : {}), ...(unstarted ? { unstarted } : {}) }, within);
+			// Both at once: an end sent only after the report's wait could land behind the start of the next run.
+			const told = report?.trim() ? apply({ type: "reported", ...target, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within) : undefined;
+			await Promise.all([told, apply({ type: "exited", ...target, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}), ...(end ? { end } : {}), ...(unstarted ? { unstarted } : {}), ...(runNo === undefined ? {} : { runNo }) }, within)]);
 		},
 		itemDue: id => !!env.store.get(id)?.itemDue,
 		loseRuns(gone) {
 			// Put without a save: this runs before a bind has restored the saved snapshot, which a save now would not carry.
-			for (const r of unfinished()) if (!r.exited && gone(r.id)) { r.exited = "aborted"; r.lostExit = true; env.store.put(r); }
+			for (const r of unfinished()) if (!r.exited && gone(r.id)) { r.exited = "aborted"; r.lostExit = true; endRun(r); env.store.put(r); }
 		},
 		// A finished record has no step that posts what it holds, so an earlier turn's report is posted at once: on its item or the parent its reports went on, else on the plan parent
 		// it would use (an untracked record keeps that parent as where its reports go; a tracked one that never bound keeps its kind). False when there is no plan parent yet: the caller keeps the report.
@@ -1935,14 +1963,16 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				}
 				catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; env.debug(error); }
 				finally { r.report = before; }
-				if (lost) { clearExit(r); r.exited = "ended"; save(job, r); }
+				if (lost) { clearExit(r); r.exited = "ended"; endRun(r); save(job, r); }
 				return true;
 			}, within);
 		},
 		holdReport: hold,
 		resume(id, text, within = NO_JOB) {
 			const r = env.store.get(id);
-			return r ? open(within, startedOf(r, text)) : Promise.resolve();
+			if (!r) return Promise.resolve();
+			beginRun(r);
+			return open(within, startedOf(r, text));
 		},
 		roster: (lead = env.sessionId()) => own(lead).map(r => ({ teammate: r.teammate, name: nameOf(r) })),
 		refs(purpose, ctx) {
@@ -1973,7 +2003,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		noteFlagSet(ctx, id, { ref, key, value }) {
 			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
 			if (!r?.ref || !sameRef(r.ref, ref)) return;
-			r.leftFlag = { ...r.leftFlag, [key]: value, since: true };
+			r.leftFlag = { ...r.leftFlag, [key]: value, runNo: r.runNo ?? 0 };
 			env.store.put(r);
 			env.store.flagSet?.(r);
 		},
@@ -2027,6 +2057,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
 			let r = resolve(delegate);
+			const run = r && beginRun(r);
 			// A tool use of an agent whose item is still to be made is only noted: it is told nothing of the item, so nothing holds its tool, also
 			// not the retry of a create that failed.
 			const pending = !!r && (assigning.has(r) || waking.has(r));
@@ -2039,23 +2070,25 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				await wakeSettled(r, within);
 				// An id is looked up again after the wait, as the wake may have replaced what it named; a record stays the one held.
 				r = resolve(delegate);
-				if (r) await used(delegate, within);
+				if (r) await used(delegate, within, run);
 			}
 			// An id stays an id in the event, so `apply` looks it up again wherever it waits; only a record the host passed is held.
-			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
+			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await deliver({ type: "nextUse", id: r.id, ...(typeof delegate === "string" ? {} : { record: r }), runNo: run ?? 0 }, within);
 		},
 		async woken(delegate, within = NO_JOB) {
-			await wakeSettled(resolve(delegate), within);
-			const r = resolve(delegate);
-			if (!r?.exited) return;
+			let r = resolve(delegate);
+			const run = r && beginRun(r);
+			// Nothing to wait for: the wake below is queued at once, so the end of the run that goes on waits for it.
+			if (r && (waking.has(r) || FINAL.has(r.state))) { await wakeSettled(r, within); r = resolve(delegate); }
+			// An exit noted during that wait can be this run's own, which stands.
+			if (!r?.exited || exitIsOf(r, run ?? 0)) return;
 			// In the queue, behind the settle of the exit it takes back. The settle of an idle turn's exit leaves the delegate its issue, and an end that comes after this is queued on it (`queuedExit`); any other settle
 			// can finish the record, so the run that goes on starts it again, and its end waits for that as for every wake.
 			const idle = idleTeammate(r) && !r.queuedExit;
 			endedSince.delete(r);
-			beginsRun(r);
 			await track(idle ? assigning : waking, r, env.serial(async queued => {
 				// An id is looked up again in the queue, as the settle it waited for may have moved the live session on.
-				const now = typeof delegate === "string" ? env.store.get(delegate) : r;
+				const now = typeof delegate === "string" ? env.store.get(delegate) : r!;
 				if (!now) return;
 				// An idle settle that already recorded the end of the run that goes on leaves nothing to wake.
 				if (FINAL.has(now.state)) { if (idle ? !endedSince.has(now) && !now.queuedExit : now.exited) await wake(queued, startedOf(now, ""), now); return; }
@@ -2105,7 +2138,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		saved: () => env.store.records().flatMap(savedForm),
 		restore(records, within, live, ends = []) {
-			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...(!live?.has(r.id) && r.exited === undefined ? { lostExit: true as const } : {}) });
+			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...(!live?.has(r.id) && r.exited === undefined ? { lostExit: true as const, endedRun: r.runNo ?? 0 } : {}) });
 			const known = new Set(records.map(r => r.id));
 			const extra = new Map(ends.flatMap(end => end.record && !known.has(end.id) ? [[end.id, end.record] as const] : []));
 			const lost = [...records, ...extra.values()].filter(r => !env.store.get(r.id));
@@ -2122,13 +2155,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const replayed = new Set(replays.map(end => end.id));
 			for (const r of lost) if (replayed.has(r.id) && !FINAL.has(r.state)) env.store.put({ ...r, text: "" });
 			for (const end of replays) {
-				const r = env.store.get(end.id)!;
-				beginsRun(r);
+				const r = env.store.get(end.id)!, ended = endRun(r);
+				if (live?.has(r.id)) beginRun(r);
 				void track(waking, r, env.serial(async job => {
 					// An exit the record holds is an earlier run's: it is taken back, or a finished record woken, as for the run that ended.
 					if (FINAL.has(r.state) || r.exited) await wake(job, startedOf(r, ""), r);
 					if (end.report) note(job, { type: "reported", id: r.id, text: end.report }, r);
-					note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end }, r);
+					note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end, runNo: ended }, r);
 					end.done?.();
 					if (!live?.has(r.id)) return;
 					await env.plan.drain(job);
@@ -2141,7 +2174,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const r = FINAL.has(saved.state) ? env.store.get(saved.id) as DelegateRecord : back(saved);
 				if (!FINAL.has(r.state)) env.store.put(r);
 				if (!r.exited || idleTeammate(r)) continue;
-				beginsRun(r);
+				beginRun(r);
 				void track(waking, r, env.serial(async job => {
 					if (!FINAL.has(r.state)) await env.plan.drain(job);
 					await wake(job, startedOf(r, ""), r);
@@ -2155,7 +2188,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		endTeammates(job) {
 			// A turn's exit still waiting to settle becomes the end too: the ended settle posts that report and returns the issue.
-			for (const r of unfinished()) if ((idles(r) || kept(r)) && (!r.exited || (r.exited === "completed" && idles(r)))) { r.exited = "ended"; r.waiting = undefined; r.queuedExit = undefined; save(job, r); }
+			for (const r of unfinished()) if ((idles(r) || kept(r)) && (!r.exited || (r.exited === "completed" && idles(r)))) { r.exited = "ended"; r.waiting = undefined; r.queuedExit = undefined; endRun(r); save(job, r); }
 		},
 		settle,
 		leave(job) {

@@ -594,6 +594,48 @@ test("a question asked while the follow-up's wake is still queued stands", async
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
 });
 
+// A run handed back, and Kata held before its follow-up starts: `during` reports what happens meanwhile, all of it before Kata answers again.
+async function heldFollowUp(name: string, during: (a: ReturnType<typeof lead>, ref: string) => Promise<unknown>[]) {
+  const text = `Build the ${name}-run widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, name, text, "Done for now.");
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  let holding = true;
+  fault.holding = async () => { if (holding) await held; };
+  const slow = a.core.session.settle(a.ctx), reported = [a.delegates.apply(a.started(name, text)), ...during(a, ref)];
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  holding = false; release();
+  await Promise.all([slow, ...reported]);
+  await a.core.session.settle(a.ctx);
+  fault.holding = undefined;
+  return show(ref);
+}
+
+for (const report of ["Second words.", undefined]) test(`a third run keeps its item and its question when the whole second run${report ? "" : ", with no report,"} fell inside its own slow start`, async () => {
+  const name = report ? "third" : "third-silent";
+  const { issue } = await heldFollowUp(name, (a, ref) => {
+    const events = [a.delegates.apply({ type: "ranTool", id: name }), a.delegates.exit(name, { outcome: "completed", report }), a.delegates.start({ id: name, sessionId: name, leadSessionId: a.id, text: "Go on." }), a.delegates.used(name)];
+    a.delegates.noteFlagSet(undefined, name, { ref, key: "attention", value: "needs-human" });
+    return events;
+  });
+  expect(issue.metadata.teammate).not.toBe(LEAD);
+  expect(issue.metadata["work.attention"]).toBe("needs-human");
+});
+
+for (const via of ["woken", "retryAssignment"] as const) test(`a run reported by \`${via}\` that ends inside its own slow start is handed back`, async () => {
+  const name = `ended-${via.toLowerCase()}`;
+  const view = await heldFollowUp(name, (a, ref) => {
+    const events = [a.delegates[via](name), a.delegates.apply({ type: "ranTool", id: name })];
+    a.delegates.noteFlagSet(undefined, name, { ref, key: "attention", value: "needs-human" });
+    return [...events, a.delegates.apply({ type: "reported", id: name, text: "Which API do I keep?" }), a.delegates.apply({ type: "exited", id: name, outcome: "completed" })];
+  });
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+  expect(view.issue.metadata["work.attention"]).toBe("needs-human");
+  expect(await bodies(view.issue.qualified_id ?? view.issue.short_id)).toContainEqual(expect.stringContaining("Which API do I keep?"));
+});
+
 test("a question a follow-up's first tool asks stays when another process assigns the follow-up later", async () => {
   const text = "Build the relayed-flag widget", name = "relayed";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
