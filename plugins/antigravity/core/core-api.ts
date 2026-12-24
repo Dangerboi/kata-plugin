@@ -25,7 +25,7 @@ export type Lead = { parent?: string; workspace: string; label?: string; settled
 // `quiet`: a reload that only stops the timers and saves nothing new: no Kata call is started (the host's cleanup ran out of time).
 // `keepAttention`: the host goes on in a new instance of the plugin in this process (pi's /reload and /fork), so no attention ends:
 // what the session attends is handed to it, for that instance's start (`StartOptions.attended`) to end when it ends. It may be called twice in one shutdown, the
-// second time once the queued work is done; the last call counts.
+// second time when the shutdown stops waiting for the queued work; the last call counts.
 export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean }) & { keepAttention?(kept: KeptAttention): void };
 export type Leaving = { session: string; workspace: string; parent: string; refs: string[] };
 export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string; sessionName?: string };
