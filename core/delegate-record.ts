@@ -118,6 +118,8 @@ export interface DelegateRecord {
 	// What a follow-up's clear took off a question the run had asked again, until it is written back: the flag it lowered, and whether it removed the message.
 	owedFlag?: { attention?: string; message?: true };
 	ranTool?: boolean;
+	// The latest run whose first tool use was noted: `ranTool` can still be an earlier run's.
+	toolRun?: number;
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;

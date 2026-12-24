@@ -8048,7 +8048,7 @@ function createDelegates(env) {
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
-      const left = (r.leftFlag?.runNo ?? -1) >= (toolRun.get(r) ?? r.runNo ?? 0) ? undefined : r.leftFlag;
+      const left = (r.leftFlag?.runNo ?? -1) >= (r.toolRun ?? r.runNo ?? 0) ? undefined : r.leftFlag;
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
@@ -8536,19 +8536,21 @@ ${newer}` : cut(r.held);
       r.followUp = true;
   };
   const idleTeammate = (r) => idles(r) && r.state === "assigned" && r.exited === "completed";
-  async function takeBackExit(job, r) {
-    if (!r.exited)
+  async function takeBackExit(job, r, run = r.runNo ?? 0) {
+    if (!r.exited || exitIsOf(r, run))
       return;
     if (idleTeammate(r)) {
       try {
         while (r.exited && idleTeammate(r) && await settleOne(job, r))
           ;
-        if (r.exited) {
+        if (r.exited && !exitIsOf(r, run)) {
           clearExit(r);
           save(job, r);
         }
       } catch (error) {
         env.debug(error);
+        if (exitIsOf(r, run))
+          return;
         r.held = [r.held, r.report].filter(Boolean).join(`
 
 `) || undefined;
@@ -8568,7 +8570,7 @@ ${newer}` : cut(r.held);
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= (r.runNo ?? 0), lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -8591,7 +8593,7 @@ ${newer}` : cut(r.held);
       labelSession(r);
     }
   }
-  const assigning = new Map, waking = new Map;
+  const assigning = new Map, waking = new Map, idleWaking = new Map;
   function track(queued, r, work) {
     queued.set(r, work);
     work.then(() => {
@@ -8604,15 +8606,19 @@ ${newer}` : cut(r.held);
   function beginRun(r) {
     const run = r.runNo ?? 0;
     const ended = r.endedRun === undefined ? r.runNo === undefined && (!!r.exited || FINAL.has(r.state)) : r.endedRun >= run;
-    return ended ? r.runNo = run + 1 : run;
+    return ended ? r.runNo = Math.max(run, r.endedRun ?? 0) + 1 : run;
   }
   function endRun(r, run = r.runNo ?? 0) {
     r.endedRun = Math.max(run, r.endedRun ?? 0);
     return run;
   }
   const exitRun = new WeakMap;
-  const toolRun = new WeakMap;
   const exitIsOf = (r, run) => !!r.exited && (exitRun.get(r) ?? -1) >= run;
+  function judgeExit(r, outcome) {
+    r.exited = outcome;
+    exitRun.set(r, endRun(r));
+  }
+  const isFirstTool = (r, run) => !r.ranTool || (r.toolRun ?? run) < run;
   function open(job, event, held) {
     env.began();
     const known = held ?? env.store.get(event.id);
@@ -8655,10 +8661,10 @@ ${newer}` : cut(r.held);
         }
         return r;
       case "ranTool":
-        if (r && !r.ranTool) {
+        if (r && isFirstTool(r, event.runNo ?? 0)) {
           r.ranTool = true;
           r.owedFlag = undefined;
-          toolRun.set(r, event.runNo ?? 0);
+          r.toolRun = event.runNo ?? 0;
           save(job, r);
           labelSession(r);
         }
@@ -8720,14 +8726,15 @@ ${newer}` : cut(r.held);
   function deliver(event, job) {
     const held = event.record;
     const known = held ?? env.store.get(event.id);
-    const woken = known && waking.get(known);
+    const besideIdle = event.type !== "exited" && event.type !== "reported" || !!known?.exited && idleTeammate(known);
+    const woken = known && (waking.get(known) ?? (besideIdle ? undefined : idleWaking.get(known)));
     if (woken)
       return woken.then(() => deliver(event, job));
     if (event.type === "started") {
       const { record: _held, ...start } = event;
       return open(job, start, held);
     }
-    const firstTool = event.type === "ranTool" && !known?.ranTool;
+    const firstTool = event.type === "ranTool" && !!known && isFirstTool(known, event.runNo ?? 0);
     const behind = !!known?.itemDue && assigning.has(known);
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
@@ -8761,12 +8768,41 @@ ${newer}` : cut(r.held);
       return Promise.resolve();
     return open(within, startedOf(r, ""), r);
   }
+  function goOn(delegate, run, within) {
+    const r = resolve(delegate), pending = r && waking.get(r);
+    if (pending)
+      return pending.then(() => goOn(delegate, run, within));
+    if (!r || exitIsOf(r, run))
+      return Promise.resolve();
+    if (FINAL.has(r.state))
+      return open(within, startedOf(r, ""), r);
+    if (!r.exited)
+      return Promise.resolve();
+    const idle = idleTeammate(r) && !r.queuedExit;
+    endedSince.delete(r);
+    const work = env.serial(async (queued) => {
+      const now = typeof delegate === "string" ? env.store.get(delegate) : r;
+      if (!now)
+        return;
+      if (FINAL.has(now.state)) {
+        if (idle ? !endedSince.has(now) && !now.queuedExit : now.exited)
+          await wake(queued, startedOf(now, ""), now);
+        return;
+      }
+      await takeBackExit(queued, now, run);
+      if (FINAL.has(now.state))
+        await wake(queued, startedOf(now, ""), now);
+      else if (undecided(now))
+        await assign(queued, now);
+    }, within).catch(env.debug);
+    return idle ? track(idleWaking, r, track(assigning, r, work)) : track(waking, r, work);
+  }
   function used(delegate, within = NO_JOB, run) {
     const r = resolve(delegate);
-    const queued = !!r && waking.has(r);
-    if (!r || r.ranTool && !queued)
+    const queued = !!r && waking.has(r), of = run ?? r?.runNo ?? 0;
+    if (!r || !isFirstTool(r, of) && !queued)
       return Promise.resolve();
-    const done = deliver({ type: "ranTool", id: r.id, ...typeof delegate === "string" ? {} : { record: r }, runNo: run ?? r.runNo ?? 0 }, within);
+    const done = deliver({ type: "ranTool", id: r.id, ...typeof delegate === "string" ? {} : { record: r }, runNo: of }, within);
     return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {
       return;
     }) : Promise.resolve();
@@ -8921,9 +8957,8 @@ ${newer}` : cut(r.held);
     loseRuns(gone) {
       for (const r of unfinished())
         if (!r.exited && gone(r.id)) {
-          r.exited = "aborted";
+          judgeExit(r, "aborted");
           r.lostExit = true;
-          endRun(r);
           env.store.put(r);
         }
     },
@@ -8960,8 +8995,7 @@ ${newer}` : cut(r.held);
         }
         if (lost) {
           clearExit(r);
-          r.exited = "ended";
-          endRun(r);
+          judgeExit(r, "ended");
           save(job, r);
         }
         return true;
@@ -9104,32 +9138,9 @@ ${newer}` : cut(r.held);
       if (r && (!wake || r.exited || r.state === "started" || r.state === "failed"))
         await deliver({ type: "nextUse", id: r.id, ...typeof delegate === "string" ? {} : { record: r }, runNo: run ?? 0 }, within);
     },
-    async woken(delegate, within = NO_JOB) {
-      let r = resolve(delegate);
-      const run = r && beginRun(r);
-      if (r && (waking.has(r) || FINAL.has(r.state))) {
-        await wakeSettled(r, within);
-        r = resolve(delegate);
-      }
-      if (!r?.exited || exitIsOf(r, run ?? 0))
-        return;
-      const idle = idleTeammate(r) && !r.queuedExit;
-      endedSince.delete(r);
-      await track(idle ? assigning : waking, r, env.serial(async (queued) => {
-        const now = typeof delegate === "string" ? env.store.get(delegate) : r;
-        if (!now)
-          return;
-        if (FINAL.has(now.state)) {
-          if (idle ? !endedSince.has(now) && !now.queuedExit : now.exited)
-            await wake(queued, startedOf(now, ""), now);
-          return;
-        }
-        await takeBackExit(queued, now);
-        if (FINAL.has(now.state))
-          await wake(queued, startedOf(now, ""), now);
-        else if (undecided(now))
-          await assign(queued, now);
-      }, within).catch(env.debug));
+    woken(delegate, within = NO_JOB) {
+      const r = resolve(delegate);
+      return r ? goOn(delegate, beginRun(r), within) : Promise.resolve();
     },
     heldBy,
     assignment,
@@ -9197,7 +9208,7 @@ ${newer}` : cut(r.held);
         if (replayed.has(r.id) && !FINAL.has(r.state))
           env.store.put({ ...r, text: "" });
       for (const end of replays) {
-        const r = env.store.get(end.id), ended = endRun(r);
+        const r = env.store.get(end.id), ended = endRun(r, end.record?.runNo);
         if (live?.has(r.id))
           beginRun(r);
         track(waking, r, env.serial(async (job) => {
@@ -9239,10 +9250,9 @@ ${newer}` : cut(r.held);
     endTeammates(job) {
       for (const r of unfinished())
         if ((idles(r) || kept(r)) && (!r.exited || r.exited === "completed" && idles(r))) {
-          r.exited = "ended";
+          judgeExit(r, "ended");
           r.waiting = undefined;
           r.queuedExit = undefined;
-          endRun(r);
           save(job, r);
         }
     },

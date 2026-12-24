@@ -636,6 +636,60 @@ for (const via of ["woken", "retryAssignment"] as const) test(`a run reported by
   expect(await bodies(view.issue.qualified_id ?? view.issue.short_id)).toContainEqual(expect.stringContaining("Which API do I keep?"));
 });
 
+test("a run that `woken` reports and that ends behind the slow start of the run before it is handed back with its report", async () => {
+  const name = "thrice";
+  const view = await heldFollowUp(name, a => [
+    a.delegates.exit(name, { outcome: "failed", report: "Second words." }), a.delegates.woken(name), a.delegates.exit(name, { outcome: "failed", report: "Third words." }),
+  ]);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+  expect((await bodies(view.issue.qualified_id ?? view.issue.short_id)).join("\n")).toMatch(/Second words\.[^]*Third words\./);
+});
+
+test("a run that ends for good after its idle turn was settled, and before its wake ran, is handed back with its report", async () => {
+  const text = "Build the background widget", other = "Build the neighbour widget";
+  const a = lead(); const parent = await a.plan([text, other, "Lead step"]);
+  const ref = await childRef(parent, text), otherRef = await childRef(parent, other);
+  for (const [name, task] of [["background", text], ["neighbour", other]] as const) {
+    await a.delegates.apply(a.started(name, task));
+    await a.delegates.apply({ type: "ranTool", id: name });
+  }
+  const first = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  // The drain waits before its first call, then again at the neighbour's, once the idle turn is settled.
+  fault.holding = async args => { await first.promise; if (args.includes(otherRef)) { reached.resolve(); await second.promise; } };
+  const events = [a.delegates.exit("background", { outcome: "completed", waiting: true, report: "Waiting for the build." }), a.delegates.exit("neighbour", { outcome: "completed", report: "Neighbour done." }), a.delegates.woken("background")];
+  first.resolve();
+  await reached.promise;
+  events.push(a.delegates.exit("background", { outcome: "completed", report: "The build passed." }));
+  second.resolve();
+  await Promise.all(events);
+  fault.holding = undefined;
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+  expect((await bodies(ref)).join("\n")).toContain("The build passed.");
+});
+
+test("a tool a run uses before the host could wake it counts for that run", async () => {
+  const text = "Build the eager widget", name = "eager";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  const held = holdKata();
+  fault.holding = held.before;
+  const earlier = a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  await held.entered;
+  a.delegates.begins(name);
+  const used = a.delegates.used(name);
+  held.release(); fault.holding = undefined;
+  await Promise.all([earlier, used]);
+  await a.delegates.woken(name);
+  await a.delegates.exit(name, { outcome: "completed", report: "Second words." });
+  // Not rolled back, as the end of a run that used no tool is.
+  expect(labels(await show(ref))).toContain("needs-review");
+});
+
 test("a question a follow-up's first tool asks stays when another process assigns the follow-up later", async () => {
   const text = "Build the relayed-flag widget", name = "relayed";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
