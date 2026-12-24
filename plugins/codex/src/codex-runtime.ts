@@ -5,15 +5,16 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import type { KataCore } from "../core/core-api";
 import { LIMITS } from "../core/limits";
-import { dataRoot as dataRootOf, fileCore, fileStore, namesKata, safeId, versionCache, type FileState, type FileStore, type Lock } from "../core/file-session";
+import { dataRoot as dataRootOf, fileCore, fileStore, LockTimeout, namesKata, safeId, versionCache, type FileState, type FileStore, type Lock } from "../core/file-session";
 import type { HostContext, SavedEntry } from "../core/host-types";
 import type { NativePhase } from "../core/native-mirror";
 import { LEAD_RECIPIENT, type Ledger } from "../core/session-ledger";
 import { ID_CHAR } from "../core/refs";
-import { hostSettings } from "../core/settings";
+import { hostSettings, settingByName, varsOf } from "../core/settings";
 import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
+import { kataShell, READ_VERBS } from "../core/shell";
 import { hostRunGone, loseHostRuns, recordRun, type HostRun } from "../core/node-host";
 
 export type CodexState = FileState & {
@@ -53,7 +54,7 @@ const budgetCap = (): number => { const cap = Number(process.env.KATA_CODEX_HOOK
 const hookBudgetMs = (name: string) => Math.min(budgetCap(), name === "SessionEnd" ? LIMITS.fileHookCodexEndMs : LIMITS.fileHookCodexMs);
 export const elapsedMs = (): number => Math.round(Date.now() - STARTED);
 // The step the hook is in, named for the deny a guarded tool gets when the hook cannot finish: the answer names where it stopped, never what it was working on.
-export const progress: { stage: string; lockFrom: number; reserved: boolean } = { stage: "lock", lockFrom: STARTED, reserved: false };
+export const progress: { stage: string; lockFrom: number; waited?: number; reserved: boolean } = { stage: "lock", lockFrom: STARTED, reserved: false };
 export const inStage = (stage: string): void => { progress.stage = stage; };
 export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
 // Aborts a little before the hook's budget ends, for the core's waits that take a signal.
@@ -65,6 +66,10 @@ export const atDeadline: { stop?: () => void; save?: () => Promise<unknown>; rel
 // How long a spawn's reservation waits for its child's start before it counts as a spawn Codex rejected. Codex starts a child right after its spawn's result, before the lead's turn ends,
 // so a call still waiting after a minute was rejected and would hold its item; a younger one belongs to a child whose SubagentStart is waiting for the state lock.
 const CALL_KEEP_MS = 60_000;
+// How long a lead's read-only tool call tries for the lock before it is judged from the saved state.
+const LEAD_TRY_MS = 500;
+// The same reading of a command as the core's, for what is decided before a core exists or beside it.
+const parser = () => kataShell({ basename: file => path.basename(file), executable: settings.executable, vars: varsOf(settingByName("executable")!, "codex") });
 
 // Whether this PostToolUse is the lead's Kata claim or close, whose adoption the core finishes in the background: such a hook waits for it before it saves.
 export function bindsOrCloses(event: CodexEvent): boolean {
@@ -72,8 +77,18 @@ export function bindsOrCloses(event: CodexEvent): boolean {
   const tool = String(event.tool_name || ""), verb = mcpVerb(tool);
   if (verb) return verb === "claim" || verb === "close";
   const command = event.tool_input?.command;
-  return tool === "Bash" && typeof command === "string" && /\bkata\b/.test(command) && /\b(claim|close)\b/.test(command);
+  return tool === "Bash" && typeof command === "string" && parser().call(command, event.cwd || process.cwd()).calls.some(call => call.kind === "claim" || call.kind === "close");
 }
+
+// Whether a tool call can neither write to Kata nor change what the session knows of it: a patch, a command that surely runs no Kata write, a Kata MCP read.
+function readOnlyUse(event: CodexEvent): boolean {
+  const tool = String(event.tool_name || ""), verb = mcpVerb(tool), command = event.tool_input?.command;
+  if (tool === "apply_patch" || (verb && READ_VERBS.has(verb))) return true;
+  return tool === "Bash" && typeof command === "string" && parser().readsOnly(command, event.cwd || process.cwd(), namesKata(command, settings.executable));
+}
+
+// Whether a command sets a flag the shell route notes on a subagent's record.
+export const notesFlag = (command: string, cwd: string): boolean => parser().call(command, cwd).calls.some(call => call.flagged && call.proven);
 
 // The tools whose PreToolUse the hook refuses when it cannot run, and the Kata MCP writes a delegate's hook must put under its teammate: run.sh's Bun-missing fallback
 // spells both out in shell, and a test holds the two together.
@@ -236,21 +251,25 @@ export function noteTurn(state: CodexState, who: string, kind: "start" | "stop",
 export type StopResult = "applied" | "waiting" | "failed";
 export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<StopResult>;
 
-// A running subagent's tool call that names no Kata is judged from the saved state without the session's lock (saves replace the file whole); its first use is noted beside the state.
-// One that is owed something (an assignment, a wake, a follow-up's marks, its inbox) takes the lock. Undefined: take it.
-async function unlockedChildUse(event: CodexEvent, store: FileStore, id: string) {
-  const name = String(event.hook_event_name || ""), tool = String(event.tool_name || ""), command = event.tool_input?.command;
-  const agent = typeof event.agent_id === "string" ? event.agent_id : undefined;
-  if (!agent || (name !== "PreToolUse" && name !== "PostToolUse") || !(tool === "apply_patch" || (tool === "Bash" && typeof command === "string" && !namesKata(command, settings.executable)))) return undefined;
+// A read-only tool call judged from the saved state without the session's lock (saves replace the file whole): nothing is saved, and nothing owed is consumed.
+// Undefined: take the lock, as there is no saved state or what it holds needs the full hook. A running subagent's first use is noted beside the state; one that is owed
+// something (an assignment, a wake, a follow-up's marks, its inbox) needs the lock, and so does a lead whose saved state needs Kata (a claim to qualify, a moved plan).
+type SavedUse = { root: KataCore; core: KataCore; state: CodexState; ctx: HostContext };
+async function savedUse(event: CodexEvent, store: FileStore, id: string, agent: string | undefined): Promise<SavedUse | undefined> {
   const { value } = await store.load<CodexState>(id, { aside: false });
   if (!value) return undefined;
+  inStage("load");
   const state: CodexState = { ...fresh(), ...value };
   const file = fileCore({ state, save: async () => undefined, settings, options: coreOptions(), pendingKeepMs: CALL_KEEP_MS });
-  const { root } = file;
+  const { root } = file, cwd = event.cwd || process.cwd();
+  if (!agent) {
+    const ctx = file.contextOf({ cwd, id });
+    return await root.session.restore(ctx).catch(error => { file.debug(error); return false; }) ? { root, state, core: root, ctx } : undefined;
+  }
   const view = root.delegates.agent(agent);
-  if (!view || view.ended || view.finished || view.unassigned || (!view.ran && view.followUp) || (name === "PostToolUse" && root.session.inboxOwed(agent))) return undefined;
+  if (!view || view.ended || view.finished || view.unassigned || (!view.ran && view.followUp) || (event.hook_event_name === "PostToolUse" && root.session.inboxOwed(agent))) return undefined;
   if (!view.ran) await sessionStore().write(path.join(ranDir(id), `${safeId(agent)}.json`), JSON.stringify({ agent }));
-  return { root, state, core: root.delegate(agent), ctx: file.contextOf({ cwd: event.cwd || process.cwd(), id: agent, delegate: agent }) };
+  return { root, state, core: root.delegate(agent), ctx: file.contextOf({ cwd, id: agent, delegate: agent }) };
 }
 
 const coreOptions = () => ({ closeParent: "shutdown" as const, perEventProcess: true as const, mirror: true as const, wholeList: true as const, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true as const } });
@@ -259,12 +278,33 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
   const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
   const store = sessionStore();
-  // A fan-out's plain tool calls must not queue behind the hook that holds the session's lock.
-  const free = await unlockedChildUse(event, store, id);
-  if (free) return fn(free.core, free.ctx, free.state, async () => undefined, free.root, async () => "failed", async () => undefined);
+  const unlocked = (use: SavedUse) => fn(use.core, use.ctx, use.state, async () => undefined, use.root, async () => "failed", async () => undefined);
+  const caller = typeof event.agent_id === "string" && event.agent_id ? event.agent_id : undefined;
+  // A lead's PostToolUse records what its call did, so only its PreToolUse does without the lock.
+  const readOnly = (name === "PreToolUse" || (!!caller && name === "PostToolUse")) && readOnlyUse(event);
+  // A fan-out's read-only tool calls must not queue behind the hook that holds the session's lock.
+  if (readOnly && caller) {
+    const free = await savedUse(event, store, id, caller);
+    if (free) return unlocked(free);
+  }
   // Wait for the lock as long as the hook can spare: a fan-out of spawns queues behind one another, each holding it for a core call or two.
   progress.lockFrom = Date.now();
-  const lock: Lock = await store.acquire(id, hookLeft(name, name === "SessionEnd" ? 1_000 : 1_500));
+  const waitFor = () => hookLeft(name, name === "SessionEnd" ? 1_000 : 1_500);
+  let held: Lock | undefined;
+  // The lead's read-only call tries only briefly: a busy lock does not hold it up. The guards then work from what was last saved, at most one hook behind.
+  if (readOnly && !caller) {
+    held = await store.acquire(id, Math.min(LEAD_TRY_MS, waitFor())).catch(error => { if (error instanceof LockTimeout) return undefined; throw error; });
+    if (!held) {
+      progress.waited = Date.now() - progress.lockFrom;
+      const free = await savedUse(event, store, id, undefined);
+      if (free) return unlocked(free);
+      delete progress.waited;
+    }
+  }
+  // A call the saved state could not answer is back at waiting for the lock.
+  inStage("lock");
+  const lock: Lock = held ?? await store.acquire(id, waitFor());
+  progress.waited = Date.now() - progress.lockFrom;
   // From here the deadline timer can give the lock up, whatever the hook is stuck on.
   atDeadline.release = () => lock.abandon();
   atDeadline.freeze = () => lock.freeze();

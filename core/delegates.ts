@@ -66,7 +66,7 @@ export type DelegateEvent =
 	| { type: "reported"; id: string; text: string; turn?: boolean; synthetic?: boolean; record?: StoredDelegate }
 	// `reason`: why a run that ended `failed` with no answer did (the host's own words, else its code).
 	// `end`: the identity of a raw end the host saved (see `RawEnd`), kept on the record.
-	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string; end?: string; record?: StoredDelegate };
+	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string; end?: string; unstarted?: boolean; record?: StoredDelegate };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "leadImplicit" | "teammate">;
 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding; leaveOpen?: boolean };
@@ -354,7 +354,9 @@ export interface Delegates {
 	spawnText(call: string, index?: number): string | undefined;
 	// The agent ended its run: its report (when it has text) and then its exit, in the order that saves the report.
 	// `turn`, `synthetic`: see the `reported` event; `waiting`, `reason`, `end`: see `exited`.
-	exit(delegate: string | StoredDelegate, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string; end?: string }, within?: Job): Promise<void>;
+	exit(delegate: string | StoredDelegate, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string; end?: string; unstarted?: boolean }, within?: Job): Promise<void>;
+	// Whether the delegate `start` just began gets an item made for it while it runs: it is told nothing of the item, so the host waits for neither.
+	itemDue(id: string): boolean;
 	// The process that ran these unfinished runs is gone: each is exited as aborted, for the next drain to settle.
 	loseRuns(gone: (id: string) => boolean): void;
 	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record and posted ahead of the next report, with no exit for the run that goes on.
@@ -760,7 +762,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			else if (reserved?.blocked) { await stayUnassigned(job, r, reserved.blocked.ref, reserved.blocked.workspace, scope); return; }
 		}
 		if (!r.planRef && r.pluginIssue?.kind !== "child") {
-			if (!r.text.trim()) { r.state = "untracked"; return; }
+			// A restored record holds no text; one whose item is still to be made was already read.
+			if (!r.text.trim() && !r.itemDue) { r.state = "untracked"; return; }
 			// Nothing was reserved: no check() saw the spawn, or the plan it saw named nothing (todo init and task often share
 			// one batch, and a background spawn can start after its call was released).
 			src = await source(job, scope);
@@ -787,6 +790,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const claim = title === undefined ? env.workflow?.claims(r) : undefined;
 				// An agent the run plug-in tracks that names nothing gets an item of its own from its label, unless it or the host opts out.
 				if (claim === "skip") { r.state = "untracked"; r.unnamed = await unnamedBy(job, r, src, projects) ?? {}; return; }
+				if (claim === "make" && r.neverRan) return;
 				if (claim === "make") planRef = await env.workflow!.autoItem(job, r, src, src.parent && marksParent(r.text, src.parent) ? { ref: src.parent, auto: !!src.auto } : undefined);
 				else planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
 				if (planRef === undefined) {
@@ -878,7 +882,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const live = env.sessionId();
 		if (!r.parent && live !== undefined && r.leadSessionId !== live) return;
 		r.error = undefined;
-		try { await decide(job, r); }
+		try { await decide(job, r); r.itemDue = undefined; }
 		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
 		save(job, r);
 		await tellFolder(r);
@@ -1329,6 +1333,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// One exited delegate settles; every step can run again after a failure.
 	// True when an exit that arrived during the idle settle is now the record's exit and settles next.
 	async function settleOne(job: Job, r: DelegateRecord): Promise<boolean | void> {
+		// An agent that ended before its item was made gets it first, for its report and close. One a restart lost before it did anything gets none.
+		if (r.itemDue && !(r.lostExit && !r.ranTool && !r.report && !r.held)) await assign(job, r);
 		await env.workflow?.replay(job, r);
 		const ref = refOf(r);
 		// The report of an earlier turn whose post failed (or that a later turn followed before it was posted) goes ahead of this exit's, whoever
@@ -1521,7 +1527,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (reserved?.shares) env.workflow!.share(r, reserved.shares, reserved.title ?? "");
 		if (reserved?.blocked && !fields.refused) r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan.current().workspace };
 		if (call !== undefined) spawnOf.set(r, { call, index: index ?? 0 });
+		if (getsItem(r, reserved !== undefined)) r.itemDue = true;
 		return r;
+	}
+
+	// Whether an item is made for the agent from its label and nothing says it works another: no reservation, no `Kata task:` line, and,
+	// when its check did not answer, no plan item or ticket named in the plan as held.
+	function getsItem(r: DelegateRecord, checked: boolean): boolean {
+		if (r.state !== "started" || r.planRef || r.pluginIssue || env.workflow?.claims(r) !== "make" || taskMarker(r.text) !== undefined) return false;
+		// A prompt that marks the plan parent is told to read it only, so it waits for that note.
+		const parent = env.plan.current().parent;
+		if (parent && marksParent(r.text, parent)) return false;
+		if (checked) return true;
+		const named = spawnTargets(r.text, env.plan.current(), new Set());
+		return !named.tasks.length && !named.tickets.length;
 	}
 
 	// A record that starts over forgets its run: what the lead was not told of it yet is queued now.
@@ -1619,7 +1638,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A record whose settle already ran and that has nothing to resume starts over in the same object, so a held reference follows the new run.
 		const r = fresh(event, known);
 		save(job, r);
-		return track(assigning, r, env.serial(async queued => { if (undecided(r)) await assign(queued, r); }, job).catch(env.debug));
+		// An item still due is made even when the exit was noted first.
+		return track(assigning, r, env.serial(async queued => { if (undecided(r) || r.itemDue) await assign(queued, r); }, job).catch(env.debug));
 	}
 
 	function note(job: Job, event: Exclude<DelegateEvent | NextUse, Started>, r: DelegateRecord | undefined): DelegateRecord | undefined {
@@ -1639,6 +1659,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r.exited) { if (idleTeammate(r)) r.queuedExit = { outcome: event.outcome, waiting, reason: event.reason && oneLine(event.reason) }; }
 				else { r.exited = event.outcome; r.waiting = waiting; r.failure = event.reason ? { reason: oneLine(event.reason) } : undefined; }
 				if (event.end && taken) r.end = event.end;
+				if (event.unstarted && !r.ranTool && !r.report && !r.held) { r.neverRan = true; r.itemDue = undefined; }
 				save(job, r);
 				return r;
 			case "reported": {
@@ -1779,11 +1800,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
 		renamePlan(moved) { for (const r of env.store.records()) env.store.put(renameRefs(r, moved)); },
 		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); answered.clear(); },
-		async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end }, within = NO_JOB) {
+		async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted }, within = NO_JOB) {
 			const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
 			if (report?.trim()) await apply({ type: "reported", ...target, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
-			await apply({ type: "exited", ...target, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}), ...(end ? { end } : {}) }, within);
+			await apply({ type: "exited", ...target, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}), ...(end ? { end } : {}), ...(unstarted ? { unstarted } : {}) }, within);
 		},
+		itemDue: id => !!env.store.get(id)?.itemDue,
 		loseRuns(gone) {
 			// Put without a save: this runs before a bind has restored the saved snapshot, which a save now would not carry.
 			for (const r of unfinished()) if (!r.exited && gone(r.id)) { r.exited = "aborted"; r.lostExit = true; env.store.put(r); }
@@ -1897,6 +1919,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
 			let r = resolve(delegate);
+			// A tool use of an agent whose item is still being made is only noted: it is told nothing of the item, so nothing holds its tool.
+			if (wake && r?.itemDue && !r.exited && (assigning.has(r) || waking.has(r))) { void used(delegate, within); return; }
 			if (wake) {
 				await wakeSettled(r, within);
 				// An id is looked up again after the wait, as the wake may have replaced what it named; a record stays the one held.

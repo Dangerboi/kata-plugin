@@ -97,7 +97,7 @@ test.concurrent("a hook that runs out of time refuses a guarded tool it could no
     // The lock is free only near the end of the hooks' wait for it, and Kata then takes the rest of the budget: they are cut off before they decided.
     const late = (event: Record<string, unknown>) => startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...event, session_id: "late-lead", cwd: f.root }).done;
     const hooks = Promise.all([
-      late(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } })),
+      late(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata comment demo#ab12 --body x" } })),
       late(E.planPre({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } })),
       late(mcpCall("mcp__kata__kata_search", { query: "x" })),
     ]);
@@ -120,7 +120,7 @@ test.concurrent("a guarded tool is refused at the deadline when the hook's own w
     const file = path.join(f.root, "session", "stall-lead.json");
     rmSync(file);
     expect(spawnSync("mkfifo", [file]).status).toBe(0);
-    const guarded = await startHook(bounded(f.env), { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), session_id: "stall-lead", cwd: f.root }).done;
+    const guarded = await startHook(bounded(f.env), { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata comment demo#ab12 --body x" } }), session_id: "stall-lead", cwd: f.root }).done;
     expect(guarded.status).toBe(0);
     expect(JSON.parse(guarded.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(RAN_OUT) });
     expect(RAN_OUT.exec(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason)?.groups?.stage).toBe("load");
@@ -153,7 +153,7 @@ test.concurrent("a hook that cannot get the session lock in its budget says what
   try {
     const lead = { session_id: "locked-lead", cwd: f.root };
     const other = { session_id: "other-lead", cwd: f.root };
-    const guardedBash = { ...E.bashPre({ tool_input: { command: "true" } }) };
+    const guardedBash = { ...E.bashPre({ tool_input: { command: "kata comment demo#ab12 --body x" } }) };
     const [skipped, guarded, control] = await Promise.all([startHook(bounded(f.env), { ...POLLED, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...other }).done]);
     expect(skipped.status).toBe(0);
     expect(skipped.stderr.trim().split("\n")).toEqual([expect.stringMatching(/^kata-codex: skipped the PostToolUse hook for Bash: another hook kept the session state locked/)]);

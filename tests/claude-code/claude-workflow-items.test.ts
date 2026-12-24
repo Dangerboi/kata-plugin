@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { KEYS, PROJECT } from "./claude-fixture";
-import { eventually, notifyHas } from "../support/kata-fixture";
+import { KEYS, PROJECT, pausedClock } from "./claude-fixture";
+import { eventually, holdKata, notifyHas } from "../support/kata-fixture";
 import { workflowKata, launch, ran, tagged, view, labelled } from "./claude-workflow-host";
 
 // Workflow agents tracked by default, against a real Kata: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
@@ -159,8 +159,41 @@ test("an agent that ran no tool and said nothing, or whose spawn another hook de
 	expect((await itemOfLabel(h, "read:idle")).closed_reason).toBe("wontfix");
 	const denied = await h.spawn({ tool_use_id: "toolu_wf_nil", workflow: { runId: "wf_nil", agentIndex: 2 }, prompt: "Look around.", description: "read:denied" }, "wf-nil2", () => ({ deny: "refused by another hook" }));
 	expect(denied.deny).toBe("refused by another hook");
-	await eventually(async () => (await itemOfLabel(h, "read:denied"))?.status, "closed");
-	expect((await itemOfLabel(h, "read:denied")).closed_reason).toBe("wontfix");
+	await h.idle();
+	expect(await itemOfLabel(h, "read:denied")).toBeUndefined();
+});
+
+test("agents started together start before any item is made; one that ends first still has its report on its own closed item, and a denied spawn has none", async () => {
+	let holding = false;
+	const gate = holdKata(args => holding && args.includes("create"));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	// No wait of a hook ever runs out: a spawn or tool call that waited for an item would not return.
+	pausedClock(h.$);
+	holding = true;
+	const answered = Promise.withResolvers<void>();
+	const denied = h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: 13 }, prompt: "Look around.", description: "read:denied" }, "wf-p13", () => {
+		answered.resolve();
+		return { deny: "refused by another hook" };
+	});
+	const ids = Array.from({ length: 12 }, (_, i) => `wf-p${i + 1}`);
+	await Promise.all(ids.map((id, i) => h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: i + 1 }, prompt: "Look around.", description: `read:${i + 1}` }, id)));
+	await answered.promise;
+	await h.agentCall("wf-p12", "Read");
+	const last = h.agentTurn("wf-p12", "Done first.");
+	expect((await itemsOf(h)).map(c => c.title)).toEqual(["Implement parser module"]);
+	gate.release();
+	await last;
+	expect((await denied).deny).toBe("refused by another hook");
+	for (const id of ids.slice(0, 11)) await ran(h, id);
+	const made = async () => (await itemsOf(h)).filter(c => c.title.startsWith("read:"));
+	await eventually(async () => (await made()).map(c => c.status), Array(12).fill("closed"));
+	expect((await made()).map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
+	const first = (await made()).find(c => c.title === "read:12")!;
+	expect(first.closed_reason).toBe("done");
+	const shown = await show(first.qualified_id ?? first.short_id);
+	expect((shown.comments ?? []).some((c: any) => c.body.includes("Done first."))).toBe(true);
 });
 
 test("an agent with no description gets a title from its place in the run", async () => {

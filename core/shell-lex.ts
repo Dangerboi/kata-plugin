@@ -8,8 +8,8 @@ export type ShellWord = { value: string; start: number; end: number; literal?: b
 type Redirect = { fd: string; op: string; target: string; literal: boolean };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
-// `bodies`: the heredocs and here-strings on stdin (those for another fd are left out).
-type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[] };
+// `bodies`: the heredocs and here-strings on stdin (those for another fd are left out). `unclosed`: a quote, or a `(` or backtick, never closed.
+type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[]; unclosed?: boolean };
 // The fd a redirection starts with: digits, or a `{name}` the shell fills in.
 const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 const FD = new RegExp(`^(?:${FD_TEXT})$`);
@@ -244,6 +244,7 @@ export function commandSegments(command: string): Segment[] {
 			}
 			value += char; i++;
 		}
+		if (quote && !stopped) segments[0].unclosed = true;
 		if (wantDelimiter) { heredoc = value; heredocFd = hereFd; hereFd = ""; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; return; }
 		if (hereString || (resumed && pendingHereStrings.has(resumed))) {
 			hereString = false;
@@ -376,6 +377,7 @@ export function commandSegments(command: string): Segment[] {
 		if (live && command.slice(i, i + 2) === "<<") { cur.holdsRedirection = true; wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
 		readWord();
 	}
+	if (frames.length || (joinable && resume.get(joinable)?.inQuote)) segments[0].unclosed = true;
 	return segments;
 }
 

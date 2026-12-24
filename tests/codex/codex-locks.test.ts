@@ -3,7 +3,11 @@ import { until } from "../support/kata-fixture";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, spawnCall, record, underLock, spillDir, childPre, lockHolder } from "./codex-host";
+import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, spawnCall, record, underLock, spillDir, childPre, holdLock, mcpCall } from "./codex-host";
+
+const LOCK_DENIED = /another Kata hook held this session's lock/;
+const reasonOf = (stdout: string): string => stdout ? JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason ?? "" : "";
+const commandOf = (stdout: string): string => JSON.parse(stdout).hookSpecificOutput.updatedInput.command;
 
 // Many hooks contending for one session lock, and what a cut or failed lock leaves.
 
@@ -142,7 +146,7 @@ test("an update_plan Codex accepted survives a lock it never got: the session's 
 
 // No time decides this: a hook that queued for the held lock would be refused at its deadline instead of answering.
 test("running children's read-only tool calls are answered from the saved state while another hook holds the session lock", { timeout: 60000 }, async () => {
-  const f = planFixture("fan-out-lead"), kata = stuckKata(f);
+  const f = planFixture("fan-out-lead");
   try {
     const lead = { session_id: "fan-out-lead", cwd: f.root };
     const children = [["child-a", "demo_ab12"], ["child-b", "demo_cd34"]].map(([id, name]) => {
@@ -153,37 +157,74 @@ test("running children's read-only tool calls are answered from the saved state 
       f.run(use("ls"));
       return use;
     });
-    const holder = await lockHolder(f, kata, "fan-out-lead");
+    const release = holdLock(f.root, "fan-out-lead");
     try {
       const saved = readFileSync(f.stateFile, "utf8"), asked = f.log().length;
       const answer = (event: Record<string, unknown>) => startHook(bounded(f.env), { ...event, ...lead }).done;
-      const plain = await Promise.all(children.flatMap(use => [answer(use("ls")), answer(use("cat notes.txt"))]));
+      const read = mcpCall("mcp__kata__kata_show", { ref: "demo#ab12" }, { agent_id: "child-a", transcript_path: f.rollout("child-a", "/root/demo_ab12"), turn_id: "t-child-a" });
+      const plain = await Promise.all([...children.flatMap(use => [answer(use("ls")), answer(use("cd /x/kata-plugin && ls"))]), answer(read)]);
       for (const result of plain) expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
       // The guard still judges them, on the same saved state.
       const guarded = await answer(children[0]!('git commit -m "demo#ab12"'));
-      expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(reasonOf(guarded.stdout)).not.toBe("");
+      expect(reasonOf(guarded.stdout)).not.toMatch(LOCK_DENIED);
       expect(readFileSync(f.stateFile, "utf8")).toBe(saved);
       expect(f.log()).toHaveLength(asked);
-    } finally { holder.child.kill("SIGKILL"); await holder.done; }
-  } finally { kata.releaseCalls(); f.close(); }
+      // A Kata read runs under the child's own teammate, as it would with the lock.
+      const shown = await answer(children[0]!("kata show demo#ab12"));
+      expect(commandOf(shown.stdout)).toContain(`--teammate '${f.teammate("ab12")}'`);
+      expect(readFileSync(f.stateFile, "utf8")).toBe(saved);
+      // A write, and a command whose Kata calls cannot all be read, still wait for the lock.
+      const held = await Promise.all(["kata comment demo#ab12 --body done", "bash -c 'kata close demo#ab12'", "eval \"$STEP\"", "$TOOL show demo#ab12", "kata show \"demo#ab12", "echo \"$(kata claim demo#ab12)\""].map(command => answer(children[0]!(command))));
+      for (const result of held) expect(reasonOf(result.stdout)).toMatch(LOCK_DENIED);
+    } finally { release(); }
+  } finally { f.close(); }
+});
+
+test("a lead's read-only call is judged from the saved state while another hook holds the session lock, and nothing is saved", { timeout: 60000 }, async () => {
+  const f = planFixture("busy-read-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12", "t-1");
+    const release = holdLock(f.root, "busy-read-lead");
+    try {
+      const saved = readFileSync(f.stateFile, "utf8"), asked = f.log().length;
+      const answer = (event: Record<string, unknown>) => startHook(bounded(f.env), { ...event, session_id: "busy-read-lead", cwd: f.root }).done;
+      const bash = (command: string) => answer(E.bashPre({ tool_input: { command } }));
+      const patch = E.patchPre({ tool_input: { command: "*** Begin Patch\n*** Add File: notes.txt\n+note\n*** End Patch" } });
+      // The lead's Kata MCP calls are never rewritten, so their PreToolUse waits for no lock either.
+      const plain = await Promise.all([bash("ls"), bash("kata show demo#ab12"), answer(patch), answer(mcpCall("mcp__kata__kata_claim", { ref: "demo#ab12" }))]);
+      for (const result of plain) expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+      const guarded = await bash('git commit -m "demo#ab12"');
+      expect(reasonOf(guarded.stdout)).not.toBe("");
+      expect(reasonOf(guarded.stdout)).not.toMatch(LOCK_DENIED);
+      const held = await Promise.all([bash("kata claim demo#ab12"), bash("kata close demo#ab12 --done --message x"), answer(E.planPre({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } })), answer(spawnCall("call-b", "demo_cd34"))]);
+      for (const result of held) expect(reasonOf(result.stdout)).toMatch(LOCK_DENIED);
+      expect(readFileSync(f.stateFile, "utf8")).toBe(saved);
+      // Which Kata runs and where its events stand is all that is asked; the plan is neither read nor written.
+      expect(f.log().slice(asked).filter(line => !/^(version|events) /.test(line))).toEqual([]);
+    } finally { release(); }
+  } finally { f.close(); }
 });
 
 test("a child's first command is judged without the lock another hook holds, and the next hook with it records that the child ran", { timeout: 60000 }, async () => {
-  const f = planFixture("first-use-lead"), kata = stuckKata(f);
+  const f = planFixture("first-use-lead");
   try {
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12", "t-1");
     const use = childPre("child-a", f.rollout("child-a", "/root/demo_ab12"), "t-1");
-    const holder = await lockHolder(f, kata, "first-use-lead");
+    const release = holdLock(f.root, "first-use-lead");
     try {
-      const result = await startHook(bounded(f.env), { ...use, tool_input: { command: "ls" }, session_id: "first-use-lead", cwd: f.root }).done;
-      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
-    } finally { holder.child.kill("SIGKILL"); await holder.done; }
+      // `childPre` runs `kata list`, a read.
+      const result = await startHook(bounded(f.env), { ...use, session_id: "first-use-lead", cwd: f.root }).done;
+      expect(result).toMatchObject({ status: 0, stderr: "" });
+      expect(commandOf(result.stdout)).toContain("--teammate");
+    } finally { release(); }
     expect(record(f, "child-a").ranTool).toBeUndefined();
     f.run(E.prompt({ prompt: "Continue" }));
     expect(record(f, "child-a").ranTool).toBe(true);
     expect(readdirSync(path.join(f.root, "session", "first-use-lead.ran"))).toEqual([]);
-  } finally { kata.releaseCalls(); f.close(); }
+  } finally { f.close(); }
 });
 
 test("a recorded plan time later than now, left by a clock since set back, does not stop a newer list", { timeout: 30000 }, () => {

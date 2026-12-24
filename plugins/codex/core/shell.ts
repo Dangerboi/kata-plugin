@@ -105,6 +105,13 @@ export function movesActor(command: string): boolean {
 // The value an assignment word gives `name` with a plain `=`, or undefined (another name, or an append `+=`, which keeps what is set).
 const plainValue = (word: ShellWord, name: string) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
 
+// The Kata verbs that only read.
+export const READ_VERBS: ReadonlySet<string> = new Set(["show", "list", "search", "next"]);
+// What runs its operands, or text the lexer does not read, so a Kata call there is not seen.
+const RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "xargs", "sudo", "doas", "su", "ssh", "parallel", "watch", "nice", "ionice", "setsid", "stdbuf", "flock", "chronic", "script", "trap", "alias", "coproc", "builtin"]);
+const INTERPRETERS = /^(?:python[\d.]*|node|bun|deno|perl|ruby|php)$/;
+const FINDERS = new Set(["find", "fd", "fdfind"]);
+
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 const MAX_NESTING = 32;
 // A command word longer than this names none of the programs that print a path; `basename` would read all of it.
@@ -179,6 +186,28 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			};
 		});
 		return { calls, lone: loneCommand(command) };
+	}
+
+	// Whether a command surely runs no Kata write: the lexer reads it whole, and every Kata call it shows is a read. An unclosed quote, `eval`, a
+	// variable or a substitution as the command, and, in a command that names Kata (`named`), a program that runs its operands or its input may hide one.
+	function readsOnly(command: string, cwd: string, named: boolean): boolean {
+		const segments = commandSegments(command);
+		if (segments[0].unclosed) return false;
+		for (const { words, bodies, end } of segments) {
+			if (end === "<<" || (named && bodies.some(body => body.includes("$(") || body.includes("`")))) return false;
+			const context = commandContext(words);
+			// `env -S` and `exec -c` leave no command to read.
+			if (!context) { if (named && words.some(word => word.value.startsWith("-"))) return false; continue; }
+			const word = words[context.index].value, program = basename(word);
+			if (word.startsWith("$(") || word.startsWith("`") || (program.includes("$") && !isKata(word))) return false;
+			if (program === "eval" || program === "source" || program === ".") return false;
+			if (!named) continue;
+			const rest = words.slice(context.index + 1);
+			if (RUNNERS.has(program)
+				|| (FINDERS.has(program) && rest.some(arg => /^(?:-exec|-execdir|-ok|-okdir|-x|-X|--exec|--exec-batch)$/.test(arg.value)))
+				|| (INTERPRETERS.test(program) && (bodies.length > 0 || rest.some(arg => /^(?:-[ce]|--eval|-)$/.test(arg.value))))) return false;
+		}
+		return call(command, cwd).calls.every(found => found.kind !== undefined && READ_VERBS.has(found.kind));
 	}
 
 	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`, `"${K[@]}"`, `${K:-kata}`) after the command itself set it to a Kata
@@ -423,7 +452,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 	}
 
 	return {
-		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
+		commands, variableCommand, call, readsOnly, folders, withTranscript, mcpCommands, mcpDelegate,
 		readsOwnInbox: (command: string) => commands(command).some(invocation => readsInbox(shellOptions(invocation.words))),
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where, inbox?: string) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where, inbox)),
 	};

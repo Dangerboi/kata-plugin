@@ -425,7 +425,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		},
 
 		noTodo(r) {
-			if (r.pluginIssue?.kind !== "item" || !r.pluginIssue.ref) return undefined;
+			if (!r.itemDue && (r.pluginIssue?.kind !== "item" || !r.pluginIssue.ref)) return undefined;
 			return `Subagent ${nameOf(r)}'s work is tracked by the plugin on an item of its own, so it has no todo list; report in your reply.`;
 		},
 

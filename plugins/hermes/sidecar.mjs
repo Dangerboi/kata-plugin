@@ -481,6 +481,8 @@ function commandSegments(command) {
       value += char;
       i++;
     }
+    if (quote && !stopped)
+      segments[0].unclosed = true;
     if (wantDelimiter) {
       heredoc = value;
       heredocFd = hereFd;
@@ -731,6 +733,8 @@ function commandSegments(command) {
     }
     readWord();
   }
+  if (frames.length || joinable && resume.get(joinable)?.inQuote)
+    segments[0].unclosed = true;
   return segments;
 }
 var foldDir = (base, dir) => dir.startsWith("/") || dir.startsWith("~") || /^[A-Za-z]:[\\/]/.test(dir) ? dir : base === null ? null : !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
@@ -4028,6 +4032,10 @@ function movesActor(command) {
   });
 }
 var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
+var READ_VERBS = new Set(["show", "list", "search", "next"]);
+var RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "xargs", "sudo", "doas", "su", "ssh", "parallel", "watch", "nice", "ionice", "setsid", "stdbuf", "flock", "chronic", "script", "trap", "alias", "coproc", "builtin"]);
+var INTERPRETERS = /^(?:python[\d.]*|node|bun|deno|perl|ruby|php)$/;
+var FINDERS = new Set(["find", "fd", "fdfind"]);
 var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 var MAX_NESTING = 32;
 var MAX_PROGRAM = 256;
@@ -4131,6 +4139,32 @@ function kataShell({ basename, executable, vars, names }) {
       };
     });
     return { calls, lone: loneCommand(command) };
+  }
+  function readsOnly(command, cwd, named) {
+    const segments = commandSegments(command);
+    if (segments[0].unclosed)
+      return false;
+    for (const { words, bodies, end } of segments) {
+      if (end === "<<" || named && bodies.some((body) => body.includes("$(") || body.includes("`")))
+        return false;
+      const context = commandContext(words);
+      if (!context) {
+        if (named && words.some((word) => word.value.startsWith("-")))
+          return false;
+        continue;
+      }
+      const word = words[context.index].value, program = basename(word);
+      if (word.startsWith("$(") || word.startsWith("`") || program.includes("$") && !isKata(word))
+        return false;
+      if (program === "eval" || program === "source" || program === ".")
+        return false;
+      if (!named)
+        continue;
+      const rest = words.slice(context.index + 1);
+      if (RUNNERS.has(program) || FINDERS.has(program) && rest.some((arg) => /^(?:-exec|-execdir|-ok|-okdir|-x|-X|--exec|--exec-batch)$/.test(arg.value)) || INTERPRETERS.test(program) && (bodies.length > 0 || rest.some((arg) => /^(?:-[ce]|--eval|-)$/.test(arg.value))))
+        return false;
+    }
+    return call(command, cwd).calls.every((found) => found.kind !== undefined && READ_VERBS.has(found.kind));
   }
   function variableCommand(command) {
     const set = new Map, segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
@@ -4421,6 +4455,7 @@ function kataShell({ basename, executable, vars, names }) {
     commands,
     variableCommand,
     call,
+    readsOnly,
     folders,
     withTranscript,
     mcpCommands,
@@ -6807,7 +6842,7 @@ var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.stat
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
-    return r.binding || r.reportedOn || r.held || owesLine || unposted(r) ? [r] : [];
+    return r.binding || r.reportedOn || r.held || r.itemDue || owesLine || unposted(r) ? [r] : [];
   const { report: _report, restore: _restore, error: _error, ...ended } = r;
   return resumable(r) || owesLine ? [ended] : [];
 };
@@ -7468,7 +7503,7 @@ function createDelegates(env) {
       }
     }
     if (!r.planRef && r.pluginIssue?.kind !== "child") {
-      if (!r.text.trim()) {
+      if (!r.text.trim() && !r.itemDue) {
         r.state = "untracked";
         return;
       }
@@ -7508,6 +7543,8 @@ function createDelegates(env) {
           r.unnamed = await unnamedBy(job, r, src, projects) ?? {};
           return;
         }
+        if (claim === "make" && r.neverRan)
+          return;
         if (claim === "make")
           planRef = await env.workflow.autoItem(job, r, src, src.parent && marksParent(r.text, src.parent) ? { ref: src.parent, auto: !!src.auto } : undefined);
         else
@@ -7617,6 +7654,7 @@ function createDelegates(env) {
     r.error = undefined;
     try {
       await decide(job, r);
+      r.itemDue = undefined;
     } catch (error) {
       r.state = "failed";
       r.error = messageOf(error);
@@ -8059,6 +8097,8 @@ ${r.report}`;
   }
   const endedSince = new WeakSet;
   async function settleOne(job, r) {
+    if (r.itemDue && !(r.lostExit && !r.ranTool && !r.report && !r.held))
+      await assign(job, r);
     await env.workflow?.replay(job, r);
     const ref = refOf(r);
     let earlier, own;
@@ -8274,7 +8314,20 @@ ${newer}` : cut(r.held);
       r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan.current().workspace };
     if (call !== undefined)
       spawnOf.set(r, { call, index: index ?? 0 });
+    if (getsItem(r, reserved !== undefined))
+      r.itemDue = true;
     return r;
+  }
+  function getsItem(r, checked) {
+    if (r.state !== "started" || r.planRef || r.pluginIssue || env.workflow?.claims(r) !== "make" || taskMarker(r.text) !== undefined)
+      return false;
+    const parent = env.plan.current().parent;
+    if (parent && marksParent(r.text, parent))
+      return false;
+    if (checked)
+      return true;
+    const named = spawnTargets(r.text, env.plan.current(), new Set);
+    return !named.tasks.length && !named.tickets.length;
   }
   function keepLines(r) {
     if (r.failure && !r.failure.told && r.exited === "failed" && !r.ranTool)
@@ -8396,7 +8449,7 @@ ${newer}` : cut(r.held);
     const r = fresh(event, known);
     save(job, r);
     return track(assigning, r, env.serial(async (queued) => {
-      if (undecided(r))
+      if (undecided(r) || r.itemDue)
         await assign(queued, r);
     }, job).catch(env.debug));
   }
@@ -8431,6 +8484,10 @@ ${newer}` : cut(r.held);
         }
         if (event.end && taken)
           r.end = event.end;
+        if (event.unstarted && !r.ranTool && !r.report && !r.held) {
+          r.neverRan = true;
+          r.itemDue = undefined;
+        }
         save(job, r);
         return r;
       case "reported": {
@@ -8641,12 +8698,13 @@ ${newer}` : cut(r.held);
       unreplayed.clear();
       answered.clear();
     },
-    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end }, within = NO_JOB) {
+    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted }, within = NO_JOB) {
       const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
       if (report?.trim())
         await apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
-      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {} }, within);
+      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {}, ...unstarted ? { unstarted } : {} }, within);
     },
+    itemDue: (id) => !!env.store.get(id)?.itemDue,
     loseRuns(gone) {
       for (const r of unfinished())
         if (!r.exited && gone(r.id)) {
@@ -8801,6 +8859,10 @@ ${newer}` : cut(r.held);
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
+      if (wake && r?.itemDue && !r.exited && (assigning.has(r) || waking.has(r))) {
+        used(delegate, within);
+        return;
+      }
       if (wake) {
         await wakeSettled(r, within);
         r = resolve(delegate);

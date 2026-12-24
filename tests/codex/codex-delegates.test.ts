@@ -336,7 +336,7 @@ test("Codex judges a subagent by the process its latest event ran under", { time
   const h = hooked("moved-lead");
   try {
     h.startUnder(FIRST);
-    h.under({ pid: 600 }, E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
+    h.under({ pid: 600 }, E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata comment demo#ab12 --body x" } }));
     h.under({ pid: 600 }, E.prompt({ prompt: "Go on" }));
     expect(h.reviewed()).toBe(false);
   } finally { h.f.close(); }
