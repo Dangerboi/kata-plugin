@@ -11967,7 +11967,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         else {
           const { reading, failure } = (await readItems(job, [item.title], cwd)).get(item.title);
           if (reading) {
-            const why = reading.unread ? unresolvableRefLine(reading.ref, messageOf(failure ?? state.outage)) : reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref))) : (await kata.projectNames(job, cwd)).has(projectOf(reading.ref)) ? spawnTicketLine(reading.ref) : undefined;
+            const { ref } = reading, project = projectOf(ref);
+            const why = reading.unread ? unresolvableRefLine(ref, messageOf(failure ?? state.outage)) : reading.refused ? unresolvableRefLine(ref, noProjectLine(project)) : names().listed.has(project) ? spawnTicketLine(ref) : await kata.projects(job, cwd, true).then((list) => list.some((p) => p.name === project) ? spawnTicketLine(ref) : undefined, (error) => unresolvableRefLine(ref, messageOf(error)));
             if (why)
               return { ref: "", fresh: false, refused: why };
           }
@@ -13476,7 +13477,7 @@ ${task.content}` : task.ref || task.content;
     state.tidied.delete(ticket);
   }
   const heldItem = (content) => {
-    const same = [...state.named, ...state.plan.tasks].filter((t) => t.content === content);
+    const same = [...state.named, ...state.plan.tasks].filter((t) => t.content === content && (t.ticket || !runMade(t)));
     return same.find((t) => OPEN.has(t.status)) ?? same[0];
   };
   const itemReads = new WeakMap;

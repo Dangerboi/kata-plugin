@@ -977,6 +977,30 @@ test("a Kata task title that only looks like a ticket makes its item, and one of
   expect(await itemOf(parent, "Late App#ab12: fix it")).toBeUndefined();
 });
 
+test("a Kata task title of a project the held list lacks is refused as a ticket, or as unread when the list cannot be read", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  // An unknown name reads the list before the project exists.
+  await a.core.todo.apply(a.ctx, "append", { items: ["Unchecked App#ab12: note it"] });
+  await kata(["projects", "create", "claudetest", "--json"]);
+  await a.delegates.apply(a.started("new", "Kata task: claudetest#ab12: fix it"));
+  expect((await a.view()).text).toContain("claudetest#ab12, which is a ticket");
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
+  await a.delegates.apply(a.started("dark", "Kata task: v2alpha#ef56: fix it"));
+  fault.refuse = undefined;
+  expect((await a.view()).text).toContain("v2alpha#ef56, which Kata cannot resolve");
+  expect(await itemOf(parent, "claudetest#ab12: fix it")).toBeUndefined();
+  expect(await itemOf(parent, "v2alpha#ef56: fix it")).toBeUndefined();
+});
+
+test("the lead's item with a Workflow label's text works the ticket", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  const ref = await ticketRef("Reviewed by hand");
+  await autoStart(a, "same", { name: `${ref}: review` });
+  const result = await a.core.todo.apply(a.ctx, "append", { items: [`${ref}: review`] });
+  expect((result.view?.phases ?? []).flatMap(p => p.tasks).some(t => t.ticket && t.ref === ref)).toBe(true);
+  expect(((await show(parent)).children as any[]).filter(c => c.title === `${ref}: review`)).toHaveLength(1);
+});
+
 test("an agent whose assignment failed after it ran tools has its report posted and its item closed as done, or blocked when it failed", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
   fault.failing = args => args[0] === "meta" && args.includes(DELEGATE.subagent);

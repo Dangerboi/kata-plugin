@@ -397,9 +397,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				else {
 					const { reading, failure } = (await readItems(job, [item.title], cwd)).get(item.title)!;
 					if (reading) {
-						const why = reading.unread ? unresolvableRefLine(reading.ref, messageOf(failure ?? state.outage))
-							: reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref)))
-							: (await kata.projectNames(job, cwd)).has(projectOf(reading.ref)) ? spawnTicketLine(reading.ref) : undefined;
+						const { ref } = reading, project = projectOf(ref);
+						const why = reading.unread ? unresolvableRefLine(ref, messageOf(failure ?? state.outage))
+							: reading.refused ? unresolvableRefLine(ref, noProjectLine(project))
+							: names().listed.has(project) ? spawnTicketLine(ref)
+							// The held list may predate the project: only a fresh read may call the look-alike a title.
+							: await kata.projects(job, cwd, true).then(list => list.some(p => p.name === project) ? spawnTicketLine(ref) : undefined, error => unresolvableRefLine(ref, messageOf(error)));
 						if (why) return { ref: "", fresh: false, refused: why };
 					}
 				}
@@ -1685,7 +1688,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// The plan task of that text, an open one first: it keeps the reading it was saved with, a ticket item or a plain task.
-	const heldItem = (content: string) => { const same = [...state.named, ...state.plan.tasks].filter(t => t.content === content); return same.find(t => OPEN.has(t.status)) ?? same[0]; };
+	// A task a Workflow run made is its agent's own, titled by a label nothing read as a ticket: it saves no reading for that text.
+	const heldItem = (content: string) => { const same = [...state.named, ...state.plan.tasks].filter(t => t.content === content && (t.ticket || !runMade(t))); return same.find(t => OPEN.has(t.status)) ?? same[0]; };
 	// What an operation read of an item, and why the list could not tell more: every later step of the operation takes it.
 	type ItemRead = { reading?: Reading; failure?: unknown };
 	const itemReads = new WeakMap<object, Map<string, ItemRead>>();
