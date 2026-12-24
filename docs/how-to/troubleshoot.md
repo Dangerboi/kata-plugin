@@ -2,14 +2,14 @@
 type: Guide
 title: Troubleshoot the Kata plugins
 description: Symptoms and checks for todos that never reach Kata, refused or local-only plans, missing inbox replies, unexpected projects, a missing contract and an unavailable Kata.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:27:10Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:28:05Z" }
 ---
 
 # Troubleshoot
 
 | Symptom | Check |
 | --- | --- |
-| omp todos never reach Kata | omp's todo backend is not Kata; the session showed a notice naming the setting. Pick Kata under `/settings` → Tools → Todos → Todo Backend (`todo.backend: kata`). On an older omp than the [compatibility table](install.md#compatibility) lists, the session shows a notice naming the version. |
+| omp todos never reach Kata | omp's todo backend is not Kata; the session showed a notice naming the setting, and the `todos` line of `/kata status` names the backend. Pick Kata under `/settings` → Tools → Todos → Todo Backend (`todo.backend: kata`). On an older omp than the [compatibility table](install.md#compatibility) lists, the session shows a notice naming the version. |
 | omp says Kata did not take the latest change to the todo list | Kata could not be reached. The change stays in omp's todo list and the next change sends the whole list again. Read the error in the warning, or enable `KATA_OMP_DEBUG`. |
 | omp says Kata refused the latest change to the todo list | Kata answered but refused that change (for example a ticket item naming a closed or unknown ticket). The change stays in omp's list. The notice comes once per distinct error and task until a change to the list goes through. A task Kata refused to create is sent again with the next list (under a closed parent: reopen it, or claim another issue once nothing is open) and cannot be marked completed until it has an issue. Any other refused task change is sent again only when that task changes in the list: after fixing it in Kata, change the item so it is mirrored. A refused removal is never sent again: a plain task stays open in Kata, so close it there with `kata close <ref> --wontfix --message '<60+ characters>'`. For a ticket item, Kata refused part of removing it from the plan (the comment, or the status reset after the item left the plan); the ticket stays open and needs no close, and if it was in progress or blocked, Kata may still show it so. A refused parent setup or init is tried again on the next change to the list. |
 | omp refuses `todo done` | The task's Kata issue is still open. Run the `kata close` command the refusal names. In the main session a close in the same message as `done` passes, since omp asks when the call commits and the close has run by then. A delegate subagent's call is judged before its message runs, so it calls `done` again in a later message. |

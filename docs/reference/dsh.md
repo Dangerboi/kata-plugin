@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-24T00:56:29Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:28:05Z" }
 ---
 
 # dsh reference
@@ -60,6 +60,7 @@ The first list of a session without a `ref` creates the session's automatic pare
 A call is refused, with nothing changed, when the list disagrees with Kata. The refusal starts with `Refused: this list disagrees with the Kata plan. Nothing was changed.`, names each problem and ends with the current plan:
 
 - An item sent `completed` whose task is still open: the refusal names the `kata close` command to run first.
+- A `completed` item whose task was finished or dropped and then reopened in Kata: send it `in_progress` first.
 - A new item sent `completed`: send it `pending` first.
 - An item started that another session holds: the refusal names the task and its holder, before anything is written to Kata; take the task over first.
 - An open task missing from the list, unless [somebody else holds it](closing-rules.md) or it waits on a PR (such a task may be left out: it stays open and is named): the refusal says `The new list leaves out tasks that are still open in Kata` (or, for a task the session's list never held, `... but were never in your list`) and lists them with their refs. Keep them in the list, or close their issues as wontfix in the shell first (the refusal names the command), then send the whole list again.

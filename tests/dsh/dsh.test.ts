@@ -173,6 +173,19 @@ test("a completed item whose task a person reopened is told as reopened before a
 	expect((await host.callTool(id, "todo_write", todos(["Ship it again", "in_progress"], ["Keep open", "pending"]))).denied).toBeUndefined();
 });
 
+test("a completed item standing for a dropped task that a person reopened is told as reopened after its drop", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Set it aside", "pending"], ["Keep going", "pending"]));
+	const task = (await planOf(id)).children.find((c: any) => c.title === "Set it aside");
+	await kata(["close", qref(task), "--wontfix", "--message", "Closed by the test as dropped, before a person reopens the issue again.", "--json"]);
+	expect((await host.callTool(id, "todo_write", todos(["Set it aside", "completed"], ["Keep going", "pending"]))).denied).toBeUndefined();
+	await kata(["reopen", qref(task), "--json"]);
+	const refused = await host.callTool(id, "todo_write", todos(["Set it aside", "completed"], ["Keep going", "pending"]));
+	expect(refused.denied).toContain("after it was dropped");
+	expect(refused.denied).toContain("in_progress");
+	expect(refused.denied).not.toContain("is open in Kata as");
+});
+
 test("a list dsh rejects itself writes nothing to Kata", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Twice", "pending"], [" Twice ", "pending"]), () => ({ error: "todos[1].content duplicates \"Twice\"" }));

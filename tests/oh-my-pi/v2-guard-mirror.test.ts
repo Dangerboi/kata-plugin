@@ -539,6 +539,87 @@ test("the lead's done on a task delegated to a subagent is refused: its subagent
   expect((await issueOf(child)).status).toBe("open");
 });
 
+// The lead's list with `title` taken out, or marked dropped, as a person's /todo edit leaves it.
+const editedOut = (app: ReturnType<typeof host>, title: string, how: "delete" | "drop") => app.list().map(phase => ({ ...phase, tasks: how === "delete" ? phase.tasks.filter(t => t.content !== title) : phase.tasks.map(t => t.content === title ? { ...t, status: "abandoned" as const } : t) }));
+const delegate = async (app: ReturnType<typeof host>, id: string, title: string) => {
+  await app.event("tool_call", { toolName: "task", toolCallId: id, input: { task: `Complete "${title}"` } });
+  await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
+};
+const heldLines = (text: string) => kataLines(text).split("\n").filter(line => line.includes("stays open in Kata"));
+
+for (const how of ["delete", "drop"] as const) test(`a person's ${how} of an item a subagent works leaves it open and tells the lead once how to drop it`, async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Delegated work", "Own work", "Other work"]);
+  const child = await childRef(parent, "Delegated work");
+  await delegate(app, `held-${how}`, "Delegated work");
+  await app.edit(editedOut(app, "Delegated work", how));
+  const [line, ...rest] = heldLines(textOf(await app.call({ op: "view" })));
+  expect(rest).toEqual([]);
+  expect(line).toContain(child);
+  expect(line).toContain("subagent");
+  expect(line).toContain(how === "delete" ? "add it to the list again, then drop it" : "remove it from the list");
+  expect((await issueOf(child)).status).toBe("open");
+  await app.edit(editedOut(app, "Other work", "drop"));
+  expect(heldLines(textOf(await app.call({ op: "view" })))).toEqual([]);
+});
+
+test("a person's delete of a ticket item a subagent works tells the lead the ticket stays open", async () => {
+  const app = host(); await app.event("session_start");
+  const ticket = await issue("Delegated ticket");
+  const title = `v2test#${ticket}: delegated step`;
+  await app.init([title, "Own work"]);
+  await delegate(app, "held-ticket", title);
+  await app.edit(editedOut(app, title, "delete"));
+  const lines = heldLines(textOf(await app.call({ op: "view" })));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`v2test#${ticket}`);
+  expect((await show(ticket)).issue.status).toBe("open");
+});
+
+test("a person's delete of an item another actor owns tells the lead who owns it", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Taken by bob", "Own work"]);
+  const child = await childRef(parent, "Taken by bob");
+  await kata(["assign", child, "bob", "--json"]);
+  await app.edit(editedOut(app, "Taken by bob", "delete"));
+  const lines = heldLines(textOf(await app.call({ op: "view" })));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(child);
+  expect(lines[0]).toContain("bob owns it");
+  expect((await issueOf(child)).status).toBe("open");
+});
+
+test("a person's delete of an item another session holds tells the lead, and again after the item was listed once more", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Held elsewhere", "Own work"]);
+  const child = await childRef(parent, "Held elsewhere");
+  await kata(["meta", "set", child, "todo.session", "another-session", "--json"]);
+  const listed = app.list();
+  for (const round of [1, 2]) {
+    await app.edit(editedOut(app, "Held elsewhere", "delete"));
+    const lines = heldLines(textOf(await app.call({ op: "view" })));
+    expect(lines, `delete ${round}`).toHaveLength(1);
+    expect(lines[0]).toContain(child);
+    expect(lines[0]).toContain("another session holds it");
+    await app.edit(listed);
+  }
+  expect((await issueOf(child)).status).toBe("open");
+});
+
+test("a person's delete of an item that waits on a pull request and another actor owns tells the lead it stays open", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Parked for bob", "Own work"]);
+  const child = await childRef(parent, "Parked for bob");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  expect((await app.call({ op: "done", task: "Parked for bob" })).isError).toBeUndefined();
+  await kata(["assign", child, "bob", "--json"]);
+  await app.edit(editedOut(app, "Parked for bob", "delete"));
+  const said = kataLines(textOf(await app.call({ op: "view" })));
+  expect(said).toContain("stay open in Kata");
+  expect(said).toContain(child);
+  expect((await issueOf(child)).status).toBe("open");
+});
+
 test("/todo takeover with todo.backend native is not handled by the plugin", async () => {
   const app = host(); await app.event("session_start");
   await app.init(["Write parser"]);

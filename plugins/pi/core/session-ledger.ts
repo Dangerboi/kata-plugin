@@ -11,6 +11,8 @@ export const LEAD_RECIPIENT = "lead";
 const EMPTY = digest("");
 // Held, but of unknown text (no digest matches it): a saved state that kept only the delivered mark.
 const HELD = "?";
+// Before the digest of a section whose text went cut to the budget: the recipient holds that version, not its full text.
+const CUT = "cut:";
 // What a recipient is told when a section it held becomes known to be empty.
 export const PLAN_CLEARED = "The current Kata plan has been cleared; earlier plan messages no longer apply.";
 
@@ -19,14 +21,27 @@ export type Told = Record<string, Record<string, string>>;
 // `at`: the address `delivered` is of; `""`: none was read.
 type InboxMarks = { polledAt?: number; delivered?: string; at?: string };
 export type SavedLedger = { reminders?: number; progressed?: false; told?: Told; inbox?: Record<string, InboxMarks>; opening?: string };
-// The first line of a request that is not a slash command: what an automatic parent is titled from when nothing better names it.
-export const openingLine = (text: string | undefined): string | undefined => text?.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("/"));
+// Heading, list (with its task box) and quote marks at the start of a line (`#1234` and `-v` have none), and the line that opens or closes a code fence.
+const LINE_MARKS = /^(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\](?:\s+|$))?|>\s*)+/, FENCE_LINE = /^(?:`{3,}[^`]*|~{3}.*)$/;
+// Emphasis marks around a whole line; `**a** and **b**` or `**kwargs` alone are not wrapped.
+const WRAPPED = /^(\*{1,3}|_{1,3})(?=\S)((?:(?!\1).)*\S)\1$/;
+// The first line of a request with words in it, without its Markdown marks, slash commands skipped: what an automatic parent is titled
+// from when nothing better names it. A request that is only a fenced block gives its first line of content.
+export const openingLine = (text: string | undefined): string | undefined => {
+	for (const raw of text?.split(/\r?\n/) ?? []) {
+		const trimmed = raw.trim();
+		if (trimmed.startsWith("/")) continue;
+		const line = trimmed.replace(LINE_MARKS, "").replace(WRAPPED, "$2");
+		if (!FENCE_LINE.test(line) && /[\p{L}\p{N}]/u.test(line)) return line;
+	}
+};
 
 // `text` undefined: not known now, nothing is said. `""`: known empty, which clears what a recipient held of it when `cleared` says how.
 // A part with no `name` is a line owed rather than a section (a notice): it is always sent, and `mark` says it went. `again`: sent in place
 // of `text` to a recipient that holds an earlier non-empty one. `of`: the address the text is of (`""`: none is read): what the recipient
 // holds of another one is neither replaced nor cleared.
-type Section = { name?: string; text: string | undefined; again?: string; cleared?: string; of?: string; mark?: () => void };
+// `cut`: the section in `limit` characters at most, sent when its text alone is over the budget; a section without it goes whole.
+type Section = { name?: string; text: string | undefined; again?: string; cleared?: string; of?: string; mark?: () => void; cut?: (text: string, limit: number) => string };
 // The inbox as a section, sent once per change and withdrawn once; an unread inbox says nothing. Requests the live inbox delivered as
 // messages are not in the section and still stand. `wrap`: the host's markup around the text.
 export const inboxSection = ({ inbox, inboxAt, inboxTold }: { inbox?: string; inboxAt?: string; inboxTold?: true }, wrap = (text: string) => text): Section =>
@@ -35,7 +50,8 @@ export const inboxSection = ({ inbox, inboxAt, inboxTold }: { inbox?: string; in
 export type Unsent = { text: string; parts: string[]; mark: () => void };
 
 export interface Ledger {
-	// The sections `recipient` does not hold yet, in order. With `budget`, those that no longer fit are left for a later prompt; the first part always goes.
+	// The sections `recipient` does not hold yet, in order. With `budget`, those that no longer fit are left for a later prompt; the first part always goes,
+	// cut to the budget when its section says how.
 	unsent(recipient: string, sections: readonly Section[], budget?: number): Unsent;
 	// Whether `recipient` has been given the section `name` (or marked as holding it) since it last forgot.
 	holds(recipient: string, name: string): boolean;
@@ -96,13 +112,18 @@ export function createLedger(now: () => number): Ledger {
 				given.push({ text, mark });
 				size += added;
 			};
-			for (const { name, text, again, cleared, of, mark } of sections) {
+			for (const { name, text, again, cleared, of, mark, cut } of sections) {
 				if (text === undefined) continue;
 				if (name === undefined) { if (text) give(text, mark ?? (() => undefined)); continue; }
 				const at = told[recipient]?.[`${name}At`], moved = of !== undefined && (of === "" || (at !== undefined && at !== digest(of)));
 				const held = moved ? undefined : told[recipient]?.[name], hash = digest(text);
-				if (text && held !== hash) give(held !== undefined && held !== EMPTY && again || text, () => record(recipient, name, hash, of));
-				else if (!text && held !== EMPTY) {
+				if (text && held !== hash) {
+					const whole = held !== undefined && held !== EMPTY && again || text;
+					const over = cut && budget !== undefined && whole.length > budget;
+					// A cut text that is unchanged is not sent again.
+					const sent = over ? CUT + hash : hash;
+					if (held !== sent) give(over ? cut(whole, budget) : whole, () => record(recipient, name, sent, of));
+				} else if (!text && held !== EMPTY) {
 					if (cleared && held !== undefined) give(cleared, () => record(recipient, name, EMPTY, of));
 					else given.push({ text: "", mark: () => record(recipient, name, EMPTY, of) });
 				}

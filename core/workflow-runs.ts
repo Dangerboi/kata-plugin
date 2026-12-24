@@ -5,7 +5,7 @@ import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
 import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
-import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
+import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, clip, type KataIssue, type KataShow, RUN_PHASE_PREFIX } from "./model";
 import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
@@ -82,8 +82,6 @@ export const ownCloses = (shell: Pick<KataShell, "commands">, call: OwnClose, wo
 	const close = mcpDoneClose(call.mcp.tool, call.mcp.input);
 	return close ? [close] : [];
 };
-
-const PHASE_PREFIX = "Workflow: ";
 
 const trackedLine = (parent?: string) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
 const localLine = `Kata: this Workflow's agents run untracked: the plan is local (Kata was unreachable when it was made), so no item can be made for an agent. A "Kata task:" line makes none either until the plan reaches Kata.`;
@@ -170,7 +168,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	}
 
 	const childArgs = (r: DelegateRecord, issue: NonNullable<DelegateRecord["pluginIssue"]>, workspace: string) => ({
-		parent: issue.shares!, workspace, title: `${nameOf(r)}: ${issue.title}`.slice(0, TITLE_MAX), key: issue.key, meta: ports().identity(r),
+		parent: issue.shares!, workspace, title: clip(`${nameOf(r)}: ${issue.title}`, TITLE_MAX), key: issue.key, meta: ports().identity(r),
 		body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${issue.shares} with the agent that holds it. ${issue.shares} closes only after its children.`,
 	});
 
@@ -315,8 +313,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			if (p) throw new Error("The Workflow runs plug-in is attached to the lead's core once.");
 			p = given;
 		},
-		phase: name => `${PHASE_PREFIX}${name}`,
-		owns: phase => phase.startsWith(PHASE_PREFIX),
+		phase: name => `${RUN_PHASE_PREFIX}${name}`,
+		owns: phase => phase.startsWith(RUN_PHASE_PREFIX),
 
 		claims(r) {
 			if (r.run === undefined) return undefined;
@@ -341,7 +339,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			// A local plan or none: the per-run line tells the lead the agent ran untracked.
 			if (src.local || !src.parent) { r.unnamed = {}; return undefined; }
 			if (capped(r)) return undefined;
-			const title = (r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined })).slice(0, TITLE_MAX);
+			const title = clip(r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined }), TITLE_MAX);
 			const key = `${r.run}:${r.id}`;
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };

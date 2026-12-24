@@ -3,7 +3,7 @@ import { ConfirmationRequired } from "../../core/engine-state";
 import { linkedKeptNote } from "../../core/wording";
 import { LIMITS } from "../../core/limits";
 import { daemonUnavailable, internalFailure, revisionConflict, siblingThrottle } from "../support/kata-errors";
-import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
+import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // The lead's `todo` tool at the core: Docbank evidence, the reads an op costs and the revision guard against another writer, the shell record a refused done names, and the stop reminder.
@@ -199,22 +199,64 @@ test("Kata unreachable during the link fails the done with nothing saved; once i
   expect((await cited(ref)).some(e => e.attachment_id === attachmentIdOf("/r.pdf"))).toBe(true);
 });
 
-test("a no-change audit beside docbank evidence links the file and sends the audit close with the attachment; Kata refuses that mix, the task stays open and the reply names the attachment", async () => {
+test("a done whose docbank file the close cannot cite is refused before anything is linked or closed", async () => {
   const link = docbankLink({ kata });
   fault.refuse = args => link.before(args);
   const calls = recordCalls();
   const a = lead();
-  const parent = await a.plan(["Audit with a file"]);
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Audit", items: ["Audit with a file", "Audit of another"] }] }));
   const ref = await childRef(parent, "Audit with a file");
-  const done = await call(a, "done", { task: "Audit with a file", message: MESSAGE, evidence: ["no-change-audit:the config already had the value", "docbank:/audit.pdf"] });
-  expect(done.failed).toBeTruthy();
-  expect(linked(link).map(l => l.selector)).toEqual(["/audit.pdf"]);
-  const [close] = closeCalls(calls, ref);
-  expect(close).toContain("--audit-no-change");
-  expect(close).toContain(`attachment:${attachmentIdOf("/audit.pdf")}`);
-  expect(done.text).toContain("not allowed for reason=audit-no-change");
-  expect(done.text).toContain(`attachment:${attachmentIdOf("/audit.pdf")}`);
+  for (const [other, params] of [
+    ["no-change-audit", { task: "Audit with a file" }],
+    ["no-change-audit", { phase: "Audit" }],
+    ["duplicate-of", { task: "Audit with a file" }],
+    ["superseded-by", { task: "Audit with a file" }],
+  ] as const) {
+    const done = await call(a, "done", { ...params, message: MESSAGE, evidence: [`${other}:the config already had the value`, "docbank:/audit.pdf"] });
+    expect(done.failed).toBeTruthy();
+    expect(done.text).toContain(other);
+    expect(done.text).toContain("docbank:");
+  }
+  expect(link.links).toEqual([]);
+  expect(closeCalls(calls, ref)).toEqual([]);
   expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("an audit done with a docbank file on a blocked item is refused before anything is linked, and the item stays blocked", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Blocked audit"]);
+  const ref = await childRef(parent, "Blocked audit");
+  await ok(a, "block", { task: "Blocked audit", reason: "Waiting on a review of the first part." });
+  const before = (await show(ref)).issue;
+  const done = await call(a, "done", { task: "Blocked audit", message: MESSAGE, evidence: ["no-change-audit:the config already had the value", "docbank:/audit.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(done.text).toContain("no-change-audit");
+  expect(link.links).toEqual([]);
+  expect(closeCalls(calls, ref)).toEqual([]);
+  expect((await show(ref)).issue).toEqual(before);
+});
+
+test("an audit done with a docbank file is refused on a ticket item and on a local plan before anything is linked", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const evidence = ["no-change-audit:the config already had the value", "docbank:/audit.pdf"];
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ticket = await ticketRef("Audited ticket", { project: "Claim App" });
+  const a = lead();
+  await ok(a, "init", { items: [`${ticket}: check it`, `${ticket}: check it again`] });
+  const onTicket = await call(a, "done", { task: `${ticket}: check it`, message: MESSAGE, evidence });
+  expect(onTicket.failed).toBeTruthy();
+  const b = lead();
+  fault.unreachable = () => true;
+  await ok(b, "init", { items: ["Local audit"] });
+  const local = await call(b, "done", { task: "Local audit", message: MESSAGE, evidence });
+  fault.unreachable = undefined;
+  expect(local.failed).toBeTruthy();
+  expect(link.links).toEqual([]);
+  expect((await show(ticket)).issue.status).toBe("open");
 });
 
 test("a done refused for lack of confirmation after linking a docbank file reads as sentences with one full stop each; the user's /todo done gets the shell close line", async () => {
@@ -566,4 +608,26 @@ test("a resumed session refuses a project name it listed before and Kata no long
   const result = await call(b, "append", { items: ["Late App#ab12: fix it"] });
   expect(result.failed).toBeTruthy();
   expect(result.text).toContain('Kata lists no project "Late App"');
+});
+
+const titles = (result: Awaited<ReturnType<typeof call>>) => (result.view?.phases ?? []).flatMap(p => p.tasks).map(task => task.content);
+
+test("an init or append with both list and items is refused before any Kata call", async () => {
+  const calls = recordCalls();
+  const a = lead();
+  const list = [{ phase: "Release", items: ["Release step"] }];
+  for (const op of ["init", "append"]) {
+    const result = await call(a, op, { list, items: ["Write the parser"] });
+    expect(result.failed).toBeTruthy();
+    expect(result.text).toContain("`list`");
+    expect(result.text).toContain("`items`");
+  }
+  expect(calls).toEqual([]);
+});
+
+test("an empty list or empty items beside the other counts as absent", async () => {
+  expect(titles(await ok(lead(), "init", { list: [{ phase: "Release", items: ["Release step"] }], items: [] }))).toEqual(["Release step"]);
+  const b = lead();
+  expect(titles(await ok(b, "init", { list: [], items: ["Flat step"] }))).toEqual(["Flat step"]);
+  expect(titles(await ok(b, "append", { list: [], items: ["Added step"] }))).toEqual(["Flat step", "Added step"]);
 });

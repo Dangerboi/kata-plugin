@@ -15,7 +15,7 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession). `owner`: who else holds the open item, another actor or a teammate this session may not take over from (see IssueGuard.elsewhere); it has no `holder` then, as no takeover gets past them.
 // `uid`: a ticket item's issue, which a renamed project keeps.
-export type Task = { /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; /** The issue asks for a person (see `asksPerson`). */ asks?: true; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** Every PR it waits on, set only when there are several; the first is `pr` (or `prUrl`). */ prs?: string[]; /** A ticket item's: the PR URLs and wait messages the plugin has written on its ticket for any of its items. */ wrote?: string[]; /** The issue's `work.pr_state` while the task waits on a PR: what some tool recorded, read for notices only. */ prState?: "merged" | "closed"; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+export type Task = { /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; /** The issue asks for a person (see `asksPerson`). */ asks?: true; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** Every PR it waits on, set only when there are several; the first is `pr` (or `prUrl`). */ prs?: string[]; /** A ticket item's: the PR URLs and wait messages the plugin has written on its ticket for any of its items. */ wrote?: string[]; /** The issue's `work.pr_state` while the task waits on a PR: what some tool recorded, read for notices only. */ prState?: "merged" | "closed"; /** An open task that had been finished: somebody reopened it. */ reopened?: "completed" | "abandoned"; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 // `body`: an init's, kept by a local plan for the parent its replay makes.
@@ -53,6 +53,14 @@ export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 // Whether the issue waits on a person's question. A flag the plugin or Kata wrote (a hand back, a PR wait, a session's end, an expired claim) leaves the work the session's.
 export const asksPerson = (meta: Record<string, unknown>): boolean => meta[META.attention] === "needs-human" && !oursToChange(meta);
 export const TITLE_MAX = 120;
+// `text` cut to at most `max` UTF-16 units, never inside a surrogate pair; a cut also drops a joiner or variation selector it would end on.
+const DANGLING = /[\ud800-\udbff]|\u200d|[\ufe00-\ufe0f]/;
+export function clip(text: string, max: number): string {
+	if (text.length <= max) return text;
+	let end = max;
+	while (end > 0 && DANGLING.test(text[end - 1])) end--;
+	return text.slice(0, end);
+}
 // The title older plugin versions gave an automatic parent no message, name or task could title (any case of `tasks`).
 export const OLD_FALLBACK_TITLE = /^Todo plan: tasks$/i;
 // The label every automatic parent carries whatever the host, so `--no-label kata-session-parent` sets them aside.
@@ -305,6 +313,9 @@ export function savedPhases(value: unknown): string[] {
 		return Array.isArray(names) ? names.filter(name => typeof name === "string") : [];
 	} catch { return []; }
 }
+// The phases made for the items of subagents: Codex's spawns, and each Claude Code Workflow run's. Any host can take over a plan that has them.
+export const SPAWN_PHASE = "Codex subagents", RUN_PHASE_PREFIX = "Workflow: ";
+export const isSubagentPhase = (phase: string) => phase === SPAWN_PHASE || phase.startsWith(RUN_PHASE_PREFIX);
 // The phase order after `submitted` was sent: it wins, and a known phase it leaves out stays behind the one it followed.
 export function submittedPhases(known: readonly string[], submitted: readonly string[]): string[] {
 	const order = [...new Set(submitted)];
@@ -337,7 +348,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 		.map(c => {
 			const meta = c.metadata ?? {}, phase = meta[META.phase];
 			let status: Status;
-			if (c.status === "closed") status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
+			if (c.status === "closed") status = closedTaskStatus(c.closed_reason);
 			else status = openTaskStatus(meta[META.status]);
 			// The park's own wait too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
 			const waiting = c.status !== "closed" && meta[META.status] === "completed" && mergeWaiting(meta) ? true as const : undefined;
@@ -370,7 +381,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
 				waiting,
 				// The status a close leaves on its issue, still there once it is open: not the same mark of a parked task or of one flagged for review.
-				reopened: c.status !== "closed" && meta[META.status] === "completed" && !waiting && !hasLabel(c, NEEDS_REVIEW) ? true as const : undefined,
+				reopened: c.status !== "closed" && (meta[META.status] === "completed" || meta[META.status] === "abandoned") && !waiting && !hasLabel(c, NEEDS_REVIEW) ? meta[META.status] as "completed" | "abandoned" : undefined,
 			};
 		});
 }
@@ -418,6 +429,15 @@ export const evidenceArgs = (values: Iterable<string>) => [...new Set(values)].f
 // A `docbank:<node id | absolute path>` evidence value: the plugin links the file to the issue the close targets and cites it as an attachment.
 const DOCBANK = "docbank:";
 export const docbankSelector = (value: string): string | undefined => { const text = value.trim(); return text.startsWith(DOCBANK) ? text.slice(DOCBANK.length).trim() : undefined; };
+// What a done citing a `docbank:` file holds that would refuse its close once the file is linked: "" for a `docbank:` value that names nothing, else the first evidence type beside it that the close's reason does not take (`CLOSE_EVIDENCE`).
+export function docbankClash(evidence: readonly string[] = []): string | undefined {
+	const selectors = evidence.map(docbankSelector);
+	if (selectors.every(selector => selector === undefined)) return;
+	if (selectors.includes("")) return "";
+	if (evidence.some(e => e.startsWith("no-change-audit:"))) return "no-change-audit";
+	const other = evidence.find((e, at) => selectors[at] === undefined && e.trim() && !CLOSE_EVIDENCE.done.has(e.split(":", 1)[0]));
+	return other === undefined ? undefined : other.split(":", 1)[0] || other;
+}
 export const attachmentEvidence = (id: string) => `attachment:${id}`;
 export const shownEvidence = (change: Pick<Change, "evidence" | "linked">): string[] =>
 	(change.evidence ?? []).map(value => { const id = value.startsWith("attachment:") ? value.slice("attachment:".length) : undefined, selector = id ? change.linked?.[id] : undefined; return selector ? `${DOCBANK}${selector} (${value})` : value; });
@@ -462,10 +482,13 @@ export function outputRefs(text: string): { lines: string[]; refs: string[] } {
 	const lines: string[] = [];
 	for (const row of text.split("\n")) {
 		try { const issue = JSON.parse(row)?.issue; const ref = issue?.qualified_id || issue?.short_id; if (typeof ref === "string" && (isStructuredRef(ref) || SHORT_ID_ONLY.test(ref))) lines.push(ref); } catch { /* not JSON */ }
-		const match = /^OK (?:show|create|next|claim) (?:issue=)?(\S+)/.exec(row.trim());
-		if (match && (isStructuredRef(match[1]) || SHORT_ID_ONLY.test(match[1]))) lines.push(match[1]);
+		// Kata quotes a value that holds a space: `OK next issue="My Project#ab12"`.
+		const match = /^OK (?:show|create|next|claim) (?:issue=)?(?:"([^"\\]*)"|(\S+))/.exec(row.trim()), printed = match?.[1] ?? match?.[2];
+		if (printed && (isStructuredRef(printed) || SHORT_ID_ONLY.test(printed))) lines.push(printed);
 	}
-	return { lines, refs: qualifiedRefs(text) };
+	// Kata's own JSON carries a name the ref grammar cannot read whole, where free text shows only its last word.
+	const whole = [...lines, ...[...text.matchAll(/"qualified_id"\s*:\s*"([^"\\]+)"/g)].map(m => m[1]!)].filter(isStructuredRef);
+	return { lines, refs: [...new Set([...whole, ...qualifiedRefs(text).filter(ref => !whole.some(full => full !== ref && full.endsWith(ref)))])] };
 }
 
 // A question mark of any script, with whatever closes a quote, bracket or Markdown mark around it. Greek writes `;`, taken only after a Greek letter.

@@ -1,4 +1,4 @@
-import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
+import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -11,6 +11,7 @@ import { OPEN } from "../core/status";
 import { quote } from "../core/shell-lex";
 import path from "node:path";
 import { supplierOf, unclearText } from "../core/agent-hook";
+import { SPAWN_PHASE } from "../core/model";
 import type { KataCore } from "../core/core-api";
 import type { HostContext } from "../core/host-types";
 
@@ -95,7 +96,7 @@ recovery.child = recoverChild;
 recovery.text = provenText;
 const planOf = (value: unknown): NativePhase[] | undefined => {
   if (!Array.isArray(value) || value.some(item => !item || typeof item.step !== "string" || !["pending", "in_progress", "completed"].includes(item.status))) return undefined;
-  return [{ name: "Tasks", tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
+  return [{ name: "Tasks", unnamed: true, tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
 };
 
 // The sources that mean the model's context was reset: what it held is no longer there.

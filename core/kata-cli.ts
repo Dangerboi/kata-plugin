@@ -387,7 +387,8 @@ export function createKata(env: {
 		},
 		async createProject(job, name, cwd) {
 			forgetProjects();
-			return run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
+			// `--`: a name may start with `-`.
+			return run(job, ["projects", "create", "--", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
 		},
 	};
 }

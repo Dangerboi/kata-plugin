@@ -36,6 +36,8 @@ export type SessionView = {
 	attentionSplit?: boolean;
 	// The attention row as a host that decides session attention outside the core's attention words it (`ViewOptions.attentionRow`).
 	attentionRow?: string;
+	// The host's todo backend, where the host has that setting and it can be read.
+	todoBackend?: string;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
 	versions: { plugin?: string; kata?: { version?: string; meets?: boolean; minimum?: string }; /** The oldest Kata this host accepts, when it is newer than the shared minimum. */ minimum?: string; host?: string; hostBelow?: string };
 };
@@ -43,7 +45,7 @@ export type SessionView = {
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
 // `attentionRow`: the attention row's text from a host that writes session attention outside the core's attention (OpenCode's opt-in start).
 // `hook`: what supplies the contract, from a host that knows better than Kata's offline status (OpenCode's adapter registry, when it cannot be read).
-export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; host?: string; hostBelow?: string; attentionRow?: string; hook?: AgentHook };
+export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; host?: string; hostBelow?: string; attentionRow?: string; hook?: AgentHook; todoBackend?: string };
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
 export type InboxView = { address?: string; none?: "unset" | "personal"; unconfirmed?: string; text?: string; counts?: InboxCounts; failed?: string; code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
@@ -61,6 +63,8 @@ const PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
 export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
 export const MAIN_ONLY = "/kata answers in the main session only.";
+/** How to select Kata as omp's todo backend. */
+export const PICK_KATA_BACKEND = "Pick Kata under /settings → Tools → Todos → Todo Backend.";
 
 /** Empty args are `status`; anything else is undefined (the usage, with no Kata call). */
 export function parseKataCommand(args: string): KataSubcommand | undefined {
@@ -151,6 +155,8 @@ export function statusText(view: SessionView): string {
 	const refused = refusedFault(view.versions.kata);
 	const refusedFix = refused ? fixFor(refused, setting) : undefined;
 	if (refusedFix) fixes.push(refusedFix);
+	const backend = view.todoBackend, untracked = backend !== undefined && backend !== "kata";
+	if (untracked) fixes.push(PICK_KATA_BACKEND);
 	const where = view.scope === "down" ? `${view.workspace} (Kata unavailable${view.outage ? `: ${firstLine(view.outage)}` : ""})${down ? ` — ${down}` : ""}`
 		: view.scope === "unbound" ? `${view.workspace} (not a Kata workspace — plans go to ${view.chosenLater ? "a project chosen at the first plan" : view.project ?? "the default project"})`
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
@@ -180,6 +186,7 @@ export function statusText(view: SessionView): string {
 		["teammate", view.teammate ? `${view.teammate}${view.teammateDefault ? " (default)" : ""}` : "none"],
 		["inbox", inbox],
 		["refs", view.refs.length ? view.refs.join(", ") : "none"],
+		...backend !== undefined ? [["todos", untracked ? `${backend} — Kata is not tracking the todo list` : backend] as [string, string]] : [],
 		["contract", contract],
 		...attention ? [["attention", attention] as [string, string]] : [],
 		["requests", requests],

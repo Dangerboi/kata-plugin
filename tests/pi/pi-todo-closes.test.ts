@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
 
 // Closes driven through pi's todo tool: a ticket-only plan, an explicit parent whose close Kata rejects, and wontfix floors.
-const { issue, show, host, unique, evidence, message } = piFixture();
+const { issue, show, host, kata, unique, evidence, message } = piFixture();
 
 test("a plan of only ticket items reports an id-shaped task that names no issue as a Kata error, as a plan with a parent does", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
@@ -33,4 +33,27 @@ test("a drop closes wontfix and the /todo done command closes done, each through
   await app.command("done");
   const reasons = Object.fromEntries((await show(ref)).children.map((c: any) => [c.title, c.closed_reason]));
   expect(reasons).toEqual({ x: "wontfix", y: "done", z: "done" });
+});
+
+test("a removed task a person reopened is listed again, open when it was, done when it was or replaced by a new plan, and counts at its next close", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const parent = await app.init(["Keep", "Cut open", "Cut done", "Replaced"]);
+  const ok = async (params: Record<string, unknown>) => { const result = await app.call(params); expect(result.isError, result.content[0].text).toBeUndefined(); return result.content[0].text as string; };
+  await ok({ op: "done", task: "Cut done", message, evidence });
+  await ok({ op: "rm", task: "Cut open" });
+  await ok({ op: "rm", task: "Cut done" });
+  await ok({ op: "init", replace: true, items: ["Keep"] });
+  const names = ["Cut open", "Cut done", "Replaced"];
+  const rows = async () => (await show(parent)).children.filter((c: any) => names.includes(c.title));
+  for (const child of await rows()) {
+    expect(child.metadata["todo.removed"]).toBe(true);
+    await kata(["reopen", `pitest#${child.short_id}`, "--json"]);
+  }
+  const listed = await ok({ op: "view" });
+  for (const name of names) expect(listed).toContain(name);
+  for (const child of await rows()) expect(child.metadata["todo.removed"]).toBeUndefined();
+  await ok({ op: "drop", task: "Cut open", message: "Not wanted after all, so it is dropped again by this test." });
+  await ok({ op: "done", task: "Cut done", message: `${message} Finished a second time after the reopen.`, evidence });
+  const after = await ok({ op: "view" });
+  for (const name of names) expect(after).toContain(name);
 });

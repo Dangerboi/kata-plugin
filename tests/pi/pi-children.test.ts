@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -983,6 +984,21 @@ test("a child's own plan under its assigned issue is labelled and phase-linked l
   await child.event("tool_call", { toolName: "bash", input: command });
   expect(command.command).not.toContain("--force-new");
   expect(command.command).not.toContain("--idempotency-key");
+});
+
+test("a pi child's own items take the lead's repo label under KATA_DEFAULT_PROJECT", async () => {
+  process.env.KATA_DEFAULT_PROJECT = "pitest";
+  const dir = path.join(outside, "pi-child-label");
+  mkdirSync(dir);
+  for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/someone/pi-child-label.git"]]) execFileSync("git", args, { cwd: dir });
+  const parent = await host({ cwd: dir }); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated labelled work", "Remaining labelled work"]);
+  const child = await childOf({ cwd: dir });
+  await child.event("before_agent_start", { prompt: "Complete Delegated labelled work", systemPromptOptions: { sections: {} } });
+  const made = await child.call({ op: "init", items: ["Child labelled step"] });
+  expect(made.isError, made.content[0].text).toBeUndefined();
+  const step = ((await show(delegateRecord(child).ref)).children as any[]).find(c => c.title === "Child labelled step");
+  expect((await show(step.qualified_id)).labels.map((l: any) => l.label)).toContain("pi-child-label");
 });
 
 test("a child's automatic parent is adopted when the default priority changed between the lead's create and the child's", async () => {

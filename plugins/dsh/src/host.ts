@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { KataExec } from "../core/plan-lead";
 import type { SavedEntry } from "../core/host-types";
+import { clip } from "../core/model";
 import { readable } from "../core/saved-state";
 import type { RawEnd, SavedDelegate } from "../core/delegate-record";
 import type { HostId, HostSettings } from "../core/settings";
@@ -122,7 +123,7 @@ declare module "@deepseek-ai/dsh-llm" {
 }
 export type KataMessage = UserMessage & { source: { kind: "kata" } };
 export const kataMessage = (text: string, summary: string): KataMessage =>
-	({ id: randomUUID() as UserMessage["id"], role: "user", content: [{ type: "text", text }], source: { kind: "kata", form: "notice", summary: summary.slice(0, 120) } });
+	({ id: randomUUID() as UserMessage["id"], role: "user", content: [{ type: "text", text }], source: { kind: "kata", form: "notice", summary: clip(summary, 120) } });
 
 export const blocksText = (blocks: unknown): string =>
 	(Array.isArray(blocks) ? blocks : []).filter((block: any) => block?.type === "text" && typeof block.text === "string").map((block: any) => block.text as string).join("\n");

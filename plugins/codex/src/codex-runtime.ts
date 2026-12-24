@@ -14,6 +14,7 @@ import { hostSettings } from "../core/settings";
 import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
+import { SPAWN_PHASE } from "../core/model";
 
 export type CodexState = FileState & {
   plans: NativePhase[];
@@ -81,8 +82,6 @@ export const PLAN_UPDATED = "Plan updated";
 
 // Whether a spawn whose task_name names no plan item gets an item of its own (`KATA_CODEX_DELEGATES=off`, `0`, `false` or `no` leaves it untracked).
 export const trackFreeSpawns = (): boolean => settings.on("delegates");
-
-export const SPAWN_PHASE = "Codex subagents";
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
@@ -192,6 +191,12 @@ export const recovery: { child?: RecoverChild; text?: RecoverText } = {};
 
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 
+// update_plan names no phase, and a list an earlier version saved does not say so.
+const unnamed = (list: NativePhase[] = []): NativePhase[] => {
+  for (const phase of list) phase.unnamed = true;
+  return list;
+};
+
 // A session's rollout exists when its hooks run; its first line (`session_meta`) names its own id, the spawn that made a child and its parent, and the session a fork was made from. Unreadable: nothing.
 type RolloutMeta = { id?: string; parent?: string; path?: string; forkOf?: string; sessionMeta: boolean };
 export async function rolloutMeta(file: unknown): Promise<RolloutMeta | undefined> {
@@ -271,6 +276,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     if (loaded.moved) notes.push(`kata-codex: the saved state of session ${id} could not be read; it was moved to ${loaded.moved} and the session starts again.\n`);
     const agent = typeof event.agent_id === "string" ? event.agent_id : undefined;
     const state: CodexState = { ...fresh(), ...loaded.value ?? (agent ? {} : await forkedState(store, event.transcript_path)) };
+    unnamed(state.plans);
+    unnamed(state.interrupted?.list);
     const cwd = event.cwd || process.cwd();
     const file = fileCore({
       state,
@@ -295,7 +302,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const source = !loaded.value && state.forkOf ? (await keptPlans(state.forkOf)).newest : undefined;
     const newest = source && !(plans.newest && plans.newest.at >= source.at) ? source : plans.newest;
     if (newest && newest.at > planAt(state)) {
-      state.plans = newest.list;
+      state.plans = unnamed(newest.list);
       state.planAt = newest.at;
       root.todo.recovery.begin(newest.list);
     }

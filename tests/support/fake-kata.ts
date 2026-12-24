@@ -140,7 +140,7 @@ export function fakeKata() {
       case "init": addProject(one("project")!); workspaces.set(folder, one("project")!); return {};
       case "whoami": return { actor, source: "env" };
       case "projects":
-        if (rest[0] === "create") return { project: addProject(rest[1]!) };
+        if (rest[0] === "create") return { project: addProject(after[0] ?? rest[1]!) };
         if (rest[0] === "list") return { projects: projects.map(p => ({ ...p })) };
         break;
       case "show": {

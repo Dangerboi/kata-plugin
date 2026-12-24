@@ -1,4 +1,5 @@
 import { isRecord } from "../core/status";
+import { clip } from "../core/model";
 import { itemPrefix, sameRef } from "../core/refs";
 import type { NativePhase, NativeRename, NativeStatus } from "../core/native-mirror";
 
@@ -14,7 +15,7 @@ export type HermesList = { items: HermesItem[]; revision: number; titles: Record
 const STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "completed", "cancelled"]);
 // Hermes's caps (tools/todo_tool.py): items past the 256th are dropped, content past 4,000 characters is cut with a marker.
 const MAX_ITEMS = 256, MAX_CONTENT = 4000, CUT = "… [truncated]";
-const capped = (content: string) => content.length > MAX_CONTENT ? content.slice(0, MAX_CONTENT - CUT.length) + CUT : content;
+const capped = (content: string) => content.length > MAX_CONTENT ? clip(content, MAX_CONTENT - CUT.length) + CUT : content;
 const text = (value: unknown) => value === undefined || value === null ? "" : String(value).trim();
 const statusOf = (value: unknown): HermesStatus => { const status = text(value).toLowerCase(); return (STATUSES.has(status) ? status : "pending") as HermesStatus; };
 
@@ -157,9 +158,10 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 	const phases: NativePhase[] = [];
 	for (const item of items) {
 		if (Object.hasOwn(headings, item.id)) continue;
-		const top = topOf(item), name = top === item ? "Plan" : top.content;
-		let phase = phases.find(p => p.name === name);
-		if (!phase) phases.push(phase = { name, tasks: [] });
+		// An item with no heading above it is under no named phase: "Plan" is a placeholder, apart from a heading of that name.
+		const top = topOf(item), unnamed = top === item, name = unnamed ? "Plan" : top.content;
+		let phase = phases.find(p => p.name === name && !!p.unnamed === unnamed);
+		if (!phase) phases.push(phase = { name, ...(unnamed ? { unnamed } : {}), tasks: [] });
 		phase.tasks.push({ content: titles[item.id] ?? item.content, status: (item.status === "cancelled" ? "abandoned" : item.status) as NativeStatus });
 	}
 	return phases;

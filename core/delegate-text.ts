@@ -1,3 +1,4 @@
+import { clip } from "./model";
 import { escapeRegExp } from "./refs";
 
 // The words a delegate's lifecycle reads and writes: what a lead puts in a spawn's text, what a hand back leaves on the issue, the assignment line.
@@ -34,7 +35,7 @@ export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);
 // A later close finds what the plugin wrote by matching them, so each matcher is built from its sentence.
 // The name is cut so the whole sentence stays inside LIMITS.attentionMessage: a message cut there would no longer match, and a later close would not recognise it.
 const NAME_CAP = 200;
-export const handBackAttention = (name: string, exited: string) => `Subagent ${name.slice(0, NAME_CAP)} ${exited} without closing its issue; review its report and verification.`;
+export const handBackAttention = (name: string, exited: string) => `Subagent ${clip(name, NAME_CAP)} ${exited} without closing its issue; review its report and verification.`;
 export const handBackNotice = (name: string, exited: string, ref: string) => `Subagent ${name} ${exited} without closing ${ref}; review it, then close or reassign it.`;
 const sentenceMatcher = (build: (name: string, exited: string, ref: string) => string) => {
 	const text = escapeRegExp(build("\u0001n", "\u0001e", "\u0001r"));

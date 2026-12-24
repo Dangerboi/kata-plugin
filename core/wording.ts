@@ -1,5 +1,5 @@
 import type { Kept } from "./engine-state";
-import { EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
+import { clip, docbankClash, EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
@@ -75,6 +75,8 @@ export interface ToolAdvice {
 	tasks: string;
 	// What a failed close or comment waits for, as in "retries it on the next <call>".
 	nextCall: string;
+	// A host that shows dropped items and refuses a list that leaves an open one out: how to drop a reopened one again (a clause). Absent: remove it.
+	dropAgain?: string;
 }
 
 export const TODO_ADVICE: ToolAdvice = {
@@ -312,7 +314,7 @@ const LOOKALIKE_TITLE_MAX = 80;
 // Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
 const quotedTitle = (title: string) => {
 	const text = title.replace(/\s+/g, " ").trim();
-	return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${text.slice(0, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
+	return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
 };
 const namedIssues = (issues: { ref: string; title: string }[]) => issues.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quotedTitle(a.title)})`).join(", ");
 // An issue Kata found alike a new one.
@@ -370,6 +372,15 @@ export const markerWaitingLine = (name: string, title: string, ref: string, pr?:
 export const markerParentClosedLine = (name: string, title: string, parent: string, advice: string) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked, because ${parent} is closed. ${advice}`;
 export const markerRefusedLine = (name: string, title: string, why: string) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked: it ${why}`;
 export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${shellRef(ref)}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
+const MOVES_NAMED = 5;
+// The lead's line when this folder's open work is still in the stand-in project an earlier version made for the `.kata.toml` name.
+// `create`: the written name has no project yet.
+export const oldProjectMoveLine = (old: string, name: string, refs: readonly string[], create: boolean) => {
+	const commands = [...create ? [`kata projects create -- ${shellRef(name)}`] : [], ...refs.slice(0, MOVES_NAMED).map(ref => `kata move ${shellRef(ref)} ${shellRef(name)}`)];
+	const more = refs.length - MOVES_NAMED;
+	return `Kata: this folder's earlier work is still open in project ${old}; .kata.toml names ${name}, where new plans go. Move it: ${commands.map(command => `\`${command}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+};
+
 // A held close the plugin dropped because the item has other open children, which no agent of the run closes: the note on the item and the lead's line.
 export const heldStuckNote = (ref: string, others: readonly string[]) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 
@@ -492,7 +503,10 @@ export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change
 export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording, name?: string) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it.${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
 // A list change that would take out an item a subagent works.
 export const delegatedKeepLine = (content: string, ref: string, name?: string) => `"${content}" (${ref}) is worked by ${name ? `subagent ${name}` : "a subagent"}: keep it in the list, not cancelled, until that finishes.`;
+// The list already deleted or dropped it (a person's edit), which cannot be refused. `by`: a delegate (`delegate`, its name if known), or else the `owner`, or another session.
+export const leftHeldLine = (content: string, ref: string, by: { delegate?: string } | { owner?: string }, dropped: boolean) => `"${content}" (${ref}) stays open in Kata: ${"delegate" in by ? `${by.delegate ? `subagent ${by.delegate}` : "a subagent"} works it` : "owner" in by && by.owner ? `${by.owner} owns it` : "another session holds it"}. To drop it once it is free, ${dropped ? "remove it from the list" : "add it to the list again, then drop it"}.`;
 // Issues a person changed in Kata under a plan or a host's list.
+export const reopenedLine = (content: string, ref: string, list: string, dropped: boolean, dropAgain = "remove it from the list") => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? `dropped. Send it as in progress to work it, or ${dropAgain} to close it again.` : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
 export const deletedItemLine = (content: string, ref: string) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
 export const deletedTicketLine = (content: string, ticket: string) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
 export const remadeItemLine = (content: string, ref: string, deleted: string) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
@@ -549,9 +563,27 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
+}
+
+// A plan section in `limit` characters at most, cut at whole lines: the heading lines and the open items are kept before the finished ones, all in the
+// plan's order, and the last line says how many items are left out and how to read them. An item's indented continuation lines go or stay with it.
+export function cutPlan(text: string, limit: number, wording: ToolWording): string {
+	const lines = text.split(/\n(?! {4})/);
+	const items = lines.filter(line => line.startsWith("  [")).length;
+	const last = (left: number) => `(${left} more plan ${left === 1 ? "item is" : "items are"} not shown here. ${wording.refresh})`;
+	const rank = (line: string) => !line.startsWith("  [") ? 0 : line.startsWith(`  ${MARK.completed}`) || line.startsWith(`  ${MARK.abandoned}`) ? 2 : 1;
+	const kept = new Set<number>();
+	let room = limit - last(items).length, left = items;
+	for (const [at, line] of lines.map((line, at) => [at, line] as const).sort((a, b) => rank(a[1]) - rank(b[1]))) {
+		if (line.length + 1 > room) break;
+		room -= line.length + 1;
+		kept.add(at);
+		if (rank(line)) left--;
+	}
+	return [...lines.filter((_, at) => kept.has(at)), last(left)].join("\n");
 }
 
 // The mark of an open task a delegate holds, naming the delegate (`name`) where this session has one that runs.
@@ -609,13 +641,22 @@ export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROM
 export const noSessionIdLine = () => "Kata needs a real session id before creating an automatic parent.";
 export const parentDeletedLine = (parent: string) => `Kata parent ${parent} was deleted, and this session's plan with it. Its tasks stay in Kata as they were.`;
 export const changedBeforeRestartLine = (ref: string) => `Kata task ${ref} changed before restart.`;
-export const EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/path/inside/Docbank>; this one is empty, so nothing changed.";
+const EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/path/inside/Docbank>; this one is empty, so nothing changed.";
+// Why a done's `docbank:` evidence is refused before anything is linked.
+export function docbankProblem(evidence?: readonly string[]): string | undefined {
+	const clash = docbankClash(evidence);
+	if (clash === undefined) return;
+	return clash ? `Kata's close takes no docbank: file beside ${clash} evidence. Drop one of the two; nothing changed.` : EMPTY_DOCBANK;
+}
 export const DOCBANK_PATH_HINT = "A docbank: path is a path inside Docbank, not a file on this machine: add the file to Docbank first, then cite its node id or its Docbank path.";
 export const docbankRaceLine = (issue: string | number) => `Kata issue ${issue} changed while its Docbank files were linked; nothing was closed.`;
 export const closedAs = (successor: Successor) => `${successor.reason === "duplicate" ? "duplicate of" : "superseded by"} ${successor.ref}`;
 export const ticketClosedLine = (ticket: string, content: string, successor?: Successor) => successor?.open
 	? `Kata ticket ${ticket} ("${content}") is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.`
 	: `Kata ticket ${ticket} ("${content}") is already closed${successor ? ` as ${closedAs(successor)}, which is closed too` : ""}; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
+// A named item the call writes nothing for; `closedReason`: Kata's, when the item's issue is closed.
+export const notOpenLine = (content: string, status: Status, closedReason?: string) => `Kata: "${content}" is already ${closedReason ? `closed as ${closedReason}` : status === "abandoned" ? "dropped" : "done"}; nothing recorded`;
+export const notBlockedLine = (content: string) => `Kata: "${content}" is not blocked; nothing recorded`;
 export const itemNotCreatedLine = (content: string, why: string) => `Todo item "${content}" ${why} Nothing was created.`;
 export const unresolvableRefLine = (ref: string, why: string) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 export const noProjectLine = (project: string) => `Kata lists no project "${project}"`;
@@ -670,7 +711,7 @@ export const mergedDelayedLine = (url: string, named: string) => `Kata: PR ${url
 export const mergeHold = {
 	closed: "it is already closed",
 	otherPr: (url: unknown) => typeof url === "string" && url ? `it now waits on ${url}` : "it no longer names a PR",
-	attention: (attention: unknown, message: unknown) => `its attention is no longer that PR's wait (${String(attention ?? "unset")}${typeof message === "string" && message ? `: ${message.replace(/\s+/g, " ").slice(0, 200)}` : ""})`,
+	attention: (attention: unknown, message: unknown) => `its attention is no longer that PR's wait (${String(attention ?? "unset")}${typeof message === "string" && message ? `: ${clip(message.replace(/\s+/g, " "), 200)}` : ""})`,
 	blockers: (refs: readonly string[]) => `open blockers ${refs.join(", ")}`,
 	children: (refs: readonly string[]) => `open child issues ${refs.join(", ")}`,
 };
@@ -757,7 +798,7 @@ export const planParentBody = (namespace: string, sessionId: string) => `Todo pl
 // `noTest`: the work touched only docs or data (see `exercisedByNoTest`), so the evidence that fits it is named before a test. `leave`: a delegate is told to leave an unfinished issue open.
 export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string, options: { noTest?: boolean; delegate?: boolean } = {}) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}.${options.noTest ? ` This work touched only docs or data a test does not run: cite ${NO_TEST_EVIDENCE} before a test.` : ""} If it is not verified, block it instead. ${hold}${options.delegate ? ` ${REMAINING_LEAVES_OPEN}` : ""}${seen ? `\n${seen}` : ""}`;
 // The one note for a done close that cites a test command the plugin never saw this actor run. `ran`: commands it did run, newest first. `settled`: the close already ran and succeeded. The close is never refused: Kata judges it.
-export const testNotRunLine = (ref: string, test: string, ran: readonly string[], noTest: boolean, settled: boolean) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map(text => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. ${settled ? "The close stands and Kata judges it" : "Kata judges the close"}; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
+export const testNotRunLine = (ref: string, test: string, ran: readonly string[], noTest: boolean, settled: boolean) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${clip(test, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map(text => `\`${text.length > 120 ? `${clip(text, 120)}…` : text}\``).join(", ")})` : ""}. ${settled ? "The close stands and Kata judges it" : "Kata judges the close"}; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
 // The note on a ticket whose last item is done while open children outside this todo plan keep Kata from closing it.
 export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 // The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.
@@ -776,8 +817,10 @@ export const TAKEOVER_NEEDS_TASK = "takeover needs the task it takes over; nothi
 export const bodyNotForOpLine = (op: string) => `body is for init or append, not ${op}, so nothing changed.`;
 export const INIT_NEEDS_LIST = "init needs list (phases with items) or items.";
 export const APPEND_NEEDS_ITEMS = "append needs items.";
+export const listAndItemsLine = (op: string) => `${op} takes \`list\` or \`items\`, not both. Nothing changed; send one of them.`;
 export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
 export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
+export const phaseStaysLine = (content: string, ref: string, phase: string, why: string) => `"${content}" (${ref}) is still in phase "${phase}" in Kata, which refused to move it (${why.replace(/\.+$/, "")}). The next change to the list tries again.`;
 export const phaseOrderUnsavedLine = (why: string) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links keep the old order; send the list again.`;
 export const linkRefusedLine = (ref: string, more: number, why: string) => `A phase link of ${ref}${more ? ` (and ${more} more)` : ""} was refused (${why.replace(/\.+$/, "")}) and is not retried until the plugin restarts.`;
 export const linkWaitingLine = (ref: string, why: string) => `A phase link of ${ref} is refused (${why.replace(/\.+$/, "")}); it is tried again on each plan change.`;
@@ -893,8 +936,9 @@ export const listSharedTicketItem = (content: string, tool: string) => `"${conte
 export const listNewItemCancelled = (content: string) => `"${content}" is new and cannot be cancelled: leave it out instead`;
 export const listItemAlreadyClosed = (content: string, closed: string, sent: string, ref?: string) => `"${content}" is already ${closed} in Kata and cannot be sent as ${sent}: to do it again, ${ref ? `run \`kata reopen ${shellRef(ref)}\` and send it as in_progress, or ` : ""}send it under a new title`;
 export const listItemReopened = (content: string) => `"${content}" was reopened in Kata after it was finished, so it is not closed again: send it as in_progress, then complete it with a new message and evidence`;
+export const listItemReopenedDropped = (content: string) => `"${content}" was reopened in Kata after it was dropped, so it is not dropped again: send it as in_progress, then cancel it with a new reason if it is still not wanted`;
 // dsh's list carries no proof, so a reopened task is finished again by a close in the shell.
-export const listItemReopenedClose = (content: string, ref: string) => `"${content}" was reopened in Kata after it was finished: send it as in_progress, and once it is done again, close it with a new message and evidence (${closeCommand(ref)}) and send it completed`;
+export const listItemReopenedClose = (content: string, ref: string, closed: "completed" | "abandoned") => `"${content}" was reopened in Kata after it was ${closed === "abandoned" ? "dropped" : "finished"}: send it as in_progress, and once it is done${closed === "abandoned" ? "" : " again"}, close it with a new message and evidence (${closeCommand(ref)}) and send it completed`;
 export const listCancelNeedsReason = (content: string) => `"${content}" cannot be cancelled without a reason`;
 export const listCompleteNeedsProof = (content: string, problem: string, cited?: string) => `"${content}" cannot be completed without ${problem}${cited ? `\n  ${cited}` : ""}`;
 export const listBackToPending = (content: string) => `"${content}" is in progress and cannot go back to pending: to pause it, keep it in_progress and set blocker`;

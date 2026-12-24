@@ -1,6 +1,7 @@
 // Generated from core/settings.ts; edit there.
 import { expandHome } from "./kata-toml";
 import { LIMITS } from "./limits";
+import { clip } from "./model";
 import { trimmed, switchValue } from "./platform";
 import { posixPath } from "./posix-path";
 
@@ -135,7 +136,7 @@ export const settingsOf = (host: HostId): Setting[] => SETTINGS.filter(setting =
 export const varsOf = (setting: Setting, host: HostId): readonly string[] => setting.hosts[host]?.vars ?? (setting.env ? [setting.env] : []);
 export const defaultOf = (setting: Setting, host: HostId): boolean | string => setting.hosts[host]?.default ?? setting.default;
 
-const shown = (value: unknown) => { const text = JSON.stringify(value) ?? String(value); return text.length > 40 ? `${text.slice(0, 37)}...` : text; };
+const shown = (value: unknown) => { const text = JSON.stringify(value) ?? String(value); return text.length > 40 ? `${clip(text, 37)}...` : text; };
 
 function readSwitch(label: string, value: unknown, accepts: readonly string[] = []): { on?: boolean; warning?: string } {
 	if (value === undefined || value === null || (typeof value === "string" && !value.trim())) return {};
