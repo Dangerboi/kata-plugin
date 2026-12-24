@@ -503,6 +503,29 @@ test("a subagent continued while its first exit settles keeps its follow-up repo
 	expect((await commentsOf(qref(task))).join("\n").match(/FIRST-REPORT|FOLLOW-UP-REPORT/g)).toEqual(["FIRST-REPORT", "FOLLOW-UP-REPORT"]);
 }, 60_000);
 
+test("a question a continued subagent asks while its first exit still settles stands", async () => {
+	const { host, id, childId, task } = await startChild("Asks during the settle");
+	const { teammate } = (await show(qref(task))).issue.metadata;
+	const { denied } = await host.callTool(childId, "bash", { command: `kata meta set ${qref(task)} work.attention needs-human`, description: "ask" });
+	const command = denied!.slice(denied!.lastIndexOf("\n") + 1);
+	kataBehind.holdCalls();
+	kataBehind.forgetCalls();
+	const first = host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	expect(await until(() => kataCalls().length > 0)).toBe(true);
+	await host.continueChild(id, childId);
+	const asked = await host.callTool(childId, "bash", { command, description: "ask" });
+	expect(asked.denied).toBeUndefined();
+	await kata(["meta", "set", qref(task), "work.attention", "needs-human", "--json"]);
+	kataBehind.releaseCalls();
+	await first;
+	await host.step(childId);
+	await host.callTool(childId, "bash", { command: "echo on", description: "work" });
+	await host.turnStopping(id);
+	const { issue } = await show(qref(task));
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(issue.metadata["work.attention"]).toBe("needs-human");
+}, 60_000);
+
 test("an end its instance could not record is recorded by the next one, once", async () => {
 	const { host: first, id, childId, task, load } = await startChild("Take-back outlasts the wait");
 	await first.endSubagent(id, childId, "completed", "FIRST-REPORT");
@@ -556,6 +579,42 @@ test("a subagent continued while its last end still waits keeps both runs' repor
 	kataBehind.releaseCalls();
 	await Promise.all([second, third]);
 	expect((await commentsOf(qref(task))).join("\n").match(/FIRST-REPORT|SECOND-REPORT|THIRD-REPORT/g)).toEqual(["FIRST-REPORT", "SECOND-REPORT", "THIRD-REPORT"]);
+}, 60_000);
+
+test("two ends an unload left waiting are both recorded by the next instance", async () => {
+	const { host, id, childId, task, load } = await startChild("Unloaded while two ends wait");
+	await host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	kataBehind.holdCalls();
+	kataBehind.forgetCalls();
+	await host.continueChild(id, childId);
+	expect(await until(() => kataCalls().length > 0)).toBe(true);
+	const second = host.endSubagent(id, childId, "completed", "SECOND-REPORT");
+	await host.continueChild(id, childId);
+	const third = host.endSubagent(id, childId, "completed", "THIRD-REPORT");
+	const reloaded = host.reload();
+	const left = await until(() => host.system(id) === "");
+	kataBehind.releaseCalls();
+	expect(left).toBe(true);
+	await Promise.all([reloaded, second, third]);
+	await load();
+	const reports = async () => (await commentsOf(qref(task))).join("\n").match(/FIRST-REPORT|SECOND-REPORT|THIRD-REPORT/g);
+	expect(await poll(reports, found => !!found?.includes("THIRD-REPORT"), 15_000)).toEqual(["FIRST-REPORT", "SECOND-REPORT", "THIRD-REPORT"]);
+}, 60_000);
+
+test("a continued subagent that used its one tool and ended while its first exit settled is handed back", async () => {
+	const { host, id, childId, task } = await startChild("One tool during the settle");
+	kataBehind.holdCalls();
+	kataBehind.forgetCalls();
+	const first = host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	expect(await until(() => kataCalls().length > 0)).toBe(true);
+	await host.continueChild(id, childId);
+	await host.callTool(childId, "bash", { command: "echo on", description: "work" });
+	const second = host.endSubagent(id, childId, "completed", "SECOND-REPORT");
+	kataBehind.releaseCalls();
+	await Promise.all([first, second]);
+	const view = await show(qref(task));
+	expect((view.labels ?? []).map((entry: any) => entry.label)).toContain("needs-review");
+	expect((view.comments ?? []).map((comment: any) => comment.body).join("\n")).toContain("SECOND-REPORT");
 }, 60_000);
 
 test("a subagent dsh lists only after the lead read which agents run still has its end recorded", async () => {

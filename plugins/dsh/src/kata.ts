@@ -481,12 +481,15 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const spawned = [...spawns.values()].some(spawn => spawn.leadId === lead.id);
 		if (!info.local || continued || !spawned || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
 		// An earlier run's end that still waits is recorded first, or it would be taken for this run's.
-		if (continued) child.woken = earlier ? earlier.then(() => takeBack(lead, info.id)) : takeBack(lead, info.id);
+		if (continued) {
+			const run = lead.core.delegates.begins(info.id);
+			child.woken = earlier ? earlier.then(() => takeBack(lead, info.id, run)) : takeBack(lead, info.id, run);
+		}
 		children.set(info.id, child);
 	});
 	// The lead's bind can return before its records are loaded when it is slow; a job queued behind the bind runs after it.
 	const loaded = (lead: Lead) => lead.core.tools.idle(LIMITS.sessionReadyMs);
-	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId).catch(report.step("delegate wake"));
+	const takeBack = (lead: Lead, childId: string, run?: number) => lead.core.delegates.woken(childId, undefined, run).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
 		let child = children.get(info.id);
@@ -501,7 +504,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const text = child.sent ?? blocksText(info.lastAssistantMessage);
 		const outcome = OUTCOME[info.stopReason ?? ""] ?? "failed";
 		const end = { id: info.id, end: randomUUID(), outcome, report: text, ...(outcome === "failed" ? { reason: info.stopReason ?? "the run ended" } : {}) };
-		const record = lead.records.get(info.id);
+		const record = lead.records.get(info.id), runNo = lead.core.delegates.ends(info.id);
 		// Saved with the lead before anything is waited for: a plugin that unloads before it is recorded leaves it to the next instance.
 		const saved = info.local && (adopted || lead.child(info.id).tracked) ? lead.saveEnd({ ...end, ...(record ? { record: carried(record) } : {}) }).catch(report.step("store")) : undefined;
 		const earlier = recording.get(info.id);
@@ -514,7 +517,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			await saved;
 			// The teardown let go of the lead: its state is no longer saved, so this end is left to the next instance.
 			if (closed && leads.get(lead.id) !== lead) return;
-			if (lead.child(info.id).tracked) await lead.core.delegates.exit(info.id, end);
+			if (lead.child(info.id).tracked) await lead.core.delegates.exit(info.id, { ...end, runNo });
 			await lead.dropEnd(end.end);
 		})();
 		recording.set(info.id, recorded);

@@ -110,11 +110,17 @@ export interface DelegateRecord {
 	error?: string;
 	restore?: Restore;
 	// The flag its own shell commands set on its issue: a later run of this agent takes it off, as it does the hand back's.
-	// `since`: set in the current run, so a clear of what an earlier run left does not take it (see `beginsRun`).
-	leftFlag?: { attention?: string; message?: string; since?: true };
+	// `runNo`: the run that set it, so a clear of what an earlier run left does not take one of the current run.
+	leftFlag?: { attention?: string; message?: string; runNo?: number };
+	// Which run of it is the current one (its first is 0, or none), and the latest one whose end the host reported (see `HostDelegates.begins`).
+	runNo?: number;
+	endedRun?: number;
 	// What a follow-up's clear took off a question the run had asked again, until it is written back: the flag it lowered, and whether it removed the message.
 	owedFlag?: { attention?: string; message?: true };
 	ranTool?: boolean;
+	// The latest run that used a tool, and the latest that began after an end (not after an idle turn, which the same work goes on from): `ranTool` is an earlier run's while `toolRun` is below it.
+	toolRun?: number;
+	followRun?: number;
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;

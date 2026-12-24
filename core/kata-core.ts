@@ -103,8 +103,8 @@ interface CoreOptions {
 	wording?: ToolWording;
 	// true while the host has lost its todo tool: the stop reminder and the plan section then name the kata CLI (TOOL_GONE_WORDING).
 	toolGone?(): boolean;
-	// true: the host's own todo list is mirrored into Kata (`todo.mirror`) and the plan follows it. That means no widget, no parked-PR `gh` sweep at session start,
-	// no blocked status, no run evidence for a refused done, and any entry may find a new main session first, so each starts the switch `session.start` otherwise starts.
+	// true: the host's own todo list is mirrored into Kata (`todo.mirror`) and the plan follows it. That means no widget, no blocked status,
+	// no run evidence for a refused done, and any entry may find a new main session first, so each starts the switch `session.start` otherwise starts.
 	mirror?: true;
 	// The host runs one process per event, so no bind is told apart as a session's start: the parked-PR check runs only on a start that says so (`StartOptions.parkedPrMs`).
 	perEventProcess?: true;

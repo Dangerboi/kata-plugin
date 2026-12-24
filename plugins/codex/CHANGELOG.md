@@ -111,7 +111,8 @@
 - The item of a subagent whose Codex process is gone is free again, or back for review when it had started work, once the session is used again. A session that is still open in another window keeps its items. Thanks to @salmonumbrella ([#775](https://github.com/Dangerboi/kata-plugin/issues/775)).
 - The final report of a subagent that ends while the session does is posted instead of lost.
 - A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
-- A question a subagent asks again from the shell while its earlier one is being cleared stays.
+- A question a subagent asks again from the shell while its earlier one is being cleared stays, and so does one it asks while Kata is slow to take it up again.
+- With a slow Kata, a subagent that is asked again keeps its item when the end of an earlier run is recorded late, and one that ends before Kata has taken it up again is handed back with its report.
 - A flag a subagent sets through Kata's MCP tools counts as its own once Kata accepted it, as one set in the shell does.
 - The lines about an item made for a subagent say it comes from the spawn's `task_name`, not from a `Kata task:` line. Thanks to @salmonumbrella ([#850](https://github.com/Dangerboi/kata-plugin/issues/850)).
 
