@@ -17,7 +17,7 @@ function delivery(entry: any): boolean {
 // The hidden message that brings the model's plan up to date.
 export const planMessage = (plan: string) => tagged("todo", `Current plan; it replaces earlier plan messages.\n${plan}`);
 
-export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
+export function promptReplay(tools: Pick<KataCore["tools"], "delivered">, append: (type: string, data: Details) => void) {
 	// The inbox a delegate's tool result last showed, and where the branch stood then.
 	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
 	// The plans a lead's todo results carried, each with its result's toolCallId, oldest first (a batch carries several). One counts as read only when that
@@ -36,8 +36,10 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			if (carried && entry.type === "message" && entry.message?.role === "toolResult" && typeof entry.message.toolCallId === "string") results.add(entry.message.toolCallId);
 			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
 			delivered ||= delivery(entry);
-			if (entry.type === "custom_message" && entry.customType === PROMPT_MESSAGE && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
-				previous = entry.details; at = i; break;
+			// The details ride on the message the model got; with none to send, on an entry of their own.
+			const details = entry.type === "custom_message" ? entry.details : entry.type === "custom" ? entry.data : undefined;
+			if (entry.customType === PROMPT_MESSAGE && typeof details?.inbox === "string" && typeof details.plan === "string") {
+				previous = details; at = i; break;
 			}
 		}
 		// A request delivered since the last snapshot stands, whether or not a prompt has said so: its withdrawal is still to be told.
@@ -98,8 +100,10 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
 			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);
 			const apart = inboxDue && (stands || known) ? stands : !!previous.apart;
-			const details: Details = { inbox, plan, ...(apart ? { apart } : {}), ...(at ? { at } : {}) };
+			const details: Details = { inbox, plan, ...(apart ? { apart } : {}), ...(at !== undefined ? { at } : {}) };
 			const message = updates.length ? { customType: PROMPT_MESSAGE, content: updates.join("\n\n"), display: false, attribution: "agent", details } : undefined;
+			// The address what the model holds is of is recorded even with nothing to tell it.
+			if (!message && at !== previous.at && (at || previous.at || previous.inbox)) append(PROMPT_MESSAGE, details);
 			if (!out.length && !message) return;
 			return { ...(out.length ? { systemPrompt: [...base, out.join("\n\n")] } : {}), ...(message ? { message } : {}) };
 		},

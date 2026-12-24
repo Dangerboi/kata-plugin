@@ -40,7 +40,7 @@ export interface SessionInbox {
 	warm(ctx: HostContext, options?: { inbox?: boolean; contract?: boolean }): Turn;
 	// The contract and inbox sections of the prompt the reads in `turn` made, as the prompt carries them; marks the inbox as delivered.
 	sections(ctx: HostContext, turn: Turn, options: { contract: boolean; inbox: boolean }): InboxSections;
-	toolNotice(ctx: HostContext): string | undefined;
+	toolNotice(ctx: HostContext, recipient?: string): string | undefined;
 	// The inbox text `ctx`'s model was last given; `inbox` records that a host told it some other way.
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	inboxIntervalMs(): number;
@@ -465,7 +465,8 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 
 	// What a tool result tells of the inbox for `ctx`: the section as a notice when it changed since the model was told, and a fresh read when one is due.
-	function toolNotice(ctx: HostContext): string | undefined {
+	// `recipient`: the name the host's prompts keep this context's sections under in the ledger, when it is not the core's.
+	function toolNotice(ctx: HostContext, recipient?: string): string | undefined {
 		if (main(ctx) && follower) return undefined;
 		if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 		const { entry, agent } = readsOf(ctx);
@@ -477,8 +478,8 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const held = marks.at === undefined || marks.at === entry.inboxAt ? marks.delivered : undefined;
 		if (inbox !== undefined && inbox !== (held ?? "")) {
 			notice = tagged("inbox", !inbox ? INBOX_EMPTY : held ? inboxAgain(inbox) : inbox);
-			marks.delivered = inbox;
-			marks.at = entry.inboxAt;
+			e.ledger.toldInbox(entry.recipient, inbox, entry.inboxAt);
+			if (recipient !== undefined) e.ledger.toldInbox(recipient, inbox, entry.inboxAt);
 		}
 		const now = e.now(), polled = marks.polledAt;
 		const due = polled === undefined || (agent && signals.following ? signals.due.has(agent.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
@@ -491,9 +492,8 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		delivered(ctx, inbox) {
 			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 			const { entry } = readsOf(ctx);
-			const marks = e.ledger.inbox(entry.recipient);
-			if (inbox !== undefined) marks.delivered = inbox;
-			return marks.delivered;
+			if (inbox !== undefined) e.ledger.toldInbox(entry.recipient, inbox, entry.inboxAt);
+			return e.ledger.inbox(entry.recipient).delivered;
 		},
 		idle: async () => { await Promise.all([derivePending, ...[...leadReads.values(), ...delegateReads.values()].flatMap(entry => [entry.pending, entry.inboxPending])]); },
 		ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => undefined) : Promise.resolve(),

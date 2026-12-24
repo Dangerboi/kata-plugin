@@ -79,6 +79,15 @@ test("a delivered mark saved with its address and no section record was never se
   expect(ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox: "", inboxAt: "me/session" })]).text).toBe("");
 });
 
+test("an inbox told on a tool result is held with its address, so another address neither clears nor replaces it", () => {
+  const ledger = createLedger(() => 0);
+  ledger.toldInbox("a-host-session", "- hold", "me/session");
+  const send = (inbox: string, inboxAt: string) => ledger.unsent("a-host-session", [inboxSection({ inbox, inboxAt })]).text;
+  expect(send("- hold", "me/session")).toBe("");
+  expect(send("", "me/other")).toBe("");
+  expect(send("- there", "me/other")).toBe("- there");
+});
+
 test("what a poll delivered is what the prompt's inbox section compares with", () => {
   const ledger = createLedger(() => 0);
   const prompt = (inbox: string) => ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox })]).text;

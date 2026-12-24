@@ -132,7 +132,8 @@ export interface ToolsApi {
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	// What a tool result tells of the inbox: the section as a notice when it changed since the model was told.
 	// Also the note owed to a delegate for a close it made that cites a test the plugin never saw it run (see `./actor-record`).
-	inbox(ctx: HostContext): string | undefined;
+	// `recipient`: the name the host's prompts keep this context's sections under in the ledger, when it is not the core's.
+	inbox(ctx: HostContext, recipient?: string): string | undefined;
 	// A Kata MCP call is about to run: the same note a shell close earns, for a host whose lead's MCP calls pass no other check (omp's `tool_call`).
 	advise(ctx: HostContext, call: { mcp: { tool: string; input: unknown } }): void;
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.

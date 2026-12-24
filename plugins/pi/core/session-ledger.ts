@@ -44,6 +44,9 @@ export interface Ledger {
 	// The recipient's context was reset (a compaction, a clear, a thread starting): it holds nothing, and its inbox is told again. Omitted: every recipient.
 	forget(recipient?: string): void;
 	inbox(recipient: string): InboxMarks;
+	// `recipient` was told the inbox `text`, read at `at`, outside a section of its own: by a poll or on a tool result. What it holds of the
+	// inbox is that text at that address.
+	toldInbox(recipient: string, text: string, at: string | undefined): void;
 	// A poll or a delivery of the recipient's inbox: now, and the section text when one went out, with the address it is of.
 	polled(recipient: string, delivered?: string, at?: string): void;
 	// How many times `recipient` or the whole ledger was forgotten: a read of its inbox that spans a change of it knows a reset landed meanwhile.
@@ -76,6 +79,12 @@ export function createLedger(now: () => number): Ledger {
 		held[name] = hash;
 		if (of) held[`${name}At`] = digest(of);
 		else if (of === "") delete held[`${name}At`];
+	};
+	const toldInbox = (recipient: string, text: string, at: string | undefined) => {
+		const marks = inbox[recipient] ??= {};
+		marks.delivered = text;
+		if (at !== undefined) marks.at = at;
+		record(recipient, "inbox", digest(text), at);
 	};
 	return {
 		unsent(recipient, sections, budget) {
@@ -112,14 +121,11 @@ export function createLedger(now: () => number): Ledger {
 			if (inbox[recipient]) delete inbox[recipient].delivered;
 		},
 		inbox: recipient => inbox[recipient] ??= {},
+		toldInbox,
 		polled(recipient, delivered, at) {
-			const marks = inbox[recipient] ??= {};
-			marks.polledAt = now();
-			if (delivered === undefined) return;
-			marks.delivered = delivered;
-			if (at !== undefined) marks.at = at;
+			(inbox[recipient] ??= {}).polledAt = now();
 			// What a poll delivered counts for the prompt's inbox section too.
-			record(recipient, "inbox", digest(delivered), at);
+			if (delivered !== undefined) toldInbox(recipient, delivered, at);
 		},
 		forgets: recipient => forgotAll + (forgot.get(recipient) ?? 0),
 		get reminders() { return reminders; },

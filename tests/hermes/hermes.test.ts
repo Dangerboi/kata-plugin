@@ -283,6 +283,22 @@ test("a session resumed with another inbox address, or none, is not told its req
 	}
 });
 
+test("a request told on a tool result after the address changed is not told again at the next prompt", async () => {
+	const address = `hermes-builder/lead-${unique()}`;
+	process.env.KATA_INBOX_USER = `${address}-before`;
+	process.env.KATA_INBOX_POLL_SECONDS = "0";
+	const first = sidecar(), l = lead(first);
+	await l.prompt();
+	process.env.KATA_INBOX_USER = address;
+	const resumed = restarted(first), again = lead(resumed, l.id);
+	await again.prompt(false);
+	await kata(["notify", `${PROJECT}#${await issue("Hermes told on a result")}`, "--to", address, "--message", "hermes-ping-6621", "--json"]);
+	await again.read();
+	await resumed.drain();
+	expect(await again.read()).toContain("hermes-ping-6621");
+	expect(await again.prompt(false)).not.toContain("hermes-ping-6621");
+});
+
 test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
 	const address = `hermes-builder/lead-${unique()}`;
 	process.env.KATA_INBOX_USER = address;

@@ -194,6 +194,14 @@ test("with the live stream off by environment or by option, the per-prompt secti
 	}
 });
 
+test("a prompt with nothing to say still records the address its inbox record is of", async () => {
+	const h = live(addressOf("silent"), {}, { liveInbox: false });
+	await h.start();
+	await withBound(LIMITS, 10_000, () => h.prompt("go"));
+	const { value } = await h.$.state.get({ plugin: "kata-cc", key: "sent" });
+	expect((value as { lead?: { inboxAt?: string } }).lead?.inboxAt).toBeDefined();
+});
+
 test("the stream child ends with the session, and no follower is started again", async () => {
 	const address = addressOf("end");
 	const h = live(address);

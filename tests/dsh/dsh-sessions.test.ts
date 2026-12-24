@@ -108,6 +108,14 @@ const sweeping = async (storage: Map<string, Map<string, unknown>>, behind = wra
 	await finish(host);
 };
 
+test("startup removes an ended lead's record once it is older than a saved session is kept", async () => {
+	const { storage, resumable: [old, fresh] } = await leftBehind({ resumable: 2 });
+	const records = storage.get("kata_dsh/leads")!;
+	records.set(old, { ...records.get(old) as object, endedAt: 0 });
+	await sweeping(storage);
+	expect([records.has(old), records.has(fresh)]).toEqual([false, true]);
+});
+
 test("startup bounds the number of ended leads it retries", async () => {
 	const { storage, tasks } = await leftBehind({ owing: 7 });
 	expect(await Promise.all(tasks.map(heldBy))).toEqual(tasks.map(() => AUTHOR));

@@ -15,7 +15,7 @@ import type { DelegateOutcome } from "../core/delegate-record";
 import { guardCall } from "./guard-call";
 import { nodePlatform } from "../core/node-host";
 import { messageOf, waitAtMost } from "../core/platform";
-import { LIMITS } from "../core/limits";
+import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
 import { hostSettings } from "../core/settings";
 import { PLUGIN_SETS } from "../core/wording";
 import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
@@ -167,6 +167,14 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const seen = new Set<string>();
 	const sweeping = track((async () => {
 		await Promise.race([sweepGo, new Promise(resolve => nodePlatform.setTimer(() => resolve(undefined), SWEEP_DELAY_MS))]);
+		// An ended record that owes nothing is kept as long as the other hosts keep a session; one saved with no end time is dated now.
+		const expired = Date.now() - SESSION_KEEP_DAYS * 86_400_000;
+		for (const id of store.leads()) {
+			const saved = store.get(id);
+			if (live.has(id) || seen.has(id) || !saved?.ended || saved.ending || owes(savedSnapshot(saved.entries, NAMESPACE))) continue;
+			if (saved.endedAt === undefined) await store.put(id, { ...saved, endedAt: Date.now() });
+			else if (saved.endedAt < expired) await store.delete(id);
+		}
 		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !seen.has(id) && !!saved && (saved.ending || (saved.ended && owes(savedSnapshot(saved.entries, NAMESPACE)))); })
 			.sort((a, b) => (store.get(a)!.swept ?? 0) - (store.get(b)!.swept ?? 0)).slice(0, SWEEP_LIMIT);
 		for (const id of due) {

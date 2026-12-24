@@ -41,7 +41,8 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	if (entered && runLines.length && "drop" in done && done.drop) for (const r of runLines) entered.rt.core.todo.tell(entered.ctx, r.key, r.line);
 	if (hint && !("drop" in done && done.drop)) rt?.todoGone.told();
 	// On a version miss this prompt's own sections go unrecorded and are sent again with the next prompt, which costs tokens only.
-	if (held && entered && carried?.parts.length && !("drop" in done && done.drop)) {
+	// Marked with nothing to send too: a mark may only record the address what is held is of.
+	if (held && entered && carried && !("drop" in done && done.drop)) {
 		carried.mark();
 		await remember($, held, entered.rt.core.session.ledger).catch(runtime()?.debug);
 	}

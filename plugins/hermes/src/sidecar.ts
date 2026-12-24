@@ -249,9 +249,10 @@ export function createSidecar(init: Init) {
 
 	// The prompt's context, its parts marked as told; none when the answer comes too late for the shim, which has gone on without it.
 	function given(sent: Unsent, deadline: number): { context: string } | null {
-		if (!sent.text || Date.now() > deadline) return null;
+		if (Date.now() > deadline) return null;
+		// Run with nothing to send too: a mark may only record the address what is held is of.
 		sent.mark();
-		return { context: sent.text };
+		return sent.text ? { context: sent.text } : null;
 	}
 
 	async function prompt(root: Root, data: Data, extra: Extra, deadline: number, child?: string, request?: string): Promise<unknown> {
@@ -326,11 +327,8 @@ export function createSidecar(init: Init) {
 			const { ctx, core } = pick();
 			// What a claim did to the plan comes with the claim's own result.
 			const claim = route.child ? undefined : await core.tools.keptClaim(ctx, deadlineOf(extra));
-			const inbox = core.tools.inbox(ctx);
-			const notice = [inbox, claim].filter(Boolean).join("\n\n");
 			// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
-			if (inbox) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
-			return notice || null;
+			return [core.tools.inbox(ctx, route.child ?? root.id), claim].filter(Boolean).join("\n\n") || null;
 		});
 	}
 
@@ -355,8 +353,7 @@ export function createSidecar(init: Init) {
 			added = [notice, plan].filter((part): part is string => !!part);
 		}
 		if (Date.now() > deadline) return null;
-		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx);
-		if (inbox) core.session.ledger.mark(child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
+		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx, child ?? root.id);
 		return [...added, inbox].filter(Boolean).join("\n\n") || null;
 	}
 

@@ -197,6 +197,13 @@ const CLAIM_ERROR = /^\s*ERR claim\b/m;
 // Kata's own answer to a claim that took, by issue: the agent form (`OK claim <id> ...`), the plain form (`<id> assigned to <actor>`, or `<id> already assigned to <actor> (no-op)` for an actor that already holds it) and `--json` (the issue's ids).
 // `ERR claim` lines name no issue, so each ref is judged by its own success line.
 // Kata prints a bare short id even for a qualified claim, so one command's claims are judged together: a bare line proves a claim only when no other claim in the command has its short id, a qualified line (`--json`) proves its own claim unless a bare twin could be the same line's, or a qualified twin is the issue the line names. A twin is another claim with the same short id; the same ref run twice from one folder is the same issue, not a twin.
+// Kata's own line for a close that changed `ref`: the agent form `OK close <ref>` (a repeat carries `changed=false`), or the plain form `<ref> <title> [closed]` with the
+// close reminder under it, without which an edit of a closed issue prints the same line.
+const closeLanded = (text: string, ref: string): boolean => text.split("\n").some((row, at, rows) => {
+	const line = row.trim();
+	const named = /^OK close (\S+)$/.exec(line)?.[1] ?? (rows[at + 1]?.startsWith("Reminder: closing asserts ") ? /^(\S+) .*\[closed\]$/.exec(line)?.[1] : undefined);
+	return !!named && sameRef(named, ref);
+});
 type ClaimCall = { ref: string; folder: string | undefined };
 const claimLanded = (text: string, claim: ClaimCall, others: readonly ClaimCall[] = []): boolean => {
 	const twins = others.filter(other => shortIdOf(other.ref) === shortIdOf(claim.ref) && !(other.ref === claim.ref && other.folder === claim.folder));
@@ -3040,8 +3047,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await bounded(kata.learnNames(NO_JOB, refs.map(ref => ref.includes("#") ? projectOf(ref) : undefined), cwd).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
 	}
 
-	// Whether the close that stands on `issue` records this session's transcript, the pair the plugin sets on its closes. One user's sessions share an actor, so only the
-	// transcript says which session closed; a close with none, or another's, is not this one's. The audit row only says which event to read.
+	// Whether the close that stands on `issue` records this session's transcript, the pair the plugin sets on its closes. One user's sessions share an actor, so the
+	// transcript says which session closed; a close with none, or another's, is not this one's. A host whose subagents close under the lead's transcript tells them apart
+	// by the teammate they close under. The audit row only says which event to read.
 	async function closedByThisSession(job: Job, issue: KataIssue, ref: string, cwd: string, ctx: HostContext): Promise<boolean> {
 		const session = options.noTranscript ? undefined : transcriptOf(ctx);
 		if (!session || !issue.closed_at) return false;
@@ -3052,7 +3060,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const event = JSON.parse(await kata.run(job, ["events", "--project", project, "--after", String(id - 1), "--limit", "1"], cwd)).events?.[0];
 		if (event?.event_id !== id || event.type !== "issue.closed" || event.issue_uid !== issue.uid) return false;
 		const transcript = event.payload?.transcript;
-		return transcript?.agent === namespace && transcript.session_id === session;
+		const teammate = event.payload?.attributed_teammate;
+		return transcript?.agent === namespace && transcript.session_id === session && (!teammate || teammate === ownTeammate());
 	}
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
@@ -3110,7 +3119,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				continue;
 			}
-			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the lead labels it only when Kata's close event names this session.
+			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the lead labels it only when its output holds Kata's success line for the close, or Kata's close event names this session.
 			if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
 				if (workspace && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) {
@@ -3121,7 +3130,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						if (shown.status === "open") return;
 						const resolved = await kata.qualify(job, shown, workspace, ref);
 						if (bound !== currentId || isPlanTask(resolved)) return;
-						if (await closedByThisSession(job, shown, resolved, workspace, ctx) && bound === currentId) labelLead(resolved, ctx);
+						if ((closeLanded(textOf(event.content), resolved) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId) labelLead(resolved, ctx);
 					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;
@@ -3547,10 +3556,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		tools: {
 			// A host that tells the model about the inbox in its own way (omp's message, which also announces a clear) records what it told here, so a result neither repeats it nor announces a clear twice.
 			delivered: (ctx, inbox) => box.delivered(ctx, inbox),
-			inbox(ctx) {
+			inbox(ctx, recipient) {
 				kickVerdicts(ctx);
 				// The note a delegate's close of an issue owes it (see `adviseCall`) rides with its tool result, after the inbox.
-				return [box.toolNotice(ctx), takeAdvice(ctx)].filter(Boolean).join("\n") || undefined;
+				return [box.toolNotice(ctx, recipient), takeAdvice(ctx)].filter(Boolean).join("\n") || undefined;
 			},
 			advise: (ctx, call) => adviseCall(ctx, call, false),
 			async call(ctx, call = {}) {

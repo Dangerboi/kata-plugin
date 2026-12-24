@@ -286,9 +286,17 @@ test("omp's prompt shows a reordered todo list in its new order", async () => {
   await app.event("session_shutdown");
 });
 
+test("a turn with nothing to tell still records the inbox address, so a later move is not told as emptied", () => {
+  const branch: any[] = [{ type: "custom_message", customType: "kata-prompt", details: { inbox: "request-a", plan: "" } }];
+  const replay = promptReplay({ delivered: () => {} }, (customType, data) => branch.push({ type: "custom", customType, data }));
+  const turn = (inbox: string, inboxAt: string) => replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, { inbox, inboxAt }, false)?.message;
+  expect(turn("request-a", "me/a")).toBeUndefined();
+  expect(turn("", "me/b")).toBeUndefined();
+});
+
 test("once the last request delivered as a separate message clears, the model is told none stands", () => {
   const branch: any[] = [];
-  const replay = promptReplay({ delivered: () => {} });
+  const replay = promptReplay({ delivered: () => {} }, () => {});
   const turn = (sections: { inbox: string; inboxTold?: true }) => {
     const message = replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, sections, false)?.message;
     if (message) branch.push({ type: "custom_message", ...message });

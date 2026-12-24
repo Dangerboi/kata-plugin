@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { createOwed, fileStore, LockTimeout, SESSION_KEEP_DAYS } from "../../core/file-session";
+import { createOwed, fileStore, LockTimeout } from "../../core/file-session";
+import { SESSION_KEEP_DAYS } from "../../core/limits";
 import { LIMITS } from "../../core/limits";
 import { assertIsolated } from "../support/isolation";
 

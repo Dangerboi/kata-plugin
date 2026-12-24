@@ -15,7 +15,8 @@ export async function sentOf($: EngineInterface): Promise<Held> {
 // Written only while the record still stands at the version `held` was read at: a compaction that cleared it meanwhile makes the write miss,
 // so the sections it carried are sent again.
 export async function remember($: EngineInterface, held: Held, ledger: Ledger): Promise<void> {
-	await write($, ledger.exportTold(), held.version);
+	const told = ledger.exportTold();
+	if (JSON.stringify(told) !== JSON.stringify(held.value ?? {})) await write($, told, held.version);
 }
 
 export async function forget($: EngineInterface): Promise<void> {
