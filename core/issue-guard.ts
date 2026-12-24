@@ -162,9 +162,9 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// Delegates share an actor, so an owned task requires both the actor and the teammate.
 	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who, known, silent = false }: OwnedOptions = {}): Promise<KataIssue> {
 		const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
-		let issue: KataIssue = known ?? (await kata.show(job, ref, cwd)).issue;
+		const [shown, currentActor] = await Promise.all([known ?? kata.show(job, ref, cwd).then(out => out.issue), actor(job, cwd, ref)]);
+		let issue: KataIssue = shown;
 		if (revision !== undefined && issue.revision !== revision) throw new OwnershipRefused(ownership.changed(ref));
-		const currentActor = await actor(job, cwd, ref);
 		if (!who?.delegate && lead && delegates.heldBy(issue.metadata)) {
 			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new HoldRefused(ownership.delegated(ref));
 			await delegates.returnClosed(job, ref, cwd, issue, session.teammate);

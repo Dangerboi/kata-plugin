@@ -44,6 +44,8 @@ export interface SessionInbox {
 	// The inbox text `ctx`'s model was last given; `inbox` records that a host told it some other way.
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	inboxIntervalMs(): number;
+	// Whether this session reads an inbox at all: a session address in KATA_INBOX_USER, or one of its own that the host derives.
+	reads(): boolean;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	sessionAddress(): string | undefined;
 	// The address the plugin derived for `forSid` (default: the bound session), when it applies: not an explicit `KATA_INBOX_USER`.
@@ -102,6 +104,8 @@ interface SessionInboxEngine {
 	delegateAgent(ctx: HostContext): AgentView | undefined;
 	// The host's address prefix while its session-inbox switch is on, else undefined.
 	sessionInbox(): string | undefined;
+	// Each event of the host is a process of its own.
+	perEventProcess?: boolean;
 	// The host follows its session inbox live: it spawns the event stream and delivers each request as an aside.
 	liveInbox: LiveInbox | undefined;
 	home(dir: string): string;
@@ -169,10 +173,15 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	};
 	function sessionAddress(): string | undefined { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; }
 	// A main session with no KATA_INBOX_USER reads its own address when the host opted in. Only an actor Kata confirmed makes one (never USER or git's name).
-	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
+	const wantsDerive = (ctx: HostContext) => {
 		const prefix = e.sessionInbox(), id = sid(ctx);
-		if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id) return;
-		const { answered, actor: who, source } = await whoami(job, ctx.cwd);
+		return main(ctx) && prefix && id && !setting("KATA_INBOX_USER") && derived?.sid !== id ? { prefix, id } : undefined;
+	};
+	async function deriveInbox(job: Job, ctx: HostContext, asked?: ReturnType<typeof whoami>): Promise<void> {
+		const wanted = wantsDerive(ctx);
+		if (!wanted) return;
+		const { prefix, id } = wanted;
+		const { answered, actor: who, source } = await (asked ?? whoami(job, ctx.cwd));
 		if (answered) { deriveTried = id; deriveBackoff = false; }
 		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
 		// The session moved on while Kata answered (or another one is being started, its bind queued behind this derive): this id's address is no one's now.
@@ -198,7 +207,9 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const id = sid(ctx);
 		if (deriveBusy === id) return;
 		deriveBusy = id;
-		const run: Promise<void> = serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId() || (follower && followed?.address !== liveAddress())) reconcileFollower(ctx); }).catch(debug)
+		// A host of one short process asks who Kata is beside the bind queued ahead, not after it.
+		const asked = e.perEventProcess && wantsDerive(ctx) ? whoami(NO_JOB, ctx.cwd) : undefined;
+		const run: Promise<void> = serial(job => deriveInbox(job, ctx, asked)).then(() => { if (derived?.sid === currentId() || (follower && followed?.address !== liveAddress())) reconcileFollower(ctx); }).catch(debug)
 			.finally(() => { if (deriveBusy === id) deriveBusy = undefined; if (derivePending === run) derivePending = undefined; });
 		derivePending = run;
 	};
@@ -489,6 +500,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 	return {
 		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor,
+		reads() {
+			const user = setting("KATA_INBOX_USER");
+			return user ? isSessionAddress(user) : !!e.sessionInbox();
+		},
 		delivered(ctx, inbox) {
 			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 			const { entry } = readsOf(ctx);

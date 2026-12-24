@@ -93,6 +93,8 @@ export const recordStore = (records: (lead?: string) => Map<string, StoredDelega
 	...(left ? { left: left as () => DelegateRecord[] } : {}),
 });
 
+type Meta = readonly (readonly [string, string | undefined])[];
+
 interface PlanPort {
 	current(): Plan;
 	// The refs the plan parent had before `kata move`.
@@ -105,9 +107,10 @@ interface PlanPort {
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	// `distinct`: the item is this key's alone, whatever closed or removed item shares its title.
 	// `refused`: why the title makes no item. A `distinct` title is an agent's label, never read as a ticket.
-	append(job: Job, item: { title: string; phase?: string; key: string; distinct?: boolean }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed"; parentClosed?: string; refused?: string }>;
+	// `meta`, `owner`: written with the create itself.
+	append(job: Job, item: { title: string; phase?: string; key: string; distinct?: boolean; meta?: Meta; owner?: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed"; parentClosed?: string; refused?: string }>;
 	// Makes an issue under `parent` for an agent that shares the item: the same `key` makes the same issue again.
-	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string; withoutParent?: true }): Promise<{ ref: string } | { deleted: unknown }>;
+	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; meta?: Meta; withoutParent?: true }): Promise<{ ref: string } | { deleted: unknown }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -196,6 +199,10 @@ type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & 
 // What the lifecycle hands a run plug-in: the core's ports and the lifecycle's own steps, which the plug-in calls instead of rebuilding them.
 export interface RunPorts extends DelegatesEnv {
 	save(job: Job, r: DelegateRecord): void;
+	// The keys that say who `r` is, its name among them, for the create of an issue made for it.
+	identity(r: DelegateRecord): readonly (readonly [string, string | undefined])[];
+	// All an assignment writes on a new issue of `r`'s, for its create.
+	marks(r: DelegateRecord): readonly (readonly [string, string | undefined])[];
 	// The refs held by unfinished delegates and reservations, with the group of each holder; `r`'s own is left out.
 	holders(r?: DelegateRecord): Map<string, string | undefined>;
 	source(job: Job, r: DelegateRecord): Promise<Source>;
@@ -395,6 +402,12 @@ export interface AgentView {
 	readonly dir?: string;
 	readonly leadInbox?: string;
 	readonly offersTodo: boolean;
+	// Its assignment has not been made, so its next event asks Kata (see `retryAssignment`).
+	readonly unassigned: boolean;
+	// A tool use of this run is already recorded, so the next one changes nothing (see `used`).
+	readonly ran: boolean;
+	// Its issue was settled or handed back before, so the first tool use of a run takes marks off (see `used`).
+	readonly followUp: boolean;
 	readonly ended: boolean;
 	// It finished and has something in Kata to go on with: a later run of it resumes the record.
 	readonly resumable: boolean;
@@ -806,7 +819,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let issue: KataIssue = shown.issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		if (r.followUp && waits(issue, r)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
-		const before = r.restore ?? capture(issue, shown.labels);
+		// An item made for this agent carried its assignment from the create: a rollback leaves it pending and nobody's.
+		// A later run reads the item: what an earlier one left there is not the create's to restore.
+		const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
+		const before: Restore = r.restore ?? (born ? { claimed: true, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
+		if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId) r.archived = { ref, id: r.archiveId };
 		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.
 		// The check drops the lead's claim TTL and reports it through `renewed`, which keeps the deadline a rollback gives back in the
@@ -831,9 +848,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (holder && holder !== r.id) env.held.drop(ref, "another agent took the item up");
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
-		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
+		for (const [key, value] of MARKS) if (issue.metadata?.[key] !== value(r)) await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
 		for (const [key, v] of identityOf(r)) {
-			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
+			if (v !== undefined) { if (issue.metadata?.[key] !== v) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd); }
 			else if (issue.metadata?.[key] !== undefined) await env.kata.run(job, ["meta", "unset", ref, key], cwd);
 		}
 		// Best effort: a sub-item somebody else wrote since the read stays as it is.
@@ -1682,7 +1699,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => undefined) : Promise.resolve();
 	}
 
-	Object.assign(ports, { save, holders: taken, source: (job: Job, r: DelegateRecord) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
+	const marksOf = (r: DelegateRecord) => [[META.teammate, r.teammate], ...MARKS.map(([key, value]) => [key, value(r)] as const), ...identityOf(r), [META.attention, "ok"], [keyArchive, r.archiveId]] as const;
+	Object.assign(ports, { save, identity: identityOf, marks: marksOf, holders: taken, source: (job: Job, r: DelegateRecord) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
 
 	function assignment(ctx: any): DelegateAssignment | undefined {
 		const r = env.store.of(ctx);
@@ -1693,7 +1711,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const offers = (r: DelegateRecord | undefined) => !isUntracked(r) && !(r && env.workflow?.noTodo(r));
 	const viewOf = (r: DelegateRecord): AgentView => ({
 		id: r.id, name: nameOf(r), teammate: r.teammate, ref: refOf(r), binding: r.binding, dir: r.dir, leadInbox: r.leadInbox,
-		offersTodo: offers(r), ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), finished: FINAL.has(r.state), reported: !!(r.reportedOn || r.blockedOn), isTeammate: !!r.isTeammate, left: describe(r).left,
+		offersTodo: offers(r), unassigned: undecided(r), ran: !!r.ranTool, followUp: !!r.followUp, ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), finished: FINAL.has(r.state), reported: !!(r.reportedOn || r.blockedOn), isTeammate: !!r.isTeammate, left: describe(r).left,
 	});
 	const startedOf = (r: DelegateRecord, text: string): Started => ({ type: "started", id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, ...(r.leadImplicit ? { leadImplicit: true as const } : {}), leadInbox: r.leadInbox, teammate: r.teammate, text,
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });

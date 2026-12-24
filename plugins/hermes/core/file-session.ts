@@ -16,6 +16,7 @@ import { debugTo, type Platform } from "./platform";
 import type { HostSettings } from "./settings";
 import type { SavedLedger } from "./session-ledger";
 import type { InterruptedUpdate } from "./native-mirror";
+import type { VersionCache } from "./kata-cli";
 
 // Installed plugin hooks receive PLUGIN_DATA; otherwise the user's state folder holds `folder`.
 export const dataRoot = (folder: string, env: Record<string, string | undefined> = process.env): string =>
@@ -131,8 +132,8 @@ async function takeLock(lock: string, id: string, waitMs: number, polite: boolea
 // still the lock's owner: a write that finds another holder's lock is dropped, since that holder read the state as it was.
 export interface Lock {
 	readonly token: string;
-	// Writes `snapshot()` (taken when the write runs) to the session's file.
-	save(snapshot: () => unknown): Promise<void>;
+	// Writes `snapshot()` (taken when the write runs) to the session's file. False: dropped, the lock being given up.
+	save(snapshot: () => unknown): Promise<boolean>;
 	// Gives the lock up after the writes waiting in the queue.
 	release(): Promise<void>;
 	// A deadline: nothing is written from now on, and the lock is given up at once.
@@ -170,6 +171,41 @@ export interface FileStore {
 	// The retention every file host shares: what `SESSION_KEEP_DAYS` has outdated goes, except the session `current` and what hangs off its file (its lock, a copy put aside).
 	pruneSessions(current: string, now?: number): Promise<string[]>;
 }
+
+// How long a proved Kata release stands for its executable.
+const VERSION_KEPT_MS = 10 * 60_000;
+// The file an executable names, as the spawn will find it; none for a relative path, which each call resolves in its own folder.
+async function executableFile(executable: string, env: Record<string, string | undefined>): Promise<{ path: string; size: number; mtime: number } | undefined> {
+	const bare = !/[\\/]/.test(executable);
+	if (!bare && !path.isAbsolute(executable)) return undefined;
+	const extensions = process.platform === "win32" ? ["", ...(env.PATHEXT || ".EXE;.CMD;.BAT").split(";")] : [""];
+	const folders = bare ? (env.PATH ?? "").split(path.delimiter).filter(Boolean) : [""];
+	for (const folder of folders) for (const extension of extensions) {
+		const file = (bare ? path.join(folder, executable) : executable) + extension;
+		const info = await stat(file).catch(() => undefined);
+		if (info?.isFile()) return { path: file, size: info.size, mtime: info.mtimeMs };
+	}
+}
+/** The Kata release kept across hook processes, for the executable as it stands: another path, size or modification time asks again. */
+export function versionCache(store: FileStore, env: Record<string, string | undefined> = process.env, now: () => number = Date.now): VersionCache {
+	const name = "kata-version.json";
+	return {
+		async read(executable) {
+			try {
+				const [file, kept] = [await executableFile(executable, env), JSON.parse(await store.read(name) ?? "null")];
+				const age = now() - kept?.at;
+				return file && typeof kept?.version === "string" && age >= 0 && age < VERSION_KEPT_MS && kept.path === file.path && kept.size === file.size && kept.mtime === file.mtime ? kept.version : undefined;
+			} catch { return undefined; }
+		},
+		async write(executable, version) {
+			const file = await executableFile(executable, env);
+			if (file) await store.write(name, JSON.stringify({ ...file, version, at: now() })).catch(() => undefined);
+		},
+	};
+}
+
+/** Whether a shell command may run Kata: it spells `kata` or the configured executable's name anywhere. Deliberately too wide: a false match only costs the full hook. */
+export const namesKata = (command: string, executable: string): boolean => /kata/i.test(command) || command.includes(path.basename(executable));
 
 // A file a newer plugin wrote is not this one's to overwrite: reading it fails, and the host's event goes unanswered rather than start the session again over it.
 const STATE_VERSION = 1;
@@ -214,13 +250,15 @@ export function fileStore(dir: string): FileStore {
 		return {
 			token,
 			save: snapshot => queued(async () => {
-				if (released) return;
+				if (released) return false;
 				const target = fileOf(id), temporary = `${target}.${unique()}.tmp`;
 				await mkdir(dir, { recursive: true });
 				await writeFile(temporary, encoded(snapshot()));
 				const owner = await readFile(path.join(lock, "owner"), "utf8").catch(() => "");
-				if (released || owner !== token) { await rm(temporary, { force: true }).catch(() => undefined); return; }
-				await rename(temporary, target);
+				if (released || owner !== token) { await rm(temporary, { force: true }).catch(() => undefined); return false; }
+				// Windows can refuse a rename onto a file a reader has open: it is tried once more.
+				await rename(temporary, target).catch(() => rename(temporary, target));
+				return true;
 			}),
 			release: () => queued(async () => { released = true; await give(); }).catch(() => undefined),
 			abandon() { released = true; return give(); },

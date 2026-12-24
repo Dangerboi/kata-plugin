@@ -92,6 +92,9 @@ export interface SessionApi {
 	// The ref `nativeAttention` names when its call gives none: the qualified parent `KATA_REF` was kept on, else `KATA_REF` itself; undefined without `KATA_REF`.
 	attendedRef(ctx: HostContext): string | undefined;
 	start(ctx: HostContext, begin?: StartOptions): Promise<Lead | undefined>;
+	// The lead's saved plan and records taken back with no Kata call, for an event that needs none: deferred closes and parent checks wait for the next `start`. False when what was saved
+	// does need Kata (a claim still to qualify, a moved plan), so the host calls `start`.
+	restore(ctx: HostContext): Promise<boolean>;
 	// A host that bound the session without knowing whether it was a resume now knows it started fresh: the lead's record is complete again. No rebind; nothing when the session was not left unknown.
 	fresh(ctx: HostContext): Promise<void>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
@@ -119,6 +122,8 @@ export interface SessionApi {
 	// The inbox change due for `recipient` now, for a host whose hooks are processes of their own (see `Ledger.polled`): the section's text when it differs from what `recipient` was last given
 	// (an empty one says so), nothing before the poll interval has passed since the last mark. `mark` when the answer carrying `text` is set.
 	inboxDue(ctx: HostContext, recipient?: string): Promise<{ text: string; mark: () => void }>;
+	// Whether `inboxDue` would read an inbox now.
+	inboxOwed(recipient?: string): boolean;
 	// Whether the session still owes Kata closes: a pending close, a delegate still to settle, or an automatic parent's close the last audit still means to make. A parent left open on purpose (flagged for a person) is not owed.
 	owes(): boolean;
 	// The lead's turn ended: exited delegates are handed back and due closes retried, with the wait `stop` has. For a host that wants no reminder: none is built, and none is counted.
@@ -194,7 +199,8 @@ export interface TodoApi {
 		load(saved: InterruptedUpdate | undefined): void;
 		saved(): InterruptedUpdate | undefined;
 		settle(): boolean;
-		recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }>;
+		// `hold`: the host could not give the line to the model, so the record stays for a later hook to say it.
+		recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void; hold(): void }>;
 	};
 	mirrorFailed(ctx: HostContext, phases: NativePhase[]): void;
 	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string; deferTold?: boolean }): Promise<{ notice?: string; plan?: string; ack?: () => void }>;

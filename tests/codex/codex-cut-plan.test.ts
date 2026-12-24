@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { codexReal, E, contextOf, cutPlan } from "./codex-host";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { daemonUnavailable } from "../support/kata-errors";
+import { kataWrapper } from "../support/kata-wrapper";
+import { codexReal, E, contextOf, cutPlan, hook } from "./codex-host";
 
 // A cut-off update_plan: the next prompt, resume or list recovers it without reopening closed steps.
 
@@ -62,4 +66,105 @@ test("a prompt while Kata is out of reach recovers nothing and says nothing of t
   const after = contextOf(s.run(E.prompt({ prompt: "Continue" })).stdout);
   expect(after).toContain(`${s.steps[6]} (`);
   expect((await s.children()).map(child => child.title).sort()).toEqual([...s.steps].sort());
+});
+
+test("a step whose create failed in an outage, then landed in a hook that was cut off, and was closed since, is not made again", { timeout: 120000 }, async () => {
+  const session = "three-faults", root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const kw = kataWrapper(real.scratch, { target: real.binary, name: session });
+  // Once `hang` exists, a create lands and its answer is then held past the hook's budget.
+  const hang = path.join(real.scratch, "three-hang"), script = path.join(real.scratch, "three-faults-hang.sh");
+  writeFileSync(script, `#!/bin/sh\n"${kw.path}" "$@"\ncode=$?\nn=0\nwhile [ "$1" = create ] && [ -e "${hang}" ] && [ $n -lt 40 ] && kill -0 $PPID 2>/dev/null; do sleep 0.2; n=$((n+1)); done\nexit $code\n`);
+  chmodSync(script, 0o755);
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: script };
+  const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
+  const parent = `codextest#${/OK create (\w+)/.exec((await real.run(["create", `Parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env)).stdout)![1]}`;
+  const claimed = await real.run(["claim", parent], root, undefined, real.env);
+  const claim = { tool_use_id: "three-claim", tool_input: { command: `kata claim ${parent}` } };
+  run(E.start());
+  run(E.bashPre(claim));
+  run(E.bashPost({ ...claim, tool_response: claimed.stdout }));
+  const children = async (): Promise<any[]> => JSON.parse((await real.run(["show", parent, "--json"], root, undefined, real.env)).stdout).children ?? [];
+  const step = `Count the files ${session}`, call = { tool_use_id: "three-plan", tool_input: { plan: [{ step, status: "pending" }] } };
+  kw.refuse("create *");
+  run(E.planPre(call));
+  run(E.planPost(call));
+  kw.refuse(undefined);
+  expect(await children()).toEqual([]);
+  writeFileSync(hang, "");
+  run(E.prompt({ prompt: "Continue" }), { KATA_CODEX_HOOK_BUDGET_MS: "6500" });
+  rmSync(hang);
+  const [made] = await children();
+  expect(made.title).toBe(step);
+  const ref = `codextest#${made.short_id}`;
+  expect((await real.run(["claim", ref], root, undefined, real.env)).code).toBe(0);
+  expect((await real.run(["close", ref, "--done", "--message", "Counted the files and checked the total by hand here.", "--test", "true"], root, undefined, real.env)).code).toBe(0);
+  kw.forgetCalls();
+  run(E.prompt({ prompt: "Continue" }));
+  expect(kw.kataCalls().filter(argv => argv.startsWith("create"))).toEqual([]);
+  expect((await children()).map(child => child.title)).toEqual([step]);
+});
+
+// A lead with a claimed parent whose Kata is a script around the real one: while `lost` exists a create lands and is answered as unreachable, while `held` exists it is held past the hook's budget and never sent.
+async function createFaults(session: string) {
+  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const kw = kataWrapper(real.scratch, { target: real.binary, name: session });
+  const lost = path.join(real.scratch, `${session}-lost`), held = path.join(real.scratch, `${session}-held`), script = path.join(real.scratch, `${session}-faults.sh`);
+  writeFileSync(script, `#!/bin/sh
+n=0
+while [ "$1" = create ] && [ -e "${held}" ] && [ $n -lt 60 ]; do kill -0 $PPID 2>/dev/null || exit 1; sleep 0.2; n=$((n+1)); done
+[ "$1" = create ] && [ -e "${lost}" ] || exec "${kw.path}" "$@"
+"${kw.path}" "$@" >/dev/null
+printf '%s' '${daemonUnavailable().stderr.trim()}' >&2
+exit 7
+`);
+  chmodSync(script, 0o755);
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: script };
+  const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
+  const parent = `codextest#${/OK create (\w+)/.exec((await real.run(["create", `Parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env)).stdout)![1]}`;
+  const claimed = await real.run(["claim", parent], root, undefined, real.env);
+  const claim = { tool_use_id: `${session}-claim`, tool_input: { command: `kata claim ${parent}` } };
+  run(E.start());
+  run(E.bashPre(claim));
+  run(E.bashPost({ ...claim, tool_response: claimed.stdout }));
+  let n = 0;
+  const send = (status: string) => {
+    const call = { tool_use_id: `${session}-plan-${++n}`, tool_input: { plan: [{ step: `Run tests ${session}`, status }] } };
+    run(E.planPre(call));
+    run(E.planPost(call));
+  };
+  const children = async (): Promise<any[]> => JSON.parse((await real.run(["show", parent, "--json"], root, undefined, real.env)).stdout).children ?? [];
+  const close = async (child: any) => {
+    const ref = `codextest#${child.short_id}`;
+    expect((await real.run(["claim", ref], root, undefined, real.env)).code).toBe(0);
+    expect((await real.run(["close", ref, "--done", "--message", "Counted the files and checked the total by hand here.", "--test", "true"], root, undefined, real.env)).code).toBe(0);
+  };
+  return { run, send, children, close, lost, held, kw };
+}
+
+test("a create that landed but was answered as unreachable, and was closed since, is found and not made again", { timeout: 120000 }, async () => {
+  const s = await createFaults("answer-lost");
+  writeFileSync(s.lost, "");
+  s.send("pending");
+  rmSync(s.lost);
+  const [made] = await s.children();
+  await s.close(made);
+  s.kw.forgetCalls();
+  s.run(E.prompt({ prompt: "Continue" }));
+  expect(await s.children()).toHaveLength(1);
+});
+
+test("a new plan's step that repeats a finished one, owed after an outage and cut off before its create, still gets an issue of its own", { timeout: 120000 }, async () => {
+  const s = await createFaults("repeated-owed");
+  s.send("pending");
+  await s.close((await s.children())[0]);
+  s.send("completed");
+  s.kw.refuse("create *");
+  s.send("pending");
+  s.kw.refuse(undefined);
+  expect(await s.children()).toHaveLength(1);
+  writeFileSync(s.held, "");
+  s.run(E.prompt({ prompt: "Continue" }), { KATA_CODEX_HOOK_BUDGET_MS: "6500" });
+  rmSync(s.held);
+  s.run(E.prompt({ prompt: "Continue" }));
+  expect((await s.children()).map(child => child.status).sort()).toEqual(["closed", "open"]);
 });

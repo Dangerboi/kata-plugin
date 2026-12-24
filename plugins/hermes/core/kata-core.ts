@@ -11,7 +11,7 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL, type RawEnd } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, reasonOf, type Job, type VersionCache } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -31,7 +31,7 @@ import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { itemTitle } from "./spawn-match";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs } from "./model";
+import { attachmentEvidence, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type Names, type Reading } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -55,6 +55,8 @@ interface CoreHost {
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
 	// Timers the event's context owns, preferred over the platform's: omp's are contained in the session and cleared at its shutdown.
 	contextTimers?(ctx: any): Timers | undefined;
+	// Where a host whose every event is a process of its own keeps the Kata release it probed.
+	versions?: VersionCache;
 	// `ctx` is the context of the event the call serves. A close carries the transcript pair of the session `transcript` names, already in `env`.
 	exec: Exec;
 	// The session a close made in `ctx` records, for a host whose agents do not each have a session of their own in the context (omp's delegates run in the lead's process). Default: the context's own session id.
@@ -334,7 +336,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
-	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata,
+	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, lasting: options.perEventProcess, versions: host.versions, minimum: options.minimumKata,
 		configured: () => {
 			const { sources = {} } = options.settingsReport?.() ?? {};
 			const set = (option: string, variable: CoreEnvName) => { const value = setting(variable); return value?.trim() ? { name: sources[option] === "option" ? `the ${option} option` : variable, value } : undefined; };
@@ -367,7 +369,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const docsOnly = (job: Job) => ran.docsOnly(actorOfJob(job));
 	const isDelegate = (job: Job) => !leadCore || actorOfJob(job) !== LEAD_ACTOR || !!state.assignedRef;
 	const box = createSessionInbox({ state, currentId: () => currentId, currentCtx: () => currentCtx, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead,
-		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable,
+		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable, perEventProcess: options.perEventProcess,
 		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll),
 		derivedName: () => mem.inboxName, keepDerivedName: (job, name) => { if (mem.inboxName !== name) { mem.inboxName = name; persist(job); } } });
 	const verdicts = createLeadVerdicts({ now, intervalMs: () => box.inboxIntervalMs(), kata, debug, currentId: () => currentId, memory: () => mem, workingDir: () => workingDir(), actor, delegates: late, leadTeammate: ownTeammate,
@@ -447,7 +449,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				try {
-					await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined }; } });
+					await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined }; } });
 					await load(job, cwd);
 				} catch (error) {
 					if (!out) throw error;
@@ -457,7 +459,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			// A Workflow agent that shares an item another agent of its run holds works an issue of its own under it: a plain child, no plan item, so the plan never lists it.
 			async appendChild(job, child) {
-				const args = [...(child.withoutParent ? [] : ["--parent", child.parent]), "--project", projectOf(child.parent), "--body", child.body, ...(child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`]), "--", child.title];
+				const args = [...(child.withoutParent ? [] : ["--parent", child.parent]), "--project", projectOf(child.parent), "--body", child.body, ...metaArgs(child.meta), "--", child.title];
 				const created = await keyedCreate(job, child.key, args, child.workspace);
 				if ("deleted" in created) return { deleted: created.error };
 				return { ref: created.ref };
@@ -1282,8 +1284,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
 	}
 
-	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string>; resumed?: boolean; parkedPrMs?: () => number; first?: boolean };
-	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live, resumed, parkedPrMs, first }: BindOptions = {}) {
+	let restoredOnly = false;
+	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string>; resumed?: boolean; parkedPrMs?: () => number; first?: boolean; restoreOnly?: boolean };
+	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live, resumed, parkedPrMs, first, restoreOnly }: BindOptions = {}) {
 		let assigned: DelegateAssignment | undefined;
 		if (!main(ctx)) { assigned = delegates.assignment(ctx); if (!assigned) return; }
 		const priorEnded = mem.endedParent, priorTeammate = state.leadTeammate;
@@ -1303,7 +1306,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.requestedRef = requested;
 		const id = sid(ctx);
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
-		const isNew = currentId !== id, previous = currentId;
+		// A restore that asked Kata nothing entered no session: the bind after it is the session's first.
+		const previous = restoredOnly ? undefined : currentId, isNew = previous !== id;
+		restoredOnly = false;
 		currentId = id;
 		const forkedFlags = mem.flagged;
 		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); mem = newMemory(); signals.derived = undefined; if (previous !== undefined) ledger.reset(); }
@@ -1341,7 +1346,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A resumed lead keeps its saved sessions; a fork adds itself to its source's, so it works on what its source started.
 		// A delegate has none: its own issue is held through the delegate keys, and the lead's tasks are not its to judge.
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
-		settlement.restore(snapshot && !source ? snapshot : undefined);
+		settlement.restore(snapshot && !source ? snapshot : undefined, { arm: !restoreOnly });
 		// Delegate records are in memory only: a resumed lead takes back the ones it saved (its snapshot and its finished entries). A fork leaves them to the source.
 		if (isNew && !source && id && main(ctx)) { const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch)); delegates.restore(restored, job, live, host.ends?.(id)); if (restored.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
@@ -1360,6 +1365,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// The saved snapshot and parent are back: from here a save keeps them, whatever the Kata step below does.
 		state.held = stored && !state.plan.local ? { ...stored, tasks: saved.parent?.parent === stored.parent ? saved.parent.tasks : [] } as Plan : undefined;
 		state.restored = true;
+		// The saved plan stands for the one Kata would give; `held` keeps a save writing what was restored.
+		if (restoreOnly) {
+			if (state.held) state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
+			restoredOnly = true;
+			return;
+		}
 		// The step that asks Kata. A Kata that cannot be reached for the pin or the read of the plan parent counts as down (an answer such as not found is handled as `orForgotten` does): the lead runs on the restored parent and tasks, and
 		// this step alone is run again (`retryKata`), never the restore above.
 		const kataStep: PendingKata = { run: step };
@@ -1377,7 +1388,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (choice.parent) {
 				const workspace = choice.workspace;
 				let refused: { error: unknown } | undefined;
-				const read = (ref: string) => kata.pin(job, ref, workspace).then(async qualified => {
+				const read = (ref: string) => (options.perEventProcess && void kata.projects(job, workspace).catch(debug), kata.pin(job, ref, workspace)).then(async qualified => {
 						const { issue } = await kata.show(job, qualified, workspace);
 						// Asked here, so that an outage holds the parent for a retry as one during the read of the parent does.
 						const reopens = issue.status === "closed" && !isExplicitParent(choice) && (isNew || priorEnded === qualified) && await closedByPlugin(job, qualified, choice.parent!, workspace, issue);
@@ -1721,8 +1732,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// `pool`: the plan's tasks as the caller sees them; the new task joins it, so the next create of the same call (the plan is not reloaded between them) waits on it too.
 	// `tickets`: the tickets the call plans as ticket items, whatever their order in it: an item citing one is no cite.
-	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[]; since?: number; order?: readonly string[] };
-	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [], since = 0, order = loadedPhases }: NewTask): Promise<KataIssue | undefined> {
+	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; meta?: readonly (readonly [string, string | undefined])[]; owner?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[]; since?: number; order?: readonly string[] };
+	const metaArgs = (meta: NewTask["meta"] = []) => meta.flatMap(([key, value]) => value === undefined ? [] : ["--meta", `${key}=${value}`]);
+	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }: NewTask): Promise<KataIssue | undefined> {
 		refuseUnread([[content, itemRead(job, content)]]);
 		const parent = state.plan.parent;
 		const due = blockersFor(phase, pool.filter(t => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map(t => t.ref);
@@ -1732,13 +1744,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const base = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), ...(given === undefined ? [] : ["--body", given]),
-			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, "--meta", `${META.links}=${due.map(t => t.uid).join(",") || "none"}`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
+			"--meta", `${META.phase}=${phase}`, ...(meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`]), ...(owner ? ["--owner", owner] : []), "--meta", `${META.links}=${due.map(t => t.uid).join(",") || "none"}`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
-			...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
+			...metaArgs(meta), ...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
 		];
 		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: the next cited ref is tried, and none left gives no link and no line.
 		// Any other refusal of the link (a federated or archived project, a claim the cited issue needs) creates the item without it; the line stays.
 		let key = base, cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined, deleted: string | undefined;
+		if (!keyed) nativeMirror.sending(content);
 		// A spawn's item (`keyed`) is the lead's whatever context its queued job carries. A delegate's own plan looks at nothing.
 		const lookalikes: LookalikeFilter = async candidates => isLeadCall(job) || keyed !== undefined ? outsideLookalikes(job, content, candidates, state.plan.workspace, pool) : [];
 		for (const spent = new Set<string>(); ;) {
@@ -4328,7 +4341,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
 
 	const nativeMirror = createNativeMirror({
-		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
+		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, perEventProcess: !!options.perEventProcess, issuesTitled: content => loaded.filter(c => c.title === content).map(c => c.uid), wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
 		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, followList, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly, probe,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon,
 		readingOf, ticketOf: ticketRefOf, readItems,
@@ -4406,6 +4419,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
 			},
+			async restore(ctx) {
+				see(ctx);
+				await serial(job => bind(job, ctx, { restoreOnly: true }));
+				return !mem.unqualified.size && !mem.moved;
+			},
 			// Not for a delegate, a local plan or a session the core does not hold. `abandon` aborted before the audit's turn in the queue comes skips it
 			// (a call of the session is still running), and `started` is called when that turn comes.
 			async leave(ctx, { abandon, started } = {}) {
@@ -4446,6 +4464,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const held = at === undefined || inboxAt === undefined || at === inboxAt ? marks.delivered : undefined;
 				if (inbox === undefined || inbox === (held ?? "")) return { text: "", mark: () => ledger.polled(recipient) };
 				return { text: !inbox ? INBOX_EMPTY : held ? inboxAgain(inbox, sections.inboxTold) : inbox, mark: () => ledger.polled(recipient, inbox, inboxAt) };
+			},
+			inboxOwed(recipient = LEAD_RECIPIENT) {
+				const { polledAt } = ledger.inbox(recipient);
+				return box.reads() && (polledAt === undefined || now() - polledAt >= box.inboxIntervalMs());
 			},
 			// A pending close, a delegate still to settle, or an automatic parent's close the last audit still means to make; a parent left open on purpose (flagged for a person) is not owed.
 			owes: owing,

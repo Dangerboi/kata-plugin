@@ -2760,9 +2760,12 @@ function createKata(env) {
   let heard = { ...NO_NAMES };
   const nameReads = new WeakMap;
   let frozen = false, refused = 0, started = 0, changes = 0;
+  const shared = env.lasting ? { open: true, seen: new Map } : undefined;
   async function operation(from, fn) {
     if (from.reads?.open)
       return fn(from);
+    if (shared)
+      return fn({ ...from, reads: shared });
     const store = { open: true, seen: new Map };
     try {
       return await fn({ ...from, reads: store });
@@ -2844,18 +2847,24 @@ function createKata(env) {
   const minimum = env.minimum ?? MINIMUM_VERSION;
   async function run(job, args, cwd, options) {
     await (compatible ??= (async () => {
-      let version, output = "";
-      try {
-        output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
-      } catch (error) {
-        if (!(error instanceof KataError) || isUnusable(error))
-          throw error;
+      const kept = await env.versions?.read(env.executable);
+      let version = kept, output = "";
+      if (kept === undefined || !meetsMinimum(kept, minimum)) {
+        version = undefined;
+        try {
+          output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
+        } catch (error) {
+          if (!(error instanceof KataError) || isUnusable(error))
+            throw error;
+        }
+        try {
+          const identity = JSON.parse(output);
+          if (identity?.kata_api_version === 1)
+            version = identity.version;
+        } catch {}
+        if (typeof version === "string" && meetsMinimum(version, minimum))
+          await env.versions?.write(env.executable, version);
       }
-      try {
-        const identity = JSON.parse(output);
-        if (identity?.kata_api_version === 1)
-          version = identity.version;
-      } catch {}
       const meets = typeof version === "string" ? meetsMinimum(version, minimum) : undefined;
       release = { version: typeof version === "string" ? version : undefined, meets, minimum };
       if (meets === undefined) {
@@ -6222,11 +6231,16 @@ function createSessionInbox(e) {
     const mode = inboxMode();
     return mode.kind === "session" ? mode.user : undefined;
   }
-  async function deriveInbox(job, ctx) {
+  const wantsDerive = (ctx) => {
     const prefix = e.sessionInbox(), id = sessionIdOf(ctx);
-    if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id)
+    return main(ctx) && prefix && id && !setting("KATA_INBOX_USER") && derived?.sid !== id ? { prefix, id } : undefined;
+  };
+  async function deriveInbox(job, ctx, asked) {
+    const wanted = wantsDerive(ctx);
+    if (!wanted)
       return;
-    const { answered, actor: who, source } = await whoami(job, ctx.cwd);
+    const { prefix, id } = wanted;
+    const { answered, actor: who, source } = await (asked ?? whoami(job, ctx.cwd));
     if (answered) {
       deriveTried = id;
       deriveBackoff = false;
@@ -6264,7 +6278,8 @@ function createSessionInbox(e) {
     if (deriveBusy === id)
       return;
     deriveBusy = id;
-    const run = serial((job) => deriveInbox(job, ctx)).then(() => {
+    const asked = e.perEventProcess && wantsDerive(ctx) ? whoami(NO_JOB, ctx.cwd) : undefined;
+    const run = serial((job) => deriveInbox(job, ctx, asked)).then(() => {
       if (derived?.sid === currentId() || follower && followed?.address !== liveAddress())
         reconcileFollower(ctx);
     }).catch(debug).finally(() => {
@@ -6588,6 +6603,10 @@ function createSessionInbox(e) {
     inboxIntervalMs,
     sessionAddress,
     derivedFor,
+    reads() {
+      const user = setting("KATA_INBOX_USER");
+      return user ? isSessionAddress(user) : !!e.sessionInbox();
+    },
     delivered(ctx, inbox) {
       if (!main(ctx) && !e.delegateAgent(ctx))
         return;
@@ -7427,7 +7446,10 @@ function createDelegates(env) {
       r.state = "untracked";
       return;
     }
-    const before = r.restore ?? capture(issue, shown.labels);
+    const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
+    const before = r.restore ?? (born ? { claimed: true, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
+    if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId)
+      r.archived = { ref, id: r.archiveId };
     const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
     const restoreBefore = r.restore;
     r.restore = before;
@@ -7452,11 +7474,13 @@ function createDelegates(env) {
     if (issue.status !== "open")
       throw new Error(`Delegated task ${ref} is already closed.`);
     for (const [key, value] of MARKS)
-      await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
+      if (issue.metadata?.[key] !== value(r))
+        await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
     for (const [key, v] of identityOf(r)) {
-      if (v !== undefined)
-        await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
-      else if (issue.metadata?.[key] !== undefined)
+      if (v !== undefined) {
+        if (issue.metadata?.[key] !== v)
+          await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
+      } else if (issue.metadata?.[key] !== undefined)
         await env.kata.run(job, ["meta", "unset", ref, key], cwd);
     }
     for (const { child, ref: sub } of inherited)
@@ -8367,7 +8391,8 @@ ${newer}` : cut(r.held);
       return;
     }) : Promise.resolve();
   }
-  Object.assign(ports, { save, holders: taken, source: (job, r) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
+  const marksOf = (r) => [[META.teammate, r.teammate], ...MARKS.map(([key, value]) => [key, value(r)]), ...identityOf(r), [META.attention, "ok"], [keyArchive, r.archiveId]];
+  Object.assign(ports, { save, identity: identityOf, marks: marksOf, holders: taken, source: (job, r) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
   function assignment(ctx) {
     const r = env.store.of(ctx);
     if (r?.state === "assigned" && r.ref && r.binding && !env.workflow?.noTodo(r))
@@ -8384,6 +8409,9 @@ ${newer}` : cut(r.held);
     dir: r.dir,
     leadInbox: r.leadInbox,
     offersTodo: offers(r),
+    unassigned: undecided(r),
+    ran: !!r.ranTool,
+    followUp: !!r.followUp,
     ended: describe(r).ended,
     resumable: FINAL.has(r.state) && resumable(r),
     finished: FINAL.has(r.state),
@@ -9462,7 +9490,7 @@ function createSettlement(deps) {
     }),
     owesClose: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0,
     owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some((parent) => !parentDone.has(parent)),
-    restore(saved) {
+    restore(saved, { arm = true } = {}) {
       retries.clear();
       autoParents.clear();
       pendingCloses.clear();
@@ -9485,7 +9513,7 @@ function createSettlement(deps) {
       for (const [key, count] of saved.failures ?? [])
         failures.set(key, count);
       prune();
-      if (retries.size || throttled.size)
+      if (arm && (retries.size || throttled.size))
         schedule();
     }
   };
@@ -9826,10 +9854,10 @@ function createIssueGuard(deps) {
   }
   async function owned(job, ref, cwd, { mayClaim = false, allowClosed = false, revision, who, known, silent = false } = {}) {
     const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
-    let issue = known ?? (await kata.show(job, ref, cwd)).issue;
+    const [shown, currentActor] = await Promise.all([known ?? kata.show(job, ref, cwd).then((out) => out.issue), actor(job, cwd, ref)]);
+    let issue = shown;
     if (revision !== undefined && issue.revision !== revision)
       throw new OwnershipRefused(ownership.changed(ref));
-    const currentActor = await actor(job, cwd, ref);
     if (!who?.delegate && lead && delegates.heldBy(issue.metadata)) {
       if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor))
         throw new HoldRefused(ownership.delegated(ref));
@@ -11346,6 +11374,9 @@ function createNativeMirror(e) {
       if (!state.native.refs.has(content))
         made(content, ref);
     planAfresh(items);
+    for (const [content, before] of Object.entries(interrupted?.sent ?? {}))
+      if (e.issuesTitled(content).some((uid) => !before.includes(uid)))
+        state.native.owed.delete(content);
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
       if (!state.native.owed.has(content))
         state.native.fresh.delete(content);
@@ -11574,7 +11605,7 @@ function createNativeMirror(e) {
     if (!interrupted || !state.plan.parent)
       return;
     if (interrupted.parent && !sameParent(interrupted, state.plan.parent))
-      interrupted = { ...interrupted, landed: {}, tried: {}, refs: undefined, told: undefined };
+      interrupted = { ...interrupted, landed: {}, tried: {}, refs: undefined, sent: undefined, told: undefined };
     interrupted.parent = state.plan.parent;
     if (state.plan.uid)
       interrupted.parentUid = state.plan.uid;
@@ -11583,6 +11614,9 @@ function createNativeMirror(e) {
     if (!interrupted)
       return;
     const listed = new Map(nativeItems(phases).map((item) => [item.content, item.status]).reverse());
+    for (const content of Object.keys(interrupted.sent ?? {}))
+      if (!failed.has(content))
+        delete interrupted.sent[content];
     for (const record of [interrupted.landed, interrupted.tried])
       for (const content of Object.keys(record)) {
         if (failed.has(content))
@@ -11754,7 +11788,7 @@ function createNativeMirror(e) {
   async function loadFresh(job) {
     if (state.plan.local)
       return false;
-    await load(kata.fresh(job), state.plan.workspace);
+    await load(e.perEventProcess ? job : kata.fresh(job), state.plan.workspace);
     return !!state.plan.parent || state.named.length > 0;
   }
   async function todoRefusal(job, op, aim, tasks, assigned) {
@@ -11969,9 +12003,13 @@ function createNativeMirror(e) {
       }, { ctx });
     })(), LIMITS.todoGuardMs);
   }
+  const sending = (content) => {
+    if (interrupted)
+      (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+  };
   const recovery = {
     begin(list) {
-      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.refs ? { refs: { ...interrupted.refs } } : {}, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
+      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.refs ? { refs: { ...interrupted.refs } } : {}, ...interrupted?.sent ? { sent: { ...interrupted.sent } } : {}, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
     },
     freeze() {
       kata.freeze();
@@ -11989,13 +12027,19 @@ function createNativeMirror(e) {
     async recover(ctx, wait) {
       const none = { mark: () => {
         return;
+      }, hold: () => {
+        return;
       } };
       const deadline = now() + wait, left = () => Math.max(0, deadline - now());
       const out = () => state.scope === "down" || state.plan.local;
       if (!interrupted || !main(ctx) || out())
         return none;
+      if (interrupted.parent && !state.plan.parent)
+        await bounded(serial(async () => {
+          return;
+        }), left()).catch(debug);
       const parent = state.plan.parent;
-      if (interrupted.parent && !parent)
+      if (!interrupted || out() || interrupted.parent && !parent)
         return none;
       if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
         if (!state.plan.uid)
@@ -12025,6 +12069,9 @@ function createNativeMirror(e) {
       return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => {
         if (interrupted === record)
           record.told = key;
+      }, hold: () => {
+        if (finished === record)
+          finished = undefined;
       } };
     }
   };
@@ -12043,6 +12090,7 @@ function createNativeMirror(e) {
     made,
     renameRefs,
     recovery,
+    sending,
     mirror,
     mirrorFailed,
     todoResult,
@@ -12990,6 +13038,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     session: () => currentId,
     debug,
     abandoned: options.abandoned,
+    lasting: options.perEventProcess,
+    versions: host.versions,
     minimum: options.minimumKata,
     configured: () => {
       const { sources = {} } = options.settingsReport?.() ?? {};
@@ -13084,6 +13134,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     },
     home,
     executable: options.executable,
+    perEventProcess: options.perEventProcess,
     signals,
     ledger,
     now,
@@ -13213,7 +13264,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           }
         }
         try {
-          await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
+          await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
             out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined };
           } });
           await load(job, cwd);
@@ -13225,7 +13276,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         return out;
       },
       async appendChild(job, child) {
-        const args = [...child.withoutParent ? [] : ["--parent", child.parent], "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
+        const args = [...child.withoutParent ? [] : ["--parent", child.parent], "--project", projectOf(child.parent), "--body", child.body, ...metaArgs(child.meta), "--", child.title];
         const created = await keyedCreate(job, child.key, args, child.workspace);
         if ("deleted" in created)
           return { deleted: created.error };
@@ -14204,7 +14255,8 @@ ${task.content}` : task.ref || task.content;
     });
     return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
   }
-  async function bind(job, ctx, { replay = true, initRef, live, resumed, parkedPrMs, first } = {}) {
+  let restoredOnly = false;
+  async function bind(job, ctx, { replay = true, initRef, live, resumed, parkedPrMs, first, restoreOnly } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -14228,7 +14280,8 @@ ${task.content}` : task.ref || task.content;
     const requested = explicitParent(sources)?.parent;
     state.requestedRef = requested;
     const id = sessionIdOf(ctx);
-    const isNew = currentId !== id, previous = currentId;
+    const previous = restoredOnly ? undefined : currentId, isNew = previous !== id;
+    restoredOnly = false;
     currentId = id;
     const forkedFlags = mem.flagged;
     if (isNew && main(ctx)) {
@@ -14282,7 +14335,7 @@ ${task.content}` : task.ref || task.content;
       mem.linkNotes = new Set(saved.linkNotes);
     }
     state.ownSessions = id && main(ctx) ? [...new Set([id, ...source ? [source] : [], ...saved.lineage])] : [];
-    settlement.restore(snapshot && !source ? snapshot : undefined);
+    settlement.restore(snapshot && !source ? snapshot : undefined, { arm: !restoreOnly });
     if (isNew && !source && id && main(ctx)) {
       const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch));
       delegates.restore(restored, job, live, host.ends?.(id));
@@ -14306,6 +14359,12 @@ ${task.content}` : task.ref || task.content;
       stored = undefined;
     state.held = stored && !state.plan.local ? { ...stored, tasks: saved.parent?.parent === stored.parent ? saved.parent.tasks : [] } : undefined;
     state.restored = true;
+    if (restoreOnly) {
+      if (state.held)
+        state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
+      restoredOnly = true;
+      return;
+    }
     const kataStep = { run: step };
     async function step(job) {
       stepping = true;
@@ -14334,7 +14393,7 @@ ${task.content}` : task.ref || task.content;
       if (choice.parent) {
         const workspace = choice.workspace;
         let refused;
-        const read = (ref) => kata.pin(job, ref, workspace).then(async (qualified) => {
+        const read = (ref) => (options.perEventProcess && void kata.projects(job, workspace).catch(debug), kata.pin(job, ref, workspace)).then(async (qualified) => {
           const { issue } = await kata.show(job, qualified, workspace);
           const reopens = issue.status === "closed" && !isExplicitParent(choice) && (isNew || priorEnded === qualified) && await closedByPlugin(job, qualified, choice.parent, workspace, issue);
           return { qualified, issue, reopens };
@@ -14709,7 +14768,8 @@ ${task.content}` : task.ref || task.content;
     const under = (await kata.show(job, ref, cwd)).parent?.qualified_id;
     return !under || !namesPlanParent(state.plan.parent, state.aliases, under);
   }
-  async function create(job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [], since = 0, order = loadedPhases }) {
+  const metaArgs = (meta = []) => meta.flatMap(([key, value]) => value === undefined ? [] : ["--meta", `${key}=${value}`]);
+  async function create(job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }) {
     refuseUnread([[content, itemRead(job, content)]]);
     const parent = state.plan.parent;
     const due = blockersFor(phase, pool.filter((t) => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map((t) => t.ref);
@@ -14724,20 +14784,23 @@ ${task.content}` : task.ref || task.content;
       ...given === undefined ? [] : ["--body", given],
       "--meta",
       `${META.phase}=${phase}`,
-      "--meta",
-      `${META.status}=pending`,
+      ...meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`],
+      ...owner ? ["--owner", owner] : [],
       "--meta",
       `${META.links}=${due.map((t) => t.uid).join(",") || "none"}`,
       ...markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : [],
       "--label",
       PLAN_LABEL,
       ...state.plan.label ? ["--label", state.plan.label] : [],
+      ...metaArgs(meta),
       ...blockers.flatMap((ref) => ["--blocked-by", ref]),
       ...related ? ["--related", related] : [],
       "--",
       content
     ];
     let key = base, cited, created, deleted;
+    if (!keyed)
+      nativeMirror.sending(content);
     const lookalikes = async (candidates) => isLeadCall(job) || keyed !== undefined ? outsideLookalikes(job, content, candidates, state.plan.workspace, pool) : [];
     for (const spent = new Set;; ) {
       const linkable = [...cites];
@@ -17687,6 +17750,8 @@ ${planText}` : planText;
     currentCtx: () => currentCtx,
     namespace,
     native: !!options.mirror,
+    perEventProcess: !!options.perEventProcess,
+    issuesTitled: (content) => loaded.filter((c) => c.title === content).map((c) => c.uid),
     wholeList: !!options.wholeList,
     wording,
     listName,
@@ -17826,6 +17891,11 @@ ${planText}` : planText;
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
+      async restore(ctx) {
+        see(ctx);
+        await serial((job) => bind(job, ctx, { restoreOnly: true }));
+        return !mem.unqualified.size && !mem.moved;
+      },
       async leave(ctx, { abandon, started } = {}) {
         if (!main(ctx))
           return;
@@ -17879,6 +17949,10 @@ ${planText}` : planText;
         if (inbox === undefined || inbox === (held ?? ""))
           return { text: "", mark: () => ledger.polled(recipient) };
         return { text: !inbox ? INBOX_EMPTY : held ? inboxAgain(inbox, sections.inboxTold) : inbox, mark: () => ledger.polled(recipient, inbox, inboxAt) };
+      },
+      inboxOwed(recipient = LEAD_RECIPIENT) {
+        const { polledAt } = ledger.inbox(recipient);
+        return box.reads() && (polledAt === undefined || now() - polledAt >= box.inboxIntervalMs());
       },
       owes: owing,
       async settle(ctx, signal) {
@@ -18369,6 +18443,7 @@ async function takeLock(lock, id, waitMs, polite) {
       });
   }
 }
+var VERSION_KEPT_MS = 10 * 60000;
 var STATE_VERSION = 1;
 
 class NewerStateError extends Error {
@@ -18439,7 +18514,7 @@ function fileStore(dir) {
       token,
       save: (snapshot) => queued(async () => {
         if (released)
-          return;
+          return false;
         const target = fileOf(id), temporary = `${target}.${unique()}.tmp`;
         await mkdir(dir, { recursive: true });
         await writeFile(temporary, encoded(snapshot()));
@@ -18448,9 +18523,10 @@ function fileStore(dir) {
           await rm(temporary, { force: true }).catch(() => {
             return;
           });
-          return;
+          return false;
         }
-        await rename(temporary, target);
+        await rename(temporary, target).catch(() => rename(temporary, target));
+        return true;
       }),
       release: () => queued(async () => {
         released = true;

@@ -29,6 +29,14 @@ test("nine agents of one run that name nothing each get an item from their label
 		expect((shown.comments ?? []).some((comment: any) => comment.body.includes("Done reading."))).toBe(true);
 	}
 	expect(new Set(made.map(c => (c.metadata ?? {})[KEYS.runAgent])).size).toBe(9);
+	// Who each agent is goes with the create of its item: no write of its own follows.
+	const sent = h.calls.map(c => c.argv.join(" "));
+	expect(sent.filter(line => /\bcreate\b/.test(line) && line.includes(`${KEYS.workflowName}=research`))).toHaveLength(9);
+	expect(sent.filter(line => line.includes("meta set") && [KEYS.run, KEYS.runAgent, KEYS.workflowName, KEYS.name].some(key => line.includes(key)))).toEqual([]);
+	// Nor does any other mark of the assignment: making an item is the one write.
+	expect(sent.filter(line => line.includes("meta set") && [KEYS.subagent, "teammate"].some(key => line.includes(key)))).toEqual([]);
+	const refs = made.map(c => String(c.qualified_id ?? c.short_id));
+	expect(sent.filter(line => / claim /.test(line) && refs.some(ref => line.includes(` claim ${ref} `)))).toEqual([]);
 	// The plan's own items are not touched, and the lead is told once.
 	expect((await itemsOf(h)).filter(c => c.metadata["todo.phase"] !== "Workflow: research").map(c => c.status)).toEqual(["open", "open"]);
 	const told = (await view(h)).split("\n").filter(line => line.includes("Workflow run wf_nine added"));

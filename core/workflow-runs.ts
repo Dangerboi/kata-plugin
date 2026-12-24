@@ -170,7 +170,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	}
 
 	const childArgs = (r: DelegateRecord, issue: NonNullable<DelegateRecord["pluginIssue"]>, workspace: string) => ({
-		parent: issue.shares!, workspace, title: `${nameOf(r)}: ${issue.title}`.slice(0, TITLE_MAX), key: issue.key, run: r.run,
+		parent: issue.shares!, workspace, title: `${nameOf(r)}: ${issue.title}`.slice(0, TITLE_MAX), key: issue.key, meta: ports().identity(r),
 		body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${issue.shares} with the agent that holds it. ${issue.shares} closes only after its children.`,
 	});
 
@@ -193,7 +193,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		let ref = issue.ref;
 		// The ref is kept only once the drop is done: a failed show or close replays the create again, and a record with a ref and no drop would skip this.
 		if (!ref) {
-			if (issue.kind === "item") ref = (await ports().plan.append(job, { title: issue.title, phase: issue.phase, key: issue.key, distinct: true })).ref;
+			if (issue.kind === "item") ref = (await ports().plan.append(job, { title: issue.title, phase: issue.phase, key: issue.key, distinct: true, meta: ports().identity(r) })).ref;
 			else {
 				// A replay naming a parent Kata no longer has (`issue_not_found`) fails before Kata looks up the key, and a deleted item leaves its child open:
 				// the same keyed create without the parent is answered with the original issue (adopted), or finds none when the child is gone too.
@@ -344,11 +344,12 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const title = (r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined })).slice(0, TITLE_MAX);
 			const key = `${r.run}:${r.id}`;
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
-			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true };
+			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };
 			ports().save(job, r);
-			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true });
+			const owner = await ports().guard.actor(job, src.workspace, src.parent);
+			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true, meta: ports().marks(r), owner });
 			if (made.gone) { r.pluginIssue = undefined; return undefined; }
-			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, ref: made.ref };
+			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, ref: made.ref, marked: true };
 			if (parentMarked) {
 				r.parentNamed = parentMarked;
 				ports().notices.tell(keys.parentNamed(r.run!), parentNamedLine(r.run!, parentMarked, true), r.leadSessionId);

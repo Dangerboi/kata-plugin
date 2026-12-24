@@ -140,3 +140,14 @@ test("an init ref naming a closed issue is refused before the plan moves to it",
   const after = await a.core.todo.apply(a.ctx, "view", {});
   expect(after.view?.parent).toBe(open);
 });
+
+test("a restore that asked Kata nothing is no session start: the start after it leaves an automatic parent closed by someone else", async () => {
+  const a = lead();
+  const parent = await a.plan(["Only step"]);
+  for (const child of (await show(parent)).children) await closeWith(child.qualified_id);
+  await closeWith(parent);
+  const b = lead({ entries: a.entries, id: a.id });
+  await b.core.session.restore(b.ctx);
+  await b.core.session.start(b.ctx);
+  expect((await b.view()).view?.parent).toBeUndefined();
+});

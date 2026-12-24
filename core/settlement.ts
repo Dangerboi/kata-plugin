@@ -97,7 +97,8 @@ interface Settlement {
 	owes(): boolean;
 	// A close of a task or ticket is still owed or held.
 	owesClose(): boolean;
-	restore(saved: SettlementSnapshot | undefined): void;
+	// `arm: false` takes the state back and starts no retry timer, for a restore that asks Kata nothing.
+	restore(saved: SettlementSnapshot | undefined, options?: { arm?: boolean }): void;
 }
 
 // Kata takes these evidence kinds only under their own close reason, never under the parent's `--done`.
@@ -545,7 +546,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}),
 		owesClose: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0,
 		owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
-		restore(saved) {
+		restore(saved, { arm = true } = {}) {
 			retries.clear(); autoParents.clear(); pendingCloses.clear(); failures.clear(); flagged.clear(); parentDone.clear(); throttled.clear();
 			deps.held.restore(saved?.held);
 			clearTimer();
@@ -556,7 +557,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			for (const [ref, backoff] of saved.throttled ?? []) throttled.set(ref, backoff);
 			for (const [key, count] of saved.failures ?? []) failures.set(key, count);
 			prune();
-			if (retries.size || throttled.size) schedule();
+			if (arm && (retries.size || throttled.size)) schedule();
 		},
 	};
 }

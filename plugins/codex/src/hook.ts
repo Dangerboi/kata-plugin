@@ -1,4 +1,4 @@
-import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
+import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -129,7 +129,7 @@ async function promptContext(core: any, ctx: any, ledger: Ledger, contract = fal
 
 // What the core owes the lead that no plan change has carried. Asking takes the lines: the core marks them told, in its snapshot and on the delegate records, as it returns them.
 // The entries restored on a deadline do not bring back the marks on the delegate records, so a hook cut off during the wait inside `todo.view` (or the notice's own wait on the update_plan path) can lose the lines. A delegate is owed none.
-async function owedLines(core: any, ctx: any, save: (entries?: CodexState["entries"]) => Promise<void>): Promise<{ text: string; done: () => void }> {
+async function owedLines(core: any, ctx: any, save: (entries?: CodexState["entries"]) => Promise<unknown>): Promise<{ text: string; done: () => void }> {
   if (agentId) return { text: "", done: () => undefined };
   const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as CodexState["entries"];
   atDeadline.save = () => save(held);
@@ -276,7 +276,7 @@ async function run() {
       atDeadline.save = () => save(held);
       try {
         // `deferTold`: a delegate's finding or notice the result carries is marked told by `ack`, beside the other marks, not as it is read.
-        const { notice, ack } = await core.todo.result(ctx, next, { applies: true, deferTold: true });
+        const { notice, ack } = await core.todo.result(ctx, state.plans, { applies: true, deferTold: true });
         const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
         const inbox = await core.session.inboxDue(ctx, LEAD_RECIPIENT);
         // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
@@ -291,7 +291,13 @@ async function run() {
         await end(held).catch(() => undefined);
         throw error;
       }
-    }, (state, _ledger, root) => { state.plans = next; root.todo.recovery.begin(next); });
+    }, (state, _ledger, root) => {
+      // A list accepted after this one is already recorded: it stands, and is the one mirrored.
+      if (STARTED < planAt(state)) return;
+      state.plans = next;
+      state.planAt = STARTED;
+      root.todo.recovery.begin(next);
+    });
     return;
   }
 
@@ -398,21 +404,27 @@ async function run() {
   if (name === "Stop") {
     const signal = hookSignal(name);
     if (event.stop_hook_active === true) {
-      await withCore(event, async (core, ctx) => {
+      await withCore(event, async (core, ctx, _state, _save, root) => {
+        if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
         await core.session.settle(ctx, signal);
       });
       return;
     }
-    await withCore(event, async (core, ctx, _state, save) => {
+    await withCore(event, async (core, ctx, _state, save, root) => {
+      // A list no pass has finished reaches Kata before the plan is judged.
+      const gap: { line?: string; mark(): void; hold(): void } = agentId ? { mark: () => undefined, hold: () => undefined } : await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
       const reminder = await core.session.stop(ctx, assistantMessage(String(event.last_assistant_message ?? "")), { signal });
       // Out of time before the turn could be judged: nothing is decided, and the next Stop tries again.
-      if (signal.aborted && !reminder) return;
+      if (signal.aborted && !reminder) { gap.hold(); return; }
+      // A Stop that does not block says nothing to the model: the gap is left for the next prompt.
+      if (!reminder) gap.hold();
       if (reminder) {
         const inbox = await core.session.inboxDue(ctx, recipient);
         const owed = await owedLines(core, ctx, save);
         inbox.mark();
         owed.done();
-        output = { decision: "block", reason: [reminder, owed.text, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
+        gap.mark();
+        output = { decision: "block", reason: [reminder, gap.line, owed.text, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
       }
       await save();
     });
@@ -432,6 +444,7 @@ async function run() {
     }
     await withCore(event, async (core, ctx, _state, _save, root) => {
       root.delegates.releaseAll();
+      if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 1_500));
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({
         ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(0, 800),
@@ -449,6 +462,11 @@ const reservesSpawn = () => tool === SPAWN && !agentId && (unreadable || (typeof
 const keepStop = (outcome?: "waiting" | "failed"): Promise<boolean> => name === "SubagentStop" && !!agentId
   ? spillStop(rootId, { agent: agentId, text: String(event.last_assistant_message || "").trim(), ...turnId ? { turn: turnId } : {}, ...typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? { rollout: event.agent_transcript_path } : {} }, outcome).then(() => true, () => false)
   : Promise.resolve(false);
+// The accepted list a lead's PostToolUse did not get to record goes to the session's next hook the same way.
+const keepAccepted = (): Promise<boolean> => {
+  const list = name === "PostToolUse" && tool === "update_plan" && !agentId && event.tool_response === PLAN_UPDATED ? planOf(inputOf.plan) : undefined;
+  return list ? keepPlan(rootId, list).then(() => true, () => false) : Promise.resolve(false);
+};
 const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || reservesSpawn() || (!!agentId && (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? ""));
 
 // The answer slot: before any work starts it holds the fail-safe answer (a guarded tool refused, anything else no answer), and the work only replaces it.
@@ -478,6 +496,7 @@ async function finish(late: boolean, failure?: string): Promise<void> {
     else atDeadline.freeze?.();
     // A stop cut off before its report was applied leaves it for the session's next hook, lock-free.
     if (await keepStop()) notes.push(`kata-codex: the ${name} hook's report is kept for the session's next hook.\n`);
+    await keepAccepted();
     notes.push(failure !== undefined
       ? `kata-codex: the ${name} hook failed: ${failure}; it tried to save what it had changed.\n`
       : `kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);
@@ -509,9 +528,9 @@ catch (error) {
     notes.push(`kata-codex: the ${name} hook for ${tool} failed: ${message}\n`);
   } else if (error instanceof LockTimeout) {
     // A stop's report is kept for a later hook of the session that takes it in.
-    const kept = await keepStop();
+    const kept = await keepStop(), keptList = await keepAccepted();
     // Say what this hook did not do, since Kata never sees it.
-    notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.${kept ? " The report is kept for the session's next hook." : ""}\n`);
+    notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.${kept ? " The report is kept for the session's next hook." : ""}${keptList ? " The plan is kept for the session's next hook." : ""}\n`);
   } else notes.push(`${message}\n`);
 }
 decided = true;

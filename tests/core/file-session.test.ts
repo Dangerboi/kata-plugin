@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fsp from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createOwed, fileStore, LockTimeout } from "../../core/file-session";
@@ -258,4 +259,31 @@ test("a polite acquire waits for a polling waiter and the waiter wins the lock",
     await winner.release();
     await polite;
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a save says whether it landed: one refused because the lock was given up does not", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const lock = await store.acquire("s", 1_000);
+    expect(await lock.save(() => ({}))).toBe(true);
+    lock.freeze();
+    expect(await lock.save(() => ({}))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a save whose rename is refused once, as Windows does over a file being read, is tried again", async () => {
+  const dir = folder(), store = fileStore(dir);
+  const real = fsp.rename;
+  let refused = false;
+  const renaming = spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+    if (!refused && String(to) === store.fileOf("s")) { refused = true; throw Object.assign(new Error("EPERM"), { code: "EPERM" }); }
+    return real(from, to);
+  });
+  try {
+    const lock = await store.acquire("s", 1_000);
+    expect(await lock.save(() => ({ marker: "kept" }))).toBe(true);
+    await lock.release();
+    expect(refused).toBe(true);
+    expect((await store.load<{ marker: string }>("s")).value?.marker).toBe("kept");
+  } finally { renaming.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
 });

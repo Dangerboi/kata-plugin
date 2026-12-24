@@ -126,6 +126,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A Workflow item closes with "its report is on this issue" only when there is one. Thanks to @salmonumbrella ([#719](https://github.com/Dangerboi/kata-plugin/issues/719)).
 - The close of a Workflow agent's item is recorded under the agent's name, also when it was held back. Thanks to @salmonumbrella ([#773](https://github.com/Dangerboi/kata-plugin/issues/773)).
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
+- The item of a Workflow agent is made with one Kata call instead of several. Thanks to @salmonumbrella ([#746](https://github.com/Dangerboi/kata-plugin/issues/746)).
 
 #### Inbox and attention
 

@@ -24,7 +24,7 @@ export type RawEnd = { id: string; end: string; outcome: DelegateOutcome; report
 // An issue a host's run plug-in made for an agent of its own. `child`: the agent shares the plan item `shares` with the agent that holds it and works `ref`, a child issue made under it
 // when the agent is decided. `item`: the agent named no item, so a plan item was made from its label. `key`: the idempotency key of the create; `asked`: the create went out and its answer
 // is not known yet, so the settle replays it under its key and drops what it finds.
-type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?: string; phase?: string; asked?: true; ref?: string; closed?: true; told?: true };
+type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?: string; phase?: string; asked?: true; marked?: true; ref?: string; closed?: true; told?: true };
 
 // `expires` is the lead's claim deadline, which the assignment drops. Absent in a restore point saved by an earlier version.
 // `children`: the open sub-items an earlier agent on the item made, which the assignment moved to this one, with the teammate each had.
