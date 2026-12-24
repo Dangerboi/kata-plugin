@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Plans
 
 - A blocked task can wait for several pull requests (`pr:` evidence may repeat, up to 10) and closes once all of them are merged. Thanks to @salmonumbrella ([#507](https://github.com/Dangerboi/kata-plugin/issues/507)).
-- A new item that Kata finds alike an open issue is linked to it as related, and the agent is told which. This also holds for items made for a subagent. Thanks to @salmonumbrella ([#329](https://github.com/Dangerboi/kata-plugin/issues/329), [#330](https://github.com/Dangerboi/kata-plugin/issues/330)).
+- A new item that Kata finds alike an open issue is linked to it as related, and the agent is told which. A closed issue of the same title is named too, but not linked. This also holds for items made for a subagent. Thanks to @salmonumbrella ([#329](https://github.com/Dangerboi/kata-plugin/issues/329), [#330](https://github.com/Dangerboi/kata-plugin/issues/330)).
 
 #### Status
 
@@ -19,13 +19,14 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Contract
 
-- A subagent is told how to clear a handled inbox request, and to write its Kata command out instead of keeping it in a variable. Thanks to @salmonumbrella ([#508](https://github.com/Dangerboi/kata-plugin/issues/508), [#800](https://github.com/Dangerboi/kata-plugin/issues/800)).
+- A subagent is told to write its Kata command out instead of keeping it in a variable. Thanks to @salmonumbrella ([#508](https://github.com/Dangerboi/kata-plugin/issues/508)).
 
 #### Plans
 
 - A project name from `.kata.toml` is used exactly as written, spaces included (unless it starts with a dash). Open plans left in the project an earlier version named (`My-Project` for `My Project`) are told once, with the `kata move` commands. Under `KATA_DEFAULT_PROJECT`, a folder or repository name that would lose letters in its label, or has none, gets a short digest (`café` was `caf`, now `caf-1a2b3c4d`), so a filter on the old label misses new plans. Thanks to @salmonumbrella ([#792](https://github.com/Dangerboi/kata-plugin/issues/792)).
 - Claiming another issue once the plan is finished moves the plan there, in the same session. While something is open, waits on a pull request or runs in a subagent, the plan stays and the agent is told what keeps it. Thanks to @salmonumbrella ([#758](https://github.com/Dangerboi/kata-plugin/issues/758), [#759](https://github.com/Dangerboi/kata-plugin/issues/759), [#496](https://github.com/Dangerboi/kata-plugin/issues/496)).
 - An item that somebody else owns stays in the plan with its owner's name, out of the reminders and automatic starts. The agent can start others, may leave it out of its list, and is not told to close it. The plan's parent stays open until it is closed, and such an item does not keep the plan from moving on. Thanks to @salmonumbrella ([#743](https://github.com/Dangerboi/kata-plugin/issues/743), [#812](https://github.com/Dangerboi/kata-plugin/issues/812)).
+- A forked session goes on with the plan of the session it was forked from, instead of starting a plan of its own.
 - A session that is resumed or forked after its plan was finished goes on under the same parent: the automatic parent the plugin closed is opened again for new work. One a person closed stays closed. Thanks to @salmonumbrella ([#756](https://github.com/Dangerboi/kata-plugin/issues/756), [#761](https://github.com/Dangerboi/kata-plugin/issues/761), [#762](https://github.com/Dangerboi/kata-plugin/issues/762), [#802](https://github.com/Dangerboi/kata-plugin/issues/802), [#814](https://github.com/Dangerboi/kata-plugin/issues/814)).
 
 ### Fixed
@@ -56,7 +57,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - `docbank:` evidence is described as a path inside Docbank, and an error for a path Docbank does not have says so. Thanks to @salmonumbrella ([#518](https://github.com/Dangerboi/kata-plugin/issues/518)).
 - The reason of a dropped item no longer ends in two full stops in the texts the plugin writes. Thanks to @salmonumbrella ([#791](https://github.com/Dangerboi/kata-plugin/issues/791)).
 - The note that a cited test never succeeded is right for tests run in a subshell, quoted or continued over lines, and silent when the plugin could not keep a long command. A run in one folder no longer stands for a test cited in another. Thanks to @salmonumbrella ([#567](https://github.com/Dangerboi/kata-plugin/issues/567), [#684](https://github.com/Dangerboi/kata-plugin/issues/684), [#765](https://github.com/Dangerboi/kata-plugin/issues/765)).
-- A `done` that cites a test the plugin never saw succeed says so, as a `kata close` in the shell does. Thanks to @salmonumbrella ([#568](https://github.com/Dangerboi/kata-plugin/issues/568)).
+- A `completed` that cites a test the plugin never saw succeed says so, as a `kata close` in the shell does. Thanks to @salmonumbrella ([#568](https://github.com/Dangerboi/kata-plugin/issues/568)).
 - With Kata's close throttle on, a delayed close no longer stops the closes after it, and is reported as delayed instead of refused or left out. Thanks to @salmonumbrella ([#768](https://github.com/Dangerboi/kata-plugin/issues/768), [#769](https://github.com/Dangerboi/kata-plugin/issues/769)).
 - Finishing an item of a ticket that has an open sub-issue outside the plan says that the ticket stays open, and which sub-issue holds it. Thanks to @salmonumbrella ([#754](https://github.com/Dangerboi/kata-plugin/issues/754)).
 - The comment of a `completed` that closes a ticket is written with the close, so a refused close leaves none. Thanks to @salmonumbrella ([#603](https://github.com/Dangerboi/kata-plugin/issues/603), [#604](https://github.com/Dangerboi/kata-plugin/issues/604)).
@@ -70,15 +71,15 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - A new step on a ticket whose status reads completed sets it back to pending. Thanks to @salmonumbrella ([#528](https://github.com/Dangerboi/kata-plugin/issues/528)).
 - Sending a ticket step back to pending no longer claims a ticket nobody holds. Thanks to @salmonumbrella ([#540](https://github.com/Dangerboi/kata-plugin/issues/540)).
 - The result of `kata claim --ttl` says when the plugin removes the expiry. Thanks to @salmonumbrella ([#543](https://github.com/Dangerboi/kata-plugin/issues/543)).
-- The agent is told once when a pull request a task waits on was closed without merging, whether GitHub or Kata's `work.pr_state` says so. Thanks to @salmonumbrella ([#532](https://github.com/Dangerboi/kata-plugin/issues/532), [#605](https://github.com/Dangerboi/kata-plugin/issues/605)).
+- The agent is told once when a pull request a task waits on was closed without merging, whether GitHub or Kata's `work.pr_state` says so, and when `work.pr_state` records one as merged. Thanks to @salmonumbrella ([#532](https://github.com/Dangerboi/kata-plugin/issues/532), [#605](https://github.com/Dangerboi/kata-plugin/issues/605)).
 - Every pull request that tasks wait on is checked over successive session starts, not only the first ten. Thanks to @salmonumbrella ([#553](https://github.com/Dangerboi/kata-plugin/issues/553)).
 - Replacing or removing `work.pr_url` updates what the task says it waits for. Thanks to @salmonumbrella ([#524](https://github.com/Dangerboi/kata-plugin/issues/524)).
 - When two steps of one ticket wait for different pull requests, finishing one leaves the ticket waiting for the other. Thanks to @salmonumbrella ([#555](https://github.com/Dangerboi/kata-plugin/issues/555)).
-- A storage error while a session is archived or suspended no longer loses its saved plan. Thanks to @salmonumbrella ([#690](https://github.com/Dangerboi/kata-plugin/issues/690)).
 - A first plan made after Kata went away is kept in the session and written once Kata answers. Thanks to @salmonumbrella ([#797](https://github.com/Dangerboi/kata-plugin/issues/797)).
 - A folder linked to a Kata project during the session is noticed. Thanks to @salmonumbrella ([#579](https://github.com/Dangerboi/kata-plugin/issues/579)).
 - A claim Kata refused is no longer taken as made when the same command prints the issue afterwards. Thanks to @salmonumbrella ([#639](https://github.com/Dangerboi/kata-plugin/issues/639)).
-- A `kata claim` whose ref is in a shell variable, or that is piped, becomes the plan parent when its output shows the claim; otherwise the agent is told how to claim it. Thanks to @salmonumbrella ([#738](https://github.com/Dangerboi/kata-plugin/issues/738), [#783](https://github.com/Dangerboi/kata-plugin/issues/783)).
+- A `kata claim` whose ref is in a shell variable becomes the plan parent when its output shows which issue it claimed; otherwise the agent is told how to claim it. Thanks to @salmonumbrella ([#738](https://github.com/Dangerboi/kata-plugin/issues/738)).
+- A `kata claim` that does not become the plan parent, such as a piped one, is named in the next `todowrite` result, with the reason. Thanks to @salmonumbrella ([#783](https://github.com/Dangerboi/kata-plugin/issues/783)).
 - Cancelling, removing or renaming an item a subagent works on is refused with the reason, instead of being ignored. Thanks to @salmonumbrella ([#749](https://github.com/Dangerboi/kata-plugin/issues/749)).
 - Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
 - A `ref` on a later `todowrite`, which cannot move the plan, is answered with a line that says so instead of being ignored. Thanks to @salmonumbrella ([#766](https://github.com/Dangerboi/kata-plugin/issues/766)).
@@ -95,7 +96,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
 - The line for a subagent that worked no item says it reported on the plan's parent, not that it finished it. Thanks to @salmonumbrella ([#496](https://github.com/Dangerboi/kata-plugin/issues/496)).
-- One marker decides what a subagent works on: with a `task: <ref>` or `Kata task: <title>` line, every other title and ref in its text is context, also when that item is held. Thanks to @salmonumbrella ([#721](https://github.com/Dangerboi/kata-plugin/issues/721)), [#563](https://github.com/Dangerboi/kata-plugin/issues/563).
+- One marker decides what a subagent works on: with a `task: <ref>` or `Kata task: <title>` line, every other title and ref in its text is context, also when that item is held. Thanks to @salmonumbrella ([#721](https://github.com/Dangerboi/kata-plugin/issues/721), [#563](https://github.com/Dangerboi/kata-plugin/issues/563)).
 - A subagent whose prompt or description is exactly an item's title or ref works that item, however short the title; when the two name different items, the spawn is refused. Quotes of other scripts («…», 「…」) count as quotes. Thanks to @salmonumbrella ([#720](https://github.com/Dangerboi/kata-plugin/issues/720)).
 - A spawn that names two items whose titles overlap, each quoted on its own, is refused as naming two instead of taking the longer one. Thanks to @salmonumbrella ([#696](https://github.com/Dangerboi/kata-plugin/issues/696)).
 - A question a subagent leaves in `work.attention` (`needs-human` or `stuck`, with its message) stays when the subagent ends, until it works again; the hand-back still adds its comment, label and notice. Thanks to @salmonumbrella ([#809](https://github.com/Dangerboi/kata-plugin/issues/809)).
@@ -103,10 +104,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - A finished subagent's review mark goes only once the subagent works again (its first tool call), not when it is asked a question. Thanks to @salmonumbrella ([#717](https://github.com/Dangerboi/kata-plugin/issues/717)).
 - When a subagent's only report was a question and it then closes its item without a comment, its last report is added. Thanks to @salmonumbrella ([#737](https://github.com/Dangerboi/kata-plugin/issues/737)).
 - A subagent's `kata inbox` reads its own address, and its reads with `--all` or `--project-id` run without an added `--project` or `--workspace`. Thanks to @salmonumbrella ([#799](https://github.com/Dangerboi/kata-plugin/issues/799), [#813](https://github.com/Dangerboi/kata-plugin/issues/813)).
-- "Leave every (or any, or all) Kata issue open" in a subagent's task keeps its issue open, as "leave the Kata issue open" does. Thanks to @salmonumbrella ([#551](https://github.com/Dangerboi/kata-plugin/issues/551)).
+- "Leave every (or any, or all) Kata issue open" in a subagent's task keeps its issue open, as "leave the Kata issue open" does. A condition ("if you leave the Kata issue open") or a question no longer does. Thanks to @salmonumbrella ([#551](https://github.com/Dangerboi/kata-plugin/issues/551)).
+- The `needs-review` label of a handed-back item goes when the lead starts the item or another subagent takes it up, not only when it is closed.
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 - A follow-up that says nothing no longer reports the previous run's answer again. Thanks to @salmonumbrella ([#649](https://github.com/Dangerboi/kata-plugin/issues/649)).
+- A follow-up sent before the plugin has handled the end of the subagent's earlier run no longer loses that run's answer.
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
 - Two `subagent` calls with the same prompt no longer get each other's item: they are told apart by their description, and where nothing tells them apart the subagent runs untracked and the lead is told. Thanks to @salmonumbrella ([#856](https://github.com/Dangerboi/kata-plugin/issues/856)).
@@ -117,8 +120,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Inbox and attention
 
-- A second teammate's request on the same issue in the same words is delivered. Thanks to @salmonumbrella ([#620](https://github.com/Dangerboi/kata-plugin/issues/620)).
-- An inbox read that failed, or an address Kata has not named yet, is not reported as an emptied inbox. Thanks to @salmonumbrella ([#687](https://github.com/Dangerboi/kata-plugin/issues/687)).
 - A `needs-human` or `stuck` mark that a person or another tool set or edited stays through start, block, done, drop, resume and the session's end. The agent is told that the question stands. Thanks to @salmonumbrella ([#529](https://github.com/Dangerboi/kata-plugin/issues/529), [#564](https://github.com/Dangerboi/kata-plugin/issues/564)).
 - The first new verdict is delivered also when the first lookup of the event log failed. Thanks to @salmonumbrella ([#627](https://github.com/Dangerboi/kata-plugin/issues/627)).
 
@@ -129,7 +130,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Status
 
 - The status gives Kata's own reason when its hook settings could not be read, instead of the first 80 characters of an error. Thanks to @salmonumbrella ([#748](https://github.com/Dangerboi/kata-plugin/issues/748)).
+- A `kata close` with another command behind it labels the session in AgentsView when its output, or the session Kata recorded with it, shows that it worked. Thanks to @salmonumbrella ([#805](https://github.com/Dangerboi/kata-plugin/issues/805)).
 - `/kata refresh` says when a ticket could not be read, and which. Thanks to @salmonumbrella ([#697](https://github.com/Dangerboi/kata-plugin/issues/697)).
+
+#### Saved state
+
+- A storage error while a session is archived or suspended no longer loses its saved plan. Thanks to @salmonumbrella ([#690](https://github.com/Dangerboi/kata-plugin/issues/690)).
 
 ## [3.3.0] - 2026-12-20
 

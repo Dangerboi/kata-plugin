@@ -33,7 +33,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       # The tested Claude Code in docs/how-to/install.md (Compatibility).
-      CLAUDE_CODE_VERSION: "2.1.337"
+      CLAUDE_CODE_VERSION: "2.1.358"
       DISABLE_AUTOUPDATER: "1"
       DISABLE_UPDATES: "1"
     steps:

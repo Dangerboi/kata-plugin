@@ -2,16 +2,16 @@
 type: Guide
 title: Bind a session to an existing Kata issue
 description: How to make an existing open Kata issue a session's plan parent with KATA_REF, /todo ref, a kata claim from the lead's shell or the OpenCode ref option.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-24T00:54:31Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
 ---
 
 # Bind work to an issue
 
 The main ways to bind an existing open issue to a session:
 
-- Set `KATA_REF=example#abcd` before launching the harness (on OpenCode only with `opencode --standalone`; otherwise use the plugin's `ref` option). Use a qualified ref when projects could be ambiguous. This is an explicit parent: the plugin never closes it automatically.
+- Set `KATA_REF=example#abcd` before launching the harness (on OpenCode only with `opencode --standalone`; otherwise use the plugin's `ref` option, which dsh has too). Use a qualified ref when projects could be ambiguous. This is an explicit parent: the plugin never closes it automatically.
 - On oh-my-pi, pi and Claude Code, type `/todo ref example#abcd`: the issue becomes the plan parent at once and the plan items under it load. Its other open sub-issues (made by hand, say) are not loaded: the agent's next `todo` result names up to three of them, and it works one by naming it as a ticket item (`<ref>: <action>`). A new item that looks like an open issue outside the plan is still made, linked to it as `related`, and named in the same way. It sets the parent of the session's first plan only, and `KATA_REF` wins.
-- On oh-my-pi, pi, Claude Code, dsh and OpenCode, run `kata claim example#abcd` from the lead session's shell. The plugin binds it only when the command's success proves the claim:
+- On every host, run `kata claim example#abcd` from the lead session's shell. The plugin binds it only when the command's success proves the claim:
   - `cd repo && kata claim example#abcd` and `make && kata claim example#abcd` bind.
   - `kata claim example#abcd; next` binds nothing, because the command's exit status is `next`'s, not the claim's; `make; kata claim example#abcd` binds.
   - `kata claim example#abcd | tee log` binds nothing.
@@ -19,7 +19,7 @@ The main ways to bind an existing open issue to a session:
 
   You can also use the plugin's `ref` option or `todowrite`'s top-level `ref` (OpenCode), or name the ticket in the plan (`<project>#<short_id>: <action>`).
 
-  A claim that did not bind is not lost. When the lead has no plan yet and starts an untracked delegate, the plugin looks at the claims it saw (piped, chained with `;`, or that timed out or hit a daemon error) and adopts the newest one that Kata shows open and owned by the session's actor and teammate as the plan parent, instead of making an automatic parent. It does not when `KATA_REF` is set or the plan already has items. On Claude Code the lead is also told once, on the `Bash` result of the claim, that it did not bind, with the fix: `todo init` with `ref`, or the bare `kata claim`. Elsewhere that line comes in the next `todo` result (`todowrite` on OpenCode, `todo_write` on dsh). A claim of a ticket the plugin's own refusal told the lead to claim (assigned to it on its Kata page, Kata 0.27.0 and later) is never adopted this way, and gets no line saying it did not bind: the lead keeps it as its own work.
+  A claim that did not bind is not lost. When the lead has no plan yet and starts an untracked delegate, the plugin looks at the claims it saw (piped, chained with `;`, or that timed out or hit a daemon error) and adopts the newest one that Kata shows open and owned by the session's actor and teammate as the plan parent, instead of making an automatic parent. It does not when `KATA_REF` is set or the plan already has items. On Claude Code the lead is also told once, on the `Bash` result of the claim, that it did not bind, with the fix: `todo init` with `ref`, or the bare `kata claim`. Elsewhere that line comes in the next `todo` result (`todowrite` on OpenCode, `todo_write` on dsh, `update_plan` on Codex, `todo_list` on Hermes). A claim of a ticket the plugin's own refusal told the lead to claim (assigned to it on its Kata page, Kata 0.27.0 and later) is never adopted this way, and gets no line saying it did not bind: the lead keeps it as its own work.
 
 A delegate's task binds the plan item or ticket it names by its exact title in quotes or its qualified ref; for work with no item yet, a line `Kata task: <title>` makes the item and binds it (see [Track Workflow agents](track-workflow-agents.md)). To cite other issues for reading, mark the one it works: write `task: <project>#<id>` as the only marker; every other title and ref is then context only. See [Work a ready queue](work-a-ready-queue.md).
 
