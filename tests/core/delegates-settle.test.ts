@@ -646,7 +646,7 @@ test("a run that `woken` reports and that ends behind the slow start of the run 
   expect((await bodies(view.issue.qualified_id ?? view.issue.short_id)).join("\n")).toMatch(/Second words\.[^]*Third words\./);
 });
 
-test("a run that ends for good after its idle turn was settled, and before its wake ran, is handed back with its report", async () => {
+for (const next of [undefined, "woken", "start"] as const) test(`a run that ends for good after its idle turn was settled, and before its wake ran, ${next ? `leaves the item to the run \`${next}\` reports next` : "is handed back with its report"}`, async () => {
   const text = "Build the background widget", other = "Build the neighbour widget";
   const a = lead(); const parent = await a.plan([text, other, "Lead step"]);
   const ref = await childRef(parent, text), otherRef = await childRef(parent, other);
@@ -661,9 +661,16 @@ test("a run that ends for good after its idle turn was settled, and before its w
   first.resolve();
   await reached.promise;
   events.push(a.delegates.exit("background", { outcome: "completed", report: "The build passed." }));
+  if (next === "woken") events.push(a.delegates.woken("background"));
+  if (next === "start") events.push(a.delegates.start({ id: "background", sessionId: "background", leadSessionId: a.id, text: "Go on." }));
   second.resolve();
   await Promise.all(events);
   fault.holding = undefined;
+  if (next) {
+    expect((await show(ref)).issue.metadata.teammate).not.toBe(LEAD);
+    await a.delegates.exit("background", { outcome: "completed", report: "Nothing to add." });
+    expect((await bodies(ref)).join("\n")).toContain("Nothing to add.");
+  }
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.metadata.teammate).toBe(LEAD);

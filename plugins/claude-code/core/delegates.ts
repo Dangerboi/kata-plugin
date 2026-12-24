@@ -297,7 +297,8 @@ export interface Delegates {
 	retryAssignment(delegate: string | StoredDelegate, options?: { wake?: boolean }, within?: Job): Promise<void>;
 	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
 	// A record is the delegate's own, as in `used`.
-	woken(delegate: string | StoredDelegate, within?: Job): Promise<void>;
+	// `run`: the number `begins` gave it.
+	woken(delegate: string | StoredDelegate, within?: Job, run?: number): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	offersTodo(ctx: any): boolean;
 	unassigned(ctx: any): string;
@@ -1657,7 +1658,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const idleTeammate = (r: DelegateRecord) => idles(r) && r.state === "assigned" && r.exited === "completed";
 	// An exit not yet settled is taken back. A teammate's idle first posts its report: no wake drops a turn's.
 	// `run`: the run that goes on. An exit of its own, noted meanwhile, stands.
-	async function takeBackExit(job: Job, r: DelegateRecord, run = r.runNo ?? 0) {
+	async function takeBackExit(job: Job, r: DelegateRecord, run: number) {
 		if (!r.exited || exitIsOf(r, run)) return;
 		if (idleTeammate(r)) {
 			try {
@@ -1680,13 +1681,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// settle running or queued is not undone half way. An exit that never settled is taken back and the delegate keeps what it
 	// holds; an ended record starts again on its issue, or as untracked again with the parent its report went on. One the settle left with
 	// nothing to resume starts over.
-	async function wake(job: Job, event: Started, r: DelegateRecord) {
-		if (!FINAL.has(r.state)) await takeBackExit(job, r);
+	async function wake(job: Job, event: Numbered<Started>, r: DelegateRecord, run = event.runNo ?? r.runNo ?? 0) {
+		if (!FINAL.has(r.state)) await takeBackExit(job, r, run);
 		// Also after a take-back that settled an idle turn's exit (the issue was no longer the delegate's): the run that goes on starts from the finished record.
 		if (FINAL.has(r.state)) {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= (r.runNo ?? 0), lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+			Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
 					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
 					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
 					: { state: "started", restore: undefined, error: undefined });
@@ -1707,8 +1708,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// and not for the lead's whole queue; and each record's wake, which every later event of the record waits for, so none is
 	// lost to the wake's reset or taken for the earlier run's.
 	// Keyed by the record, not its id: two lead sessions' delegates may share an id.
-	// `idleWaking`: the wake of one whose exit is an idle turn's, which its events do not wait for while that exit stands (see `deliver`).
+	// `idleWaking`: the wake of one whose exit is an idle turn's (see `ahead`).
 	const assigning = new Map<DelegateRecord, Promise<void>>(), waking = new Map<DelegateRecord, Promise<void>>(), idleWaking = new Map<DelegateRecord, Promise<void>>();
+	// What every report on a record waits for, so they are handled in the order they came: its queued wake. While an idle turn's exit stands, the next end
+	// is noted beside it (`queuedExit`); once that exit is settled, the wake queued behind the settle comes first, or it would take the next end back.
+	const ahead = (r: DelegateRecord) => waking.get(r) ?? (r.exited && idleTeammate(r) ? undefined : idleWaking.get(r));
 	function track(queued: Map<DelegateRecord, Promise<void>>, r: DelegateRecord, work: Promise<void>): Promise<void> {
 		queued.set(r, work);
 		void work.then(() => { if (queued.get(r) === work) queued.delete(r); });
@@ -1733,8 +1737,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const exitIsOf = (r: DelegateRecord, run: number) => !!r.exited && (exitRun.get(r) ?? -1) >= run;
 	// An exit the plugin judges by itself, not one the host reported.
 	function judgeExit(r: DelegateRecord, outcome: DelegateOutcome) { r.exited = outcome; exitRun.set(r, endRun(r)); }
-	const isFirstTool = (r: DelegateRecord, run: number) => !r.ranTool || (r.toolRun ?? run) < run;
-	function open(job: Job, event: Started, held?: DelegateRecord): Promise<void> {
+	// An agent that went idle goes on with the same work: its next turns take no marks off.
+	const isFirstTool = (r: DelegateRecord, run: number) => !r.ranTool || (!r.idled && (r.toolRun ?? run) < run);
+	function open(job: Job, event: Numbered<Started>, held?: DelegateRecord): Promise<void> {
 		env.began();
 		const known = held ?? env.store.get(event.id);
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
@@ -1812,10 +1817,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function deliver(event: Numbered<DelegateEvent | NextUse>, job: Job): Promise<void> {
 		const held = event.record as DelegateRecord | undefined;
 		const known = held ?? env.store.get(event.id);
-		// An end is noted beside the idle exit it follows (`queuedExit`). Once that exit is settled it waits for the wake queued behind the settle, or the wake would take it back.
-		const besideIdle = event.type !== "exited" && event.type !== "reported" || (!!known?.exited && idleTeammate(known));
-		const woken = known && (waking.get(known) ?? (besideIdle ? undefined : idleWaking.get(known)));
-		if (woken) return woken.then(() => deliver(event, job));
+		const pending = known && ahead(known);
+		if (pending) return pending.then(() => deliver(event, job));
 		if (event.type === "started") { const { record: _held, ...start } = event; return open(job, start, held); }
 		const firstTool = event.type === "ranTool" && !!known && isFirstTool(known, event.runNo ?? 0);
 		// Read before the event is noted, which can clear `itemDue`.
@@ -1850,10 +1853,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// A run of the delegate, already numbered, goes on with its record. It waits for an earlier wake as every event does, in the order they came.
 	function goOn(delegate: string | StoredDelegate, run: number, within: Job): Promise<void> {
-		const r = resolve(delegate), pending = r && waking.get(r);
+		const r = resolve(delegate), pending = r && ahead(r);
 		if (pending) return pending.then(() => goOn(delegate, run, within));
 		if (!r || exitIsOf(r, run)) return Promise.resolve();
-		if (FINAL.has(r.state)) return open(within, startedOf(r, ""), r);
+		if (FINAL.has(r.state)) return open(within, { ...startedOf(r, ""), runNo: run }, r);
 		if (!r.exited) return Promise.resolve();
 		// In the queue, behind the settle of the exit it takes back. The settle of an idle turn's exit leaves the delegate its issue, and an end that comes after this is queued on it (`queuedExit`); any other settle
 		// can finish the record, so the run that goes on starts it again, and its end waits for that as for every wake.
@@ -1864,10 +1867,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const now = typeof delegate === "string" ? env.store.get(delegate) : r;
 			if (!now) return;
 			// An idle settle that already recorded the end of the run that goes on leaves nothing to wake.
-			if (FINAL.has(now.state)) { if (idle ? !endedSince.has(now) && !now.queuedExit : now.exited) await wake(queued, startedOf(now, ""), now); return; }
+			if (FINAL.has(now.state)) { if (idle ? !endedSince.has(now) && !now.queuedExit : now.exited) await wake(queued, startedOf(now, ""), now, run); return; }
 			await takeBackExit(queued, now, run);
 			// The idle settle finished the record: the run that goes on wakes it.
-			if (FINAL.has(now.state)) await wake(queued, startedOf(now, ""), now);
+			if (FINAL.has(now.state)) await wake(queued, startedOf(now, ""), now, run);
 			else if (undecided(now)) await assign(queued, now);
 		}, within).catch(env.debug);
 		return idle ? track(idleWaking, r, track(assigning, r, work)) : track(waking, r, work);
@@ -1877,7 +1880,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const r = resolve(delegate);
 		// While a wake is queued, `ranTool` is still the earlier run's: the event waits for the wake and counts for the new run.
 		const queued = !!r && waking.has(r), of = run ?? r?.runNo ?? 0;
-		if (!r || (!isFirstTool(r, of) && !queued)) return Promise.resolve();
+		if (!r) return Promise.resolve();
+		if (!isFirstTool(r, of) && !queued) { r.toolRun = Math.max(of, r.toolRun ?? 0); return Promise.resolve(); }
 		const done = deliver({ type: "ranTool", id: r.id, ...(typeof delegate === "string" ? {} : { record: r }), runNo: of }, within);
 		// A follow-up's first tool use waits for the marks to come off, so they are off before that tool writes. A slow Kata holds the tool
 		// only so long, and then, as for a second call beside the first, the clear runs alongside it: it leaves a flag whose value or message
@@ -2107,9 +2111,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// An id stays an id in the event, so `apply` looks it up again wherever it waits; only a record the host passed is held.
 			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await deliver({ type: "nextUse", id: r.id, ...(typeof delegate === "string" ? {} : { record: r }), runNo: run ?? 0 }, within);
 		},
-		woken(delegate, within = NO_JOB) {
+		woken(delegate, within = NO_JOB, run) {
 			const r = resolve(delegate);
-			return r ? goOn(delegate, beginRun(r), within) : Promise.resolve();
+			return r ? goOn(delegate, run ?? beginRun(r), within) : Promise.resolve();
 		},
 		heldBy,
 		assignment,
@@ -2168,11 +2172,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const replayed = new Set(replays.map(end => end.id));
 			for (const r of lost) if (replayed.has(r.id) && !FINAL.has(r.state)) env.store.put({ ...r, text: "" });
 			for (const end of replays) {
-				const r = env.store.get(end.id)!, ended = endRun(r, (end.record as SavedDelegate | undefined)?.runNo);
+				const r = env.store.get(end.id)!, ended = endRun(r, end.record?.endedRun);
 				if (live?.has(r.id)) beginRun(r);
 				void track(waking, r, env.serial(async job => {
 					// An exit the record holds is an earlier run's: it is taken back, or a finished record woken, as for the run that ended.
-					if (FINAL.has(r.state) || r.exited) await wake(job, startedOf(r, ""), r);
+					exitRun.delete(r);
+					if (FINAL.has(r.state) || r.exited) await wake(job, startedOf(r, ""), r, ended);
 					if (end.report) note(job, { type: "reported", id: r.id, text: end.report }, r);
 					note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end, runNo: ended }, r);
 					end.done?.();

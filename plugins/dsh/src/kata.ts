@@ -480,14 +480,16 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		// no spawn call to wait for either.
 		const spawned = [...spawns.values()].some(spawn => spawn.leadId === lead.id);
 		if (!info.local || continued || !spawned || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
-		if (continued) lead.core.delegates.begins(info.id);
 		// An earlier run's end that still waits is recorded first, or it would be taken for this run's.
-		if (continued) child.woken = earlier ? earlier.then(() => takeBack(lead, info.id)) : takeBack(lead, info.id);
+		if (continued) {
+			const run = lead.core.delegates.begins(info.id);
+			child.woken = earlier ? earlier.then(() => takeBack(lead, info.id, run)) : takeBack(lead, info.id, run);
+		}
 		children.set(info.id, child);
 	});
 	// The lead's bind can return before its records are loaded when it is slow; a job queued behind the bind runs after it.
 	const loaded = (lead: Lead) => lead.core.tools.idle(LIMITS.sessionReadyMs);
-	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId).catch(report.step("delegate wake"));
+	const takeBack = (lead: Lead, childId: string, run?: number) => lead.core.delegates.woken(childId, undefined, run).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
 		let child = children.get(info.id);
