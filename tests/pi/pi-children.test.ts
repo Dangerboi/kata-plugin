@@ -1253,8 +1253,15 @@ test("a re-entered bind that fails makes one Kata attempt per launch", async () 
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   await lead.init(["Implement attempt-count fixture"]);
   leaveChild();
-  let shows = 0, fail: (() => unknown) | undefined;
-  const counting = (args: string[]) => { if (args[0] === "show") { if (!new Error().stack?.includes("auditAutoParents")) shows++; return fail?.() as undefined; } return undefined; };
+  // The parent audit reads the parent twice in a row, and only the first read's stack names it.
+  let shows = 0, audits = false, fail: (() => unknown) | undefined;
+  const counting = (args: string[]) => {
+    if (args[0] !== "show") return undefined;
+    if (new Error().stack?.includes("auditAutoParents")) audits = true;
+    else if (audits) audits = false;
+    else shows++;
+    return fail?.() as undefined;
+  };
   const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)), before: counting });
   fail = () => internalFailure("bind failure");
   await resumed.event("session_start", { reason: "resume" });

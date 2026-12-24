@@ -70,7 +70,7 @@ export const occurrences = (text: string, part: string) => text.split(part).leng
 
 /** A real Kata and the conversations that run against it. Call it once at the top of a test file, which gets its own store, daemon and plugin data folders. */
 export function antigravityHost() {
-  const { kata, show, cwd, scratch, sessionParents, binary, qref, children, childRef, titles, commentsOf, ticketRef } = realKata({ prefix: "antigravity", author: "antigravity-builder", project: PROJECT, adopt: true });
+  const { kata, run, show, cwd, scratch, sessionParents, binary, qref, children, childRef, titles, commentsOf, ticketRef } = realKata({ prefix: "antigravity", author: "antigravity-builder", project: PROJECT, adopt: true });
 
   beforeEach(() => {
     data = mkdtempSync(path.join(scratch, "plugin-data-"));
@@ -156,5 +156,5 @@ export function antigravityHost() {
     return { lead, child, drains, parent };
   }
 
-  return { cwd, scratch, kata, show, sessionParents, qref, childRef, titles, commentsOf, ticketRef, conversation, close, parentOf, childrenOf, planRef, written, planned, spawning, wrapKata, withKata, hung, lockOf, endHungWork, savedOf, reported, stoppedDown };
+  return { cwd, scratch, kata, run, show, sessionParents, qref, childRef, titles, commentsOf, ticketRef, conversation, close, parentOf, childrenOf, planRef, written, planned, spawning, wrapKata, withKata, hung, lockOf, endHungWork, savedOf, reported, stoppedDown };
 }

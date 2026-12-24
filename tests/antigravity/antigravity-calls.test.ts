@@ -1,14 +1,17 @@
 import { expect, test } from "bun:test";
 import { antigravityHost, created, shell, writeTask } from "./antigravity-host";
+import { notifyHas } from "../support/kata-fixture";
 
 // How many Kata calls each hook event makes.
 
-const { kata, ticketRef, conversation, written, parentOf, wrapKata, withKata } = antigravityHost();
+const { kata, run: runKata, cwd, ticketRef, conversation, written, parentOf, wrapKata, withKata } = antigravityHost();
 
 test("each Antigravity event makes only the Kata calls it needs", async () => {
   const kw = wrapKata("call-counts");
-  // The verdict poll a delegate's start arms runs beside the event and is not counted.
-  const calls = async (run: () => Promise<unknown>) => { kw.forgetCalls(); await run(); return kw.kataCalls().filter(argv => !argv.startsWith("events ")).length; };
+  // The verdict poll a delegate's start arms runs beside the event and is not counted,
+  // nor a `notify` flag Kata 0.24.0 refuses: the call is made again without it.
+  const refused = await notifyHas({ run: runKata, cwd }, "--if-from") ? undefined : /^notify .*--(?:if-from|no-replace)\b/;
+  const calls = async (run: () => Promise<unknown>) => { kw.forgetCalls(); await run(); return kw.kataCalls().filter(argv => !argv.startsWith("events ") && !refused?.test(argv)).length; };
   await withKata(kw.path, async () => {
     const lead = conversation();
     await lead.event("SessionStart");

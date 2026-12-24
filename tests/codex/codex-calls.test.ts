@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { writeFileSync, utimesSync } from "node:fs";
 import path from "node:path";
+import { notifyHas } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { rolloutLine } from "./codex-fixtures";
 import { codexReal, E, hook } from "./codex-host";
@@ -14,8 +15,10 @@ async function session(name: string) {
   const kw = kataWrapper(real.scratch, { target: real.binary, name });
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kw.path, KATA_INBOX_POLL_SECONDS: "3600" };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: name, cwd: root });
-  // The calls `event` made; the verdict poll a delegate's start arms runs beside the hook and is not counted.
-  const calls = (event: Record<string, unknown>) => { kw.forgetCalls(); run(event); return kw.kataCalls().filter(argv => !argv.startsWith("events ")).length; };
+  // The calls `event` made; the verdict poll a delegate's start arms runs beside the hook and is not counted,
+  // nor a `notify` flag Kata 0.24.0 refuses: the call is made again without it.
+  const refused = await notifyHas({ run: real.run, cwd: root }, "--if-from") ? undefined : /^notify .*--(?:if-from|no-replace)\b/;
+  const calls = (event: Record<string, unknown>) => { kw.forgetCalls(); run(event); return kw.kataCalls().filter(argv => !argv.startsWith("events ") && !refused?.test(argv)).length; };
   const make = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${name}`, "--agent", "--idempotency-key", `${name}-${title}`], root, undefined, env)).stdout)![1]}`;
   const bash = async (ref: string, verb: "claim" | "show") => {
     const out = (await real.run([verb, ref, "--agent"], root, undefined, env)).stdout;
