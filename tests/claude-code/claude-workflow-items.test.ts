@@ -280,6 +280,7 @@ test("a claim made after some agents spawned adopts the issue: their items move 
 	expect(retired.closed_reason).toBe("superseded");
 });
 
+// Titles of their own: Kata 0.24 answers a title it already has with a refusal, and the plugin then sends the create again.
 test("an agent spawned while the items of others are being made waits for no more than the create under way", async () => {
 	const held: (() => void)[] = [], reached = Promise.withResolvers<void>();
 	let holding = false;
@@ -291,16 +292,16 @@ test("an agent spawned while the items of others are being made waits for no mor
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_late", i + 1, `read:${i + 1}`), `wf-l${i + 1}`)));
+	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_late", i + 1, `late:${i + 1}`), `wf-l${i + 1}`)));
 	await reached.promise;
-	const late = h.spawn(spawnOfRun("wf_late", 13, "read:13"), "wf-l13");
+	const late = h.spawn(spawnOfRun("wf_late", 13, "late:13"), "wf-l13");
 	// One create answers; the eleven after it stay held.
 	held.shift()!();
 	await late;
 	holding = false;
 	for (const go of held.splice(0)) go();
 	await h.idle();
-	expect((await itemsOf(h)).filter(c => c.title.startsWith("read:"))).toHaveLength(13);
+	expect((await itemsOf(h)).filter(c => c.title.startsWith("late:"))).toHaveLength(13);
 });
 
 test("an ended agent whose item was made does not wait for, or make, the items of the others that ended", async () => {
@@ -314,7 +315,7 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_end", i + 1, `read:${i + 1}`), `wf-e${i + 1}`)));
+	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_end", i + 1, `ended:${i + 1}`), `wf-e${i + 1}`)));
 	await eventually(async () => held.length, 1);
 	// Agent 1's item lands; the next create is under way.
 	held.shift()!();
@@ -327,7 +328,7 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	}
 	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: any) => r.exited).length;
 	await eventually(async () => exits(), 4);
-	const late = h.spawn(spawnOfRun("wf_end", 13, "read:13"), "wf-e13");
+	const late = h.spawn(spawnOfRun("wf_end", 13, "ended:13"), "wf-e13");
 	// One create answers; every later one stays held.
 	held.shift()!();
 	await late;
@@ -335,14 +336,14 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	for (const go of held.splice(0)) go();
 	await Promise.all(ends);
 	await h.idle();
-	for (const i of [1, 4, 5, 6]) await eventually(async () => (await itemOfLabel(h, `read:${i}`))?.status, "closed");
+	for (const i of [1, 4, 5, 6]) await eventually(async () => (await itemOfLabel(h, `ended:${i}`))?.status, "closed");
 });
 
 test("an automatic parent stays open while the items of ended agents are still to be made", async () => {
 	const held: (() => void)[] = [];
 	let holding = false;
 	const h = host({ before: async (argv: string[]) => {
-		if (holding && argv.includes("create") && argv.some(arg => arg.startsWith("read:"))) {
+		if (holding && argv.includes("create") && argv.some(arg => arg.startsWith("auto:"))) {
 			const { promise, resolve } = Promise.withResolvers<void>();
 			held.push(resolve);
 			await promise;
@@ -352,7 +353,7 @@ test("an automatic parent stays open while the items of ended agents are still t
 	await h.start();
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_auto", i + 1, `read:${i + 1}`), `wf-a${i + 1}`)));
+	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_auto", i + 1, `auto:${i + 1}`), `wf-a${i + 1}`)));
 	await eventually(async () => held.length, 1);
 	// Agent 1's item lands; the next create is under way.
 	held.shift()!();
@@ -368,8 +369,8 @@ test("an automatic parent stays open while the items of ended agents are still t
 	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: { exited?: unknown }) => r.exited).length;
 	await eventually(async () => exits(), 12);
 	// Creates land one by one until agent 1's settle has had its turn between two of them; the next create under way says it is over.
-	const children = async () => (await show(parent.short_id)).children as { title: string; status: string }[];
-	while (!(await children()).some(c => c.title === "read:1" && c.status === "closed")) {
+	const children = async () => ((await show(parent.short_id)).children ?? []) as { title: string; status: string }[];
+	while (!(await children()).some(c => c.title === "auto:1" && c.status === "closed")) {
 		held.shift()!();
 		await eventually(async () => held.length, 1);
 	}
@@ -393,15 +394,15 @@ test("a /clear while items are still to be made makes them under the plan of the
 	const [old] = await sessionParents("claude", session, true);
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all([1, 2, 3].map(i => h.spawn(spawnOfRun("wf_clear", i, `read:${i}`), `wf-c${i}`)));
+	await Promise.all([1, 2, 3].map(i => h.spawn(spawnOfRun("wf_clear", i, `cleared:${i}`), `wf-c${i}`)));
 	await gate.entered;
 	const next = crypto.randomUUID();
 	const cleared = h.fire("session.load", { messages: [] }, async () => { await h.end("clear"); h.state.session = next; return { id: next }; });
 	gate.release();
 	await cleared;
 	await h.idle();
-	const made = ((await show(old.short_id)).children as any[]).filter(c => c.title.startsWith("read:"));
-	expect(made.map(c => c.title).sort()).toEqual(["read:1", "read:2", "read:3"]);
+	const made = ((await show(old.short_id)).children as any[]).filter(c => c.title.startsWith("cleared:"));
+	expect(made.map(c => c.title).sort()).toEqual(["cleared:1", "cleared:2", "cleared:3"]);
 	expect(made.map(c => c.status)).toEqual(["open", "open", "open"]);
 });
 

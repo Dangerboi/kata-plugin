@@ -202,8 +202,10 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// A Workflow agent's label and name never claim an item: only its prompt does.
 	const text = spawnText(e.workflow ? { prompt: e.prompt } : { prompt: e.prompt, description: e.description, name: e.name });
 	if (!untracked) {
-		// Both checks are queued before the first is waited for, so no item of another agent is made between them.
 		const ready = rt.core.tools.call(ctx, { startsChild: true });
+		// A run's agents start together: both checks are queued before the first is waited for, so no item of another agent is made between them.
+		// Any other spawn's second check goes behind a session switch that came meanwhile, so the record starts in the session that is live then.
+		if (!e.workflow) await waitFor($, rt, ready, await within(spend, ENGINE_MS));
 		const reserved = rt.core.delegates.reserve([text], id, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined);
 		await waitFor($, rt, ready, await within(spend, ENGINE_MS));
 		const refusal = await waitFor($, rt, reserved, await within(spend, ENGINE_MS));
