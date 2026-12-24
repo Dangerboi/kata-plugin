@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { digest, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { digest, editedSince, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
 import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
@@ -13,10 +13,12 @@ import { endedEmptyParent, endedParentAttention, endedParentComment } from "./wo
 // parent's close are retried by one drain, woken by one timer, and saved in one snapshot.
 
 export const MAX_FAILURES = 3;
+const EDITED = "its title or body changed";
 
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
 // `cleared`: the attention the first attempt cleared from the ticket just before its close; the retry clears it again only while the ticket still holds it (see `performTicket`).
-export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true; cleared?: Cleared };
+// `comment`: the item's done comment, written with the close. `contentRevision`: the ticket's `content_revision` the evidence was given on.
+export type CloseRequest = { key: string; message: string; evidence: string[]; comment?: string; contentRevision?: number; label?: true; cleared?: Cleared };
 export type PendingClose = CloseRequest & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
@@ -27,6 +29,8 @@ export type SettlementSnapshot = {
 	held?: [string, HeldClose][];
 	// Refs Kata's sibling throttle refused: how many times in a row and when the next try may run, so a restart keeps the backoff.
 	throttled?: [string, { count: number; until: number }][];
+	// Failed attempts of each owed close, so a restart does not start the count towards `MAX_FAILURES` over.
+	failures?: [string, number][];
 };
 
 interface SettlementDeps {
@@ -43,6 +47,8 @@ interface SettlementDeps {
 	performTask(job: Job, pending: TaskClose): Promise<void>;
 	performTicket(job: Job, ticket: string, request: PendingClose): Promise<void>;
 	performHeld(job: Job, ref: string, held: HeldClose): Promise<void>;
+	// A close the lead was promised was dropped because the issue moved on: the lead is told.
+	dropped(ref: string, reason: string): void;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
 	flag(job: Job, ref: string, cwd: string, error: unknown): Promise<void>;
 	debug(error: unknown): void;
@@ -201,7 +207,13 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			if (pending.at > clock() || (pending.parent && refusedParents.has(pending.parent))) continue;
 			try {
 				const current: KataIssue = (await kata.show(job, ref, pending.cwd)).issue;
-				if (pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) { dropTask(ref); continue; }
+				const edited = editedSince(current, pending.task.contentRevision);
+				if (edited || pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) {
+					dropTask(ref);
+					// A closed issue has nothing left to promise.
+					if (current.status === "open") deps.dropped(ref, edited ? EDITED : "it changed in Kata");
+					continue;
+				}
 				await deps.performTask(job, pending);
 				if (retries.get(ref) === pending) retries.delete(ref);
 				failures.delete(taskKey(ref));
@@ -221,7 +233,12 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
-				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { forgetTicket(ticket); continue; }
+				const reopened = deps.itemsOpen(ticket), edited = editedSince(view.issue, pending.contentRevision);
+				if (view.issue.status !== "open" || reopened || edited) {
+					forgetTicket(ticket);
+					if (view.issue.status === "open") deps.dropped(ticket, reopened ? "the ticket has an open todo item again" : EDITED);
+					continue;
+				}
 				if (openChildren(view, ticket).length || backingOff(ticket)) continue;
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
@@ -492,6 +509,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			...(pendingCloses.size ? { pendingCloses: [...pendingCloses.entries()] } : {}),
 			...(deps.held.entries().length ? { held: deps.held.entries() } : {}),
 			...(owedBackoffs().length ? { throttled: owedBackoffs() } : {}),
+			...(failures.size ? { failures: [...failures] } : {}),
 		}),
 		owesClose: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0,
 		owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
@@ -504,6 +522,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			for (const [ref, pending] of saved.retries ?? []) retries.set(ref, pending);
 			for (const [ticket, pending] of saved.pendingCloses ?? []) pendingCloses.set(ticket, pending);
 			for (const [ref, backoff] of saved.throttled ?? []) throttled.set(ref, backoff);
+			for (const [key, count] of saved.failures ?? []) failures.set(key, count);
 			prune();
 			if (retries.size || throttled.size) schedule();
 		},

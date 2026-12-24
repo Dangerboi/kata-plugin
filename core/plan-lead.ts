@@ -129,7 +129,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 	});
 	const contextOf = (sessionID: string): HostContext => hostContext({ cwd: directory, id: sessionID, entries, delegate: sessionID === id ? undefined : sessionID });
 	const holdsEntry = entryName(init.settings.host, "list-holds");
-	const savedHolds = entries().findLast(entry => entry.customType === holdsEntry)?.data as Record<string, Record<string, ListHold>> | undefined;
+	const savedHolds = [...entries()].reverse().find(entry => entry.customType === holdsEntry)?.data as Record<string, Record<string, ListHold>> | undefined;
 	const holds = new Map(Object.entries(savedHolds ?? {}).map(([session, items]) => [session, new Map(Object.entries(items))]));
 	const saveHolds = () => init.host.appendEntry(holdsEntry, Object.fromEntries([...holds].filter(([, items]) => items.size).map(([session, items]) => [session, Object.fromEntries(items)])));
 	const plannerOf = (of: KataCore, sessionID: string): Planner & P => {

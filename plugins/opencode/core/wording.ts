@@ -87,6 +87,9 @@ export const TODO_ADVICE: ToolAdvice = {
 	nextCall: "todo call",
 };
 
+// The `prException` of a list whose items carry no proof (see `ToolAdvice`). `item`: its name for one; `tick`: how it marks one done.
+export const prException = (item: string, tick: string) => (ref: string) => `Exception: for a regular ${item} where only review or merge remains, first run \`kata meta set ${shellRef(ref)} work.pr_url <url>\` for its PR, then ${tick}; its issue stays open until the PR merges.`;
+
 // The clause a host whose delegates read a `Kata task: <title>` line in the spawn text gives a spawn whose item is held.
 const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has and with no issue ref in it, in place of any "task:" line`;
 
@@ -634,6 +637,13 @@ export const ticketDropCitedLine = (ticket: string, cited: { reason: string; fla
 export const assignedIssueLine = (target: string, ref: string, command: string, quoted: string) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
 export const gaveUpLine = (ref: string, attempts: number, code: string | undefined, why: string) => `The plugin gave up closing ${ref} after ${attempts} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${why.replace(/\.+$/, "")}. Review it and close it yourself.`;
 export const dropRefusedLine = (content: string, ref: string, open: string[], held: boolean) => `"${content}" cannot be dropped yet: Kata closes ${ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held ? " Its held done stays; block the item to cancel it." : ""}`;
+export const doneRefusedLine = (content: string, ref: string, open: string[]) => `"${content}" cannot be done yet: Kata closes ${ref} only after its children, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open. Close ${open.length === 1 ? "it" : "them"} first.`;
+export const NOTHING_CHANGED = "Nothing was changed.";
+// The report of a done, drop or removal of several items that Kata delayed or refused some of: what closed, then each delay, then each refusal.
+export const closeReport = (verb: "Done" | "Dropped" | "Removed", closed: string[], delayed: string[], refused: string[]) => [...(closed.length ? [`${verb}: ${closed.join(", ")}.`] : []), ...delayed, ...refused].join("\n");
+export const closeRefusedLine = (content: string, ref: string, why: string) => `Refused "${content}" (${ref}): ${why}`;
+export const ticketDelayedLine = (content: string, ticket: string) => `Done for "${content}": Kata's sibling throttle delayed closing ${ticket}. It remains open, and the plugin retries until the throttle window clears.`;
+export const ticketStaysOpenLine = (content: string, ticket: string, open: string[]) => `Kata: "${content}" is done, but ${ticket} stays open: ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open and not in this todo plan. Close the ticket yourself once ${open.length === 1 ? "it is" : "they are"} done.`;
 export const doneHeldLine = (content: string, ref: string, open: string[]) => `Done for "${content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`;
 export const heldRefusalLine = (t: { content: string; ref: string; holder?: string }, wording: ToolWording) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
 // The same for a list that left the held task out: keeping it listed is the way on, whatever that session does.
@@ -696,6 +706,8 @@ export const TAKEOVER_NEEDS_TASK = "takeover needs the task it takes over; nothi
 export const bodyNotForOpLine = (op: string) => `body is for init or append, not ${op}, so nothing changed.`;
 export const INIT_NEEDS_LIST = "init needs list (phases with items) or items.";
 export const APPEND_NEEDS_ITEMS = "append needs items.";
+export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
+export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
 export const blockedFirstLine = (content: string) => `"${content}" is blocked; unblock it first.`;
 export const sentBackLine = (names: string) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
 
@@ -788,13 +800,15 @@ export const replayFlagComment = (reason: string, list: string) => `${reason}\nT
 
 // A call of several core ops that failed part way.
 export const earlierChangesLine = "Earlier changes of this call may have been applied.";
+export const nothingChangedLine = "Nothing was changed.";
 
 // A whole list (OpenCode's `todowrite`, dsh's `todo_write`) refused against the Kata plan.
 export const listRefusal = (problems: readonly string[], tail: string) => ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), tail].join("\n");
 // What a list's start says when the item stays pending: its ticket is held by the host's agent (`agent`: its name for one), or was and awaits the lead's review.
 export const listStays = (agent: string) => ({
 	held: (task: string, held: { ref: string; delegate: string }) => `"${task}" stays pending: its ticket ${held.ref} is held by your ${agent} ${held.delegate}. Once the ${agent} lets go, send the item pending, then in_progress, to start it.`,
-	unstarted: (task: string) => `"${task}" stays pending: its ticket was held by your ${agent}, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
+	unstarted: (task: string) => `"${task}" stays pending: your ${agent} had it, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
+	skipped: "The rest of the list was written. Point each item above at an open ticket of yours, drop its ref to make it a plain item, or leave it out.",
 });
 export const listPlanTail = (plan: string) => `The current Kata plan is below. Send it again with your changes applied on top:\n${plan}`;
 export const LIST_BLANK_ITEM = "an item has blank content";

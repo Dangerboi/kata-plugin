@@ -21,7 +21,7 @@ import { savedClaimNext, settleSaved } from "./saved-claims";
 import { createIssueGuard, HoldRefused, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
-import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, TODO_SCHEMA, todoInputProblem } from "./todo-tool";
+import { PLAN_COMMANDS, TODO_COMMANDS, TODO_SCHEMA, todoInputProblem } from "./todo-tool";
 import { createTicketCompletion } from "./autocomplete";
 import { createMcpRoute, mcpVerb, type McpRoute } from "./mcp";
 import { createActorRecord, LEAD_ACTOR, type ActorRecord } from "./actor-record";
