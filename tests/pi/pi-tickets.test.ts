@@ -236,8 +236,11 @@ test("a ticket item done with a short message extends the note, and the item tha
   const partial = await app.call({ op: "done", task: first, message: "Wrote it", evidence: ["test:bun test"] });
   expect(partial.isError, partial.content[0].text).toBeUndefined();
   expect((await show(ticket)).issue.status).toBe("open");
-  expect((await commentsOf(ticket)).some(c => c.includes("Wrote it; verified by test:bun test\nEvidence: test:bun test"))).toBe(true);
+  // The ticket waits on a plan task, so its close is held and the done comment waits for it.
+  expect((await commentsOf(ticket)).filter(c => c.startsWith("Todo item done"))).toEqual([]);
   await app.call({ op: "done", task: "Add the ignore file", message, evidence });
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect((await commentsOf(ticket)).some(c => c.includes("Wrote it; verified by test:bun test\nEvidence: test:bun test"))).toBe(true);
   await app.call({ op: "start", task: first });
   const ticketTwo = await claimed(app, "Closing ticket");
   const solo = await app.call({ op: "append", items: [`pitest#${ticketTwo}: only step`] });
@@ -260,10 +263,10 @@ test("a ticket item's done refused for evidence lists what the shell ran since t
   expect(refused.content[0].text).toContain("test:bun test (exit 0)");
 });
 
-// `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, note, close.
+// `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, close, and the close carries the done comment.
 const ticketCalls = (app: { calls: string[][] }, ticket: string) => app.calls.filter(c => (c[0] === "docbank" ? c[3] : c[1])?.endsWith(`#${ticket}`) && ["docbank", "comment", "close"].includes(c[0]));
 
-test("the item that closes a ticket links the Docbank file to the ticket, then notes, then closes with the key, the revision guard and the attachment", async () => {
+test("the item that closes a ticket links the Docbank file to the ticket, then closes with the comment, the key, the revision guard and the attachment", async () => {
   const link = docbankLink({ kata });
   const app = await start({ before: link.before });
   const ticket = await claimed(app, "Ticket with a document");
@@ -275,8 +278,9 @@ test("the item that closes a ticket links the Docbank file to the ticket, then n
   expect(link.links).toHaveLength(1);
   expect(link.links[0][3]).toEndWith(`#${ticket}`);
   const order = ticketCalls(app, ticket).map(c => c[0]);
-  expect(order).toEqual(["docbank", "comment", "close"]);
+  expect(order).toEqual(["docbank", "close"]);
   const close = closeCalls(app, ticket)[0];
+  expect(close).toContain("--comment");
   expect(close).toContain("--idempotency-key");
   expect(close).toContain("--if-match");
   expect(close).toContain(`attachment:${id}`);

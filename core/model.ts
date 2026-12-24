@@ -53,7 +53,7 @@ export const SESSION_PARENT_LABEL = "kata-session-parent";
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	body?: string; web_url?: string; revision: number; content_revision?: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 	// Kata 0.27 names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
 	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };

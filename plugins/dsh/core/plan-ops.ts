@@ -135,7 +135,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	const note = (job: Job, task: Task, verb: string, body: string, cwd: string) => kata.run(job, ["comment", task.ticket!, "--idempotency-key", noteKey(task, verb), "--body", body], cwd)
 		.catch(error => { if (verb === "done" && isKataCode(error, "idempotency_mismatch")) return ""; throw error; });
 	// An item that starts or pauses again is done afresh the next time: its done and notice keys are cleared, so the second done takes the whole path
-	// (its comment keeps its key unless the engine gives the item a new stamp, as it does for a finished one taken up again).
+	// (its comment keeps its key unless the engine gives the item a new stamp, as it does where the comment carries evidence).
 	function unflag(task: Task): void {
 		const flag = flagKey(task), mem = memory();
 		mem.flagged.delete(`${flag}:true`); mem.flagged.delete(`${flag}:false`);

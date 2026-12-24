@@ -1163,6 +1163,11 @@ test("a drop whose close the throttle delays says Kata's limit holds it back", a
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
   expect(dropped).toContain(`closing ${docs} ("Write docs") as wontfix is delayed`);
   expect(dropped).toContain("close limit");
+  // A delayed close is no refused change, and no task a later list left out.
+  expect(refusalsOf(app)).toEqual([]);
+  const replaced = await app.call({ op: "init", list: [{ phase: "Tasks", items: ["Write parser"] }] });
+  expect(replaced.isError, textOf(replaced)).toBeUndefined();
+  expect(refusalsOf(app)).toEqual([]);
   lift();
 });
 

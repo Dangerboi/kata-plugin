@@ -1702,8 +1702,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (to !== "blocked") { task.blocker = undefined; task.pr = undefined; }
 		if (OPEN.has(to)) {
 			unflag(task);
-			// An item taken up again is noted and closed afresh: a key of its earlier run would replay that run's comment.
-			if (!OPEN.has(from)) task.again = nextStamp();
+			// An item taken up again is noted and closed afresh: a key of its earlier run would replay that run's comment. A mirrored list's
+			// comment carries no evidence, so it keeps its key rather than repeat itself.
+			if (!OPEN.has(from) && !options.mirror) task.again = nextStamp();
 		}
 		if (delayed) throw new ClosePending(delayed);
 	}
@@ -2507,11 +2508,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// Every plain task a replace, phase done or phase drop would close is read before the first write: one Kata would refuse for its open children, or (`ownership`) one this session may not write to, refuses the whole call.
-	async function checkCloses(job: Job, tasks: Task[], to: "completed" | "abandoned", cwd: string, ownership = true): Promise<void> {
+	// The row of the parent's read in hand (`rowOf`) says whether a task has open children, so only one that has some costs a read of its own.
+	async function checkCloses(job: Job, tasks: Task[], to: "completed" | "abandoned", cwd: string, ownership = true, rowOf: (task: Task) => KataIssue | undefined = loadedRow): Promise<void> {
 		if (state.plan.local) return;
 		const earlier = new Set<string>(), refusals: string[] = [];
 		for (const task of tasks) {
-			const shown: KataShow = await kata.show(job, task.ref, cwd);
+			const row = rowOf(task);
+			// Kata leaves `child_counts` out of a row with no children.
+			const shown: KataShow = row && !row.child_counts?.open ? { issue: row } : await kata.show(job, task.ref, cwd);
 			if (ownership) await owned(job, task.ref, cwd, { mayClaim: "check", revision: task.revision, known: shown.issue });
 			// A done waits for the children of Workflow agents (it is held); a drop waits for none. A task closed earlier in the call blocks nothing.
 			const open = (to === "completed" ? held.stranded(shown, task.ref, undefined) : openChildren(shown, task.ref)).filter(ref => !earlier.has(ref));
@@ -2523,14 +2527,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const openPlain = (tasks: Task[]) => tasks.filter(t => !t.ticket && OPEN.has(t.status));
 
 	// Runs a done, drop or removal for each task. One Kata delays or refuses does not stop the rest, and the call reports each: a refusal throws, a delay is returned.
-	async function closeEach(verb: "Done" | "Dropped" | "Removed", tasks: Task[], one: (task: Task) => Promise<void>): Promise<ClosePending | undefined> {
+	async function closeEach(verb: "Done" | "Dropped" | "Removed", tasks: Task[], call: Call, one: (task: Task) => Promise<void>): Promise<ClosePending | undefined> {
 		const closed: string[] = [], delayed: ClosePending[] = [], refused: string[] = [];
 		for (const task of tasks) {
 			try { await one(task); closed.push(`"${task.content}"`); }
 			catch (error) {
 				if (error instanceof ClosePending) delayed.push(error);
 				else if (tasks.length === 1 || outageOf(error)) throw error;
-				else refused.push(closeRefusedLine(task.content, task.ticket ?? task.ref, error instanceof ConfirmationRequired ? confirmationRequiredLine(error.ref) + error.note : messageOf(error)));
+				else refused.push(closeRefusedLine(task.content, task.ticket ?? task.ref, error instanceof ConfirmationRequired ? (call.user ? confirmationRequiredUserLine(error.ref) : confirmationRequiredLine(error.ref) + error.note) : messageOf(error)));
 			}
 		}
 		if (!refused.length && (tasks.length === 1 || !delayed.length)) return delayed[0];
@@ -2632,7 +2636,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (next) affected.add(next);
 				for (const task of affected) await owned(job, task.ref, workspace, { mayClaim: "check", allowClosed: true, revision: task.revision, known: loadedRow(task) });
 				// Their ownership is among the checks above.
-				await checkCloses(job, removable(tasks), "abandoned", workspace, false);
+				const rows = new Map((shownParent.children ?? []).map(c => [qualifiedRef(c, parent), c]));
+				await checkCloses(job, removable(tasks), "abandoned", workspace, false, task => rows.get(task.ref));
 			}
 			if (!target) {
 				refuseDropped(params.replace === true, state.plan.tasks, wanted);
@@ -2659,7 +2664,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A task whose close is delayed or held stays until it lands: removing it would close it for another reason.
 			const leftOut = state.plan.tasks.filter(t => !wanted.has(itemKey(t)) && !runMade(t) && !(OPEN.has(t.status) && closing(t.ref)));
 			leftOut.forEach(keepsOpen);
-			const owedRemovals = await closeEach("Removed", leftOut, task => remove(job, task, { message: replacedByPlanMessage() }, cwd, true));
+			const owedRemovals = await closeEach("Removed", leftOut, call, task => remove(job, task, { message: replacedByPlanMessage() }, cwd, true));
 			if (owedRemovals) call.lines.push(...owedRemovals.message.split("\n").map(line => `Kata: ${line}`));
 			// Under another parent the old one's waiting tasks stay behind, also one whose title the new plan repeats.
 			if (from && state.plan.parent && !namesPlanParent(state.plan.parent, state.aliases, from)) for (const t of waited) stayed.add(mergedName(t));
@@ -2823,7 +2828,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				finishing = op === "done" && tasks.length > 0;
 				// A done that cites a test is checked like a shell close: once it stands, or once it waits for Kata to allow it.
 				const cite = (task: Task, settled: boolean) => { if (op === "done" && !state.plan.local) adviseCall(ctx, { cited: citedEvidence(task.ticket ?? task.ref, change.evidence) }, settled); };
-				const pending = await closeEach(op === "done" ? "Done" : "Dropped", tasks, async task => {
+				const pending = await closeEach(op === "done" ? "Done" : "Dropped", tasks, call, async task => {
 					try { await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call); }
 					catch (error) { if (error instanceof ClosePending) cite(task, false); throw error; }
 					// A ticket item's done that leaves its ticket open closes nothing.
@@ -2837,9 +2842,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await refuseSomebodyElses(job, tasks, false, cwd);
 				refuseBeforeChanging(job, tasks, "abandoned", change, true);
 				if (tasks.length > 1) await checkCloses(job, openPlain(tasks), "abandoned", cwd);
-				const pending = await closeEach("Removed", tasks, task => remove(job, task, change, cwd, false, call));
-				await load(job, cwd);
-				await relink(job, cwd);
+				// A refusal part way leaves earlier tasks removed, so the links are rebuilt whatever the outcome.
+				const pending = await closeEach("Removed", tasks, call, task => remove(job, task, change, cwd, false, call))
+					.finally(() => load(job, cwd).then(() => relink(job, cwd)).catch(debug));
 				if (pending) throw pending;
 				break;
 			}
@@ -2984,6 +2989,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return serial(async (job): Promise<TodoOutcome> => {
 			const call = newCall();
 			call.reasonInTask = reasonInTask;
+			call.user = user;
 			const refusal = entryRefusal(ctx);
 			if (refusal === "identity") {
 				const text = IDENTITY_CHANGED;

@@ -80,7 +80,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		for (const copy of copies) {
 			const on = pr ?? copy.pr;
 			const changed = !echo && copy.blocker !== (on ? waitingOnReviewReason(on, reason || undefined) : reason);
-			if (copy.status === "blocked" ? !(changed && (pr || blocked)) && !(pr && pr !== copy.pr) : !pr && blocked) continue;
+			if (copy.status === "blocked" ? !changed && !(pr && pr !== copy.pr) : !pr && blocked) continue;
 			// A block without the PR would end the wait on it, so a new reason names it again.
 			const evidence = !pr && copy.pr ? [`pr:${copy.pr}`] : cited;
 			for (const task of names(item, [copy], all)) blocks.push({ op: "block", task, reason, ...(evidence?.length ? { evidence } : {}) });

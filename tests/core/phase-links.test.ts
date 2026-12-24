@@ -329,7 +329,8 @@ test("a done does not start a task with an open blocker, one marked someday or o
   expect([await statusKey("Later two"), await statusKey("Later three")]).toEqual(["pending", "pending"]);
   await kata(["meta", "unset", two, "someday", "--json"]);
   await kata(["meta", "set", two, "scheduled_on", "2099-01-01", "--json"]);
-  expect((await ok(b, "init", { items: ["Later one", "Later two", "Later three"], replace: true })).text).toContain(`"Later two" is scheduled for 2099-01-01`);
+  // Without the finished step: repeated, it would get a new issue, which would start.
+  expect((await ok(b, "init", { items: ["Later two", "Later three"] })).text).toContain(`"Later two" is scheduled for 2099-01-01`);
 });
 
 test("a done that changes nothing starts nothing, also for an item closed outside the plan", async () => {

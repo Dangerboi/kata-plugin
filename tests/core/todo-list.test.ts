@@ -251,6 +251,7 @@ describe("diffTodoList over item state and sent status", () => {
 		["the echo of a PR hold one open copy lacks", [{ ...held, ref: "p#1" }, { content: "a", status: "pending", ref: "p#2" }], rendered, [`pr:${URL}`], [block("r1", [`pr:${URL}`], "p#2")]],
 		["a new PR over a copy that is pending", [{ ...plain, ref: "p#1" }, { content: "a", status: "pending", ref: "p#2" }], "r1", [`pr:${URL}`], [block("r1", [`pr:${URL}`], "p#1"), block("r1", [`pr:${URL}`], "p#2")]],
 	];
+	blockers.push(["a blocker over a started copy, which reaches the blocked copy too", [{ ...plain, ref: "p#1" }, { content: "a", status: "in_progress", ref: "p#2" }], "r2", undefined, [block("r2", undefined, "p#1"), block("r2", undefined, "p#2")]]);
 	test.each(blockers)("%s", (_name, plan, blocker, evidence, expected) => {
 		expect(ops(plan, [{ content: "a", status: "in_progress", blocker, ...(evidence ? { evidence } : {}) }])).toEqual(expected);
 	});
