@@ -109,7 +109,8 @@ export function createLead(deps: LeadDeps): Lead {
 				await endsRecorded();
 				const keep = await core.session.end(ctx, { resumable: true });
 				await log.settled();
-				if (keep || standing()) { saved.ended = true; saved.endedAt = Date.now(); delete saved.ending; await persist(); }
+				// Only a record that no work keeps gets a date to be removed by: open tasks, an owed close and a local plan stay.
+				if (keep || standing()) { saved.ended = true; saved.endedAt = keep ? undefined : Date.now(); delete saved.ending; await persist(); }
 				else await store.delete(id);
 			} finally {
 				// Kept or not, this lead is done, even when a save failed: a resume, like the next start's sweep, builds a fresh one that starts its session.

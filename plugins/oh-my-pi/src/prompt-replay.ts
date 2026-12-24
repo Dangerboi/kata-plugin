@@ -99,7 +99,8 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">, append
 			if (send(plan, previous.plan)) updates.push(plan ? planMessage(plan) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
 			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);
-			const apart = inboxDue && (stands || known) ? stands : !!previous.apart;
+			// What stood apart at another address says nothing of this one.
+			const apart = moved || (inboxDue && (stands || known)) ? stands : !!previous.apart;
 			const details: Details = { inbox, plan, ...(apart ? { apart } : {}), ...(at !== undefined ? { at } : {}) };
 			const message = updates.length ? { customType: PROMPT_MESSAGE, content: updates.join("\n\n"), display: false, attribution: "agent", details } : undefined;
 			// The address what the model holds is of is recorded even with nothing to tell it.

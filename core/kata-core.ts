@@ -197,27 +197,31 @@ const CLAIM_ERROR = /^\s*ERR claim\b/m;
 // Kata's own answer to a claim that took, by issue: the agent form (`OK claim <id> ...`), the plain form (`<id> assigned to <actor>`, or `<id> already assigned to <actor> (no-op)` for an actor that already holds it) and `--json` (the issue's ids).
 // `ERR claim` lines name no issue, so each ref is judged by its own success line.
 // Kata prints a bare short id even for a qualified claim, so one command's claims are judged together: a bare line proves a claim only when no other claim in the command has its short id, a qualified line (`--json`) proves its own claim unless a bare twin could be the same line's, or a qualified twin is the issue the line names. A twin is another claim with the same short id; the same ref run twice from one folder is the same issue, not a twin.
-// Kata's own line for a close that changed `ref`: the agent form `OK close <ref>` (a repeat carries `changed=false`), or the plain form `<ref> <title> [closed]` with the
-// close reminder under it, without which an edit of a closed issue prints the same line.
-const closeLanded = (text: string, ref: string): boolean => text.split("\n").some((row, at, rows) => {
-	const line = row.trim();
-	const named = /^OK close (\S+)$/.exec(line)?.[1] ?? (rows[at + 1]?.startsWith("Reminder: closing asserts ") ? /^(\S+) .*\[closed\]$/.exec(line)?.[1] : undefined);
-	return !!named && sameRef(named, ref);
-});
-type ClaimCall = { ref: string; folder: string | undefined };
-const claimLanded = (text: string, claim: ClaimCall, others: readonly ClaimCall[] = []): boolean => {
-	const twins = others.filter(other => shortIdOf(other.ref) === shortIdOf(claim.ref) && !(other.ref === claim.ref && other.folder === claim.folder));
-	return text.split("\n").some(row => {
-		const line = row.trim();
-		let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
-		if (!named && line.startsWith("{")) {
-			try { const issue = JSON.parse(line)?.issue; named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined; } catch { /* not JSON */ }
-		}
-		if (!named || !sameRef(named, claim.ref)) return false;
-		if (isQualifiedRef(named)) return isQualifiedRef(claim.ref) || !twins.some(other => !isQualifiedRef(other.ref) || other.ref === named);
+type ResultCall = { ref: string; folder: string | undefined };
+type ResultRow = { issue?: { qualified_id?: unknown; short_id?: unknown }; event?: { type?: unknown }; changed?: unknown };
+const jsonRow = (line: string): ResultRow | undefined => { if (!line.startsWith("{")) return undefined; try { return JSON.parse(line) ?? undefined; } catch { return undefined; } };
+const jsonRef = (issue: ResultRow["issue"]): string | undefined => typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
+// Whether a row of `text`, read by `named` as the issue it reports success for, is `call`'s own and no twin's (`others`: the command's other calls of the same verb).
+const landed = (text: string, call: ResultCall, others: readonly ResultCall[], named: (line: string, next: string) => string | undefined): boolean => {
+	const twins = others.filter(other => shortIdOf(other.ref) === shortIdOf(call.ref) && !(other.ref === call.ref && other.folder === call.folder));
+	return text.split("\n").some((row, at, rows) => {
+		const name = named(row.trim(), rows[at + 1]?.trim() ?? "");
+		if (!name || !sameRef(name, call.ref)) return false;
+		if (isQualifiedRef(name)) return isQualifiedRef(call.ref) || !twins.some(other => !isQualifiedRef(other.ref) || other.ref === name);
 		return twins.length === 0;
 	});
 };
+const claimLanded = (text: string, claim: ResultCall, others: readonly ResultCall[] = []): boolean =>
+	landed(text, claim, others, line => /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1] ?? jsonRef(jsonRow(line)?.issue));
+// A close that changed the issue: the agent form `OK close <ref>` (a repeat carries `changed=false`), the plain form `<ref> <title> [closed]` with the close reminder
+// under it (an edit of a closed issue prints the first line alone), or `--json` with `changed: true` and the close event.
+const closeLanded = (text: string, close: ResultCall, others: readonly ResultCall[]): boolean =>
+	landed(text, close, others, (line, next) => {
+		const printed = /^OK close (\S+)$/.exec(line)?.[1] ?? (next.startsWith("Reminder: closing asserts ") ? /^(\S+) .*\[closed\]$/.exec(line)?.[1] : undefined);
+		if (printed) return printed;
+		const row = jsonRow(line);
+		return row?.changed === true && row.event?.type === "issue.closed" ? jsonRef(row.issue) : undefined;
+	});
 
 // A delegate's store lists no records: its lead's core owes, saves and settles them, and the delegate writes its own record through the lead's.
 function delegateHost(host: CoreHost, id: string): CoreHost {
@@ -3094,6 +3098,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
 		await learnRefs(calls.flatMap(call => { const target = call.kind === "close" ? call.closes : call.target; return target ? [qualify(target, call.project)] : []; }), ctx.cwd, event.deadline);
 		if (session !== currentId) return;
+		const closes = calls.flatMap(call => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
+		// A read that prints comments can quote a close's success line: beside one, the output proves no close.
+		const quotable = calls.some(call => call.kind === "show" || call.kind === "brief" || call.kind === "events");
 		const pendingPins: Promise<unknown>[] = [];
 		// Each wait of this result ends by the host's deadline, whatever its own bound says.
 		const within = (cap: number) => untilDeadline(cap, event.deadline);
@@ -3130,7 +3137,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						if (shown.status === "open") return;
 						const resolved = await kata.qualify(job, shown, workspace, ref);
 						if (bound !== currentId || isPlanTask(resolved)) return;
-						if ((closeLanded(textOf(event.content), resolved) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId) labelLead(resolved, ctx);
+						if ((!quotable && closeLanded(textOf(event.content), { ref: resolved, folder: workspace }, closes.filter(c => c.call !== found && !(c.ref === ref && c.folder === workspace))) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId) labelLead(resolved, ctx);
 					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;

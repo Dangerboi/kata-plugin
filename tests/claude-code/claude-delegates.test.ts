@@ -101,7 +101,7 @@ test("a subagent that fails after it ran a tool, with no answer, posts the engin
 	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
 	expect(report.body).toContain(`Failed: ${FAILURE}`);
 	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
-	expect(next).toContain(`Kata: Parser work failed ${ref}`);
+	expect(next).toContain(`Kata: Parser work failed and reported on ${ref}`);
 	expect(next).toContain(`${ref}:${report.handle.replace("c:", "")}`);
 	expect(next).not.toContain("failed before it ran a tool");
 });

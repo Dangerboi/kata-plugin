@@ -167,14 +167,6 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const seen = new Set<string>();
 	const sweeping = track((async () => {
 		await Promise.race([sweepGo, new Promise(resolve => nodePlatform.setTimer(() => resolve(undefined), SWEEP_DELAY_MS))]);
-		// An ended record that owes nothing is kept as long as the other hosts keep a session; one saved with no end time is dated now.
-		const expired = Date.now() - SESSION_KEEP_DAYS * 86_400_000;
-		for (const id of store.leads()) {
-			const saved = store.get(id);
-			if (live.has(id) || seen.has(id) || !saved?.ended || saved.ending || owes(savedSnapshot(saved.entries, NAMESPACE))) continue;
-			if (saved.endedAt === undefined) await store.put(id, { ...saved, endedAt: Date.now() });
-			else if (saved.endedAt < expired) await store.delete(id);
-		}
 		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !seen.has(id) && !!saved && (saved.ending || (saved.ended && owes(savedSnapshot(saved.entries, NAMESPACE)))); })
 			.sort((a, b) => (store.get(a)!.swept ?? 0) - (store.get(b)!.swept ?? 0)).slice(0, SWEEP_LIMIT);
 		for (const id of due) {
@@ -185,6 +177,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (leads.has(id) || seen.has(id)) continue;
 			leave(leadFor(id, saved.directory, false), "end");
 		}
+		// After the owed work: records no work keeps (only they carry `endedAt`) go once they are as old as the other hosts' sessions get.
+		const expired = Date.now() - SESSION_KEEP_DAYS * 86_400_000;
+		const old = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !!saved?.ended && !saved.ending && saved.endedAt !== undefined && saved.endedAt < expired; }).slice(0, SWEEP_LIMIT);
+		for (const id of old) if (!leads.has(id) && !seen.has(id)) await store.delete(id).catch(report.step("sweep"));
 	})().catch(report.step("sweep")));
 
 	// The first lead of this plugin instance (dsh loads it once per process) writes one line: the first problem with its fix, or

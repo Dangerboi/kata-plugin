@@ -142,7 +142,8 @@ test("unknown inbox reads preserve the snapshot until an authoritative empty res
   delete process.env.KATA_INBOX_USER;
   const removed = host({ sid: a.sid, entries: structuredClone(entries) });
   await removed.event("session_start");
-  try { expect((await prompt(removed))?.message?.content).toContain("inbox is now empty"); }
+  // An inbox switched off withdraws nothing: the request the model was told still stands.
+  try { expect((await prompt(removed))?.message?.content ?? "").not.toContain("inbox is now empty"); }
   finally { await removed.event("session_shutdown"); }
 
   process.env.KATA_INBOX_USER = "v2-builder/review95";
@@ -291,6 +292,10 @@ test("a turn with nothing to tell still records the inbox address, so a later mo
   const replay = promptReplay({ delivered: () => {} }, (customType, data) => branch.push({ type: "custom", customType, data }));
   const turn = (inbox: string, inboxAt: string) => replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, { inbox, inboxAt }, false)?.message;
   expect(turn("request-a", "me/a")).toBeUndefined();
+  expect(turn("", "me/b")).toBeUndefined();
+  // Requests that stood as separate messages at the old address are not withdrawn at the new one, on any later turn.
+  branch.push({ type: "custom", customType: "kata-prompt", data: { inbox: "", plan: "", apart: true, at: "me/a" } });
+  expect(turn("", "me/b")).toBeUndefined();
   expect(turn("", "me/b")).toBeUndefined();
 });
 

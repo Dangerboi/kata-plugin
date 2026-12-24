@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { finishes, unique, until, poll } from "../support/kata-fixture";
@@ -108,12 +108,34 @@ const sweeping = async (storage: Map<string, Map<string, unknown>>, behind = wra
 	await finish(host);
 };
 
-test("startup removes an ended lead's record once it is older than a saved session is kept", async () => {
-	const { storage, resumable: [old, fresh] } = await leftBehind({ resumable: 2 });
+test("however old, startup removes only an ended record that no work keeps", async () => {
+	const { storage, resumable: [open] } = await leftBehind({ resumable: 1 });
+	const ended = async (config: Record<string, unknown>, work: (host: DshHost, id: string) => Promise<unknown>) => {
+		const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false, ...config }, storage });
+		hosts.push(host);
+		await host.start(dsh);
+		const id = `session-${unique()}`;
+		await host.createLead(id);
+		await work(host, id);
+		host.dispose(id);
+		await finish(host);
+		return id;
+	};
+	const ref = `${PROJECT}#${await store.issue("Adopted parent")}`;
+	await kata(["claim", ref, "--json"]);
+	const adopted = await ended({ ref }, (host, id) => host.callTool(id, "todo_write", todos(["Under the ticket", "pending"])));
+	const down = kataWrapper(store.scratch, { target: binary, name: `dsh-local-${unique()}` });
+	down.kataDown();
+	const local = await ended({ executable: down.path }, async (host, id) => { await host.callTool(id, "todo_write", todos(["Only here", "pending"])); });
+	const address = `${AUTHOR}/dsh-expiry`;
+	process.env.KATA_INBOX_USER = address;
+	await kata(["notify", await store.issue("Told before the end"), "--to", address, "--message", "dsh-expiry-ping", "--json"]);
+	const told = await ended({}, (host, id) => host.step(id));
+	delete process.env.KATA_INBOX_USER;
 	const records = storage.get("kata_dsh/leads")!;
-	records.set(old, { ...records.get(old) as object, endedAt: 0 });
-	await sweeping(storage);
-	expect([records.has(old), records.has(fresh)]).toEqual([false, true]);
+	setSystemTime(new Date(Date.now() + 31 * 86_400_000));
+	try { await sweeping(storage); } finally { setSystemTime(); }
+	expect([open, adopted, local, told].map(id => records.has(id))).toEqual([true, true, true, false]);
 });
 
 test("startup bounds the number of ended leads it retries", async () => {
