@@ -300,6 +300,7 @@ SCENARIOS.push({
 		const resend = [...lead].reverse().find(r => r.roles.at(-1) === "tool")?.results.at(-1)?.text ?? "";
 		const asResult = child[1]?.results[0]?.text ?? "";
 		return [
+			{ name: "the scripted delegate could read its assignment (ASSIGNED still fits the wording)", ok: ASSIGNED.test(child[0]?.system ?? ""), detail: child[0]?.system.slice(0, 600) ?? "no delegate request" },
 			{ name: "the lead made all calls and the delegate ran three shell calls and ended with text", ok: lead.length >= 4 && child.length === 4 && child[0].tools.includes("shell"), detail: `${lead.length} lead, ${child.length} child requests, ${JSON.stringify(child[0]?.tools)}` },
 			{ name: "the --as call ended as an error and ran nothing", ok: /--as is not permitted/.test(asResult) && !all.includes("DC-AS"), detail: asResult },
 			{ name: "item 1 closed done with the delegate's message and evidence", ok: one?.status === "closed" && closed?.reason === "done" && String(closed?.message).includes(DC_MESSAGE) && closeEvidence(one).some(e => e.type === "test" && e.command === "bun test parser"), detail: JSON.stringify(closed) },

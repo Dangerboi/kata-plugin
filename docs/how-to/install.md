@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:23:45Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:27:10Z" }
 ---
 
 # Install
@@ -204,7 +204,7 @@ Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then 
 
 Install Kata's hook without `--contract=false` unless `KATA_CODEX_CONTRACT` is on: on Kata 0.26.0 or later that option installs attention only, which with the switch off leaves Codex with no contract, and the status script shows `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex`. With `KATA_CODEX_CONTRACT=on` in the environment Codex starts its hooks with, the plugin supplies the contract and `KATA_REF`'s session attention wherever Kata's hook does not ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#codex)).
 
-The model's own `kata` commands need the daemon, and Codex's `workspace-write` sandbox without network access blocks the daemon's socket: `kata close` fails with `operation not permitted`, so no step can be closed, though the plan still reaches Kata (hooks run outside the sandbox). Allow network access in that sandbox in `config.toml`:
+The model's own `kata` commands need the daemon, and Codex's `workspace-write` sandbox, which has no network access unless you allow it, blocks the daemon's socket (reported on Codex 0.180.0): `kata close` fails with `operation not permitted`, so the model cannot close a step from its shell, though the plan still reaches Kata (hooks run outside the sandbox). Allow network access in that sandbox in `config.toml`:
 
 ```toml
 [sandbox_workspace_write]
