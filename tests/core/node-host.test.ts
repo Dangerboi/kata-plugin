@@ -5,7 +5,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { spawnDetached } from "../../core/node-host";
+import { ancestorNamed, spawnDetached, type ProcessInfo } from "../../core/node-host";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
@@ -81,4 +81,14 @@ test("a guarded detached end reads an issue whose show prints megabytes of comme
     spawnDetached(file, ["agent-hook", "attention-native", "end"], { cwd: dir, guard: { show: ["show", "proj#a1"], owner: "lead", teammates: [""] } });
     await ran.found;
   } finally { ran.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the host process is the nearest ancestor with the host's command, through a shell, and no other process", () => {
+  const rows: Record<number, ProcessInfo> = { 10: { ppid: 1, command: "codex", start: "7" }, 20: { ppid: 10, command: "sh" }, 30: { ppid: 1, command: "bash" }, 40: { ppid: 30, command: "sh" } };
+  const table = (pid: number) => rows[pid];
+  expect(ancestorNamed("codex", 10, table)).toEqual({ pid: 10, start: "7" });
+  expect(ancestorNamed("codex", 20, table)).toEqual({ pid: 10, start: "7" });
+  expect(ancestorNamed("codex", 40, table)).toBeUndefined();
+  expect(ancestorNamed("codex", 99, table)).toBeUndefined();
+  expect(ancestorNamed("codex", 20, table, 1)).toBeUndefined();
 });

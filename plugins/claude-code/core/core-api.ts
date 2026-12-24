@@ -27,7 +27,7 @@ export type Lead = { parent?: string; workspace: string; label?: string; settled
 // what the session attends is handed to it, for that instance's start (`StartOptions.attended`) to end when it ends.
 export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean }) & { keepAttention?(kept: KeptAttention): void };
 export type Leaving = { session: string; workspace: string; parent: string; refs: string[] };
-export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string };
+export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string; sessionName?: string };
 // The plan as todo results and the widget hand it to the host. `ref` is the task's issue or named ticket.
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
@@ -247,6 +247,8 @@ export interface RunEngine {
 	// The label of the wait the lead has `ref` in, and the refs it waits for.
 	waitLabel(ref: string): string | undefined;
 	waited(): Set<string>;
+	// The open child issues a held close of `ref` waits on although no agent of their runs is still working; empty otherwise.
+	stalled(ref: string): string[];
 }
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.

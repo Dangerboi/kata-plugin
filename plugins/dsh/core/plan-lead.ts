@@ -69,9 +69,9 @@ export interface PlanLead<P extends object = {}> extends Planner {
 	// rejects, and the spawn runs unreserved: its delegate is decided when it starts.
 	reserve(call: string, text: string): Promise<string | undefined>;
 	release(call: string): void;
-	// A run of a child session began: its first, for the call `call` of the lead, makes its record and takes what the call reserved; a later one goes on with the
+	// A run of a child session began: its first, for the call `call` of the lead (none when the host cannot say which), makes its record and takes what the call reserved; a later one goes on with the
 	// record (see DelegateEvent `started`). `untracked`: it is never matched to an issue.
-	began(sessionID: string, spawn: { text: string; name?: string; description?: string; call: string; untracked?: boolean }): Promise<void>;
+	began(sessionID: string, spawn: { text: string; name?: string; description?: string; call?: string; untracked?: boolean }): Promise<void>;
 	// The lead's turn ended: frees every reservation, drains pending closes and hands back exited delegates.
 	settle(): Promise<void>;
 }

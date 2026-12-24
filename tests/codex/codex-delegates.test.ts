@@ -1,9 +1,28 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, POLLED, hook, planFixture, contextOf, bounded, OUT_OF_TIME } from "./codex-host";
+import { acceptedByCodex, codexReal, CONFIGURED_HOME, E, POLLED, hook, planFixture, contextOf, freeSpawnLead, bounded, OUT_OF_TIME } from "./codex-host";
 
 // Binding a child to its plan item, what an untracked child owes, claims and the Stop reminder.
+
+const real = codexReal();
+
+test("Codex's lead is told an item and a repeated name come from the spawn's task_name, not a line it never wrote", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "named-real");
+  const told = () => contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
+  f.spawn("c1", "reader_named");
+  f.start("named-1", "reader_named");
+  const first = told();
+  expect(first).toMatch(/added plan item "reader_named" \(codextest#[a-z0-9]+\) from its `task_name`/);
+  expect(first).not.toContain("Kata task:");
+  // The first child still holds the item.
+  f.spawn("c2", "reader_named");
+  f.start("named-2", "reader_named");
+  const second = told();
+  expect(second).toMatch(/`task_name` "reader_named" names codextest#[a-z0-9]+, which another agent/);
+  expect(second).not.toContain("Kata task:");
+});
 
 test("Codex binds two same-type children by rollout agent_path and records their exit", { timeout: 20000 }, () => {
   const f = planFixture("bind-lead");
@@ -74,7 +93,10 @@ test("Codex preserves an untracked child notice across a later spawn and plan up
     expect(f.spawn("call-b", "demo_cd34").status).toBe(0);
     const post = f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }] } }));
     expect(post.status).toBe(0);
-    expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain("child-a ran untracked");
+    const told = JSON.parse(post.stdout).hookSpecificOutput.additionalContext;
+    expect(told).toContain("child-a ran untracked");
+    expect(told).toContain("`task_name`");
+    expect(told).not.toContain("Kata task:");
   } finally { f.close(); }
 });
 
@@ -219,4 +241,103 @@ test("Codex does not take a failed lead `kata claim` with a text-only Bash resul
     expect(contextOf(run(E.start({ source: "resume" })).stdout)).not.toContain("Kata parent");
     expect(readFileSync(path.join(f.root, "log"), "utf8").split("\n").filter(line => line.includes("zz99") && !line.startsWith("show "))).toEqual([]);
   } finally { f.close(); }
+});
+
+// A hook runs under `sh` under the Codex process `pid`; a Codex process not listed in `alive` has ended.
+type Under = { pid?: number; alive?: number[]; host?: string; start?: string };
+function hooked(session: string) {
+  const f = planFixture(session);
+  f.env.KATA_CODEX_DELEGATES = "off";
+  writeFileSync(path.join(f.root, "release-teammate"), "");
+  const table = path.join(f.root, "processes.json"), repo = path.resolve(import.meta.dir, "../..");
+  const under = ({ pid, alive = pid ? [pid] : [], host = "here", start = "1" }: Under, event: Record<string, unknown>) => {
+    const procs: Record<number, object> = { 90: { ppid: pid ?? 1, command: "sh", start: "1" } };
+    for (const each of alive) procs[each] = { ppid: 1, command: "codex", start };
+    writeFileSync(table, JSON.stringify({ host, parent: 90, procs }));
+    const full = { ...event, session_id: session, cwd: f.root };
+    const result = spawnSync(process.execPath, ["--preload", path.join(import.meta.dir, "fake-processes.ts"), "plugins/codex/src/hook.ts"], {
+      cwd: repo, input: JSON.stringify(full), encoding: "utf8", env: { CODEX_HOME: CONFIGURED_HOME, ...f.env, KATA_TEST_PROCESSES: table },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    acceptedByCodex(full, result.stdout);
+    return result;
+  };
+  const spawnUnder = (who: Under, call: string) => under(who, E.spawnPre({ tool_use_id: call, tool_input: { task_name: "demo_ab12", message: "gAAAAA…" } }));
+  // A child of the Codex process 500 takes demo#ab12.
+  const startUnder = (who: Under) => {
+    spawnUnder(who, "call-a");
+    under(who, E.subStart({ agent_id: "child-a", agent_type: "default", transcript_path: f.rollout("child-a", "/root/demo_ab12") }));
+  };
+  const reviewed = () => f.log().some(line => line.includes("needs-review") && line.includes("demo#ab12"));
+  const refused = (stdout: string) => stdout.includes('"deny"') && stdout.includes("demo#ab12");
+  return { f, under, spawnUnder, startUnder, reviewed, refused };
+}
+const FIRST: Under = { pid: 500 };
+
+for (const { name, later } of [
+  { name: "a Codex process that was killed", later: { pid: 600 } },
+  { name: "a pid that now names a later process", later: { pid: 500, start: "9" } },
+]) test(`Codex hands back the item of a subagent of ${name} at the resume`, { timeout: 60000 }, () => {
+  const h = hooked("dead-lead");
+  try {
+    h.startUnder(FIRST);
+    h.under(later, E.resume());
+    expect(h.reviewed()).toBe(true);
+    expect(h.refused(h.spawnUnder(later, "call-b").stdout)).toBe(false);
+  } finally { h.f.close(); }
+});
+
+test("Codex frees the item of a dead process's subagent at the spawn that asks for it", { timeout: 60000 }, () => {
+  const h = hooked("dead-spawn-lead");
+  try {
+    h.startUnder(FIRST);
+    expect(h.refused(h.spawnUnder({ pid: 600 }, "call-b").stdout)).toBe(false);
+    expect(h.reviewed()).toBe(true);
+  } finally { h.f.close(); }
+});
+
+test("Codex keeps the item held in a second window, whose session end frees nothing", { timeout: 60000 }, () => {
+  const h = hooked("second-lead");
+  try {
+    h.startUnder(FIRST);
+    const second = { pid: 600, alive: [500, 600] };
+    h.under(second, E.resume());
+    h.under(second, E.end());
+    h.under(second, E.resume());
+    expect(h.reviewed()).toBe(false);
+    expect(h.refused(h.spawnUnder(second, "call-b").stdout)).toBe(true);
+  } finally { h.f.close(); }
+});
+
+test("Codex hands back the subagents of a session that ends, though its process goes on", { timeout: 60000 }, () => {
+  const h = hooked("ended-lead");
+  try {
+    h.startUnder(FIRST);
+    h.under(FIRST, E.end());
+    h.under(FIRST, E.resume());
+    expect(h.reviewed()).toBe(true);
+    expect(h.refused(h.spawnUnder(FIRST, "call-b").stdout)).toBe(false);
+  } finally { h.f.close(); }
+});
+
+test("Codex keeps the item held when no Codex process was recorded, or one of another machine", { timeout: 60000 }, () => {
+  for (const [session, started] of [["unrecorded-lead", {}], ["remote-lead", { pid: 500, host: "other" }]] as [string, Under][]) {
+    const h = hooked(session);
+    try {
+      h.startUnder(started);
+      h.under({ pid: 600 }, E.resume());
+      expect(h.reviewed()).toBe(false);
+      expect(h.refused(h.spawnUnder({ pid: 600 }, "call-b").stdout)).toBe(true);
+    } finally { h.f.close(); }
+  }
+});
+
+test("Codex judges a subagent by the process its latest event ran under", { timeout: 60000 }, () => {
+  const h = hooked("moved-lead");
+  try {
+    h.startUnder(FIRST);
+    h.under({ pid: 600 }, E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
+    h.under({ pid: 600 }, E.prompt({ prompt: "Go on" }));
+    expect(h.reviewed()).toBe(false);
+  } finally { h.f.close(); }
 });

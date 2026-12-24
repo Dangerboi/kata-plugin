@@ -107,7 +107,8 @@ async function create($: EngineInterface): Promise<Runtime> {
 				settings,
 				pluginVersion: PLUGIN_VERSION,
 				widget: view => view,
-				workflow
+				workflow,
+				toolGone: () => rt.todoGone.refused
 			}
 		)
 	};

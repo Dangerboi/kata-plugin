@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { KEYS } from "./claude-fixture";
+import { KEYS, type ClaudeHost } from "./claude-fixture";
 import { eventually, EVIDENCE, holdKata, MESSAGE } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
-import { workflowKata, spawnOf, ran, view, refOfPrompt, sharedItem, toldOver } from "./claude-workflow-host";
+import { workflowKata, launch, spawnOf, ran, view, refOfPrompt, sharedItem, toldOver } from "./claude-workflow-host";
 
 // An agent's own close of a Workflow item whose child issues are open, against a real Kata: what is held, and how the plugin makes it.
 const { host, show, commentsOf, started, closeDone, shell, agentClose, labelsOf, handedBack, landed, finishAndHandBack } = workflowKata();
@@ -214,4 +214,57 @@ test("a phase done goes past an item whose close is held for its children, close
 	expect((await show(item)).issue.status).toBe("open");
 	const siblings = (await show((await show(item)).parent.qualified_id)).children.filter((c: any) => c.title !== "Implement parser module");
 	expect(siblings.map((c: any) => c.status)).toEqual(["closed", "closed", "closed"]);
+});
+
+// The plan's line for the item with `title`.
+const planLine = async (h: ClaudeHost, title: string) => (await view(h)).split("\n").find(line => line.startsWith("  [") && line.includes(title)) ?? "";
+const stopLine = async (h: ClaudeHost, title: string) => String((await h.stop())?.block ?? "").split("\n").find(line => line.includes(title)) ?? "";
+
+test("a held close whose child's agent ended without closing it is named on the item's plan line and in the Stop reminder, once no agent of the run works", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_st", 1, "Implement parser module", "wf_st-1");
+	const second = await spawnOf(h, "wf_st", 2, "Implement parser module", "wf_st-2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await h.agentCall("wf_st-2", "Read");
+	await h.agentCall("wf_st-1", "Read");
+	expect((await agentClose(h, "wf_st-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, "wf_st-1", item);
+	// The child's agent still works: nothing is said yet.
+	expect(await planLine(h, "Implement parser module")).not.toContain("close held");
+	await h.agentTurn("wf_st-2", "I could not finish: the API key is missing.");
+	await h.idle();
+	for (const line of [await planLine(h, "Implement parser module"), await stopLine(h, "Implement parser module")]) {
+		expect(line).toContain(`close held for ${child}`);
+		expect(line).toContain("block this item");
+	}
+	await closeDone(child);
+	await landed(h, item);
+	expect(await planLine(h, "Implement parser module")).not.toContain("close held");
+});
+
+test("the run's end names the stalled child, after a cut-off child agent, instead of asking to mark the item", async () => {
+	const h = await started();
+	await launch(h, 'export const meta = { name: "research" }', "toolu_st_end");
+	const first = await spawnOf(h, "wf_1", 1, "Implement parser module", "wf_end-1");
+	const second = await spawnOf(h, "wf_1", 2, "Implement parser module", "wf_end-2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await h.agentCall("wf_end-2", "Read");
+	await h.agentTurn("wf_end-2", "", { isAborted: true });
+	await h.agentCall("wf_end-1", "Read");
+	expect((await agentClose(h, "wf_end-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, "wf_end-1", item);
+	// The run is still in flight to the host: an agent may follow.
+	expect(await planLine(h, "Implement parser module")).not.toContain("close held");
+	const told = JSON.stringify(await h.prompt("<task-notification><task-id>task_1</task-id><status>completed</status></task-notification>", "task-notification"));
+	expect(told).toContain(`close of ${item} is still held for ${child}`);
+	expect(told).not.toContain("mark each done");
+});
+
+test("the lead's held done on an item whose child's agent gave up names the child", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_ld");
+	await finishAndHandBack(h, holder, item);
+	expect(JSON.stringify(await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE }))).toContain("is held");
+	expect(await planLine(h, "Implement parser module")).toContain(`close held for ${child}`);
+	expect(await stopLine(h, "Implement parser module")).toContain(`close held for ${child}`);
 });

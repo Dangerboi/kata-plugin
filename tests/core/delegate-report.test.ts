@@ -43,6 +43,18 @@ test("a long report is posted whole through stdin, not the command line", async 
   }
 });
 
+// No argument can hold a NUL: it is taken out on both ways, and the report still lands.
+for (const [way, padding, flag] of [["the command line", "", "--body"], ["stdin", "s".repeat(50_000), "--body-stdin"]] as const) {
+  test(`a report with a NUL is posted without it, once, on ${way}`, async () => {
+    const { posts, bodies } = await reported(`NUL report item on ${way}`, `before\0after${padding}`);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.args).toContain(flag);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain(`beforeafter${padding}`);
+    expect(bodies[0]).not.toContain("\0");
+  });
+}
+
 test("a report of characters that JSON escapes to six bytes each is cut to the limit and still accepted by Kata", async () => {
   // Kata's Go encoder writes "<" as \u003c: the request body of the cut report is as large as a report can make it.
   const { bodies } = await reported("Worst report item", "<".repeat(170_000));

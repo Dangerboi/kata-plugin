@@ -1,4 +1,4 @@
-import { FINAL, nameOf, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
+import { FINAL, idles, nameOf, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
 import { untrackedMarker, failedRunAttention, endedRunAttention, stoppedRunAttention, strandedAttention } from "./delegate-text";
 import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
@@ -10,7 +10,7 @@ import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
 import { sameRef } from "./refs";
-import { refAndRow } from "./wording";
+import { refAndRow, stalledHoldLine } from "./wording";
 import { isRecord, OPEN } from "./status";
 
 // Claude Code's Workflow runs layered on the delegate lifecycle (delegates.ts): the agents of one run, the plan items and child issues the plugin makes for them,
@@ -120,7 +120,8 @@ const keys = {
 	closeStuck: (ref: string, holder: string) => `run-close-stuck:${ref}:${holder}`,
 };
 
-type Wait = { call: string; task?: string; label: string; refs: string[] };
+// `run`: the run's id, as its agents carry it. A run that found no task in progress is waited on too, with no refs.
+type Wait = { call: string; task?: string; run?: string; label: string; refs: string[] };
 type Refusal = { run: string; name: string; reason: string };
 
 export interface WorkflowRuns extends RunPlugin, RunEngine {
@@ -133,8 +134,8 @@ export interface WorkflowRuns extends RunPlugin, RunEngine {
 	// A Workflow agent Kata refused: told to the lead with the run's other refusals. Returns the text the agent's spawn is denied with.
 	refuse(ctx: unknown, spawn: Refusal): string;
 	// The lead launched a Workflow: the tasks it has in progress and leads wait on it until it ends.
-	waitOn(ctx: unknown, run: { call: string; task?: string; label: string }): void;
-	// A Workflow ended, named by its call's or its task's id: the line telling the lead to review, or undefined when no task is left to review.
+	waitOn(ctx: unknown, run: { call: string; task?: string; run?: string; label: string }): void;
+	// A Workflow ended, named by its call's or its task's id: the lines telling the lead to review and naming the held closes it left stalled, or undefined when there are none.
 	waitEnded(ctx: unknown, id: string, status?: string): string | undefined;
 	// No Workflow is running any more: every wait ends, and its line waits for the lead's next result.
 	waitsEnded(ctx: unknown): void;
@@ -161,6 +162,21 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	});
 	const lead = () => ports().sessionId();
 	const records = () => ports().store.records().filter(r => r.leadSessionId === lead());
+	// A held close waits for good once no agent of its children's runs is still working and a child is still open: the open children the records show, and their runs.
+	const stall = (ref: string): { children: string[]; runs: Set<string | undefined> } | undefined => {
+		if (!ports().held.has(ref)) return undefined;
+		const all = records();
+		const left = all.filter(o => o.pluginIssue?.kind === "child" && o.pluginIssue.ref && !o.pluginIssue.closed && sameRef(o.pluginIssue.shares!, ref));
+		const runs = new Set(left.map(o => o.run));
+		if (!left.length || own(waits, lead()).some(w => w.run !== undefined && runs.has(w.run))) return undefined;
+		if (all.some(o => runs.has(o.run) && !FINAL.has(o.state) && (!o.exited || idles(o)))) return undefined;
+		return { children: left.map(o => o.pluginIssue!.ref!), runs };
+	};
+	// The lines for the held closes the run that just ended left stalled.
+	const stalledLines = (wait: Wait) => ports().held.entries().flatMap(([ref]) => {
+		const found = stall(ref);
+		return found && (wait.run === undefined || found.runs.has(wait.run)) ? [{ ref, line: stalledHoldLine(wait.label, ref, found.children) }] : [];
+	});
 
 	const itemsOfRun = (leadId: string, run: string) => ports().store.records(leadId).filter(o => o.leadSessionId === leadId && o.run === run && (o.madeItem || o.pluginIssue?.ref)).length;
 	function capped(r: DelegateRecord): boolean {
@@ -488,7 +504,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		waitOn(ctx, run) {
 			if (!isLead(ctx)) return;
 			const refs = ports().plan.current().tasks.filter(t => t.status === "in_progress" && ports().plan.leads(t)).map(t => t.ref);
-			if (refs.length) own(waits, lead()).push({ ...run, refs });
+			own(waits, lead()).push({ ...run, refs });
 		},
 		waitEnded(ctx, id, status) {
 			if (!isLead(ctx)) return undefined;
@@ -498,7 +514,9 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const [wait] = list.splice(at, 1);
 			const failed = status !== undefined && status !== "completed";
 			const free: string[] = [], busy: string[] = [], others = new Set<string>();
-			for (const { ref, name } of stillLed(wait!.refs)) {
+			// A task whose held close is stalled gets that line instead: it is not the lead's to mark yet.
+			const stalled = stalledLines(wait!);
+			for (const { ref, name } of stillLed(wait!.refs).filter(t => !stalled.some(s => s.ref === t.ref))) {
 				const holding = list.filter(w => w.refs.includes(ref));
 				if (!holding.length) free.push(name);
 				else if (failed) {
@@ -510,6 +528,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const lines = [
 				...(free.length ? [waitEndedLine(wait!.label, free, status)] : []),
 				...(busy.length ? [failedWhileHeldLine(wait!.label, busy, status!, [...others])] : []),
+				...stalled.map(s => s.line),
 			];
 			return lines.join("\n") || undefined;
 		},
@@ -517,11 +536,15 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			if (!isLead(ctx)) return;
 			const named = new Set<string>();
 			for (const w of own(waits, lead()).splice(0)) {
+				const stalled = stalledLines(w).filter(s => !named.has(s.ref));
+				stalled.forEach(s => named.add(s.ref));
 				const tasks = stillLed(w.refs).filter(t => !named.has(t.ref));
 				tasks.forEach(t => named.add(t.ref));
-				if (tasks.length) ports().notices.tell(`wait-ended:${w.call}`, waitEndedLine(w.label, tasks.map(t => t.name)), lead());
+				const lines = [...(tasks.length ? [waitEndedLine(w.label, tasks.map(t => t.name))] : []), ...stalled.map(s => s.line)];
+				if (lines.length) ports().notices.tell(`wait-ended:${w.call}`, lines.join("\n"), lead());
 			}
 		},
+		stalled: ref => stall(ref)?.children ?? [],
 		waitLabel: ref => own(waits, lead()).find(w => w.refs.includes(ref))?.label,
 		waited: () => new Set(own(waits, lead()).flatMap(w => w.refs)),
 	};

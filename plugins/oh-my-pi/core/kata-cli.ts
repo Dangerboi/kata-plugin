@@ -50,6 +50,8 @@ export const isUnusable = (error: unknown) => error instanceof KataError && erro
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
+// Text as Kata gets it: an argument cannot hold a NUL, so none is sent, and what Kata returns is compared with this.
+export const sendable = (text: string) => text.includes("\0") ? text.replaceAll("\0", "") : text;
 // A reason on one line, cut to `max` characters of Kata's words; the `check` naming a configured value is kept whole after them.
 export const reasonOf = (error: unknown, max = 200, text: string = messageOf(error)): string => {
 	const check = kataErrorOf(error)?.info.check ?? "";
@@ -211,11 +213,12 @@ export function createKata(env: {
 		// A call that names its own teammate (a delegate's report or held close) keeps it: Kata takes the last one given.
 		const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
 		const flags = [...(plain || args.slice(0, end).includes("--json") ? [] : ["--json"]), ...(teammate !== undefined && !plain ? ["--teammate", teammate] : []), ...(workspace ? ["--workspace", env.path.resolve(cwd)] : [])];
-		return [...args.slice(0, end), ...flags, ...args.slice(end)];
+		return [...args.slice(0, end), ...flags, ...args.slice(end)].map(sendable);
 	}
 
 	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin, bare }: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean } = {}): Promise<string> {
 		const args = argv(input, cwd, workspace, bare);
+		if (stdin !== undefined) stdin = sendable(stdin);
 		if (!isRead(args)) {
 			if (frozen) { refused++; throw new KataFrozen(); }
 			started++;

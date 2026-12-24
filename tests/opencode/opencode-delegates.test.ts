@@ -39,9 +39,10 @@ async function item(id: string, title: string): Promise<any> {
 
 type Work = (child: FakeSession, system: string) => Promise<string>;
 // `detached`: the call runs in the background as on OpenCode 2.4.2, which has no `background` input: it returns at once all the same.
-interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string; failWith?: string }
+// `untitled`: the child session gets no title, so nothing on it says which call made it.
+interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string; failWith?: string; untitled?: boolean }
 // What `work` throws fails the test: the host would turn it into an error result a caller may not look at.
-function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
+function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, untitled, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
 	let child: FakeSession | undefined;
 	const entered = Promise.withResolvers<void>();
 	const failures: unknown[] = [];
@@ -53,7 +54,7 @@ function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, ...
 				if (given.sessionID) {
 					child = host.sessions.get(given.sessionID)!;
 					host.addMessage(child.id, userMessage(given.prompt));
-				} else child = host.createSession({ parentID: leadID, title: given.description, messages: [subagentMessage(given.prompt)] });
+				} else child = host.createSession({ parentID: leadID, ...(untitled ? {} : { title: given.description }), messages: [subagentMessage(given.prompt)] });
 				if (given.background || detached) return { output: { sessionID: child.id, status: "running", output: "The subagent is working in the background." }, content: "The subagent is working in the background.", metadata: { sessionID: child.id, status: "running" } };
 				if (failWith) { await host.context(child.id); throw new Error(failWith); }
 				let report: string;
@@ -198,6 +199,52 @@ test("two parallel spawns work distinct items", async () => {
 	expect(new Set(systems.map(system => assignmentOf(system).teammate)).size).toBe(2);
 	expect(statusOf(await item(id, "Implement parser module"))).toBe("closed:done");
 	expect(statusOf(await item(id, "Write the changelog entry"))).toBe("closed:done");
+});
+
+// Two calls with one prompt, whose descriptions name the items; the second call's child starts first.
+async function tiedSpawns(untitled: boolean) {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const systems: string[] = [];
+	const work: Work = async (_child, system) => { systems.push(system); return "Done."; };
+	const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+	const prompt = "Look at this and report.";
+	const first = spawn(host, id, { prompt, description: "Implement parser module", untitled }, work, holds[0].promise);
+	const second = spawn(host, id, { prompt, description: "Write the changelog entry", untitled }, work, holds[1].promise);
+	await Promise.all([first.entered, second.entered]);
+	holds[1].resolve();
+	await second;
+	holds[0].resolve();
+	await first;
+	const refOf = async (title: string) => qref(await item(id, title));
+	return { host, id, systems, parser: await refOf("Implement parser module"), changelog: await refOf("Write the changelog entry") };
+}
+
+test("two spawns with one prompt each get their own call's item by the child's title, whichever child starts first", async () => {
+	const { systems, parser, changelog } = await tiedSpawns(false);
+	expect(systems.map(system => assignmentOf(system).ref)).toEqual([changelog, parser]);
+});
+
+test("a child that nothing tells apart between two calls is bound to neither item, and the lead is told which calls", async () => {
+	const { host, id, systems, parser } = await tiedSpawns(true);
+	expect(systems[0]).not.toContain("Your Kata issue");
+	// Once that child's call has returned, one call is left for the other child.
+	expect(assignmentOf(systems[1]!).ref).toBe(parser);
+	const told = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(told.text).toContain("could not tell apart");
+	expect(told.text).toContain('"Implement parser module" and "Write the changelog entry"');
+});
+
+test("two background spawns with one prompt are told apart by the child session their results name", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const prompt = "Look at this and report.";
+	const first = await spawn(host, id, { prompt, description: "Implement parser module", detached: true, untitled: true });
+	const second = await spawn(host, id, { prompt, description: "Write the changelog entry", detached: true, untitled: true });
+	const changelog = (await host.context(second.child.id)).system.join("\n");
+	const parser = (await host.context(first.child.id)).system.join("\n");
+	expect(assignmentOf(changelog).ref).toBe(qref(await item(id, "Write the changelog entry")));
+	expect(assignmentOf(parser).ref).toBe(qref(await item(id, "Implement parser module")));
 });
 
 test("a second spawn naming an item that another spawn holds is refused, before and after the first child started", async () => {

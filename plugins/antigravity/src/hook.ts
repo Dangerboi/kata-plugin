@@ -11,7 +11,7 @@ import { inboxSection, PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
-import { execKata, spawnDetached } from "../core/node-host";
+import { execKata, hostRunGone, loseHostRuns, recordRun, spawnDetached, type HostRun } from "../core/node-host";
 import { WORDING } from "./host-wording";
 import { supplierOf, unclearText, type Supplier } from "../core/agent-hook";
 
@@ -118,7 +118,8 @@ const str = (value: unknown): string | undefined => typeof value === "string" ? 
 // Per-root extras: the task.md list as last mirrored (a write's gate compares with it; the shell may have changed the file), whether the lead's last Stop ended its turn,
 // when the last event ran, and when Kata's contract hook status was last read conclusively (cleared after `RESUME_GAP_MS`) and last tried.
 // `supply`: with KATA_ANTIGRAVITY_CONTRACT on, who supplies the contract and KATA_REF's session attention, as the lead conversation's SessionStart decided from Kata's hook status.
-type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number; supply?: { contract: Supplier; attention: Supplier } };
+// `runs`: the agy process each subagent runs in, for a later process of the conversation to tell that it is gone.
+type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number; supply?: { contract: Supplier; attention: Supplier }; runs?: Record<string, HostRun> };
 
 // A child's Stop that gave up waiting for the lead's bind leaves a detached drain, which binds the lead and posts the report within this long.
 const DRAIN_MS = 30_000;
@@ -204,7 +205,13 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		const agent = child ? root.delegates.agent(child) : undefined;
 		let plain = !opening && asksNothing(event) && (!child || (!!agent && !agent.finished && !agent.unassigned));
 		if (plain && !child) plain = await root.session.restore(ctx).catch(error => { file.debug(error); return false; });
+		// A child's own events say which agy process runs it. A plain tool call looks nothing up.
+		if (child && !plain && !claim.startWait) recordRun(state, child, "agy");
+		// Before the lead's bind on a start, a prompt's invocation or a spawn: the runs of an agy process that is gone ended with it.
+		const lost = !child && !claim.startWait && (event.hookEventName === "SessionStart" || event.hookEventName === "PreInvocation" || (event.hookEventName === "PreToolUse" && event.toolCall?.name === "invoke_subagent"))
+			&& loseHostRuns(root.delegates, state, hostRunGone);
 		if (wait !== null && !plain) await core.session.start(ctx, { wait, ...opening ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, deadline - claim.now() - 3_000) } : {} }).catch(file.debug);
+		if (lost) await core.session.settle(ctx, AbortSignal.timeout(Math.max(0, deadline - claim.now() - 1_500))).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later. A drain is no event of the lead's.
 		const now = claim.now();
 		const drain = !!claim.startWait;
@@ -278,6 +285,8 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		// What PreToolUse reserved ended with its process: the start matches the prompt again.
 		if (id) {
 			await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role });
+			// The child runs in the agy process of the lead that started it.
+			recordRun(state, id, "agy");
 			await store().write(childRootName(id), rootId);
 		}
 		return;

@@ -1001,6 +1001,18 @@ test("a pi child's own items take the lead's repo label under KATA_DEFAULT_PROJE
   expect((await show(step.qualified_id)).labels.map((l: any) => l.label)).toContain("pi-child-label");
 });
 
+for (const sessionName of ["Lead named session", undefined]) test(`a pi child titles the parent it makes for a lead ${sessionName ? "from the lead's session name" : "with no name by the lead's session id"}, not from its own prompt`, async () => {
+  const lead = await host({ sessionName }); await lead.event("session_start", { reason: "startup" });
+  expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBeUndefined();
+  const child = await childOf({ sessionName: "Child own name" });
+  await child.event("before_agent_start", { prompt: "Survey the child only request", systemPromptOptions: { sections: {} } });
+  const parents = await sessionParents("pi", lead.sid, true);
+  expect(parents).toHaveLength(1);
+  expect(parents[0].title).toBe(sessionName ?? `pi session ${lead.sid.replace(/[^a-z0-9]/gi, "").slice(-8)}`);
+  // Only the fallback stays open to a title from later delegates.
+  expect((await show(parents[0].qualified_id)).issue.metadata["pi.parent_title_from_delegates"] !== undefined).toBe(!sessionName);
+});
+
 test("a child's automatic parent is adopted when the default priority changed between the lead's create and the child's", async () => {
   const config = path.join(home, "config.toml");
   const sessionId = `priority-lead-${unique()}`;

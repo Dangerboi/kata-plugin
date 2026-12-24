@@ -3,9 +3,9 @@ import type { HeldCloses, HeldMark } from "./held-close";
 import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
-import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
+import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, spawnMarker, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf, qualifiedRef } from "./refs";
-import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, KataError, NO_JOB, sendable, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext, waitingDelegateContext } from "./delegate-context";
 import { Refusal, refusedOf, resemblanceOpen, resemblingItem, resolveSpawn, spawnTargets, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, CONTEXT_PART, PART, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
@@ -436,7 +436,7 @@ const CUT_NOTE = `\n\n(cut at ${REPORT_LIMIT} characters)`;
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${clip(text, REPORT_LIMIT)}${CUT_NOTE}` : text;
 // Whether `posted`, a record's report, holds `report`, an earlier run's: whole, or as the start of it up to the cut.
 export function carries(posted: string, report: string): boolean {
-	const text = report.trim(), at = posted.indexOf(CUT_NOTE);
+	const text = sendable(report).trim(), at = posted.indexOf(CUT_NOTE);
 	return posted.includes(text) || at > 0 && text.startsWith(posted.slice(0, at));
 }
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
@@ -697,7 +697,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				save(job, r);
 				const { match } = r.unnamed;
 				if (parent) return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, parent });
-				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
+				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) }, env.wording.advice);
 			}, within);
 		} catch (error) { env.debug(error); }
 	}
@@ -713,32 +713,32 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function makeItem(job: Job, r: DelegateRecord, title: string, src: Source): Promise<string | undefined> {
 		// A pi child's own core would make the item under its own plan, not the lead's it reads.
 		if (r.parent) return undefined;
-		const name = nameOf(r), lead = r.leadSessionId;
+		const name = nameOf(r), lead = r.leadSessionId, marker = spawnMarker(title, env.wording.advice.spawnName);
 		// Whatever the line gets, the exit does not advise the line again.
 		r.markerTold = true;
 		if (src.local || !src.parent) {
-			env.notices.tell(`marker-noplan:${r.run ?? r.id}`, src.parent ? markerLocalLine(name, title) : markerNoPlanLine(name, title, env.wording.planFirst), lead, src.local);
+			env.notices.tell(`marker-noplan:${r.run ?? r.id}`, src.parent ? markerLocalLine(name, marker) : markerNoPlanLine(name, marker, env.wording.planFirst), lead, src.local);
 			return undefined;
 		}
 		const wanted = title.trim().toLowerCase();
-		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-closed:${ref}:${r.id}`, markerClosedLine(name, title, ref), lead); return undefined; };
-		const takenOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-taken:${ref}`, markerTakenLine(name, title, ref), lead); return undefined; };
+		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-closed:${ref}:${r.id}`, markerClosedLine(name, marker, ref), lead); return undefined; };
+		const takenOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-taken:${ref}`, markerTakenLine(name, marker, ref), lead); return undefined; };
 		// An item an agent of this agent's own group holds is shared: this agent works an issue under it (made by decide).
 		const sharedOf = (ref: string) => { env.workflow!.share(r, ref, title); r.markerTold = undefined; return ref; };
 		const sameRun = (ref: string) => !!env.workflow && r.run !== undefined && taken(r).get(ref) === r.run;
 		const pick = pickMarkerItem(title, src.tasks, taken(r));
 		if (pick.kind === "blocked") { r.blockedOn = { ref: pick.task.ref, workspace: src.workspace }; return undefined; }
 		if (pick.kind === "held") return !pick.task.holder && sameRun(pick.task.ref) ? sharedOf(pick.task.ref) : takenOf(pick.task.ref);
-		if (pick.kind === "waiting") { env.notices.tell(`marker-waiting:${pick.task.ref}`, markerWaitingLine(name, title, pick.task.ref, pick.task.prUrl), lead); r.contextRefs = [pick.task.ref]; return undefined; }
+		if (pick.kind === "waiting") { env.notices.tell(`marker-waiting:${pick.task.ref}`, markerWaitingLine(name, marker, pick.task.ref, pick.task.prUrl), lead); r.contextRefs = [pick.task.ref]; return undefined; }
 		if (pick.kind === "closed") return closedOf(pick.task.ref);
 		const open = pick.task;
 		if (!open && env.workflow?.capped(r)) return undefined;
 		const phase = r.itemPhase;
 		const made: { ref: string; fresh: boolean; gone?: "closed" | "removed"; parentClosed?: string; refused?: string } = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
-		if (made.refused) { env.notices.tell(`marker-refused:${wanted}`, markerRefusedLine(name, title, made.refused), lead); return undefined; }
+		if (made.refused) { env.notices.tell(`marker-refused:${wanted}`, markerRefusedLine(name, marker, made.refused), lead); return undefined; }
 		// The plan's explicit parent is closed: the delegate runs untracked and is not bound to it; the lead gets the parent's recovery, once per title.
-		if (made.parentClosed) { env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, title, made.ref, made.parentClosed), lead); return undefined; }
-		if (made.gone === "removed") { r.contextRefs = [made.ref]; env.notices.tell(`marker-removed:${made.ref}`, markerRemovedLine(name, title, made.ref), lead); return undefined; }
+		if (made.parentClosed) { env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, marker, made.ref, made.parentClosed), lead); return undefined; }
+		if (made.gone === "removed") { r.contextRefs = [made.ref]; env.notices.tell(`marker-removed:${made.ref}`, markerRemovedLine(name, marker, made.ref), lead); return undefined; }
 		if (made.gone) return closedOf(made.ref);
 		if (taken(r).has(made.ref)) return sameRun(made.ref) ? sharedOf(made.ref) : takenOf(made.ref);
 		// An item this run made counts once: a retry after a failure past the create replays the key (not fresh), and no record of the run holds it yet.
@@ -1089,13 +1089,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A later run that works takes off what was there when it began: the review label, the flag this agent or its hand back left, with its
-	// message, and the lead's notify slot of a hand back. A person's flag stays, and so does one the run has set itself since.
-	async function clearHandBack(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
+	// message, and the lead's notify slot of a hand back. A person's flag stays, and so does one the run has set itself since `left` was read.
+	async function clearHandBack(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue, left: DelegateRecord["leftFlag"]) {
 		const meta = issue.metadata ?? {}, before = r.restore?.meta;
 		const flag = meta[META.attention], message = meta[META.attentionMsg];
 		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
-		// A flag the run sets while this clears is recorded anew, and stays its own.
-		const left = r.leftFlag;
 		const own = isPluginAttention(message, runName(r)) || (!!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message);
 		const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
 		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
@@ -1104,9 +1102,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let current = issue;
 		if (hasLabel(issue, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
 		current = await env.guard.work(job, ref, META.handedBack, undefined, cwd, current);
-		if (flagged) current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
-		if (flagged || marked) await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
+		// The run may ask again with the text already there, which Kata records nowhere: only a new `leftFlag` tells.
+		let lowered = false, unsaid = false;
+		if (flagged && r.leftFlag === left) { current = await env.guard.work(job, ref, META.attention, "ok", cwd, current); lowered = true; }
+		if ((flagged || marked) && r.leftFlag === left) { current = await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current); unsaid = true; }
 		if (r.leftFlag === left) r.leftFlag = undefined;
+		else {
+			// It asked while a write above was on its way: what it recorded goes back.
+			const again = r.leftFlag;
+			if (lowered && again?.attention !== undefined) current = await env.guard.work(job, ref, META.attention, again.attention, cwd, current);
+			if (unsaid && again?.message !== undefined) await env.guard.work(job, ref, META.attentionMsg, again.message, cwd, current);
+		}
 		for (const { to, from } of notices) await clearSlot(job, ref, cwd, to, from);
 	}
 
@@ -1114,8 +1120,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unmark(job: Job, r: DelegateRecord) {
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
+			// Read before the issue: a flag set during the read counts as set since.
+			const left = r.leftFlag;
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
-			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
+			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
 		} catch (error) { env.debug(error); }
 	}
 
@@ -1523,7 +1531,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const parent = r.unnamed.parent ? namedParent(r) : undefined;
 		if (r.unnamed.parent && !parent) return;
 		const { match } = r.unnamed;
-		env.notices.tell(`untracked:${r.id}:${env.clock()}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), ...(parent ? { parent } : match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) }), r.leadSessionId);
+		env.notices.tell(`untracked:${r.id}:${env.clock()}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), ...(parent ? { parent } : match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) }, env.wording.advice), r.leadSessionId);
 	}
 	const sharesItem = (r: DelegateRecord) => r.pluginIssue?.kind === "child";
 	// Whether the run's report goes on an item of its own: a failed assignment that never bound has none.

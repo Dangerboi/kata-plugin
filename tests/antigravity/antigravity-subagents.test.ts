@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { internalFailure } from "../support/kata-errors";
+import { processes, type ProcessInfo } from "../../plugins/antigravity/core/node-host";
 import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn, teammateOf, shell, later, type Conversation } from "./antigravity-host";
 
 // Subagents under the Antigravity hook: binding a spawn to its plan item, resuming, handing back and the report of a child with no item.
@@ -259,4 +260,66 @@ test("a subagent that works again on an ordinary item clears its attention flags
   await child.event("Stop", stop());
   await lead.event("Stop", stop());
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+});
+
+// The hooks' process lookups, faked: each runs under `sh` under the agy process `pid`, and only the agy processes in `alive` are running.
+const realProcesses = { ...processes };
+afterEach(() => { Object.assign(processes, realProcesses); });
+function underAgy(pid: number | undefined, { alive = pid ? [pid] : [], host = "here", start = "1" }: { alive?: number[]; host?: string; start?: string } = {}) {
+  const rows: Record<number, ProcessInfo> = { 90: { ppid: pid ?? 1, command: "sh", start: "1" } };
+  for (const each of alive) rows[each] = { ppid: 1, command: "agy", start };
+  Object.assign(processes, { platform: "linux", hostname: () => host, parent: () => 90, table: () => (id: number) => rows[id], alive: (id: number) => id in rows });
+}
+/** A lead whose subagent holds "Count files", started under agy process 500. */
+async function heldByChild(pid: number | undefined = 500, host = "here") {
+  underAgy(pid, { host });
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  await (await spawning(lead, COUNT_FILES)).bind(child);
+  await child.event("SessionStart");
+  const holder = async () => (await show(ref)).issue.metadata[DELEGATE.subagent];
+  expect(await holder()).toBeDefined();
+  return { lead, child, ref, holder };
+}
+
+for (const { name, later } of [
+  { name: "an agy process that was killed", later: () => underAgy(600) },
+  { name: "a pid that now names a later process", later: () => underAgy(500, { start: "9" }) },
+]) test(`the item of a subagent of ${name} is handed back at the lead's next invocation`, async () => {
+  const { lead, ref, holder } = await heldByChild();
+  later();
+  await firstTurn(lead);
+  expect(await holder()).toBeUndefined();
+  expect((await show(ref)).labels).toContain("needs-review");
+  expect(await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre()).toEqual({ decision: "ask" });
+});
+
+test("a spawn frees the item of a dead process's subagent it asks for", async () => {
+  const { lead, holder } = await heldByChild();
+  underAgy(600);
+  expect(await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre()).toEqual({ decision: "ask" });
+  expect(await holder()).toBeUndefined();
+});
+
+test("an item stays with its subagent while its agy process lives, or when that cannot be judged", async () => {
+  for (const [pid, host, later] of [
+    [500, "here", () => underAgy(600, { alive: [500, 600] })],
+    [undefined, "here", () => underAgy(600)],
+    [500, "other", () => underAgy(600)],
+  ] as const) {
+    const { lead, holder } = await heldByChild(pid, host);
+    later();
+    await firstTurn(lead);
+    expect(await holder()).toBeDefined();
+    expect((await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre() as { decision: string }).decision).toBe("deny");
+  }
+});
+
+test("a subagent is judged by the agy process its latest event ran under", async () => {
+  const { lead, child, holder } = await heldByChild();
+  underAgy(600);
+  await firstTurn(child);
+  await firstTurn(lead);
+  expect(await holder()).toBeDefined();
 });

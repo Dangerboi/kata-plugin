@@ -39,7 +39,7 @@ export const onWorkflowCall: Hook<"tool.call"> = async ($, e, next) => {
 		const { rt, ctx } = entered;
 		const line = rt.workflow.advice(ctx);
 		// A run that failed to launch, or runs remotely, never ends in this session's task list.
-		if (!out?.error && out?.status !== "remote_launched") rt.workflow.waitOn(ctx, { call: e.tool_use_id, task: out?.taskId, label });
+		if (!out?.error && out?.status !== "remote_launched") rt.workflow.waitOn(ctx, { call: e.tool_use_id, task: out?.taskId, run: out?.runId, label });
 		if (line) return { ...done, context: [...(done.context ?? []), line] };
 	} catch (error) {
 		runtime()?.debug(error);

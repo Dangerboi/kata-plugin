@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Delegates } from "../../core/delegates";
 import { EVIDENCE, expectRejection, finishes, holdKata, memoryDelegateStore, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
-import { delegateKeys, sessionParentKeys } from "../../core/model";
+import { delegateKeys, META, sessionParentKeys } from "../../core/model";
 import { findingLines, settled, todoText } from "./delegates-findings-helpers";
 import { strandedAttention } from "../../core/delegate-text";
 import { NO_JOB } from "../../core/kata-cli";
@@ -406,6 +406,49 @@ test("a flag a follow-up sets while its old marks are still coming off stays its
   await a.delegates.apply(a.started("overlap", text));
   await a.delegates.apply({ type: "ranTool", id: "overlap" });
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
+});
+
+// Asking again with the text already there writes nothing in Kata, so only the plugin's own note of it can keep the question.
+// The third point asks with the message alone: a flag set again after its write landed is a write of its own.
+for (const [when, slug, key, value, at] of [
+  ["between the label removal and the flag write", "between", "work.attention", "needs-human", (args: string[]) => args[1] === "unset" && args[3] === META.handedBack],
+  ["while the flag write is on its way", "flag-write", "work.attention", "needs-human", (args: string[]) => args[1] === "set" && args[3] === META.attention],
+  ["while the message removal is on its way", "message-write", "work.attention_msg", "Which API do I keep?", (args: string[]) => args[1] === "unset" && args[3] === META.attentionMsg],
+] as const) test(`a question the follow-up asks again ${when} stands`, async () => {
+  const text = `Build the reasked-${slug} widget`, name = `reask-${slug}`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  const ask = async (k: string, v: string) => {
+    await a.delegate(name).route(`kata meta set ${ref} ${k} "${v}"`);
+    await kata(["meta", "set", ref, k, v, "--json"]);
+  };
+  await worked(a, name, text, "I need an answer first.", async () => {
+    await ask("work.attention", "needs-human");
+    await ask("work.attention_msg", "Which API do I keep?");
+  });
+  await a.delegates.apply(a.started(name, text));
+  let asked = false;
+  fault.holding = async args => { if (!asked && args[0] === "meta" && at(args)) { asked = true; await ask(key, value); } };
+  await a.delegates.apply({ type: "ranTool", id: name });
+  fault.holding = undefined;
+  expect(asked).toBe(true);
+  expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" });
+});
+
+test("a flag a subagent sets through Kata's MCP tools is its own, so its follow-up takes it off", async () => {
+  const text = "Build the mcp-flag widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "tooled", text, "I need an answer first.", async () => {
+    a.core.mcp.route(undefined, "mcp__kata__kata_set_metadata", { ref, patch: { "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" } }, { delegate: "tooled", lead: a.id });
+    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+    await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
+  });
+  await a.delegates.apply(a.started("tooled", text));
+  await a.delegates.apply({ type: "ranTool", id: "tooled" });
+  const { metadata } = (await show(ref)).issue;
+  expect(metadata["work.attention"]).toBe("ok");
+  expect(metadata["work.attention_msg"]).toBeUndefined();
 });
 
 test("a follow-up takes up an item whose merge wait somebody cleared by hand", async () => {

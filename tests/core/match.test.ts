@@ -3,7 +3,7 @@ import { endsInQuestion, type Task } from "../../core/model";
 import { asksList, isRefValue, itemPrefix, projectOf, readItem, shellRef, ticketAction, itemTicket, type Names } from "../../core/refs";
 import { encodeSnapshot } from "../../core/saved-state";
 import { type Status } from "../../core/status";
-import { markerClosedLine, TODO_WORDING } from "../../core/wording";
+import { markerClosedLine, TODO_WORDING, spawnMarker } from "../../core/wording";
 import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
 import { projectOfToml } from "../../core/kata-toml";
 import { citesIssue, qualifiedRefs } from "../../core/refs";
@@ -391,7 +391,7 @@ test("a Codex task_name's marked ref is its own project's ticket item, not anoth
 });
 
 test("the line for a role name whose item is closed names the task_name that works it after a reopen", () => {
-  const line = markerClosedLine("reader", "reviewer", "kata-plugin#ab12");
+  const line = markerClosedLine("reader", spawnMarker("reviewer", "`task_name`"), "kata-plugin#ab12");
   expect(line).toContain("kata reopen kata-plugin#ab12");
   expect(line).toContain("`kata_plugin_ab12`");
 });

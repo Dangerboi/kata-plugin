@@ -258,3 +258,27 @@ test("a Codex session resumed after its finished plan closed puts the next step 
   const parents = (await real.run(["list", "--status", "all", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter((line: string) => line.includes(`Todo plan: ${step}`));
   expect(parents).toHaveLength(1);
 });
+
+test("a killed Codex session's step is refused with the command that frees it, and the next list goes through once it is run", { timeout: 90000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-killed");
+  const base = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const made = await real.run(["create", "Parent of a killed session", "--agent", "--idempotency-key", "killed-parent"], root, undefined, base);
+  const env = { ...base, KATA_REF: `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}` };
+  const run = (session: string, event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  let n = 0;
+  const send = (session: string, status: string) => {
+    const call = { tool_input: { plan: [{ step: "Count the files of a killed session", status }] }, tool_use_id: `exec-killed-${++n}` };
+    const pre = run(session, E.planPre(call)).stdout;
+    return { pre, told: pre || run(session, E.planPost(call)).stdout };
+  };
+  run("killed", E.start());
+  // No SessionEnd: the session died holding its step.
+  const ref = /\((codextest#[a-z0-9]+)\)/.exec(send("killed", "pending").told)![1]!;
+  const holder = async () => JSON.parse((await real.run(["show", ref, "--json"], root, undefined, env)).stdout).issue.metadata["todo.session"];
+  run("heir", E.start());
+  expect(send("heir", "in_progress").told).toContain(`kata meta unset ${ref} todo.session`);
+  expect(await holder()).toBe("killed");
+  expect((await real.run(["meta", "unset", ref, "todo.session"], root, undefined, env)).code).toBe(0);
+  expect(send("heir", "in_progress").pre).toBe("");
+  expect(await holder()).toBe("heir");
+});

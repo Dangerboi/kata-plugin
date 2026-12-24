@@ -14,6 +14,7 @@ import { hostSettings } from "../core/settings";
 import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
+import { hostRunGone, loseHostRuns, recordRun, type HostRun } from "../core/node-host";
 
 export type CodexState = FileState & {
   plans: NativePhase[];
@@ -28,6 +29,8 @@ export type CodexState = FileState & {
   turns?: Record<string, { start?: string; starts?: string[]; stops?: string[] }>;
   // The spilled stops this session already took in (file names), kept until their files are gone: a hook cut off between the save and the file's removal must not post one twice.
   spilled?: string[];
+  // The Codex process each subagent runs in, for a later process of the session to tell that it is gone.
+  runs?: Record<string, HostRun>;
 };
 
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
@@ -336,6 +339,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       && !unknown && !again && !known?.unassigned && !pending.length && !(name === "PostToolUse" && root.session.inboxOwed(agent ?? LEAD_RECIPIENT));
     inStage("session start");
     if (plain && !agent) plain = await root.session.restore(ctx).catch(error => { file.debug(error); return false; });
+    // A child's own events say which Codex process runs it. A plain command looks nothing up.
+    if (agent && !plain && !quiet && name !== "SubagentStop") recordRun(state, agent, "codex");
+    // Before the lead's bind on a session start, a prompt or a spawn: the runs of a Codex process that is gone ended with it. A child whose kept stop is still to apply ends by that.
+    const lost = !agent && (name === "SessionStart" || name === "UserPromptSubmit" || (name === "PreToolUse" && tool === "collaborationspawn_agent"))
+      && loseHostRuns(root.delegates, state, (run, who) => !pending.some(({ stop }) => stop.agent === who) && hostRunGone(run));
     if (agent && (name === "SubagentStart" || unknown || again || pending.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     const markStart = (who: string, at: string | undefined) => noteTurn(state, who, "start", at);
     // A finished record that can resume goes on with what it holds; one with nothing to resume starts over, on the text its spawn gave, read again from its rollout.
@@ -423,6 +431,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       // Marked taken in only once the stop was applied: a hook cut off while it waits leaves the file to be read again.
       (state.spilled ??= []).push(path.basename(spill));
     }
+    if (lost) await core.session.settle(ctx, hookSignal(name)).catch(file.debug);
     inStage("hook");
     const result = await fn(core, ctx, state, persist, root, stopped, end);
     if (bindsAfter) {

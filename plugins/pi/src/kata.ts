@@ -341,6 +341,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			workspace: child ? own?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? own?.binding?.label || child.label : lead.label,
 			teammate: instanceEnv.get("KATA_TEAMMATE") || core.session.teammate(),
+			...(pi.getSessionName() ? { sessionName: pi.getSessionName() } : {}),
 			...(core.session.teammateImplicit() ? { implicit: true } : {}),
 			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : core.session.address(),
 			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) };

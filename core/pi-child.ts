@@ -8,6 +8,7 @@ import type { ChildLead, KataCore } from "./core-api";
 import { clip, slug, type Binding } from "./model";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
+	sessionName?: string;
 	// The lead's session inbox (`<actor>/<name>`) when it has one: where a hand-back's notice goes.
 	inbox?: string;
 	// The lead's teammate is its host default, not one the user set.
@@ -55,7 +56,7 @@ export function createPiChild(deps: PiChildDeps) {
 		}
 		const id = sessionIdOf(ctx);
 		if (!id) throw new Error("Pi child needs a real session identity before tracking work.");
-		const lead: ChildLead = { sessionId: parent.sessionId, workspace: parent.workspace, teammate: parent.teammate, label: parent.label };
+		const lead: ChildLead = { sessionId: parent.sessionId, workspace: parent.workspace, teammate: parent.teammate, label: parent.label, sessionName: parent.sessionName };
 		const made = parent.ref ? undefined : await core.child.parent(lead);
 		const ref = parent.ref ?? made?.ref;
 		if (!ref) throw new Error("Pi child parent identity is unavailable.");

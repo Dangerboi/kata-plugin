@@ -130,6 +130,7 @@ echo "$@" >> "${root}/log"
 [ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
 [ "$1 $2 $4" = "meta set codex.subagent_id" ] && { for last in "$@"; do :; done; printf '%s' "$last" > "${root}/subagent-\${3#demo#}"; }
 [ "$1 $2 $4" = "meta unset codex.subagent_id" ] && rm -f "${root}/subagent-\${3#demo#}"
+[ ! -f "${root}/release-teammate" ] || [ "$1 $2 $4" != "meta unset teammate" ] || : > "${root}/teammate-\${3#demo#}"
 case "$1 $2" in
 ${item("ab12", titles[0])}
 ${item("cd34", titles[1])}

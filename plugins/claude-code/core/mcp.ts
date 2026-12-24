@@ -4,6 +4,7 @@ import type { Delegates } from "./delegates";
 import { isStructuredRef, projectOf } from "./refs";
 import { meetsMinimum } from "./kata-cli";
 import { LIMITS } from "./limits";
+import { META } from "./model";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
@@ -110,7 +111,7 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 // Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema; a look-alike server's call is never given a teammate.
 // `release`: what the plugin's Kata probe last learned of the release; the other writes carry a teammate only when it is 0.27.0 or later (unknown: they do not).
 type McpRelease = { release?(): { version?: string } | undefined; now?(): number };
-export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf">, options: McpRelease = {}) {
+export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf" | "noteFlagSet">, options: McpRelease = {}) {
 	const known = mcpServers();
 	// A host that runs a process per event (Codex) keeps the version beside the learned servers and puts it back here.
 	let remembered: string | undefined;
@@ -123,6 +124,13 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 		remember(value: string | undefined) { remembered = value; },
 		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source, now()),
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
+			// A subagent's flag set through Kata's MCP tools is learned here, as one set by a command is in the shell route.
+			if (caller.delegate && mcpVerb(tool) === "set_metadata" && isRecord(input) && typeof input.ref === "string" && isRecord(input.patch)) {
+				for (const [key, name] of [["attention", META.attention], ["message", META.attentionMsg]] as const) {
+					const value = input.patch[name];
+					if (typeof value === "string") delegates.noteFlagSet(ctx, caller.delegate, { ref: input.ref, key, value });
+				}
+			}
 			const evidence = { servers: known, since: since(), now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
 			if (caller.schema) {

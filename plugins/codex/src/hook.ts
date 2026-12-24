@@ -11,6 +11,7 @@ import { OPEN } from "../core/status";
 import { quote } from "../core/shell-lex";
 import path from "node:path";
 import { supplierOf, unclearText } from "../core/agent-hook";
+import { hostRun, loseHostRuns, sameRun } from "../core/node-host";
 import type { KataCore } from "../core/core-api";
 import type { HostContext } from "../core/host-types";
 
@@ -442,8 +443,11 @@ async function run() {
     if (!agentId) {
       await markEnding(dataRoot(), rootId, hookLeft(name, 1_000));
     }
-    await withCore(event, async (core, ctx, _state, _save, root) => {
+    await withCore(event, async (core, ctx, state, _save, root) => {
       root.delegates.releaseAll();
+      // The subagents of this Codex process end with its session.
+      const own = agentId ? undefined : hostRun("codex");
+      if (own) loseHostRuns(root.delegates, state, run => sameRun(run, own));
       if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 1_500));
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({
