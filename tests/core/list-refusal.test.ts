@@ -639,7 +639,8 @@ test("a new plan's repeat whose create failed in a pass that ended gets a new is
   expect((await issues()).map((issue: any) => issue.status).sort()).toEqual(["closed", "open"]);
 });
 
-test("a dropped step Kata refused to restore cannot be completed, and is called closed, not missing", async () => {
+// Back as pending the list appends it; back in progress it starts the dropped issue.
+for (const sent of ["pending", "in_progress"] as const) test(`a dropped step Kata refused to restore as ${sent} cannot be completed, and is called closed, not missing`, async () => {
   let failing = false;
   const step = title("Dropped");
   const s = session(args => failing && args[0] === "reopen" ? { code: 1, stdout: "", stderr: "reopen refused by the test" } : undefined);
@@ -649,7 +650,7 @@ test("a dropped step Kata refused to restore cannot be completed, and is called 
   await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test so that the step is a dropped one the list then puts back."]);
   await s.core.todo.mirror(s.ctx, list({ [step]: "completed", [other]: "pending" }));
   failing = true;
-  const back = list({ [step]: "pending", [other]: "pending" });
+  const back = list({ [step]: sent, [other]: "pending" });
   await s.core.todo.mirror(s.ctx, back);
   expect(await s.core.todo.listRefusal(s.ctx, back, list({ [step]: "completed", [other]: "pending" }))).toContain("still closed as wontfix");
 });

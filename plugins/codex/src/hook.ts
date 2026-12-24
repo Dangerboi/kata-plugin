@@ -95,7 +95,7 @@ recovery.child = recoverChild;
 recovery.text = provenText;
 const planOf = (value: unknown): NativePhase[] | undefined => {
   if (!Array.isArray(value) || value.some(item => !item || typeof item.step !== "string" || !["pending", "in_progress", "completed"].includes(item.status))) return undefined;
-  return [{ name: "Tasks", tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
+  return [{ name: "Tasks", unnamed: true, tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
 };
 
 // The sources that mean the model's context was reset: what it held is no longer there.

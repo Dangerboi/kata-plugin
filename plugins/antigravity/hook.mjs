@@ -10463,7 +10463,6 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
   const copies = groupsOf(tasks);
   const statuses = new Map([...listed].map(([content, item]) => [content, item.status]));
   const removals = [], settles = [], adds = [], starts = [];
-  const phases = new Set(next.map((item) => item.phase));
   const lastFlag = new Map;
   for (const task of tasks)
     if (OPEN.has(task.status) && !waitsOnPr(task) && !listed.has(task.content) && prev.has(task.content) && led(task))
@@ -10483,7 +10482,7 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
       continue;
     }
     if (fresh.has(content) && !task.ticket && !OPEN.has(task.status) && nativeOpen(wanted)) {
-      const last = group.filter((t) => t.phase === item.phase || !phases.has(t.phase)).at(-1);
+      const last = group.filter((t) => item.unnamed || t.phase === item.phase).at(-1);
       if (last?.status !== "abandoned")
         adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
       else if (wanted === "in_progress")
@@ -10545,13 +10544,15 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, fresh
   return [...removals, ...settles, ...adds, ...starts];
 }
 var mapOf = (value) => new Map(Object.entries(typeof value === "object" && value ? value : {}));
+var sameStatuses = (a, b) => a.size === b.size && [...a].every(([content, status]) => b.get(content) === status);
 var savedNative = (memory, withLeaf = false) => {
   const leaf = withLeaf ? memory.leaf : undefined;
-  return memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || memory.past.size || memory.fresh.size || memory.offline.size || memory.refs.size || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: Object.fromEntries(memory.past) } : {}, ...memory.fresh.size ? { fresh: [...memory.fresh] } : {}, ...memory.offline.size ? { offline: [...memory.offline] } : {}, ...memory.refs.size ? { refs: Object.fromEntries(memory.refs), refParent: memory.refParent, refUid: memory.refUid } : {}, ...leaf ? { leaf } : {} } : undefined;
+  const submitted = memory.submitted && !sameStatuses(memory.submitted, memory.prev) ? memory.submitted : undefined;
+  return submitted || memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || memory.past.size || memory.fresh.size || memory.offline.size || memory.refs.size || leaf ? { prev: Object.fromEntries(memory.prev), ...submitted ? { submitted: Object.fromEntries(submitted) } : {}, phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: Object.fromEntries(memory.past) } : {}, ...memory.fresh.size ? { fresh: [...memory.fresh] } : {}, ...memory.offline.size ? { offline: [...memory.offline] } : {}, ...memory.refs.size ? { refs: Object.fromEntries(memory.refs), refParent: memory.refParent, refUid: memory.refUid } : {}, ...leaf ? { leaf } : {} } : undefined;
 };
 var nativeMemory = (saved, leaf) => {
   const prev = mapOf(saved?.prev);
-  return { prev, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: mapOf(saved?.past), fresh: new Set(Array.isArray(saved?.fresh) ? saved.fresh : []), offline: new Set(Array.isArray(saved?.offline) ? saved.offline : []), refs: mapOf(saved?.refs), refParent: saved?.refParent, refUid: saved?.refUid, leaf };
+  return { prev, ...saved?.submitted ? { submitted: mapOf(saved.submitted) } : {}, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: mapOf(saved?.past), fresh: new Set(Array.isArray(saved?.fresh) ? saved.fresh : []), offline: new Set(Array.isArray(saved?.offline) ? saved.offline : []), refs: mapOf(saved?.refs), refParent: saved?.refParent, refUid: saved?.refUid, leaf };
 };
 var CHECKED_OPS = new Set(["init", "rm", "start", "done", "drop"]);
 var STATUS_OPS = new Map([["start", "in_progress"], ["done", "completed"], ["drop", "abandoned"]]);
@@ -10635,7 +10636,7 @@ function createNativeMirror(e) {
   let interrupted;
   let finished;
   let passing = false;
-  const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
+  const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", ...p.unnamed ? { unnamed: p.unnamed } : {}, content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
     for (const item of items)
@@ -11021,7 +11022,7 @@ function createNativeMirror(e) {
       notices.push(...session.todoNotices.splice(0));
     }
     const marks = [];
-    const owed = await owedNotices(ctx, left(), deferTold ? marks : undefined);
+    const owed = await owedNotices(ctx, left(), deferTold ? marks : undefined, statusMap(nativeItems(phases)));
     if (switched())
       return {};
     const ack = deferTold ? () => {
@@ -11043,11 +11044,7 @@ function createNativeMirror(e) {
     const lines = [...new Set(notices.map(noticeLine))];
     const joined = (all) => all.length ? all.join(`
 `) : undefined;
-    const recorded = () => {
-      const listed = statusMap(nativeItems(phases));
-      return listed.size === state.native.prev.size && [...listed].every(([content, status]) => state.native.prev.get(content) === status);
-    };
-    const unrecorded = () => phases.some((p) => p.tasks.length) && (state.plan.local || (state.scope === "down" || memory().notices.has(OUTAGE) || memory().notices.has(LANDED_OUTAGE)) && !recorded()) ? [LIST_NOT_RECORDED] : [];
+    const unrecorded = () => phases.some((p) => p.tasks.length) && (state.plan.local || (state.scope === "down" || memory().notices.has(OUTAGE) || memory().notices.has(LANDED_OUTAGE)) && !sameStatuses(statusMap(nativeItems(phases)), state.native.prev)) ? [LIST_NOT_RECORDED] : [];
     if (!arrived)
       return { notice: joined([...lines, ...unrecorded()]), ...ack && { ack } };
     if (took === undefined && arrived.ran)
@@ -11266,7 +11263,8 @@ function createNativeMirror(e) {
       await replayLocal(job, ctx).catch(debug);
     const items = nativeItems(phases).filter((item) => item.content.trim());
     await readItems(job, items.map((item) => item.content), ctx.cwd);
-    const listPhases = memory().listPhases = [...new Set(items.map((item) => item.phase))];
+    const named = phases.some((phase) => !phase.unnamed);
+    const listPhases = memory().listPhases = named ? [...new Set(items.map((item) => item.phase))] : undefined;
     for (const { from, to } of renames) {
       if (to !== undefined || items.some((item) => item.content === from))
         continue;
@@ -11397,8 +11395,14 @@ function createNativeMirror(e) {
     for (const item of items)
       if (!phaseNow.has(item.content))
         phaseNow.set(item.content, item.phase);
-    const titles = new Map(listedTasks().map((t) => [t.ref, t.content]));
-    await movePhases(job, state.plan.workspace, new Set(phases.map((phase) => phase.name || "Tasks")), (task) => phaseNow.get(titles.get(task.ref) ?? task.content));
+    const held = listedTasks(), copies = groupsOf(held), titles = new Map(held.map((t) => [t.ref, t.content]));
+    if (named)
+      await movePhases(job, state.plan.workspace, new Set(phases.map((phase) => phase.name || "Tasks")), (task) => {
+        const title = titles.get(task.ref) ?? task.content, runs = copies.get(title);
+        if (!OPEN.has(task.status) && (state.native.fresh.has(title) || runs?.some((t) => OPEN.has(t.status)) || runs?.at(-1)?.ref !== task.ref))
+          return;
+        return phaseNow.get(title);
+      });
     const unwritten = new Set([...followed.away.keys(), ...followed.unread, ...twins.map(([from]) => from)]);
     const written = items.filter((item) => !unwritten.has(item.content));
     const known = new Map([...state.native.prev, ...Object.entries(interrupted?.landed ?? {})].filter(([content]) => !unwritten.has(content)));
@@ -11435,6 +11439,7 @@ function createNativeMirror(e) {
     try {
       for (const step of steps) {
         const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
+        const restarts = step.step === "start" && !step.task.ticket && step.task.status === "abandoned";
         try {
           if (interrupted && step.step === "append")
             interrupted.tried[step.content] = "pending";
@@ -11553,6 +11558,10 @@ function createNativeMirror(e) {
               else
                 interrupted.tried[step.content] = triedBefore;
             }
+          } else if (restarts && !next.status && !next.landed) {
+            if (!next.outage)
+              unmade.add(task.content);
+            state.native.owed.set(task.content, next.outage ? "outage" : "restore");
           }
           if (!(error instanceof ClosePending))
             failures.push(next);
@@ -12084,6 +12093,7 @@ function createNativeMirror(e) {
     todoResult,
     listRefusal,
     listed,
+    listedTasks,
     flagCompleted,
     parkOnPr,
     nativeFromBranch,
@@ -13804,12 +13814,11 @@ ${task.content}` : task.ref || task.content;
       if (!task.reopened)
         mem.lead.untell(`reopened:${windowKey(task)}`);
   }
-  function tellReopened() {
+  function tellReopened(sent = state.native.submitted ?? state.native.prev) {
     if (!options.mirror)
       return;
     forgetReopened();
-    const sent = state.native.submitted ?? state.native.prev;
-    for (const task of state.plan.tasks) {
+    for (const task of nativeMirror.listedTasks()) {
       if (task.reopened && OPEN.has(task.status) && leads(task) && task.reopened === sent.get(task.content))
         tellLead(`reopened:${windowKey(task)}`, reopenedLine(task.content, task.ticket ?? task.ref, wording.list, task.reopened === "abandoned", wording.advice.dropAgain));
     }
@@ -15636,6 +15645,13 @@ ${task.content}` : task.ref || task.content;
     loadedPhases = order;
     state.plan.tasks = byPhase(state.plan.tasks, order);
   }
+  async function closedElsewhere(job, task, cwd) {
+    const row = loaded.find((c) => c.uid === task.uid);
+    if (!row?.owner || delegates.holds(task.ref))
+      return false;
+    await actor(job, cwd, task.ref).catch(debug);
+    return !!issues.elsewhere({ ...row, status: "open" }, task.ref);
+  }
   async function movePhases(job, cwd, names, listedAs) {
     if (state.plan.local)
       return;
@@ -15647,7 +15663,7 @@ ${task.content}` : task.ref || task.content;
         continue;
       }
       const to = listedAs(task);
-      if (to === undefined || runMade(task) || OPEN.has(task.status) && (task.owner || task.holder))
+      if (to === undefined || runMade(task) || (OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd)))
         continue;
       if (task.ticket) {
         const flag = ownPlanOps.flagKey(task), told = noteKey(task, "native-done");
@@ -15812,7 +15828,7 @@ ${task.content}` : task.ref || task.content;
     const kept = held();
     await markLeftOut(job, cwd, (t) => kept.has(t.ref));
     const used = new Set(state.plan.tasks.map((t) => t.phase));
-    const unsaved = await keepShape(job, cwd, [...new Set([...listed, ...lastOrder().filter((phase) => used.has(phase))])]);
+    const unsaved = listed && await keepShape(job, cwd, submittedPhases(lastOrder().filter((phase) => used.has(phase)), listed));
     if (unsaved)
       tellLead("phase-order", `Kata: ${unsaved}`);
     else
@@ -16951,7 +16967,7 @@ ${planText}` : planText;
     return { text: [body, ...told].join(`
 `), body, told, notice };
   };
-  const leadLines = (ctx) => {
+  const leadLines = (ctx, sent) => {
     if (!isCurrentLead(ctx))
       return [];
     const cited = [...mem.cited.values()].filter((i) => !mem.lead.has(`cited:${i.ref}`));
@@ -16961,7 +16977,7 @@ ${planText}` : planText;
       for (const i of cited)
         mem.lead.told(`cited:${i.ref}`);
     }
-    tellReopened();
+    tellReopened(sent);
     tellSubissues();
     return mem.lead.take();
   };
@@ -16984,11 +17000,11 @@ ${planText}` : planText;
       persist(job);
     }).catch(debug);
   };
-  async function owedNotices(ctx, budget, acks) {
+  async function owedNotices(ctx, budget, acks, sent) {
     if (main(ctx))
       await bounded(verdicts.poll(), budget);
     const delegate = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line) => ({ kind: "lead", line }))] : [];
-    const lead = leadLines(ctx);
+    const lead = leadLines(ctx, sent);
     if (main(ctx) && isCurrentLead(ctx) && mem.moved) {
       lead.push(mem.moved);
       mem.moved = undefined;
@@ -18945,7 +18961,7 @@ var deny = (reason) => ({ decision: "deny", reason });
 var MARKS = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
 function parseTask(text) {
   const phases = [];
-  let name = "Tasks";
+  let name;
   for (const line of text.split(/\r?\n/)) {
     const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
     if (heading) {
@@ -18956,8 +18972,8 @@ function parseTask(text) {
     if (!item)
       continue;
     let phase = phases.at(-1);
-    if (phase?.name !== name)
-      phases.push(phase = { name, tasks: [] });
+    if (phase?.name !== (name ?? "Tasks"))
+      phases.push(phase = { name: name ?? "Tasks", ...name ? {} : { unnamed: true }, tasks: [] });
     phase.tasks.push({ content: item[2], status: MARKS[item[1]] });
   }
   return phases;

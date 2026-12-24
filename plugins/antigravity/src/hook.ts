@@ -41,14 +41,14 @@ const deny = (reason: string): HookResult => ({ decision: "deny", reason });
 const MARKS: Record<string, NativeStatus> = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
 function parseTask(text: string): NativePhase[] {
 	const phases: NativePhase[] = [];
-	let name = "Tasks";
+	let name: string | undefined;
 	for (const line of text.split(/\r?\n/)) {
 		const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
 		if (heading) { name = heading[1]; continue; }
 		const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\[([ /xX])\]\s+(.+?)\s*$/.exec(line);
 		if (!item) continue;
 		let phase = phases.at(-1);
-		if (phase?.name !== name) phases.push(phase = { name, tasks: [] });
+		if (phase?.name !== (name ?? "Tasks")) phases.push(phase = { name: name ?? "Tasks", ...(name ? {} : { unnamed: true }), tasks: [] });
 		phase.tasks.push({ content: item[2], status: MARKS[item[1]] });
 	}
 	return phases;

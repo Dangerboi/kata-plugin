@@ -24,7 +24,13 @@ const phases = (...lists: [string, string[]][]) => ({ op: "init", list: lists.ma
 
 const textOf = (result: any) => (result.content as { text: string }[]).map(c => c.text).join("\n");
 const phaseOf = async (title: string) => (await taskOf(title)).metadata["todo.phase"];
-const savedOrder = async (title: string) => JSON.parse((await show((await taskOf(title)).parent.qualified_id)).issue.metadata["todo.phases"]);
+// The plan's phase order: the parent's, or that of its items' creation where the plugin saved none.
+const savedOrder = async (title: string): Promise<string[]> => {
+  const { issue, children } = await show((await taskOf(title)).parent.qualified_id), saved = issue.metadata["todo.phases"];
+  if (saved) return JSON.parse(saved);
+  const items = (children as { id: number; metadata: Record<string, string> }[]).toSorted((a, b) => a.id - b.id);
+  return [...new Set(items.map(item => item.metadata["todo.phase"]!))];
+};
 // The list as `/todo edit` leaves it after renaming phase `from`, with `added` as a new item of it.
 function renamed(list: TodoPhase[], from: string, to: string, added: string) {
   const phase = list.find(p => p.name === from)!;
@@ -61,8 +67,10 @@ test("a phase write Kata refuses fails nothing else, is told once, and is made b
   await app.edit(app.list());
   expect(app.mirrorFailures()).toEqual([]);
   expect(await phaseOf("Retry one")).toBe("Build");
-  expect(await savedOrder("Retry ship")).toEqual(["Implementation", "Ship", "Build"]);
-  expect(await blockers("Retry new")).toEqual([]);
+  // The refused item's old phase stays ahead of the new one, so no link turns round.
+  expect(await savedOrder("Retry ship")).toEqual(["Build", "Implementation", "Ship"]);
+  expect(await blockers("Retry one")).toEqual([]);
+  expect(await blockers("Retry new")).toEqual(await refs("Retry one"));
   const told = async () => textOf(await app.call({ op: "view" })).split("\n").filter(l => l.startsWith("Kata:") && l.includes('"Retry one"') && l.includes('"Build"'));
   // A call that changes the list shows the plan with its refs, refused write or not.
   const first = (await app.call({ op: "start", task: "Retry ship" })).content.map((part: { text: string }) => part.text).join("\n");
@@ -75,6 +83,36 @@ test("a phase write Kata refuses fails nothing else, is told once, and is made b
   await app.edit(list);
   expect(await phaseOf("Retry one")).toBe("Implementation");
   expect(await savedOrder("Retry ship")).toEqual(["Implementation", "Ship"]);
+  expect(await blockers("Retry new")).toEqual([]);
+});
+
+test("a phase emptied of its items but kept in the list leaves the item Kata has in it ahead", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["Design", ["Empty design"]], ["Build", ["Empty build"]], ["Ship", ["Empty ship"]]));
+  const [design, build, ship] = app.list();
+  await app.edit([{ ...design!, tasks: [] }, { ...build!, tasks: [...build!.tasks, ...design!.tasks] }, ship!]);
+  expect(await savedOrder("Empty ship")).toEqual(["Design", "Build", "Ship"]);
+  expect(await blockers("Empty design")).toEqual([]);
+});
+
+test("a delegated item deleted with its phase is not put behind the later phases", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["Design", ["Kept design"]], ["Build", ["Kept build"]]));
+  await app.event("tool_call", { toolName: "task", toolCallId: "kept", input: { task: 'Finish "Kept design"' } });
+  await app.emit("task:subagent:lifecycle", { id: "kept", status: "started", sessionFile: `${scratch}/kept.jsonl`, parentToolCallId: "kept", index: 0 });
+  await eventually(async () => (await taskOf("Kept design")).metadata[OMP_KEYS.subagent], "kept");
+  await app.edit(app.list().filter(phase => phase.name !== "Design"));
+  expect(await savedOrder("Kept build")).toEqual(["Design", "Build"]);
+  expect(await blockers("Kept design")).toEqual([]);
+  expect(await blockers("Kept build")).toEqual(await refs("Kept design"));
+});
+
+test("a second plan's phase follows the finished one's", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["Build", ["First plan"]]));
+  await kata(["close", refOf((await taskOf("First plan")).short_id), "--done", "--message", "Closed by the test to finish the first plan before a second is sent.", "--test", "true", "--json"]);
+  await app.call(phases(["Polish", ["Second plan"]]));
+  expect(await savedOrder("Second plan")).toEqual(["Build", "Polish"]);
 });
 
 test("a second rename after an incomplete one gathers the phase's tasks again", async () => {

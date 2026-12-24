@@ -917,12 +917,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		for (const task of state.plan.tasks) if (!task.reopened) mem.lead.untell(`reopened:${windowKey(task)}`);
 	}
 	// A host's list is compared with its own last send, so an item it still shows closed after its issue was reopened is told, once a reopening.
-	// Judged as the lines are taken, on the plan as last read and the list last submitted, whether or not its steps landed.
-	function tellReopened(): void {
+	// Judged as the lines are taken, on the plan as last read, under the titles the list has, and on the list: a result's own (`sent`), else (a view) the one
+	// last submitted, whether or not its steps landed.
+	function tellReopened(sent: ReadonlyMap<string, Status> = state.native.submitted ?? state.native.prev): void {
 		if (!options.mirror) return;
 		forgetReopened();
-		const sent = state.native.submitted ?? state.native.prev;
-		for (const task of state.plan.tasks) {
+		for (const task of nativeMirror.listedTasks()) {
 			if (task.reopened && OPEN.has(task.status) && leads(task) && task.reopened === sent.get(task.content)) tellLead(`reopened:${windowKey(task)}`, reopenedLine(task.content, task.ticket ?? task.ref, wording.list, task.reopened === "abandoned", wording.advice.dropAgain));
 		}
 	}
@@ -2519,9 +2519,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.plan.tasks = byPhase(state.plan.tasks, order);
 	}
 
+	// `owner` is read for open issues only (see `elsewhere`), so a closed task's is asked of its row as if it were open.
+	async function closedElsewhere(job: Job, task: Task, cwd: string): Promise<boolean> {
+		const row = loaded.find(c => c.uid === task.uid);
+		if (!row?.owner || delegates.holds(task.ref)) return false;
+		await actor(job, cwd, task.ref).catch(debug);
+		return !!issues.elsewhere({ ...row, status: "open" }, task.ref);
+	}
+
 	// A plan task or ticket item the list holds (`listedAs` answers its phase there) whose phase is none of the list's (`names`) takes the listed one:
 	// the list renamed its phase, or gathered it into another. Every pass compares them afresh, so it makes up for an outage or a refusal. Not written:
-	// what somebody else or another session holds, and a Workflow run's items. A local plan waits for its replay, whose create keys hold the phase.
+	// what somebody else or another session holds, a closed task somebody else owns, and a Workflow run's items. A local plan waits for its replay, whose create keys hold the phase.
 	async function movePhases(job: Job, cwd: string, names: ReadonlySet<string>, listedAs: (task: Task) => string | undefined): Promise<void> {
 		if (state.plan.local) return;
 		let wrote = false;
@@ -2529,7 +2537,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const from = task.phase, key = `phase-stays:${task.ref}`;
 			if (names.has(from)) { mem.lead.untell(key); continue; }
 			const to = listedAs(task);
-			if (to === undefined || runMade(task) || (OPEN.has(task.status) && (task.owner || task.holder))) continue;
+			if (to === undefined || runMade(task) || (OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd))) continue;
 			if (task.ticket) {
 				// The keys of an item's done and notices name its phase: they move with it, or it is done and told a second time.
 				const flag = ownPlanOps.flagKey(task), told = noteKey(task, "native-done");
@@ -2679,16 +2687,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	};
 
 	// What a mirrored list's pass leaves to do, worked out afresh each pass. `stale`: its steps wrote since the rows were read.
-	async function followList(job: Job, listed: readonly string[], held: () => ReadonlySet<string>, stale: boolean): Promise<void> {
+	// `listed`: the list's phases in its order; none for a list that names no phases, which leaves the plan's order as it is.
+	async function followList(job: Job, listed: readonly string[] | undefined, held: () => ReadonlySet<string>, stale: boolean): Promise<void> {
 		if (state.plan.local || !state.plan.parent) return;
 		const cwd = state.plan.workspace;
 		// A plan of one phase has no links to work out from fresh rows.
 		if (stale && new Set(state.plan.tasks.map(t => t.phase)).size > 1) await load(job, cwd);
 		const kept = held();
 		await markLeftOut(job, cwd, t => kept.has(t.ref));
-		// The list's order is the plan's; a phase that only items outside the list still use follows it.
+		// The list's order is the plan's; a phase that only items outside the list still use keeps its place in the last one.
 		const used = new Set(state.plan.tasks.map(t => t.phase));
-		const unsaved = await keepShape(job, cwd, [...new Set([...listed, ...lastOrder().filter(phase => used.has(phase))])]);
+		const unsaved = listed && await keepShape(job, cwd, submittedPhases(lastOrder().filter(phase => used.has(phase)), listed));
 		if (unsaved) tellLead("phase-order", `Kata: ${unsaved}`);
 		else await relink(job, cwd);
 	}
@@ -3683,7 +3692,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	};
 	// The lead's session only: a delegate's call, or a call of a session the core has left behind, takes nothing.
 	// A line taken is told: the snapshot is saved again, so a reload does not bring it back.
-	const leadLines = (ctx: HostContext): string[] => {
+	const leadLines = (ctx: HostContext, sent?: ReadonlyMap<string, Status>): string[] => {
 		if (!isCurrentLead(ctx)) return [];
 		// One line for the items made since the last result; an item told before (a retried call replays it) is not told again.
 		const cited = [...mem.cited.values()].filter(i => !mem.lead.has(`cited:${i.ref}`));
@@ -3692,7 +3701,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			tellLead(`cited-items:${cited.map(i => i.ref).join(",")}`, citedLine(cited));
 			for (const i of cited) mem.lead.told(`cited:${i.ref}`);
 		}
-		tellReopened();
+		tellReopened(sent);
 		tellSubissues();
 		return mem.lead.take();
 	};
@@ -3714,11 +3723,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const saveSoon = () => { void serial(async job => { persist(job); }).catch(debug); };
 	// What the lead is owed beyond its plan, taken once: Kata's verdicts on its delegates' comments are read first (within `budget`), then each delegate's
 	// finding, failure, untracked and run notices, and the one-time lines queued for the lead.
-	async function owedNotices(ctx: HostContext, budget?: number, acks?: Array<() => void>): Promise<{ delegate: TodoNotice[]; lead: string[] }> {
+	async function owedNotices(ctx: HostContext, budget?: number, acks?: Array<() => void>, sent?: ReadonlyMap<string, Status>): Promise<{ delegate: TodoNotice[]; lead: string[] }> {
 		if (main(ctx)) await bounded(verdicts.poll(), budget);
 		// The delegates' findings, failures and untracked runs, and the lines of a Workflow run, each told once.
 		const delegate: TodoNotice[] = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line): TodoNotice => ({ kind: "lead", line }))] : [];
-		const lead = leadLines(ctx);
+		const lead = leadLines(ctx, sent);
 		// The claim result's line, when its hook ended before taking it.
 		if (main(ctx) && isCurrentLead(ctx) && mem.moved) { lead.push(mem.moved); mem.moved = undefined; saveSoon(); }
 		// A deferred delegate line is marked, and saved, by its ack.

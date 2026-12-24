@@ -163,6 +163,8 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 		if (!phase) phases.push(phase = { name, tasks: [] });
 		phase.tasks.push({ content: titles[item.id] ?? item.content, status: (item.status === "cancelled" ? "abandoned" : item.status) as NativeStatus });
 	}
+	// A list with no heading names no phase.
+	if (!Object.keys(headings).length) for (const phase of phases) phase.unnamed = true;
 	return phases;
 }
 

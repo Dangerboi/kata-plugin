@@ -28,6 +28,8 @@ test("a heading is a phase, repeated content gets its id, cancelled is abandoned
 		{ name: "Plan", tasks: [{ content: "Write alpha", status: "pending" }, { content: "Write alpha (3)", status: "pending" }] },
 		{ name: "Docs", tasks: [{ content: "Write the guide", status: "pending" }] },
 	]);
+	// A list with no heading names no phase.
+	expect(phasesOf([first[0]!], titles)).toEqual([{ name: "Plan", unnamed: true, tasks: [{ content: "Write alpha", status: "pending" }] }]);
 	const last = listAt(3);
 	expect(phasesOf(last, titlesOf(last))[1]).toEqual({ name: "Docs", tasks: [{ content: "Write the user guide", status: "abandoned" }] });
 });

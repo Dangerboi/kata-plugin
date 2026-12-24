@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, injected, firstTurn, shell, withBound, later } from "./antigravity-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // The Antigravity hook against a real Kata: task.md mirrored into a plan and gated, what the lead is told about it, and the claims that pick its parent.
 
@@ -68,6 +69,21 @@ test("a tick the file kept over a reopened issue is told to the lead by ref", as
   expect(injected(await firstTurn(c, 1))).toContain(`(${ref}) was reopened`);
 });
 
+test("the event after an outage at a reopened item's start does not say the list still shows it done", async () => {
+  const c = await planned("- [ ] Ship the loader\n- [ ] Keep going\n");
+  const ref = await planRef(c.id, "Ship the loader");
+  await close(ref);
+  const ticked = "- [x] Ship the loader\n- [ ] Keep going\n";
+  await written(c, writeTask(c, ticked), ticked, "Updated file.");
+  await kata(["reopen", ref, "--json"]);
+  const started = "- [/] Ship the loader\n- [ ] Keep going\n";
+  const failing = wrapKata("start-after-reopen");
+  failing.refuse("claim*", daemonUnavailable());
+  await withKata(failing.path, () => written(c, writeTask(c, started), started, "Updated file."));
+  // A new process, with Kata answering: only the saved state says what task.md holds.
+  expect(injected(await firstTurn(c, 1))).not.toContain("was reopened");
+});
+
 test("a numbered checklist is mirrored like a bulleted one", async () => {
   const c = await planned("1. [ ] Count files\n2) [ ] Write summary\n");
   expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Count files", "Write summary"]);
@@ -86,6 +102,14 @@ test("a renamed heading moves its items under the new phase", async () => {
   await written(c, writeTask(c, next), next, "Updated file.");
   const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
   expect(phaseOf).toEqual({ "Head one": "Implementation", "Head new": "Implementation", "Head ship": "Ship" });
+});
+
+test("a task.md without headings leaves the items in the phases they have", async () => {
+  const c = await planned("# Design\n- [ ] Bare design\n# Build\n- [ ] Bare build\n");
+  const next = "- [ ] Bare design\n- [ ] Bare build\n- [ ] Bare more\n";
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
+  expect(phaseOf).toEqual({ "Bare design": "Design", "Bare build": "Build", "Bare more": "Tasks" });
 });
 
 test("task.md rejects duplicate titles within or across headings", async () => {

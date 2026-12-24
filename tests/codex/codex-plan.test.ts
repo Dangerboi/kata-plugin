@@ -207,6 +207,32 @@ test("Codex carries the rendered plan after an accepted update_plan, and again a
   expect(run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
 });
 
+test("a Codex list, which names no phases, leaves a plan it takes over in the phases it has", { timeout: 60000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-phased");
+  const base = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const json = async (...args: string[]) => JSON.parse((await real.run([...args, "--json"], root, undefined, base)).stdout);
+  const made = async (...args: string[]) => `codextest#${(await json("create", ...args, "--force-new")).issue.short_id}`;
+  const parent = await made("Phased elsewhere");
+  const steps = { "Sketch the phased design": "Design", "Raise the phased build": "Build" };
+  const refs: string[] = [];
+  for (const [title, phase] of Object.entries(steps)) {
+    const ref = await made(title, "--parent", parent);
+    await json("meta", "set", ref, "todo.phase", phase);
+    refs.push(ref);
+  }
+  await json("meta", "set", parent, "todo.phases", JSON.stringify(Object.values(steps)));
+  const env = { ...base, KATA_REF: parent };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "phased-real", cwd: root });
+  const call = { tool_input: { plan: Object.keys(steps).map((step, i) => ({ step, status: i ? "pending" : "in_progress" })) }, tool_use_id: "exec-1" };
+  run(E.start());
+  expect(run(E.planPre(call)).stdout).toBe("");
+  run(E.planPost(call));
+  // The list was mirrored into this parent: the step it starts is started there.
+  expect((await json("show", refs[0]!)).issue.metadata["todo.status"]).toBe("in_progress");
+  expect(await Promise.all(refs.map(async ref => (await json("show", ref)).issue.metadata["todo.phase"]))).toEqual(Object.values(steps));
+  expect(JSON.parse((await json("show", parent)).issue.metadata["todo.phases"])).toEqual(Object.values(steps));
+});
+
 test("a forked Codex session, and a fork of that fork, work on the source's plan: a finished step sent again is not refused or made again", { timeout: 90000 }, async () => {
   const root = real.cwd, data = path.join(real.scratch, "plugin-fork");
   const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
