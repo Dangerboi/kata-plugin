@@ -13069,7 +13069,7 @@ function createAttention(deps) {
   let hookOwnsRef = false;
   let current;
   let departing;
-  let handed;
+  let leaving = false;
   const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
   const env = () => ({ KATA_SESSION_ID: launcher });
   const wait = (limit) => kataWait(limit, deps.httpTimeout());
@@ -13123,6 +13123,7 @@ function createAttention(deps) {
     }
   }
   async function endAttended(job, session) {
+    session.attended.ended = true;
     await Promise.all([...session.attended].map(async ([ref, entry]) => {
       const { cwd, sessions } = entry;
       if (!await stillOwned(job, ref, cwd, claimedGuard(session, entry)))
@@ -13163,7 +13164,7 @@ function createAttention(deps) {
     async enter(job, next, startParent) {
       let previous = current;
       if (previous?.id === next.id) {
-        previous.kept = false;
+        previous.kept = leaving;
         return;
       }
       const kept = previous?.kept ? previous.attended : undefined;
@@ -13223,7 +13224,7 @@ function createAttention(deps) {
       }
     },
     async startParent(job, parent, cwd) {
-      const session = current ?? handed;
+      const session = current;
       if (!session?.harness)
         return "skipped";
       starting(session, parent, 1);
@@ -13232,12 +13233,16 @@ function createAttention(deps) {
         const flag = issue.metadata?.[META.attention];
         if (flag === "stuck" || flag === "needs-human" && !sweepMarked(issue))
           return "skipped";
+        if (session.attended.ended)
+          return "skipped";
         const guard = ownedOf(parent, cwd, issue, session.id);
         const held = session.attended.get(parent) ?? { cwd, sessions: new Set, guard, harness: session.harness };
         held.guard = guard;
         held.sessions.add(session.id);
         session.attended.set(parent, held);
         await hook(job, "start", session.id, parent, cwd, session.harness);
+        if (session.attended.ended)
+          await hook(job, "end", session.id, parent, cwd, session.harness);
         return "started";
       } catch (err) {
         deps.log(err);
@@ -13253,7 +13258,7 @@ function createAttention(deps) {
         detach(departing);
         departing = undefined;
       }
-      const held = current;
+      const held = leaving ? undefined : current;
       if (held) {
         detach(held);
         if (!held.starting.size)
@@ -13261,16 +13266,17 @@ function createAttention(deps) {
       }
     },
     handOver() {
-      const session = handed = current;
-      current = undefined;
-      if (session)
-        session.kept = true;
-      return session;
+      leaving = true;
+      if (current)
+        current.kept = true;
+      return current;
     },
     takeOver(session) {
       current = session;
     },
     release() {
+      if (leaving)
+        return async () => {};
       const session = current;
       current = undefined;
       if (!session)
@@ -18377,15 +18383,21 @@ ${planText}` : planText;
     const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
     if (forking && reason.kind === "fork")
       reason.leave(forking);
-    const kept = main(ctx) && reason.keepAttention ? attention.handOver() : undefined;
-    if (kept)
-      reason.keepAttention(kept);
+    const handOver = () => {
+      const kept = main(ctx) && reason.keepAttention ? attention.handOver() : undefined;
+      if (kept)
+        reason.keepAttention(kept);
+    };
+    handOver();
     attention.detachStarted();
     if (reason.kind === "reload" && reason.quiet)
       return;
+    let waiting = true;
     await bounded((async () => {
       await serial(async (job) => {
         await runBackground(job);
+        if (waiting)
+          handOver();
         await attention.release()(job);
         if (main(ctx))
           await parentReady(job, ctx);
@@ -18415,6 +18427,7 @@ ${planText}` : planText;
       if (reason.kind === "end")
         await reason.delegate?.settle();
     })(), reason.kind === "end" && reason.delegate ? LIMITS.delegateShutdownMs : LIMITS.shutdownMs);
+    waiting = false;
   }
   const sessionView = createSessionView({
     state,

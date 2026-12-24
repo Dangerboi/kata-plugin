@@ -4498,13 +4498,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// Left for the fork before the bounded work: pi starts the fork's instance once this shutdown returns or times out.
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
 		if (forking && reason.kind === "fork") reason.leave(forking);
-		const kept = main(ctx) && reason.keepAttention ? attention.handOver() : undefined;
-		if (kept) reason.keepAttention!(kept);
+		const handOver = () => { const kept = main(ctx) && reason.keepAttention ? attention.handOver() : undefined; if (kept) reason.keepAttention!(kept); };
+		handOver();
 		attention.detachStarted();
 		if (reason.kind === "reload" && reason.quiet) return;
+		let waiting = true;
 		await bounded((async () => {
 			await serial(async job => {
 				await runBackground(job);
+				// A bind that was still queued has made its session by now. Once the host stopped waiting, the next instance has started without it.
+				if (waiting) handOver();
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
 				if (main(ctx)) await parentReady(job, ctx);
@@ -4527,6 +4530,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			});
 			if (reason.kind === "end") await reason.delegate?.settle();
 		})(), reason.kind === "end" && reason.delegate ? LIMITS.delegateShutdownMs : LIMITS.shutdownMs);
+		waiting = false;
 	}
 
 	const sessionView = createSessionView({ state, touched: () => touched, currentId: () => currentId, platform, kata, attention, attentionRead: () => attentionRead, inbox: box, debug, probe, askKata, wentDown, linked, actor,

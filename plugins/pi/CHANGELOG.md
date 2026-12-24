@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Inbox and attention
 
-- With `KATA_PI_ATTENTION` on, a `/reload` or `/fork` right after a `kata claim` no longer leaves the claimed ticket without attention while Kata is slow to answer ([#870](https://github.com/Dangerboi/kata-plugin/issues/870)).
+- With `KATA_PI_ATTENTION` on, a `/reload` or `/fork` right after a `kata claim` no longer leaves the claimed ticket without attention, and a `/reload` before the session has finished starting no longer marks its ticket as ended, as long as Kata answers within the ten seconds the plugin waits ([#870](https://github.com/Dangerboi/kata-plugin/issues/870)).
 
 ## [4.5.0] - 2026-12-24
 
