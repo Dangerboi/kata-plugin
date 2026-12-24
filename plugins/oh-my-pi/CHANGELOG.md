@@ -81,6 +81,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
 - An item whose issue was deleted in Kata leaves the plan with one line. Thanks to @salmonumbrella ([#770](https://github.com/Dangerboi/kata-plugin/issues/770)).
 - A plan goes on working after its Kata project was renamed. Thanks to @salmonumbrella ([#771](https://github.com/Dangerboi/kata-plugin/issues/771)).
+- A `workspace` that is quoted, starts with `~` or does not exist is read as meant or refused, instead of falling back to the current project. Thanks to @salmonumbrella ([#811](https://github.com/Dangerboi/kata-plugin/issues/811)).
 
 #### Delegates
 
@@ -98,6 +99,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
+- Two tasks of one call for the same item are refused as that, not with "wait for the agent that holds it". Thanks to @salmonumbrella ([#735](https://github.com/Dangerboi/kata-plugin/issues/735)).
 
 #### Inbox and attention
 

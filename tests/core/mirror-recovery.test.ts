@@ -323,3 +323,25 @@ test("a replay says which repeated step has no issue while its finished namesake
   expect((await core.todo.recovery.recover(ctx, 20000)).line).toContain(step);
 });
 
+
+test("a step finished during an outage and renamed meanwhile is named to the lead", async () => {
+  let down = false;
+  const { core, ctx } = session(real => (file, args, opts) => down ? Promise.resolve(daemonUnavailable()) : real(file, args, opts), true);
+  const step = title("Parse");
+  await core.todo.mirror(ctx, list({ [step]: "pending" }));
+  const ref = `${PROJECT}#${(await issueOf(step)).short_id}`;
+  down = true;
+  await core.todo.mirror(ctx, list({ [step]: "completed" }));
+  down = false;
+  await kata(["edit", ref, "--title", title("Renamed"), "--json"]);
+  await core.todo.mirror(ctx, list({ [step]: "completed" }));
+  expect((await core.todo.result(ctx, list({ [step]: "completed" }))).notice).toContain(`${ref} stays open`);
+});
+
+test("a deleted ticket is told as deleted, not as one Kata would not show", async () => {
+  const { core, ctx } = session();
+  const ticket = `${PROJECT}#${(await kata(["create", title("Ticket"), "--force-new", "--json"])).issue.short_id}`;
+  await core.todo.mirror(ctx, list({ [`${ticket}: work it`]: "pending" }));
+  await kata(["delete", ticket, "--force", "--confirm", `DELETE ${ticket}`, "--json"]);
+  expect(await core.session.refreshPlan(ctx)).toBe(true);
+});

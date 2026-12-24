@@ -773,3 +773,17 @@ test("a purge that hides the close event leaves the plugin's close message to sa
   const b = await resume(a);
   expect(await b.plan(["After the purge"])).toBe(old);
 });
+
+test("one project that cannot answer does not end the search for a moved parent's close", async () => {
+  const { a, old } = await closedLead();
+  const target = "delegates-moved-past-error";
+  await kata(["projects", "create", target, "--json"]);
+  await kata(["move", old, target, "--json"]);
+  const moved = await resume(a);
+  await moved.view();
+  fault.failing = args => args[0] === "audit" && args.includes(target);
+  const b = await resume(moved);
+  await b.view();
+  fault.failing = undefined;
+  expect(await b.plan(["After the error"])).toBe(`${target}#${old.split("#")[1]}`);
+});

@@ -106,3 +106,8 @@ test("a list numbered from 1 again leaves every plain title it dropped, a merge 
 	expect(replacedBy(old, { 1: "Investigate the flaky test" }, [], ticketsOf(...Object.values(old)))).toEqual(["Draft the release notes", "Tag the build"]);
 	expect(replacedBy(old, { 3: "Tag the build" }, [], ticketsOf(...Object.values(old)))).toEqual([]);
 });
+
+test("a ticket item whose written ref reads as another ticket ref now is still renamed, not replaced", () => {
+	const from = "old#ab12: Fix login", to = "old#ab12: Repair authentication";
+	expect(renamesOf({ 1: from }, { 1: to }, false, new Map([[from, "new#ab12"], [to, "old#ab12"]])).length).toBe(1);
+});

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
+import { unique } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
@@ -452,4 +453,16 @@ test("a shell-variable claim answered in JSON is found by the issue's uid", asyn
   const { uid } = (await show(ref)).issue;
   await claimResult(a, `kata claim "$ref" --json`, 0, `${JSON.stringify({ issue: { uid, short_id: "zzzz" }, changed: true })}\n`);
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("a claim spelled with a spaced project name, seen before the list was read, becomes the plan parent", async () => {
+  const project = `My App ${unique()}`;
+  await kata(["projects", "create", project, "--json"]);
+  const ref = `${project}#${(await kata(["create", "Spaced claim", "--project", project, "--force-new", "--json"])).issue.short_id}`;
+  await claim(ref);
+  const a = lead();
+  await claimResult(a, `kata claim "${ref}"`, 0, `${ref.split("#")[1]} assigned to lead-actor\n`);
+  const { text } = await a.view();
+  expect(text).toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read");
 });

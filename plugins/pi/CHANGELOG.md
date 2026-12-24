@@ -116,6 +116,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A subagent started while Kata was unreachable can run shell commands, and joins its item once Kata answers. Thanks to @salmonumbrella ([#807](https://github.com/Dangerboi/kata-plugin/issues/807)).
 - Two background subagents cannot both start on one item, and the report of a refused one is kept. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
+- Two tasks of one call for the same item are refused as that, not with "wait for the agent that holds it". Thanks to @salmonumbrella ([#735](https://github.com/Dangerboi/kata-plugin/issues/735)).
 
 #### Inbox and attention
 

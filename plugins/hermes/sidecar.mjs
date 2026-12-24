@@ -11150,8 +11150,10 @@ function createNativeMirror(e) {
     return { adopted, twins };
   }
   function rekey(from, to) {
-    const { prev, phase, refs, owed, past, order } = state.native;
+    const { prev, phase, refs, owed, past, offline, order } = state.native;
     const ref = refs.get(from);
+    if (offline.delete(from))
+      offline.add(to);
     for (const map of [prev, phase, refs, owed, past]) {
       if (!map.has(from))
         continue;
@@ -11407,7 +11409,7 @@ function createNativeMirror(e) {
     const isParent = (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent);
     const steps = diffNativeList(listedTasks(), known, written.filter((item) => !state.native.past.has(item.content)), leads, isParent, new Map(Object.entries(interrupted?.tried ?? {})), state.native.fresh, state.native.owed, (content) => readingOf(job, content));
     const unmade = new Set;
-    const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
+    const stayed = isLeadCall(job) && !state.plan.local ? listedTasks().filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
     if (stayed.length)
       memory().lead.push({ key: `left-waiting:${digest(...stayed.map((t) => t.ref))}`, line: stayedOpenLine(stayed.map((t) => `${t.ref} ("${t.content}")`)) });
     const releaseLinks = holdLinks();
@@ -11546,7 +11548,8 @@ function createNativeMirror(e) {
     } finally {
       releaseLinks();
     }
-    await followList(job, listPhases, new Set(items.map((item) => item.content)), steps.length > 0).catch(debug);
+    const contents = new Set(items.map((item) => item.content));
+    await followList(job, listPhases, () => new Set(listedTasks().filter((t) => contents.has(t.content)).map((t) => t.ref)), steps.length > 0).catch(debug);
     const plainNow = plainOpenRefs(), plainBefore = memory().plainOpen;
     if (kata.refused() === refusedAtStart)
       memory().plainOpen = plainNow;
@@ -11687,7 +11690,7 @@ function createNativeMirror(e) {
       return;
     }
     for (const content of offline) {
-      const task = state.plan.tasks.find((t) => t.content === content && (t.ticket ? memory().ticketClosed.get(t.ticket) !== true : OPEN.has(t.status)));
+      const task = listedTasks().find((t) => t.content === content && (t.ticket ? memory().ticketClosed.get(t.ticket) !== true : OPEN.has(t.status)));
       const ref = task && (task.ticket ?? task.ref);
       if (ref)
         memory().lead.push({ key: `replay-proof:${ref}`, line: completedWhileDownLine(content, ref) });
@@ -13551,13 +13554,14 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           const open = held.find((t) => OPEN.has(t.status));
           if (open)
             tellLead(`deleted:${ticket}`, deletedTicketLine(open.content, ticket));
-        } else
+        } else {
           failedReads++;
-        if (isUnusable(error)) {
-          unanswered++;
-          answered = false;
-        } else
-          refused.push(ticket);
+          if (isUnusable(error)) {
+            unanswered++;
+            answered = false;
+          } else
+            refused.push(ticket);
+        }
       }
     };
     await Promise.all([...new Set(state.named.filter((t) => OPEN.has(t.status) || !state.tidied.has(t.ticket)).map((t) => t.ticket))].map(follow));
@@ -14070,7 +14074,7 @@ ${task.content}` : task.ref || task.content;
     if (found)
       return { parent: found.qualified_id, workspace: found.metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
   }
-  async function closedByPlugin(job, ref, cwd, issue) {
+  async function closedByPlugin(job, ref, saved, cwd, issue) {
     const closedAt = issue.closed_at;
     if (!closedAt)
       return false;
@@ -14088,22 +14092,30 @@ ${task.content}` : task.ref || task.content;
         return;
       return event.type === "issue.closed" && Date.parse(event.payload?.closed_at) === Date.parse(closedAt) && String(event.payload.idempotency_key ?? "").startsWith(`${namespace}-parent-close:`);
     };
-    try {
-      const own = projectOf(ref), found = await inProject(own);
-      if (found !== undefined)
-        return found;
-      for (const { name } of await kata.projects(job, cwd)) {
-        const there = name === own ? undefined : await inProject(name);
-        if (there !== undefined)
-          return there;
-      }
-      return false;
-    } catch (error) {
+    const ask = (project) => inProject(project).catch((error) => {
       if (isUnusable(error))
         throw error;
       debug(error);
-      return false;
+      return;
+    });
+    const first = [...new Set([...saved.includes("#") ? [projectOf(saved)] : [], projectOf(ref)])];
+    for (const project of first) {
+      const found = await ask(project);
+      if (found !== undefined)
+        return found;
     }
+    const others = await kata.projects(job, cwd).catch((error) => {
+      if (isUnusable(error))
+        throw error;
+      debug(error);
+      return [];
+    });
+    for (const { name } of others) {
+      const found = first.includes(name) ? undefined : await ask(name);
+      if (found !== undefined)
+        return found;
+    }
+    return false;
   }
   async function automaticParentOf(job, id, cwd) {
     const open = await sessionParentsAt(job, id, cwd, "open");
@@ -14324,7 +14336,7 @@ ${task.content}` : task.ref || task.content;
         let refused;
         const read = (ref) => kata.pin(job, ref, workspace).then(async (qualified) => {
           const { issue } = await kata.show(job, qualified, workspace);
-          const reopens = issue.status === "closed" && !isExplicitParent(choice) && (isNew || priorEnded === qualified) && await closedByPlugin(job, qualified, workspace, issue);
+          const reopens = issue.status === "closed" && !isExplicitParent(choice) && (isNew || priorEnded === qualified) && await closedByPlugin(job, qualified, choice.parent, workspace, issue);
           return { qualified, issue, reopens };
         });
         const uid = saved.parent?.parent === choice.parent || choice.parent === configuredRef() && saved.parent?.parent && shortIdOf(saved.parent.parent) === shortIdOf(choice.parent) ? saved.parent.uid : undefined;
@@ -15607,13 +15619,14 @@ ${task.content}` : task.ref || task.content;
       linksHeld = false;
     };
   };
-  async function followList(job, listed, contents, stale) {
+  async function followList(job, listed, held, stale) {
     if (state.plan.local || !state.plan.parent)
       return;
     const cwd = state.plan.workspace;
     if (stale && new Set(state.plan.tasks.map((t) => t.phase)).size > 1)
       await load(job, cwd);
-    await markLeftOut(job, cwd, (t) => contents.has(t.content));
+    const kept = held();
+    await markLeftOut(job, cwd, (t) => kept.has(t.ref));
     const unsaved = await keepShape(job, cwd, submittedPhases(lastOrder(), listed));
     if (unsaved)
       tellLead("phase-order", `Kata: ${unsaved}`);
@@ -17129,16 +17142,15 @@ ${planText}` : planText;
     }
     const seen = [...shellCalls, ...mcpCalls(ctx, event).map(({ call }) => call)];
     const quoted = seen.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
-    const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
-    const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
-    await learnRefs(calls.flatMap((call) => {
+    await learnRefs(seen.flatMap((call) => {
       const target = call.kind === "close" ? call.closes : call.target;
       return target ? [qualify(target, call.project)] : [];
     }), ctx.cwd, event.deadline);
     if (session !== currentId)
       return;
+    const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
+    const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
-    const quotable = calls.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
     const pendingPins = [];
     const within = (cap) => untilDeadline(cap, event.deadline);
     for (const found of calls) {
@@ -17177,7 +17189,7 @@ ${planText}` : planText;
             const resolved = await kata.qualify(job, shown, workspace, ref);
             if (bound !== currentId || isPlanTask(resolved))
               return;
-            if ((!quotable && closeLanded(textOf(event.content), { ref: resolved, folder: workspace }, closes.filter((c) => c.call !== found && !(c.ref === ref && c.folder === workspace))) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId)
+            if ((!quoted && closeLanded(textOf(event.content), { ref: resolved, folder: workspace }, closes.filter((c) => c.call !== found && !(c.ref === ref && c.folder === workspace))) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId)
               labelLead(resolved, ctx);
           }).catch(debug), within(LIMITS.boundMs));
         }
@@ -18847,6 +18859,9 @@ function phasesOf2(items, titles, headings = headingsOf(items)) {
 var COMMON = new Set("the and for with from into onto that this then than when via per its are was not but all any".split(" "));
 var significant = (title) => new Set((title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((word) => !COMMON.has(word)));
 function sameItem(from, to, merge, tickets) {
+  const written = itemPrefix(from);
+  if (written && written === itemPrefix(to))
+    return true;
   const before = tickets.get(from), after = tickets.get(to);
   if (before || after)
     return !!before && !!after && sameRef(before, after);
@@ -18869,6 +18884,7 @@ function replacedBy(previous, next, renames, tickets) {
 var NO_HOOKS = { contract: false, attention: false };
 var PROMPT_BUDGET = 9000;
 var REPLY_MARGIN_MS = 1000;
+var PROMPT_RESERVE_MS = 2000;
 var deadlineOf = (extra) => extra.waitMs === undefined ? Infinity : Date.now() + extra.waitMs - REPLY_MARGIN_MS;
 var DAY = 24 * 3600000;
 var SIDECAR_LIMITS = { drainMs: 5000, shutdownMs: 1e4, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY, beatMs: 30000, goneMs: 5 * 60000 };
@@ -19237,7 +19253,7 @@ ${JSON.stringify(changed)}`);
     if (freeGone(root))
       await core.session.settle(ctx).catch(debug);
     delete root.saved.ran;
-    const wait = () => Math.max(0, Math.min(LIMITS.sessionReadyMs, deadline - Date.now()));
+    const wait = () => Math.max(0, Math.min(LIMITS.sessionReadyMs, deadline - Date.now() - PROMPT_RESERVE_MS));
     if (root.reminding)
       await waitAtMost(root.reminding, wait(), debug, nodePlatform);
     const busy = !!root.reminding;

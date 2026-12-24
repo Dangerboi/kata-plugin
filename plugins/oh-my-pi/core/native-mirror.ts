@@ -220,7 +220,7 @@ interface NativeMirrorEngine {
 	closing(ref: string): boolean;
 	// Holds each op's phase-link rebuild until the returned call; `followList` then does it once, after the list's phase order and left-out tasks.
 	holdLinks(): () => void;
-	followList(job: Job, listed: readonly string[], contents: ReadonlySet<string>, stale: boolean): Promise<void>;
+	followList(job: Job, listed: readonly string[], held: () => ReadonlySet<string>, stale: boolean): Promise<void>;
 	// The reads and writes of an issue that Kata's ownership rules guard.
 	issues: Pick<IssueGuard, "owned" | "work" | "markReview" | "flagForReview">;
 	plan: PlanOps;
@@ -752,8 +752,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// The list's entry `from` is `to` from here on: it keeps its issue, and what `to` already holds of the rest stands.
 	function rekey(from: string, to: string): void {
-		const { prev, phase, refs, owed, past, order } = state.native;
+		const { prev, phase, refs, owed, past, offline, order } = state.native;
 		const ref = refs.get(from);
+		if (offline.delete(from)) offline.add(to);
 		for (const map of [prev, phase, refs, owed, past] as Map<string, unknown>[]) {
 			if (!map.has(from)) continue;
 			if (!map.has(to)) map.set(to, map.get(from));
@@ -978,7 +979,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// Creates Kata refused: left out of what was mirrored, so the next list asks again.
 		const unmade = new Set<string>();
 		// A task waiting on a PR that the new list leaves out is not removed (see `diffNativeList`): the lead is told it stays open.
-		const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter(t => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
+		const stayed = isLeadCall(job) && !state.plan.local ? listedTasks().filter(t => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
 		if (stayed.length) memory().lead.push({ key: `left-waiting:${digest(...stayed.map(t => t.ref))}`, line: stayedOpenLine(stayed.map(t => `${t.ref} ("${t.content}")`)) });
 		const releaseLinks = holdLinks();
 		try { for (const step of steps) {
@@ -1074,7 +1075,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// A step the freeze refused before it started any write made no issue: its `tried` mark goes back to what it was.
 			if (interrupted && step.step === "append" && kata.refused() > refusedBefore && kata.started() === startedBefore) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
 		} } finally { releaseLinks(); }
-		await followList(job, listPhases, new Set(items.map(item => item.content)), steps.length > 0).catch(debug);
+		// Read by ref: a step Kata renamed is still listed.
+		const contents = new Set(items.map(item => item.content));
+		await followList(job, listPhases, () => new Set(listedTasks().filter(t => contents.has(t.content)).map(t => t.ref)), steps.length > 0).catch(debug);
 		// A pass that changed which plain tasks are open (one closed in Kata, completed, dropped, appended or set back to pending) may finish or reopen the plan parent's ticket.
 		// What changed is measured against the end of this session's previous pass: other reads of the plan (a refusal check) see a close first.
 		// A pass the freeze cut (a write refused) leaves the earlier set as it was, so a later pass in this process measures the change and settles it. `plainOpen` is not saved:
@@ -1218,7 +1221,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			return;
 		}
 		for (const content of offline) {
-			const task = state.plan.tasks.find(t => t.content === content && (t.ticket ? memory().ticketClosed.get(t.ticket) !== true : OPEN.has(t.status)));
+			const task = listedTasks().find(t => t.content === content && (t.ticket ? memory().ticketClosed.get(t.ticket) !== true : OPEN.has(t.status)));
 			const ref = task && (task.ticket ?? task.ref);
 			if (ref) memory().lead.push({ key: `replay-proof:${ref}`, line: completedWhileDownLine(content, ref) });
 			offline.delete(content);

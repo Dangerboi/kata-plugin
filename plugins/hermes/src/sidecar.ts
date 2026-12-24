@@ -54,6 +54,8 @@ type Route = { root: string; child?: string; surface?: Surface; at?: number };
 const PROMPT_BUDGET = 9_000;
 // What the shim's wait leaves for the pipe: a prompt or a todo_list result ready after `waitMs` less this is dropped and marks nothing as told.
 const REPLY_MARGIN_MS = 1_000;
+// What a prompt's waits for the reminder and the plan leave for the reads that follow them.
+const PROMPT_RESERVE_MS = 2_000;
 const deadlineOf = (extra: Extra) => extra.waitMs === undefined ? Infinity : Date.now() + extra.waitMs - REPLY_MARGIN_MS;
 // `pruneMs`: how long an ended session's file and routes outlive its last write (a background child outlives its lead's end and must still find it); `staleMs`: the same for a session that never ended (a crashed Hermes).
 const DAY = 24 * 3_600_000;
@@ -362,7 +364,7 @@ export function createSidecar(init: Init) {
 		// A Hermes process that went after this root was loaded leaves its runs to this prompt.
 		if (freeGone(root)) await core.session.settle(ctx).catch(debug);
 		delete root.saved.ran;
-		const wait = () => Math.max(0, Math.min(LIMITS.sessionReadyMs, deadline - Date.now()));
+		const wait = () => Math.max(0, Math.min(LIMITS.sessionReadyMs, deadline - Date.now() - PROMPT_RESERVE_MS));
 		// A `stop` an earlier prompt gave up on counts its reminder when it ends: it ends before this prompt counts anew, or this one asks for none.
 		if (root.reminding) await waitAtMost(root.reminding, wait(), debug, nodePlatform);
 		const busy = !!root.reminding;

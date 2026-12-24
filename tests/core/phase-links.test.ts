@@ -27,6 +27,7 @@ const taskOf = async (title: string) => {
   return found[0];
 };
 const refOf = (short: string) => `${PROJECT}#${short}`;
+const pending = (name: string, ...items: string[]): NativePhase => ({ name, tasks: items.map(content => ({ content, status: "pending" as const })) });
 const blockers = async (title: string) => {
   const task = await taskOf(title);
   const child = (await show(task.parent.qualified_id)).children.find((c: any) => c.short_id === task.short_id);
@@ -730,3 +731,16 @@ test("several items of one mirrored pass rebuild the links once", async () => {
   expect(calls.filter(c => c[0] === "meta" && c.includes("todo.blocked_by"))).toHaveLength(2);
   expect(await blockers("Once b2")).toEqual(await refs("Once a", "Once a2", "Once a3"));
 });
+
+test("a listed step renamed in Kata is not marked as left out, and later phases wait on it", async () => {
+  const a = lead();
+  const [first, second] = [`Parse ${unique()}`, `Report ${unique()}`];
+  await a.core.todo.mirror(a.ctx, [pending("One", first)]);
+  const ref = refOf((await taskOf(first)).short_id);
+  const renamed = `Parse input ${unique()}`;
+  await kata(["edit", ref, "--title", renamed, "--json"]);
+  await a.core.todo.mirror(a.ctx, [pending("One", first), pending("Two", second)]);
+  expect((await show(ref)).issue.metadata["todo.left_out"]).toBeUndefined();
+  expect(await blockers(second)).toEqual([ref]);
+});
+

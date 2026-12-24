@@ -730,8 +730,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					state.plan.tasks = state.plan.tasks.filter(t => !held.includes(t));
 					const open = held.find(t => OPEN.has(t.status));
 					if (open) tellLead(`deleted:${ticket}`, deletedTicketLine(open.content, ticket));
-				} else failedReads++; if (isUnusable(error)) { unanswered++; answered = false;
-			} else refused.push(ticket); }
+				} else {
+					failedReads++;
+					if (isUnusable(error)) { unanswered++; answered = false; }
+					else refused.push(ticket);
+				}
+			}
 		};
 		await Promise.all([...new Set(state.named.filter(t => OPEN.has(t.status) || !state.tidied.has(t.ticket!)).map(t => t.ticket!))].map(follow));
 		return answered;
@@ -1166,7 +1170,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// Whether the close an automatic parent now has is the plugin's own: the settlement audit closes under its own idempotency key, which Kata keeps on the close event.
 	// An event that cannot be read counts as a person's close; after a purge that hides it, the close's message says whose it was. An outage is thrown: it is no answer.
-	async function closedByPlugin(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean> {
+	async function closedByPlugin(job: Job, ref: string, saved: string, cwd: string, issue: KataIssue): Promise<boolean> {
 		const closedAt = issue.closed_at;
 		if (!closedAt) return false;
 		const window = ["--since", closedAt, "--until", new Date(Date.parse(closedAt) + 60_000).toISOString()];
@@ -1181,20 +1185,28 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (event?.issue_uid !== issue.uid) return undefined;
 			return event.type === "issue.closed" && Date.parse(event.payload?.closed_at) === Date.parse(closedAt) && String(event.payload.idempotency_key ?? "").startsWith(`${namespace}-parent-close:`);
 		};
-		try {
-			const own = projectOf(ref), found = await inProject(own);
-			if (found !== undefined) return found;
-			// `kata move` leaves an issue's earlier events in the project it left.
-			for (const { name } of await kata.projects(job, cwd)) {
-				const there = name === own ? undefined : await inProject(name);
-				if (there !== undefined) return there;
-			}
-			return false;
-		} catch (error) {
+		// A project that answers with an error says nothing of the others.
+		const ask = (project: string) => inProject(project).catch(error => {
 			if (isUnusable(error)) throw error;
 			debug(error);
-			return false;
+			return undefined;
+		});
+		// `kata move` leaves an issue's earlier events in the project it left, which the saved ref may still name.
+		const first = [...new Set([...saved.includes("#") ? [projectOf(saved)] : [], projectOf(ref)])];
+		for (const project of first) {
+			const found = await ask(project);
+			if (found !== undefined) return found;
 		}
+		const others = await kata.projects(job, cwd).catch(error => {
+			if (isUnusable(error)) throw error;
+			debug(error);
+			return [];
+		});
+		for (const { name } of others) {
+			const found = first.includes(name) ? undefined : await ask(name);
+			if (found !== undefined) return found;
+		}
+		return false;
 	}
 
 	// A closed one is never the session's parent for new work.
@@ -1368,7 +1380,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const read = (ref: string) => kata.pin(job, ref, workspace).then(async qualified => {
 						const { issue } = await kata.show(job, qualified, workspace);
 						// Asked here, so that an outage holds the parent for a retry as one during the read of the parent does.
-						const reopens = issue.status === "closed" && !isExplicitParent(choice) && (isNew || priorEnded === qualified) && await closedByPlugin(job, qualified, workspace, issue);
+						const reopens = issue.status === "closed" && !isExplicitParent(choice) && (isNew || priorEnded === qualified) && await closedByPlugin(job, qualified, choice.parent!, workspace, issue);
 						return { qualified, issue, reopens };
 					});
 				// KATA_REF keeps the old project name after a rename: the saved parent of that short id is the same issue (`renamedRef` checks the name is gone).
@@ -2536,12 +2548,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	};
 
 	// What a mirrored list's pass leaves to do, worked out afresh each pass. `stale`: its steps wrote since the rows were read.
-	async function followList(job: Job, listed: readonly string[], contents: ReadonlySet<string>, stale: boolean): Promise<void> {
+	async function followList(job: Job, listed: readonly string[], held: () => ReadonlySet<string>, stale: boolean): Promise<void> {
 		if (state.plan.local || !state.plan.parent) return;
 		const cwd = state.plan.workspace;
 		// A plan of one phase has no links to work out from fresh rows.
 		if (stale && new Set(state.plan.tasks.map(t => t.phase)).size > 1) await load(job, cwd);
-		await markLeftOut(job, cwd, t => contents.has(t.content));
+		const kept = held();
+		await markLeftOut(job, cwd, t => kept.has(t.ref));
 		const unsaved = await keepShape(job, cwd, submittedPhases(lastOrder(), listed));
 		if (unsaved) tellLead("phase-order", `Kata: ${unsaved}`);
 		else await relink(job, cwd);
@@ -3822,7 +3835,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned, told, who });
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
-	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
 	// A claim whose ref the command does not spell (a shell variable, a substitution) takes it from Kata's answer, when one claim of the command is unread and
 	// one issue is left for it. Otherwise the lead is told that the plan did not move. A refusal in the output is read first: then nothing is taken.
 	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
@@ -3842,6 +3854,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		persist(NO_JOB);
 	};
 
+	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
 	const refusedClaim = (text: string, exit: number | null | undefined) => exit === 4 || exit === 5 || DENIED_CLAIM.test(text) || /^\s*ERR claim conflict\b/m.test(text);
 
 	// A claim of a hinted ticket that Kata did not confirm: its owner says whether it applied (kept as any claim of one) or another name holds it. Only a claim Kata refused
@@ -3917,13 +3930,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const seen = [...shellCalls, ...mcpCalls(ctx, event).map(({ call }) => call)];
 		// A read that prints comments or bodies can quote a claim's success line: beside one, no text line names a claim the command does not spell.
 		const quoted = seen.some(call => call.kind === "show" || call.kind === "brief" || call.kind === "events");
+		// Before the claim words are read: a spelled ref of a project with a space is unreadable until the list has given its name.
+		await learnRefs(seen.flatMap(call => { const target = call.kind === "close" ? call.closes : call.target; return target ? [qualify(target, call.project)] : []; }), ctx.cwd, event.deadline);
+		if (session !== currentId) return;
 		const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
-		await learnRefs(calls.flatMap(call => { const target = call.kind === "close" ? call.closes : call.target; return target ? [qualify(target, call.project)] : []; }), ctx.cwd, event.deadline);
-		if (session !== currentId) return;
 		const closes = calls.flatMap(call => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
-		// A read that prints comments can quote a close's success line: beside one, the output proves no close.
-		const quotable = calls.some(call => call.kind === "show" || call.kind === "brief" || call.kind === "events");
 		const pendingPins: Promise<unknown>[] = [];
 		// Each wait of this result ends by the host's deadline, whatever its own bound says.
 		const within = (cap: number) => untilDeadline(cap, event.deadline);
@@ -3960,7 +3972,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						if (shown.status === "open") return;
 						const resolved = await kata.qualify(job, shown, workspace, ref);
 						if (bound !== currentId || isPlanTask(resolved)) return;
-						if ((!quotable && closeLanded(textOf(event.content), { ref: resolved, folder: workspace }, closes.filter(c => c.call !== found && !(c.ref === ref && c.folder === workspace))) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId) labelLead(resolved, ctx);
+						if ((!quoted && closeLanded(textOf(event.content), { ref: resolved, folder: workspace }, closes.filter(c => c.call !== found && !(c.ref === ref && c.folder === workspace))) || await closedByThisSession(job, shown, resolved, workspace, ctx)) && bound === currentId) labelLead(resolved, ctx);
 					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;

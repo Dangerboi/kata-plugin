@@ -554,6 +554,19 @@ test("a ticket of a project with a space in its name stays one item when reworde
 	expect((await planOf(l.id)).map(t => t.title)).toEqual(["Plain step"]);
 });
 
+test("a prompt's wait for the reminder leaves time to answer the shim", async () => {
+	const held = kataWrapper(mkdtempSync(path.join(scratch, "reserve-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	const s = sidecar({ options: { executable: held.path } }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Still open"]));
+	await l.end();
+	await s.send("post_compaction", { session_id: l.id, old_session_id: l.id });
+	held.holdCalls("show");
+	// The shim waits 3 s: a wait that used all of it would answer too late to be given.
+	s.wait(3_000);
+	try { expect(await l.prompt()).toContain(CONTRACT); } finally { held.releaseCalls(); }
+});
+
 test("a ticket ref added to a plain item is refused with the way to do it", async () => {
 	const ref = `${PROJECT}#${await issue("Hermes late ticket")}`;
 	const s = sidecar(), l = lead(s);

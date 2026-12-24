@@ -1,5 +1,5 @@
 import { isRecord } from "../core/status";
-import { sameRef } from "../core/refs";
+import { itemPrefix, sameRef } from "../core/refs";
 import type { NativePhase, NativeRename, NativeStatus } from "../core/native-mirror";
 
 // Hermes's `todo_list` (tools/todo_tool.py) against the Kata plan: pure, no Kata and no I/O. An item is keyed by its id, Kata's mirror by
@@ -172,6 +172,9 @@ const significant = (title: string) => new Set((title.toLowerCase().match(/[\p{L
 // Whether a title that changed under its id still means the same item. A ticket ref is the item's identity; other items are the same
 // when the call merges by id, or when the two titles share at least half of their significant words (3 or more letters or digits).
 function sameItem(from: string, to: string, merge: boolean, tickets: Tickets): boolean {
+	// The same written ref is the same ticket, though a renamed project or a full id reads it otherwise.
+	const written = itemPrefix(from);
+	if (written && written === itemPrefix(to)) return true;
 	const before = tickets.get(from), after = tickets.get(to);
 	if (before || after) return !!before && !!after && sameRef(before, after);
 	if (merge) return true;
