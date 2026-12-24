@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:09Z" }
 ---
 
 # dsh reference

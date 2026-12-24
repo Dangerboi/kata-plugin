@@ -2,7 +2,7 @@
 type: Guide
 title: Troubleshoot the Kata plugins
 description: Symptoms and checks for todos that never reach Kata, refused or local-only plans, missing inbox replies, unexpected projects, a missing contract and an unavailable Kata.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:09Z" }
 ---
 
 # Troubleshoot

@@ -21,15 +21,17 @@ export type Told = Record<string, Record<string, string>>;
 // `at`: the address `delivered` is of; `""`: none was read.
 type InboxMarks = { polledAt?: number; delivered?: string; at?: string };
 export type SavedLedger = { reminders?: number; progressed?: false; told?: Told; inbox?: Record<string, InboxMarks>; opening?: string };
-// Heading, list and quote marks at the start of a line (`#1234` and `-v` have none), and the line that opens or closes a code fence.
-const LINE_MARKS = /^(?:(?:#{1,6}|[-*+]|\d{1,9}[.)])\s+|>\s*)+/, FENCE_LINE = /^(?:`{3,}[^`]*|~{3}.*)$/;
+// Heading, list (with its task box) and quote marks at the start of a line (`#1234` and `-v` have none), and the line that opens or closes a code fence.
+const LINE_MARKS = /^(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\](?:\s+|$))?|>\s*)+/, FENCE_LINE = /^(?:`{3,}[^`]*|~{3}.*)$/;
+// Emphasis marks around a whole line; `**a** and **b**` or `**kwargs` alone are not wrapped.
+const WRAPPED = /^(\*{1,3}|_{1,3})(?=\S)((?:(?!\1).)*\S)\1$/;
 // The first line of a request with words in it, without its Markdown marks, slash commands skipped: what an automatic parent is titled
 // from when nothing better names it. A request that is only a fenced block gives its first line of content.
 export const openingLine = (text: string | undefined): string | undefined => {
 	for (const raw of text?.split(/\r?\n/) ?? []) {
 		const trimmed = raw.trim();
 		if (trimmed.startsWith("/")) continue;
-		const line = trimmed.replace(LINE_MARKS, "");
+		const line = trimmed.replace(LINE_MARKS, "").replace(WRAPPED, "$2");
 		if (!FENCE_LINE.test(line) && /[\p{L}\p{N}]/u.test(line)) return line;
 	}
 };

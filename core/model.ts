@@ -53,7 +53,7 @@ export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 export const asksPerson = (meta: Record<string, unknown>): boolean => meta[META.attention] === "needs-human" && !oursToChange(meta);
 export const TITLE_MAX = 120;
 // `text` cut to at most `max` UTF-16 units, never inside a surrogate pair; a cut also drops a joiner or variation selector it would end on.
-const DANGLING = /[\ud800-\udbff\u200d\ufe00-\ufe0f]/;
+const DANGLING = /[\ud800-\udbff]|\u200d|[\ufe00-\ufe0f]/;
 export function clip(text: string, max: number): string {
 	if (text.length <= max) return text;
 	let end = max;

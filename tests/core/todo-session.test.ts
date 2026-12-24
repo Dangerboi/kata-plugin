@@ -222,6 +222,23 @@ test("a done whose docbank file the close cannot cite is refused before anything
   expect((await show(ref)).issue.status).toBe("open");
 });
 
+test("an audit done with a docbank file on a blocked item is refused before anything is linked, and the item stays blocked", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Blocked audit"]);
+  const ref = await childRef(parent, "Blocked audit");
+  await ok(a, "block", { task: "Blocked audit", reason: "Waiting on a review of the first part." });
+  const before = (await show(ref)).issue;
+  const done = await call(a, "done", { task: "Blocked audit", message: MESSAGE, evidence: ["no-change-audit:the config already had the value", "docbank:/audit.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(done.text).toContain("no-change-audit");
+  expect(link.links).toEqual([]);
+  expect(closeCalls(calls, ref)).toEqual([]);
+  expect((await show(ref)).issue).toEqual(before);
+});
+
 test("an audit done with a docbank file is refused on a ticket item and on a local plan before anything is linked", async () => {
   const link = docbankLink({ kata });
   fault.refuse = args => link.before(args);

@@ -80,6 +80,14 @@ test("checklist phases can be reordered", async () => {
   expect(await writeTask(c, "# Frontend\n- [ ] Ship\n# Backend\n- [ ] Run tests\n").pre()).toEqual({ decision: "ask" });
 });
 
+test("a renamed heading moves its items under the new phase", async () => {
+  const c = await planned("# Build\n- [ ] Head one\n# Ship\n- [ ] Head ship\n");
+  const next = "# Implementation\n- [ ] Head one\n- [ ] Head new\n# Ship\n- [ ] Head ship\n";
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
+  expect(phaseOf).toEqual({ "Head one": "Implementation", "Head new": "Implementation", "Head ship": "Ship" });
+});
+
 test("task.md rejects duplicate titles within or across headings", async () => {
   const c = conversation();
   await c.event("SessionStart");
