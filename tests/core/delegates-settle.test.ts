@@ -558,6 +558,26 @@ for (const [key, value, tail] of [
   expect(await metadata()).toMatchObject(asked);
 });
 
+test("a question a follow-up's first tool asks stays when another process assigns the follow-up later", async () => {
+  const text = "Build the relayed-flag widget", name = "relayed";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, name, text, "Done for now.");
+  fault.unreachable = () => true;
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  fault.unreachable = undefined;
+  await a.delegate(name).route(`kata meta set ${ref} work.attention needs-human`);
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await a.core.session.settle(a.ctx);
+  const b = await resume(a, { live: [name] });
+  await b.delegates.apply({ type: "nextUse", id: name });
+  await b.core.session.settle(b.ctx);
+  const { labels: left, issue } = await show(ref);
+  expect(left.map((l: { label: string }) => l.label)).not.toContain("needs-review");
+  expect(issue.metadata["work.attention"]).toBe("needs-human");
+});
+
 test("a question answered after the hand-back is not put back when the agent goes on", async () => {
   const { a, name, ref, ask, metadata } = await askedAndResumed("answered");
   askDuringClear(() => ask("work.attention_msg", "Which API do I keep?"));

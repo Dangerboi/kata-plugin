@@ -286,7 +286,7 @@ export type ApplyStop = (agent: string, turn: string | undefined, report: string
 
 // A read-only tool call judged from the saved state without the session's lock (saves replace the file whole): nothing is saved, and nothing owed is consumed.
 // Undefined: take the lock, as there is no saved state or what it holds needs the full hook. A running subagent's first use, and a Kata read under another Codex process than the recorded one, are noted
-// beside the state; a subagent that is owed something (an assignment, a wake, a follow-up's marks, its inbox) needs the lock, as does an MCP result that shows something new of its server, and a lead whose
+// beside the state; a subagent that is owed something (an assignment, a wake, a follow-up's marks, its inbox) needs the lock, as does a lead whose
 // saved state needs Kata (a claim to qualify, a moved plan).
 type SavedUse = { root: KataCore; core: KataCore; state: CodexState; ctx: HostContext };
 async function savedUse(event: CodexEvent, store: FileStore, id: string, agent: string | undefined): Promise<SavedUse | undefined> {
@@ -304,11 +304,6 @@ async function savedUse(event: CodexEvent, store: FileStore, id: string, agent: 
   const view = root.delegates.agent(agent);
   if (!view || view.ended || view.finished || view.unassigned || (!view.ran && view.followUp) || (event.hook_event_name === "PostToolUse" && root.session.inboxOwed(agent))) return undefined;
   const tool = String(event.tool_name || ""), verb = mcpVerb(tool), command = event.tool_input?.command;
-  if (verb && event.hook_event_name === "PostToolUse") {
-    const known = () => JSON.stringify([[...root.mcp.known.kata], [...root.mcp.known.foreign]]), before = known();
-    root.mcp.learn(tool, mcpSource(event.tool_response));
-    if (known() !== before) return undefined;
-  }
   if (!view.ran) await noteRan(id, agent);
   // As with the lock, only a call that names Kata says which process the child runs in.
   if (verb || (tool === "Bash" && typeof command === "string" && namesKata(command, settings.executable))) {

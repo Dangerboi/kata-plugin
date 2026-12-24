@@ -459,9 +459,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					await load(job, cwd);
 				} catch (error) {
 					// An earlier try whose answer was lost may have made the agent's item: the read before this one has it. The agent's own issues have its
-					// teammate too, so all the plugin wrote on the item is compared.
-					const marks = Object.entries({ [META.phase]: phase, ...Object.fromEntries(item.meta ?? []) }).filter(([, value]) => value !== undefined);
-					const landed = !out && item.distinct && lastingRefusal(error) ? loaded.find(c => c.title === item.title && marks.every(([key, value]) => c.metadata?.[key] === value)) : undefined;
+					// teammate too, but only the plugin writes the subagent id.
+					const id = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key.endsWith(".subagent_id")) : undefined;
+					const landed = !out && id ? loaded.find(c => c.metadata?.[id[0]] === id[1]) : undefined;
 					if (landed) out = madeFrom(qualifiedRef(landed, state.plan.parent!), false, landed);
 					if (!out) throw error;
 					debug(error);

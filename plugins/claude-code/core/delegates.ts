@@ -1184,7 +1184,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
 			// As it was when the run's first tool was noted: a flag set while this waited its turn counts as set since.
-			const left = askedBefore.has(r) ? askedBefore.get(r) : r.leftFlag;
+			const left = r.leftFlag?.since ? undefined : r.leftFlag;
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
 			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
 		} catch (error) { env.debug(error); }
@@ -1700,8 +1700,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// lost to the wake's reset or taken for the earlier run's.
 	// Keyed by the record, not its id: two lead sessions' delegates may share an id.
 	const assigning = new Map<DelegateRecord, Promise<void>>(), waking = new Map<DelegateRecord, Promise<void>>();
-	// The flag a follow-up's record held when its first tool was noted, which its clear of the earlier run's marks goes by.
-	const askedBefore = new WeakMap<DelegateRecord, DelegateRecord["leftFlag"]>();
 	function track(queued: Map<DelegateRecord, Promise<void>>, r: DelegateRecord, work: Promise<void>): Promise<void> {
 		queued.set(r, work);
 		void work.then(() => { if (queued.get(r) === work) queued.delete(r); });
@@ -1741,7 +1739,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				return r;
 			case "ranTool":
 				// What an earlier clear still owed is this run's to clear.
-				if (r && !r.ranTool) { r.ranTool = true; askedBefore.set(r, r.leftFlag); r.owedFlag = undefined; save(job, r); labelSession(r); }
+				if (r && !r.ranTool) { r.ranTool = true; if (r.leftFlag) r.leftFlag = { ...r.leftFlag, since: undefined }; r.owedFlag = undefined; save(job, r); labelSession(r); }
 				return r;
 			case "exited":
 				if (!r) return r;
@@ -1824,7 +1822,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
 		// A follow-up's first tool use waits for the marks to come off, so they are off before that tool writes. A slow Kata holds the tool
 		// only so long, and then, as for a second call beside the first, the clear runs alongside it: it leaves a flag whose value or message
-		// differs from what the run began with, and gives back one a shell command asks again with the same words (see `askedBefore`). An MCP
+		// differs from what the run began with, and gives back one a shell command asks again with the same words (see `leftFlag.since`). An MCP
 		// call that asks again with the same words is noted only from its result, so the clear can take that one off.
 		return r.followUp || queued ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => undefined) : Promise.resolve();
 	}
@@ -1973,7 +1971,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		noteFlagSet(ctx, id, { ref, key, value }) {
 			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
 			if (!r?.ref || !sameRef(r.ref, ref)) return;
-			r.leftFlag = { ...r.leftFlag, [key]: value };
+			r.leftFlag = { ...r.leftFlag, [key]: value, ...(r.ranTool ? { since: true as const } : {}) };
 			env.store.put(r);
 			env.store.flagSet?.(r);
 		},

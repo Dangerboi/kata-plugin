@@ -8048,7 +8048,7 @@ function createDelegates(env) {
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
-      const left = askedBefore.has(r) ? askedBefore.get(r) : r.leftFlag;
+      const left = r.leftFlag?.since ? undefined : r.leftFlag;
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
@@ -8592,7 +8592,6 @@ ${newer}` : cut(r.held);
     }
   }
   const assigning = new Map, waking = new Map;
-  const askedBefore = new WeakMap;
   function track(queued, r, work) {
     queued.set(r, work);
     work.then(() => {
@@ -8646,7 +8645,8 @@ ${newer}` : cut(r.held);
       case "ranTool":
         if (r && !r.ranTool) {
           r.ranTool = true;
-          askedBefore.set(r, r.leftFlag);
+          if (r.leftFlag)
+            r.leftFlag = { ...r.leftFlag, since: undefined };
           r.owedFlag = undefined;
           save(job, r);
           labelSession(r);
@@ -8984,7 +8984,7 @@ ${newer}` : cut(r.held);
       const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
       if (!r?.ref || !sameRef(r.ref, ref))
         return;
-      r.leftFlag = { ...r.leftFlag, [key]: value };
+      r.leftFlag = { ...r.leftFlag, [key]: value, ...r.ranTool ? { since: true } : {} };
       env.store.put(r);
       env.store.flagSet?.(r);
     },
@@ -13718,8 +13718,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           } });
           await load(job, cwd);
         } catch (error) {
-          const marks = Object.entries({ [META.phase]: phase, ...Object.fromEntries(item.meta ?? []) }).filter(([, value]) => value !== undefined);
-          const landed = !out && item.distinct && lastingRefusal(error) ? loaded.find((c) => c.title === item.title && marks.every(([key, value]) => c.metadata?.[key] === value)) : undefined;
+          const id = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key.endsWith(".subagent_id")) : undefined;
+          const landed = !out && id ? loaded.find((c) => c.metadata?.[id[0]] === id[1]) : undefined;
           if (landed)
             out = madeFrom(qualifiedRef(landed, state.plan.parent), false, landed);
           if (!out)

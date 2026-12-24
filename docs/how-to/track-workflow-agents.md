@@ -2,7 +2,7 @@
 type: Guide
 title: Track Claude Code Workflow agents
 description: How Claude Code Workflow agents are tracked in a plan, the item each gets from its label by default, how to name one yourself, how to leave an agent out, and what the plugin tells the lead about refused agents while the lead's own tasks wait on a run.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:53:10Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T16:15:22Z" }
 ---
 
 # Track Workflow agents in a plan
