@@ -233,6 +233,8 @@ test("an Agent call answered before its spawn hook is done still carries the unt
 	const launched = await h.fire("tool.call", { tool: "Agent", ...input }, async () => {
 		spawning = h.spawn(input, "agent-early", async e => {
 			await held.promise;
+			// The engine lists the agent it started; a spawn it does not list is taken for a remote one.
+			h.agents.push({ id: "agent-early", status: "running", cwd: h.state.cwd });
 			return { model: "haiku", agentId: "agent-early", prompt: e.prompt };
 		});
 		// The spawn goes on only once the call's result is on its way back.

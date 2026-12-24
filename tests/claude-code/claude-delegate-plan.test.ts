@@ -27,7 +27,7 @@ test("a subagent works its own issue through todo, and one without an issue is t
 	expect(tagged(loose.prompt)).toContain("you have no Kata issue");
 	const refused = await h.todo({ op: "view" }, "agent-loose");
 	expect(refused.isError).toBe(true);
-	expect(refused.result).toContain("no Kata issue");
+	expect(refused.result).toContain("the lead updates the plan");
 	expect((await h.todo({ op: "view" }, "agent-never-spawned")).isError).toBe(true);
 });
 

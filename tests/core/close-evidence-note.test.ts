@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { createActorRecord } from "../../core/actor-record";
+import path from "node:path";
+import { createActorRecord, provenRuns } from "../../core/actor-record";
+import { citedTests } from "../../core/cited-tests";
+import { kataShell } from "../../core/shell";
 import { LIMITS } from "../../core/limits";
 import { delegateContext } from "../../core/delegate-context";
 import { MESSAGE } from "../support/kata-fixture";
@@ -292,15 +295,16 @@ test("a delegate's brief tells it to leave its issue open when its report lists 
   expect(brief).toMatch(/report lists work that remains, leave the issue open for the lead/);
 });
 
-// What one passing shell command lets a later close cite: the cited command is noted unless the record holds it.
-const citing = async (command: string, cited: string, cwd?: string) => {
-  const a = await started();
-  await a.core.tools.result(a.ctx, { shell: { command, cwd }, isError: false, content: [{ type: "text", text: "" }], details: { exitCode: 0 } } as any);
-  await ran(a, `kata close demo#9 --done --message '${MESSAGE}' --test "${cited.replace(/"/g, '\\"')}"`);
-  return (await told(a)).includes("cites test:");
+// What one passing shell command lets a later close cite, on the record alone: the cited command is noted unless the record holds it.
+const shell = kataShell({ basename: path.basename, executable: "kata", vars: [] });
+const citing = (command: string, cited: string, cwd?: string) => {
+  const record = createActorRecord();
+  record.record("", provenRuns(shell, command, cwd));
+  const [close] = citedTests(shell, { shell: { command: `kata close demo#9 --done --message '${MESSAGE}' --test "${cited.replace(/"/g, '\\"')}"` } });
+  return !record.ran("", close!.tests[0]!);
 };
 
-test("a test in a subshell, quoted or continued its own way, counts as run only when the shell's exit proves it", async () => {
+test("a test in a subshell, quoted or continued its own way, counts as run only when the shell's exit proves it", () => {
   for (const [command, cited, noted] of [
     ["(cd pkg && bun test)", "cd pkg && bun test", false],
     ["(cd pkg && bun test) && echo ok", "bun test", false],
@@ -322,10 +326,10 @@ test("a test in a subshell, quoted or continued its own way, counts as run only 
     ["x=(bun test)", "bun test", true],
     ["echo $(bun test)", "bun test", true],
     ["bun test --grep two words", "bun test --grep 'two words'", true],
-  ] as const) expect(await citing(command, cited), command).toBe(noted);
+  ] as const) expect(citing(command, cited), command).toBe(noted);
 });
 
-test("a run in one folder does not prove a cite that names another, and an unknown folder says nothing", async () => {
+test("a run in one folder does not prove a cite that names another, and an unknown folder says nothing", () => {
   for (const [command, cited, noted, cwd] of [
     ["cd client && bun test", "cd server && bun test", true],
     ["cd /r/client && bun test", "cd server && bun test", true],
@@ -338,7 +342,16 @@ test("a run in one folder does not prove a cite that names another, and an unkno
     ["cd client && bun test", "bun test", false],
     ["cd \"$D\" && bun test", "cd server && bun test", false],
     ["cd client && bun test", "cd ../server && bun test", false],
-  ] as const) expect(await citing(command, cited, cwd), `${command} / ${cited}`).toBe(noted);
+  ] as const) expect(citing(command, cited, cwd), `${command} / ${cited}`).toBe(noted);
+});
+
+test("a shell result's subshell run and folder reach the note the close earns", async () => {
+  const a = await started();
+  await ran(a, "(cd client && bun test)");
+  await ran(a, close("cd client && bun test"));
+  expect(await told(a)).not.toContain("cites test:");
+  await ran(a, close("cd server && bun test"));
+  expect(await told(a)).toContain("cites test:cd server && bun test");
 });
 
 test("a passing command too long to keep leaves the record silent about every test", async () => {
@@ -359,7 +372,10 @@ test("a todo done that cites a test nobody ran says so in its own result, to the
   await a.delegates.apply(a.started("zeta", "Build the zeta widget"));
   const sub = { cwd: a.ctx.cwd, agent: { kind: "sub", id: "zeta" }, sessionManager: { getSessionId: () => "zeta" } } as Ctx;
   await ran(a, "ls", sub);
-  const own = await a.core.delegate("zeta").todo.apply(sub, "done", { task: "Build the zeta widget", message: MESSAGE, evidence: ["test:bun test --sub"] });
+  // A delegate closes its assigned issue with `kata close`; its `todo done` is for the steps of its own plan.
+  const mine = a.core.delegate("zeta");
+  expect((await mine.todo.apply(sub, "init", { items: ["Zeta sub step"] })).failed).toBeUndefined();
+  const own = await mine.todo.apply(sub, "done", { task: "Zeta sub step", message: MESSAGE, evidence: ["test:bun test --sub"] });
   expect(own.failed).toBeUndefined();
   expect(own.text).toContain("cites test:bun test --sub");
 });
