@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createLedger, inboxSection, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
+import { cutPlan, MARK, NATIVE_WORDING } from "../../core/wording";
 import { inboxAgain, INBOX_EMPTY, INBOX_SECTION_CLEARED } from "../../core/wording";
 
 const plan = "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)";
@@ -105,6 +106,31 @@ test("a budget leaves the parts that no longer fit for a later prompt, and the f
   sent.mark();
   expect(ledger.unsent("lead", [{ name: "b", text: "y".repeat(60) }]).text).toBe("y".repeat(60));
   expect(ledger.unsent("lead", [{ name: "b", text: "y".repeat(200) }], 10).text).toBe("y".repeat(200));
+});
+
+test("a section over the budget on its own goes cut, once per version, and is not held as its full text", () => {
+  const ledger = createLedger(() => 0);
+  const cut = (text: string, limit: number) => text.slice(0, limit);
+  const send = (text: string, budget?: number) => { const sent = ledger.unsent("lead", [{ name: "plan", text, cut }], budget); sent.mark(); return sent.text; };
+  const long = "x".repeat(60);
+  expect(send(long, 20)).toBe("x".repeat(20));
+  expect(send(long, 20)).toBe("");
+  expect(send(`${long}y`, 20)).toBe("x".repeat(20));
+  expect(send(`${long}y`)).toBe(`${long}y`);
+  expect(send("short", 20)).toBe("short");
+});
+
+test("a plan cut to fit keeps open items before finished ones and counts what it leaves out", () => {
+  const item = (mark: string, i: number) => `  ${mark} Step ${i} (demo#a${i})`;
+  const lines = ["Kata parent demo#p1: 30/40 done", "Plan:", ...Array.from({ length: 40 }, (_, i) => item(i < 30 ? MARK.completed : MARK.pending, i))];
+  const out = cutPlan(lines.join("\n"), 500, NATIVE_WORDING);
+  expect(out.length).toBeLessThanOrEqual(500);
+  const kept = out.split("\n").slice(0, -1);
+  expect(kept.every(line => lines.includes(line))).toBe(true);
+  expect(kept.filter(line => line.startsWith(`  ${MARK.pending}`))).toHaveLength(10);
+  const shown = kept.filter(line => line.startsWith("  [")).length;
+  expect(out.split("\n").at(-1)).toContain(`${40 - shown} more`);
+  expect(out).toContain(NATIVE_WORDING.refresh);
 });
 
 test("a person's prompt starts the reminder count again, and a reminder waits for progress", () => {

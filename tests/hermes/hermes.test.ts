@@ -507,6 +507,23 @@ test("a one-time line goes with a prompt the contract would fill, and the contra
 	} finally { delete process.env.KATA_CONTRACT_SOURCE; }
 });
 
+test("a plan of 95 items is cut to fit the prompt, with the open items kept, and is sent once", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	const items: [string, string, string?][] = Array.from({ length: 95 }, (_, i) => [`${i}`, `Step ${i} of the long migration plan, checked against the old behaviour and written down in the migration notes`]);
+	await l.todo(plan(...items));
+	const planned = await planOf(l.id);
+	expect(planned).toHaveLength(95);
+	await s.send("post_compaction", { session_id: l.id, old_session_id: l.id });
+	const contexts: string[] = [];
+	for (let turn = 0; turn < 3; turn++) contexts.push((await l.prompt()) ?? "");
+	for (const context of contexts) expect(context.length).toBeLessThan(10_000);
+	const cut = contexts.filter(context => context.includes("Current plan"));
+	expect(cut).toHaveLength(1);
+	expect(cut[0]).toContain("Step 0 of");
+	expect(cut[0]).toMatch(/\d+ more plan items are not shown/);
+}, 120_000);
+
 test("a reminder is dropped once a prompt finds nothing open: a turn with no tool brings none after a reopen", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();

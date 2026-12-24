@@ -5,7 +5,7 @@ import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
 import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
-import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
+import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, clip, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
@@ -170,7 +170,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	}
 
 	const childArgs = (r: DelegateRecord, issue: NonNullable<DelegateRecord["pluginIssue"]>, workspace: string) => ({
-		parent: issue.shares!, workspace, title: `${nameOf(r)}: ${issue.title}`.slice(0, TITLE_MAX), key: issue.key, meta: ports().identity(r),
+		parent: issue.shares!, workspace, title: clip(`${nameOf(r)}: ${issue.title}`, TITLE_MAX), key: issue.key, meta: ports().identity(r),
 		body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${issue.shares} with the agent that holds it. ${issue.shares} closes only after its children.`,
 	});
 
@@ -341,7 +341,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			// A local plan or none: the per-run line tells the lead the agent ran untracked.
 			if (src.local || !src.parent) { r.unnamed = {}; return undefined; }
 			if (capped(r)) return undefined;
-			const title = (r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined })).slice(0, TITLE_MAX);
+			const title = clip(r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined }), TITLE_MAX);
 			const key = `${r.run}:${r.id}`;
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
-import { createLedger } from "../../core/session-ledger";
+import { createLedger, openingLine } from "../../core/session-ledger";
 import { sessionParentKeys } from "../../core/model";
 import { LIMITS } from "../../core/limits";
 import { labelNames, withBound } from "../support/kata-fixture";
@@ -53,6 +53,35 @@ test("a parent's title comes from the lead's message, then the first plan task, 
   await bare.scout("bare-scout", "Nothing.");
   const [fallback] = await sessionParents("omp", bare.id, true);
   expect(await titleOf(fallback.qualified_id)).toMatch(/^omp session [a-z0-9]{1,8}$/);
+});
+
+test("a parent's title cut inside an emoji drops the whole emoji", async () => {
+  // "Todo plan: " and the text before the emoji leave one of the 120 units for its two.
+  const text = "a".repeat(108), parent = await lead().plan([`${text}🚀 and more`]);
+  expect(await titleOf(parent)).toBe(`Todo plan: ${text}`);
+});
+
+test.each([
+  ["```\nTypeError: x is undefined\n```\nWhy does the build fail?", "TypeError: x is undefined"],
+  ["```ts title\nconst a = 1;\n```", "const a = 1;"],
+  ["~~~sh\nmake all\n~~~", "make all"],
+  ["```npm test``` fails", "```npm test``` fails"],
+  ["---\n***\n...\nThe cache is stale", "The cache is stale"],
+  ["# Task\nMore", "Task"],
+  ["###  Fix the build", "Fix the build"],
+  ["- Fix the build", "Fix the build"],
+  ["2) Fix the build", "Fix the build"],
+  ["> ## Fix the build", "Fix the build"],
+  ["> ```\n> error: no space\n> ```", "error: no space"],
+  ["#1234 is broken", "#1234 is broken"],
+  ["-v fails", "-v fails"],
+  ["1.5 is too slow", "1.5 is too slow"],
+  ["Η μεταγλώττιση απέτυχε", "Η μεταγλώττιση απέτυχε"],
+  ["/review\n# Plan", "Plan"],
+  ["```\n```\n# \n- \n/clear", undefined],
+  ["", undefined],
+])("the request %j opens with the line %j", (request, line) => {
+  expect(openingLine(request)).toBe(line);
 });
 
 test("the first request survives the ledger's save and load, keeps the first one, and is forgotten by a reset", () => {

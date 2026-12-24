@@ -143,7 +143,7 @@ test("a takeover with a bad argument is refused before anything moves", async ()
   const b = lead();
   await ok(b, "init", { ref: parent, items: ["Crashed work"] });
   const ref = await childRef(parent, "Crashed work");
-  for (const [op, params] of [["done", {}], ["done", { message: MESSAGE, evidence: ["docbank:"] }], ["block", { evidence: ["pr:not-a-url"] }], ["drop", { evidence: ["superseded-by:x#1", "duplicate-of:x#2"] }]] as const) {
+  for (const [op, params] of [["done", {}], ["done", { message: MESSAGE, evidence: ["docbank:"] }], ["done", { message: MESSAGE, evidence: ["no-change-audit:nothing to change", "docbank:/a.pdf"] }], ["block", { evidence: ["pr:not-a-url"] }], ["drop", { evidence: ["superseded-by:x#1", "duplicate-of:x#2"] }]] as const) {
     expect((await call(b, op, { task: "Crashed work", takeover: true, ...params })).failed).toBeTruthy();
     expect((await issueOf(ref)).metadata[SESSION]).toBe(a.id);
     expect((await issueOf(parent)).metadata[PARENT_SESSION]).toBe(a.id);
@@ -217,4 +217,20 @@ test("starting a title somebody else holds suggests a title of one's own", async
   expect(refused.failed).toBeTruthy();
   expect(refused.text).toContain("bob");
   expect(refused.text).toContain("another title");
+});
+
+test("a removed item reopened and now somebody else's, or another session's, is listed with its mark left alone", async () => {
+  const a = lead();
+  const parent = await a.plan(["Cut then bob's", "Cut then theirs", "Stays"]);
+  const [bobs, theirs] = [await childRef(parent, "Cut then bob's"), await childRef(parent, "Cut then theirs")];
+  await ok(a, "rm", { task: "Cut then bob's" });
+  await ok(a, "rm", { task: "Cut then theirs" });
+  for (const ref of [bobs, theirs]) await kata(["reopen", ref, "--json"]);
+  await giveTo(bobs, "bob");
+  await kata(["meta", "set", theirs, SESSION, "another-session", "--json"]);
+  const before = [await issueOf(bobs), await issueOf(theirs)];
+  const view = (await ok(a, "view")).text;
+  expect(view).toMatch(/Cut then bob's \(.*\) — owned by bob/);
+  expect(view).toContain("Cut then theirs");
+  expect([await issueOf(bobs), await issueOf(theirs)]).toEqual(before);
 });

@@ -7,6 +7,7 @@ import type { TodoResult } from "../../core/core-api";
 import { NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
 import { delegateKeys, repoLabel } from "../../core/model";
+import { shellRef } from "../../core/refs";
 import { snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
 import { daemonUnavailable, federationOffline, internalFailure, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
@@ -464,6 +465,32 @@ test("drop with superseded-by closes the task as superseded, and done with an au
   expect(audit.failed).toBeUndefined();
   expect((await issueOf(first)).closed_reason).toBe("audit-no-change");
 });
+test("a done, drop or unblock that names a closed item says how it was closed and writes nothing; a phase call stays silent", async () => {
+  const a = app(); const p = await init(a, ["First", "Second", "Third"]);
+  const ref = await child(p, "Second");
+  await kata(["close", ref, "--wontfix", "--message", "Closed outside the plan: this work is not needed any more, as agreed.", "--json"]);
+  // The first read tidies what the plan wrote on the closed issue.
+  await a.call({ op: "view" });
+  const before = await issueOf(ref);
+  for (const call of [{ ...done, task: "Second" }, { op: "drop", task: "Second", message: "Not needed." }, { ...done, task: "Second", takeover: true }, { op: "unblock", task: "Second" }]) {
+    const result = await a.call(call);
+    expect(result.failed, result.text).toBeUndefined();
+    expect(result.text).toContain('"Second" is already closed as wontfix; nothing recorded');
+  }
+  expect(await issueOf(ref)).toEqual(before);
+  expect((await a.call({ op: "unblock", task: "Third" })).text).toContain('"Third" is not blocked');
+  const phase = await a.call({ ...done, phase: "Tasks" });
+  expect(phase.failed, phase.text).toBeUndefined();
+  expect(phase.text).not.toContain("nothing recorded");
+});
+test("a done on a ticket item that is done while its ticket stays open says so", async () => {
+  const ticket = `reliability-test#${await issue("Two-step ticket")}`;
+  const a = app(); await init(a, [`${ticket}: first step`, `${ticket}: second step`]);
+  expect((await a.call({ ...done, task: `${ticket}: first step` })).failed).toBeUndefined();
+  const again = await a.call({ ...done, task: `${ticket}: first step` });
+  expect(again.text).toContain("is already done; nothing recorded");
+  expect((await issueOf(ticket)).status).toBe("open");
+});
 test("matching qualified init resolves a short explicit binding in its pinned workspace", async () => {
   const origin = app(); const parent = await init(origin), short = parent.split("#")[1];
   // omp takes KATA_REF from the process, not from its settings.
@@ -833,17 +860,64 @@ on028("another folder's mark landing first sends the plan to the next name, and 
 });
 on028("a folder whose every name is taken gets one with a digest", async () => {
   const archived = { code: 5, stdout: "", stderr: '{"error":{"kind":"conflict","code":"project_archived","message":"archived","exit_code":5}}\n' };
-  const a = at(["crowded", "full"], "0.28.0", args => args[0] === "projects" && args[1] === "create" && !/-[0-9a-f]{8}$/.test(args[2]) ? archived : undefined);
+  const a = at(["crowded", "full"], "0.28.0", args => args[0] === "projects" && args[1] === "create" && !/-[0-9a-f]{8}$/.test(args.at(-1)!) ? archived : undefined);
   expect(await projectOfPlan(a)).toMatch(/^full-[0-9a-f]{8}$/);
 });
-test("a name Kata supplies that a ref cannot carry is made readable, apart from others", async () => {
-  const supplied = async (name: string) => {
-    const a = app({ cwd: outside, before: async (args: string[]) => refuseList(reworded(notInitializedProject(), '"project":"nope"', `"project":"${name}"`))(args) ?? reports("0.28.0")(args) });
-    return (await init(a)).split("#")[0];
-  };
-  const [first, second] = [await supplied("資料"), await supplied("写真")];
-  expect(first).toMatch(/^workspace-[0-9a-f]{8}$/);
-  expect(second).not.toBe(first);
+test("a name Kata supplies is used as written, whether or not a ref can carry it, on every Kata version", async () => {
+  for (const [name, version] of [["資料", "0.28.0"], ["Two Words", "0.27.0"]]) {
+    const a = app({ cwd: outside, before: async (args: string[]) => refuseList(reworded(notInitializedProject(), '"project":"nope"', `"project":"${name}"`))(args) ?? reports(version!)(args) });
+    expect(await projectOfPlan(a)).toBe(name!);
+  }
+});
+test("a name that starts with a dash, whose refs Kata would read as options, is made readable", async () => {
+  const a = app({ cwd: named("-dashed") });
+  expect(await init(a)).toStartWith("dashed#");
+});
+// A folder whose `.kata.toml` names a project Kata does not have yet.
+function named(name: string) {
+  const dir = mkdtempSync(path.join(root, "toml-"));
+  writeFileSync(path.join(dir, ".kata.toml"), `version = 1\n\n[project]\nname = ${JSON.stringify(name)}\n`);
+  return dir;
+}
+test.each(["My Project", "プロジェクト"])("a plan, a delegate, a close and the parent's close work in the project %s", async name => {
+  const dir = named(name), a = app({ cwd: dir });
+  const parent = await init(a);
+  expect(parent.startsWith(`${name}#`)).toBe(true);
+  const rows = async () => (await show(parent)).children as { title: string; short_id: string; status: string }[];
+  const second = `${name}#${(await rows()).find(c => c.title === "Second")!.short_id}`;
+  const lead = a.ctx.sessionManager.getSessionId();
+  await a.core.delegates.apply({ type: "started", id: "alpha", sessionId: "alpha", leadSessionId: lead, leadTeammate: (await show(second)).issue.metadata.teammate, teammate: "mate-alpha", text: 'Work on "Second".' });
+  expect((await show(second)).issue.metadata.teammate).toBe("mate-alpha");
+  expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
+  await kata(["close", second, "--done", "--message", message, "--evidence", EVIDENCE[0]!, "--teammate", "mate-alpha", "--json"], dir);
+  await a.core.delegates.apply({ type: "exited", id: "alpha", outcome: "completed" });
+  await a.call({ op: "view" });
+  expect((await rows()).map(c => c.status)).toEqual(["closed", "closed"]);
+  expect((await show(parent)).issue.status).toBe("closed");
+});
+// The plan an earlier version left in the readable stand-in of `name`.
+async function leftBehind(name: string, standIn: string) {
+  const dir = named(name);
+  await text(["projects", "create", standIn]);
+  const ref = `${standIn}#${await issue("Old plan", { project: standIn, meta: [`omp.workspace=${dir}`] })}`;
+  return { dir, ref };
+}
+on028("a new session plans in the written name and is told once how to move the stand-in project's open work", async () => {
+  const { dir, ref } = await leftBehind("Moved Name", "Moved-Name");
+  const a = app({ cwd: dir });
+  const made = await a.call({ op: "init", items: ["First"] });
+  expect(planParent(made).startsWith("Moved Name#")).toBe(true);
+  expect(made.text).toContain(`\`kata move ${shellRef(ref)} 'Moved Name'\``);
+  expect((await a.call({ op: "view" })).text).not.toContain("kata move");
+});
+on028("before the written name exists, the line gives the rename", async () => {
+  const { dir } = await leftBehind("Renamed Name", "Renamed-Name");
+  expect((await app({ cwd: dir }).call({ op: "view" })).text).toContain("`kata projects rename Renamed-Name 'Renamed Name'`");
+});
+on028("a stand-in project holding none of the folder's open work is not mentioned", async () => {
+  await leftBehind("Other Folder", "Other-Folder");
+  const made = await app({ cwd: named("Other Folder") }).call({ op: "init", items: ["First"] });
+  expect(made.text).not.toContain("Other-Folder");
 });
 test("an older Kata keeps one project per folder name", async () => {
   expect(await projectOfPlan(at(["old", "Ünï café"], "0.27.0"))).toBe("n-caf");

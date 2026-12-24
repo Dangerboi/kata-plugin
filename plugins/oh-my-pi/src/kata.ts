@@ -25,7 +25,7 @@ import { archiveId } from "../core/settings";
 import { textOf } from "../core/model";
 import { forkSourceOf, sessionIdOf as sessionId } from "../core/host-types";
 import { loadPluginSettings, NAMESPACE, resolveSettings, type StoredSettings } from "./settings";
-import { kataCommand, MAIN_ONLY } from "../core/session-status";
+import { kataCommand, MAIN_ONLY, PICK_KATA_BACKEND } from "../core/session-status";
 import { effortEnabled, selectedBackend, watchBackend } from "./backend-setting";
 import { promptReplay } from "./prompt-replay";
 import { guardedCall, nativeChange } from "./todo-call";
@@ -243,7 +243,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const id = sessionId(ctx);
 		if (!id || noticeFor === id) return;
 		noticeFor = id;
-		ctx.ui?.notify?.(`Kata is not tracking your todo list: omp's todo backend is "${backend}". Pick Kata under /settings → Tools → Todos → Todo Backend.`, "warning");
+		ctx.ui?.notify?.(`Kata is not tracking your todo list: omp's todo backend is "${backend}". ${PICK_KATA_BACKEND}`, "warning");
 	}
 	// An omp before 19.3.0 never asks a backend's `apply`, so the lead's todo calls would go unchecked with nothing said: the user is told once per session.
 	// A version omp does not report counts as new enough.
@@ -315,7 +315,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		debug,
 		answer: async (args, ctx) => {
 			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;
-			return at ? kataCommand(core.session, at, args, { host: typeof pi.pi?.VERSION === "string" ? `omp ${pi.pi.VERSION}` : undefined }) : { text: MAIN_ONLY, failed: false };
+			if (!at) return { text: MAIN_ONLY, failed: false };
+			const version: string | undefined = typeof pi.pi?.VERSION === "string" ? pi.pi.VERSION : undefined;
+			const hostBelow = version !== undefined && meetsMinimum(version, OMP_MINIMUM) === false ? OMP_MINIMUM : undefined;
+			return kataCommand(core.session, at, args, { host: version === undefined ? undefined : `omp ${version}`, hostBelow, todoBackend: await kataBackend() });
 		},
 	});
 

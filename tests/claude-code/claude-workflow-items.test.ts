@@ -7,6 +7,13 @@ import { workflowKata, launch, ran, tagged, view, labelled } from "./claude-work
 const store = workflowKata();
 const { host, show, sh, commentsOf, closesOf, sessionParents, issue, binary, started, itemsOf, itemOfLabel } = store;
 
+test("an agent's long label cut inside an emoji drops the whole emoji from its item's title", async () => {
+	const h = await started(), name = "n".repeat(119);
+	await launch(h, `export const meta = { name: "cut" };\nagent({ prompt: "Look around" });`, "toolu_wf_cut");
+	await labelled(h, "wf_cut", 1, `${name}🚀`, "wf-cut", "Look around and report.", "toolu_wf_cut");
+	await eventually(async () => (await itemsOf(h)).some(c => c.title === name), true);
+});
+
 test("nine agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
 	const h = await started();
 	await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Look around" });`, "toolu_wf_nine");

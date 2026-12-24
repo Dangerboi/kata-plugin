@@ -15,6 +15,29 @@ const issueBoundTo = async (ref: string) => (await show(ref)).issue.metadata?.[O
 const reportsOn = async (ref: string) => ((await show(ref)).comments ?? []).map((c: any) => c.body as string).filter((body: string) => body.startsWith("Report from subagent"));
 const needsReview = async (ref: string) => (await show(ref)).labels.some((l: any) => l.label === "needs-review");
 
+// Under KATA_DEFAULT_PROJECT the lead's plan carries its repo's label, and a delegate's own items take it too.
+for (const [name, ticket, away] of [["a plan task", false, false], ["a ticket", true, false], ["a plan task, bound while Kata is away", false, true]] as const)
+  test(`a delegate on ${name} labels its own items with the lead's repo`, async () => {
+    process.env.KATA_DEFAULT_PROJECT = "v2test";
+    const id = `label-${ticket}-${away}`, dir = `${scratch}/${id}/label-repo`;
+    mkdirSync(dir, { recursive: true });
+    for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/someone/label-repo.git"]]) await exec("git", args, { cwd: dir });
+    const lead = host({ cwd: dir }); await lead.event("session_start");
+    const ref = await lead.init(["Labelled step"]);
+    const worked = ticket ? `v2test#${await issue("Labelled ticket")}` : `v2test#${(await show(ref)).children[0].short_id}`;
+    const sessionFile = `${scratch}/${id}.jsonl`;
+    await lead.event("tool_call", { toolName: "task", toolCallId: id, input: { task: `Finish ${worked}` } });
+    await lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
+    await eventually(() => issueBoundTo(worked), id);
+    let broken: boolean = away;
+    const delegate = host({ cwd: dir, sessionFile, agent: { kind: "sub", id, parentId: lead.ctx.agent.id }, before: () => broken ? down() : undefined });
+    await delegate.event("session_start");
+    broken = false;
+    expect((await delegate.call({ op: "init", items: ["Delegate sub-step"] })).isError).toBeUndefined();
+    const step = (await show(worked)).children.find((c: any) => c.title === "Delegate sub-step");
+    expect((await show(`v2test#${step.short_id}`)).labels.map((l: any) => l.label)).toContain("label-repo");
+  });
+
 test("batch delegates bind named plan tasks by spawn index without duplicates", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Build alpha", "Build beta"]);

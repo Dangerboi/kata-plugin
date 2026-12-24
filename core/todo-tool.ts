@@ -1,6 +1,6 @@
 // The `todo` tool as a host lists it: its ops, the `/todo` subcommands, its input schema and the check of an input against it.
 import { isRecord } from "./status";
-import { TODO_PARAMS } from "./wording";
+import { listAndItemsLine, TODO_PARAMS } from "./wording";
 
 export const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover", "ref", "workspace"] as const;
@@ -79,5 +79,8 @@ export function schemaProblem(value: unknown, schema: Shape, path = "", root = "
 /** What refuses a `todo` input before anything runs: the tool's input is checked here for every host, as some pass a plugin tool's input on unchecked. Undefined when it fits. */
 export function todoInputProblem(input: unknown): string | undefined {
 	const problem = schemaProblem(input, TODO_SCHEMA);
-	return problem && `${problem} Nothing changed; send it as the tool schema describes.`;
+	if (problem) return `${problem} Nothing changed; send it as the tool schema describes.`;
+	// Neither wins: an init or append that fills both is refused, an empty one counts as absent.
+	const { op, list, items } = input as { op: string; list?: unknown[]; items?: unknown[] };
+	return (op === "init" || op === "append") && list?.length && items?.length ? listAndItemsLine(op) : undefined;
 }

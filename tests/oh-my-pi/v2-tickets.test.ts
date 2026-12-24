@@ -686,6 +686,22 @@ test("a ticket's last item saved as completed while Kata's hub cannot be reached
   unreachable = false;
 });
 
+test("a ticket item follows its phase's new name, and its done is not repeated", async () => {
+  const app = host();
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", list: [{ phase: "Build", items: [`v2test#${a}: write the script`] }] });
+  const list = app.list();
+  list[0]!.tasks[0]!.status = "completed";
+  await app.edit(list);
+  const said = (await commentsOf(a)).length;
+  list[0]!.name = "Implementation";
+  await app.edit(list);
+  const saved = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
+  expect(saved.map((task: any) => task.phase)).toEqual(["Implementation"]);
+  expect(await commentsOf(a)).toHaveLength(said);
+});
+
 test("a ticket item started while Kata's hub cannot be reached says the hub is unreachable and the change stays in the list", async () => {
   let offline = false;
   const app = host({ before: (args: string[]) => offline && args[0] === "claim" ? federationOffline() : undefined });

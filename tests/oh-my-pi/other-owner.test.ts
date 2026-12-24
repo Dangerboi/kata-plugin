@@ -61,6 +61,14 @@ test("done and drop of another actor's item are refused naming the owner, withou
   expect(await issueOf(ref)).toEqual(before);
 });
 
+test("a renamed phase moves the lead's items and leaves another actor's under the old name", async () => {
+  const { app, theirs, mine, ref, own } = await given("renamed-phase");
+  const before = await issueOf(ref);
+  await app.edit([{ name: "Later", tasks: list([theirs, "pending"], [mine, "pending"])[0]!.tasks }]);
+  expect((await issueOf(own)).metadata["todo.phase"]).toBe("Later");
+  expect((await issueOf(ref)).metadata["todo.phase"]).toBe(before.metadata["todo.phase"]);
+});
+
 test("an item assigned back is an ordinary item again", async () => {
   const { app, theirs, ref } = await given("assigned-back");
   await giveTo(ref, "actor-a");

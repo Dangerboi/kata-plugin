@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: omp/claude-sonnet-5-6, at: "2026-12-24T02:26:42Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
 ---
 
 # Antigravity CLI
@@ -19,7 +19,7 @@ agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers
 
 The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines, bare or after a bullet (`-`, `*`, `+`) or a number (`1.`, `1)`), become plan items: `[ ]` pending, `[/]` in progress, `[x]` done; a heading names the phase of the lines below it. An item that starts with `<project>#<short_id>:` works that existing ticket.
 
-- `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses `[x]` on an item whose issue is still open, `[x]` on an item the list did not hold before, a title listed twice, or a list that leaves out an item still open in Kata (one [somebody else holds](closing-rules.md) may be left out). An item that names a ticket may be ticked while the ticket is open; the ticket stays open. A step that only waits for review or merge of its PR may be ticked once `kata meta set <ref> work.pr_url <url>` records the PR; its issue stays open until the merge. A ticket another name owns refuses the tick; on Kata 0.27.0+ a lead is also told the `kata claim` command (plus the teammate's `meta set` for a session with a teammate) if the ticket was assigned to it on a local Kata's page. It creates nothing.
+- `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses a new `[x]` on an item whose issue is still open (a tick the file already held is accepted, and if the issue was reopened the lead is told once to work it again), `[x]` on an item the list did not hold before, a title listed twice, or a list that leaves out an item still open in Kata (one [somebody else holds](closing-rules.md) may be left out). An item that names a ticket may be ticked while the ticket is open; the ticket stays open. A step that only waits for review or merge of its PR may be ticked once `kata meta set <ref> work.pr_url <url>` records the PR; its issue stays open until the merge. A ticket another name owns refuses the tick; on Kata 0.27.0+ a lead is also told the `kata claim` command (plus the teammate's `meta set` for a session with a teammate) if the ticket was assigned to it on a local Kata's page. It creates nothing.
 - `PostToolUse` of that call, without an `error`, mirrors the file as it now is: new items become issues under the plan's parent, removed or changed ones follow. The mirror reads the file on disk, so a write that did not happen creates nothing.
 - A `task.md` that cannot be read after an edit mirrors nothing, and the agent is told to save it again.
 - A subagent's own `task.md` is not mirrored.

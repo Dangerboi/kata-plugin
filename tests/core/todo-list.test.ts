@@ -86,10 +86,18 @@ describe("diffTodoList", () => {
 	});
 
 	test("a reopened task sent completed is refused, not closed with the resent proof; sent in_progress it starts", () => {
-		const plan: PlanItem[] = [{ content: "a", status: "pending", ref: "p#abcd", reopened: true }];
+		const plan: PlanItem[] = [{ content: "a", status: "pending", ref: "p#abcd", reopened: "completed" }];
 		refusedWith(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["test:bun test"] }]).problems, "\"a\"", "reopened", "in_progress");
 		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([{ op: "start", task: "a" }]);
 		expect(ops(plan, [{ content: "a", status: "pending" }])).toEqual([]);
+		expect(ops(plan, [{ content: "a", status: "cancelled", reason: "no longer wanted" }])).toEqual([{ op: "drop", task: "a", message: "no longer wanted" }]);
+	});
+
+	test("a task reopened after it was dropped is not dropped again by a resent cancelled, and can still be completed", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "pending", ref: "p#abcd", reopened: "abandoned" }];
+		refusedWith(refusal(plan, [{ content: "a", status: "cancelled", reason: "the old reason" }]).problems, "\"a\"", "reopened", "in_progress");
+		expect(ops(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["test:bun test"] }])).toEqual([{ op: "done", task: "a", message: LONG, evidence: ["test:bun test"] }]);
+		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([{ op: "start", task: "a" }]);
 	});
 
 	test("completing an open item needs evidence and a message; a short message passes the gate and is extended by the core", () => {
@@ -602,6 +610,13 @@ describe("after the plan moved to another parent", () => {
 		expect(sent("in_progress")).toEqual({ ops: [{ op: "append", items: ["Run tests"] }, { op: "start", task: "Run tests" }] });
 		const completed = sent("completed");
 		expect("problems" in completed && completed.problems[0]).toContain("has no Kata issue here");
+	});
+});
+
+describe("diffTodoList with a Docbank file", () => {
+	test("completing with an audit and a docbank file is refused, naming both", () => {
+		const r = refusal([{ content: "a", status: "in_progress" }], [{ content: "a", status: "completed", message: LONG, evidence: ["no-change-audit:already set", "docbank:/a.pdf"] }]);
+		refusedWith(r.problems, '"a"', "no-change-audit", "docbank:");
 	});
 });
 

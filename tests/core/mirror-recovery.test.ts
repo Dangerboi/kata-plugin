@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, internalFailure } from "../support/kata-errors";
 import type { NativePhase } from "../../core/native-mirror";
+import { diffTodoList } from "../../core/list-diff";
+import { planOf } from "../../core/list-apply";
 import { ompCore } from "../support/core-host";
 
 const PROJECT = "delegates-test";
@@ -122,7 +124,36 @@ test("a ticket item ticked before its ticket closed is open again, marked reopen
   await text(["close", ref, "--done", "--message", "Closed by the test after the item was ticked, as a merge or a person would.", "--test", "true"]);
   expect((await row()).status).toBe("completed");
   await kata(["reopen", ref, "--json"]);
-  expect(await row()).toMatchObject({ status: "pending", reopened: true });
+  await core.todo.mirror(ctx, list({ [item]: "completed" }));
+  expect((await core.todo.result(ctx, list({ [item]: "completed" }))).notice).toContain(`(${ref}) was reopened`);
+  expect(await row()).toMatchObject({ status: "pending", reopened: "completed" });
+});
+
+test("an issue reopened under a list that still shows its item done or dropped is told once, and again when reopened again", async () => {
+  const { core, ctx } = session();
+  const [done, dropped, theirs] = [title("Parse"), title("Docs"), title("Ship")];
+  await core.todo.mirror(ctx, list({ [done]: "pending", [dropped]: "pending", [theirs]: "pending" }));
+  const refOf = async (name: string) => `${PROJECT}#${(await issueOf(name)).short_id}`;
+  const [doneRef, droppedRef, theirsRef] = [await refOf(done), await refOf(dropped), await refOf(theirs)];
+  await closeTask(done);
+  await closeTask(theirs);
+  const sent = list({ [done]: "completed", [dropped]: "abandoned", [theirs]: "completed" });
+  await core.todo.mirror(ctx, sent);
+  // The next read of the plan tells it, as a prompt's does.
+  const notice = async () => { await core.todo.mirror(ctx, sent); return (await core.todo.result(ctx, sent)).notice ?? ""; };
+  expect(await notice()).not.toContain("was reopened");
+  for (const ref of [doneRef, droppedRef, theirsRef]) await kata(["reopen", ref, "--json"]);
+  await kata(["claim", theirsRef, "--as", "someone-else", "--force", "--json"]);
+  const first = await notice();
+  expect(first).toContain(`(${doneRef}) was reopened`);
+  expect(first).toContain(`(${droppedRef}) was reopened`);
+  expect(first).not.toContain(`(${theirsRef}) was reopened`);
+  await core.todo.mirror(ctx, sent);
+  expect(await notice()).not.toContain("was reopened");
+  await closeTask(done);
+  await notice();
+  await kata(["reopen", doneRef, "--json"]);
+  expect(await notice()).toContain(`(${doneRef}) was reopened`);
 });
 
 test("on a host that names no op, a finished step reopens while the list had work left and is a new issue once it had none", async () => {
@@ -344,4 +375,25 @@ test("a deleted ticket is told as deleted, not as one Kata would not show", asyn
   await core.todo.mirror(ctx, list({ [`${ticket}: work it`]: "pending" }));
   await kata(["delete", ticket, "--force", "--confirm", `DELETE ${ticket}`, "--json"]);
   expect(await core.session.refreshPlan(ctx)).toBe(true);
+});
+
+test("a step removed from the list and reopened by a person is in the plan again, so a list without it is refused", async () => {
+  const { core, ctx } = session();
+  const [a, b] = [title("Parse"), title("Docs")];
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  const task = await issueOf(a), ref = `${PROJECT}#${task.short_id}`;
+  const without = list({ [b]: "pending" });
+  await core.todo.mirror(ctx, without);
+  expect((await issueOf(a)).status).toBe("closed");
+  await text(["reopen", ref]);
+  await core.todo.mirror(ctx, without);
+  const view = await core.todo.apply(ctx, "view", {}, { force: true });
+  expect(view.text).toContain(a);
+  expect((await issueOf(a)).metadata["todo.removed"]).toBeUndefined();
+  // omp's own list: a new plan that still leaves it out is told to take it in first.
+  const refusal = await core.todo.listRefusal(ctx, without, without, { op: "init" });
+  expect(refusal).toContain(ref);
+  // A whole-list host's list: the item is missing from it.
+  const whole = diffTodoList(planOf(view), new Set(), [{ content: b, status: "pending" }], { tool: "todowrite" });
+  expect("problems" in whole ? whole.problems.join("\n") : "").toContain(`"${a}"`);
 });

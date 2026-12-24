@@ -9,7 +9,7 @@ import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
-import { waitRecord, digest, SESSION_ENDED, endedParentAttention, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, oursToChange, SESSION_PARENT_LABEL, sessionParentKeys, standingQuestion, waitFlag, wroteMarks, TITLE_MAX, type Binding, type Change, type KataIssue, type OwnedOptions, type Task, type Wait, type Who } from "./model";
+import { waitRecord, digest, SESSION_ENDED, endedParentAttention, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, oursToChange, SESSION_PARENT_LABEL, sessionParentKeys, standingQuestion, waitFlag, wroteMarks, TITLE_MAX, clip, type Binding, type Change, type KataIssue, type OwnedOptions, type Task, type Wait, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
 import { hasRef, projectOf, type Reading } from "./refs";
 import { WORKING, type Status } from "./status";
@@ -134,6 +134,7 @@ export interface PlanOpsDeps {
 	setParent(binding: Binding): void;
 	orForgotten(error: unknown, ref: string): void;
 	destination(job: Job, cwd: string): Promise<{ project?: string; label?: string; register?: boolean }>;
+	tellOldProject(job: Job, ctx: HostContext, cwd: string, planned: string): Promise<void>;
 	keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes?: LookalikeFilter, bare?: boolean): Promise<Created | { deleted: string; error: unknown }>;
 	outsideLookalikes(job: Job, content: string, candidates: Candidate[], cwd: string, pool: Task[]): Promise<Lookalike[]>;
 	tellLookalikes(made: { ref: string; content: string }, alike: Lookalike[], kind?: string): void;
@@ -269,7 +270,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// The lead's message, the host's session name, the first plan task, the first line of the first request, then the host and a short id of the session; never `tasks`.
 	const parentTitle = (job: Job, request: ParentRequest, sessionId: string, sessionName?: string) => {
 		const first = firstTaskTitle(request, content => d.readingOf(job, content));
-		return (request.message?.trim() || sessionName?.trim() || (first && `Todo plan: ${first}`) || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+		return clip(request.message?.trim() || sessionName?.trim() || (first && `Todo plan: ${first}`) || d.firstRequest() || sessionTitle(namespace, sessionId), TITLE_MAX);
 	};
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
@@ -384,6 +385,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true } }));
 		await beforeBind?.(ref);
 		d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
+		await d.tellOldProject(job, ctx, cwd, projectOf(ref));
 		if (created.alike) d.tellLookalikes({ ref, content: title }, created.alike, "new plan parent");
 		return ref;
 	}

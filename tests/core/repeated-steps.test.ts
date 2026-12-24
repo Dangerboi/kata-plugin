@@ -93,9 +93,29 @@ test("a finished task that was reopened reads as reopened until it is started ag
   expect((await row()).reopened).toBeUndefined();
   await ok(a, "done", { task: "Came back", ...proof });
   await kata(["reopen", ref, "--json"]);
-  expect((await row()).reopened).toBe(true);
+  expect((await row()).reopened).toBe("completed");
   await ok(a, "start", { task: "Came back" });
   expect((await row()).reopened).toBeUndefined();
+  await ok(a, "drop", { task: "Came back", message: "Set aside for now because the input it needs has not arrived yet." });
+  await kata(["reopen", ref, "--json"]);
+  expect((await row()).reopened).toBe("abandoned");
+});
+
+test("a dropped step reopened and then finished in Kata reads as done at once, and appending it makes a new issue though the dropped mark is still there", async () => {
+  const a = lead();
+  const parent = await a.plan(["Dropped then done", "Keep the plan open"]);
+  const ref = await childRef(parent, "Dropped then done");
+  await ok(a, "drop", { task: "Dropped then done", message: "Set aside for now because the input it needs has not arrived yet." });
+  await kata(["reopen", ref, "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  // The mark's rewrite fails, so every read below meets the stale one.
+  fault.failing = args => args[0] === "meta" && args[2] === ref && args[3] === "todo.status";
+  try {
+    expect((await tasks(a)).find(t => t.content === "Dropped then done")!.status).toBe("completed");
+    await ok(a, "append", { items: ["Dropped then done"] });
+  } finally { fault.failing = undefined; }
+  expect(await statuses(parent, "Dropped then done")).toEqual(["closed", "open"]);
+  expect(await reopenings(ref)).toBe(1);
 });
 
 test("a ticket item done with its ticket is open again once somebody reopens the ticket, in the session and after a resume, and closes it again", async () => {
@@ -110,7 +130,7 @@ test("a ticket item done with its ticket is open again once somebody reopens the
   await kata(["reopen", now, "--json"]);
   expect(await statusOf(a, first)).toBe("pending");
   // A list host must not finish it again with the proof it has already spent.
-  expect((await tasks(a)).find(t => t.content === first)!.reopened).toBe(true);
+  expect((await tasks(a)).find(t => t.content === first)!.reopened).toBe("completed");
   expect(await statusOf(a, second)).toBe("completed");
 
   await kata(["reopen", later, "--json"]);

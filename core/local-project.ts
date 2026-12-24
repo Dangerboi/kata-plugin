@@ -42,16 +42,17 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 
 	// Each host records the folder a plan was made in on its parent issue (`<host>.workspace`). Only a repository's subfolders are the
 	// repository, deleted ones too; any other folder, gone or on another machine that shares the daemon, is another's.
+	const issuesOf = async (job: Job, name: string, cwd: string): Promise<(KataIssue & { parent?: { uid?: string } })[]> =>
+		JSON.parse(await kata.run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, options)).issues ?? [];
+	const foldersOf = (issue: KataIssue) => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : []);
+	async function within(folder: Pick<LocalFolder, "root" | "repo">, file: string, cwd: string): Promise<boolean> {
+		const rel = path.relative(folder.root, await canonicalNew(platform, file, cwd));
+		return rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel));
+	}
 	async function planOwner(job: Job, name: string, folder: LocalFolder, cwd: string): Promise<"here" | "elsewhere" | undefined> {
-		const issues: KataIssue[] = JSON.parse(await kata.run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, options)).issues ?? [];
-		const recorded = new Set(issues.flatMap(issue => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
-		let elsewhere = false;
-		for (const file of recorded) {
-			const rel = path.relative(folder.root, await canonicalNew(platform, file, cwd));
-			if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel))) return "here";
-			elsewhere = true;
-		}
-		return elsewhere ? "elsewhere" : undefined;
+		const recorded = new Set((await issuesOf(job, name, cwd)).flatMap(foldersOf));
+		for (const file of recorded) if (await within(folder, file, cwd)) return "here";
+		return recorded.size ? "elsewhere" : undefined;
 	}
 
 	// Whether an unmarked project can become this folder's. `before`: the name the plugin took before it marked projects, which is this
@@ -75,6 +76,14 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 			return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
 		},
 		marked: async (job: Job, folder: LocalFolder, cwd: string) => markedIn(await fresh(job, cwd), folder.root),
+		// The folder's open plans and open plan tasks in a project, each named once: Kata moves an issue's children along.
+		async openWork(job: Job, name: string, folder: string, cwd: string): Promise<string[]> {
+			const issues = await issuesOf(job, name, cwd), root = { root: await canonicalPath(platform, folder, cwd), repo: true };
+			const plans = new Set<string>();
+			for (const issue of issues) for (const file of foldersOf(issue)) if (await within(root, file, cwd)) plans.add(issue.uid);
+			const open = issues.filter(issue => issue.status === "open" && (plans.has(issue.uid) || plans.has(issue.parent?.uid ?? "")));
+			return open.filter(issue => !open.some(other => other.uid === issue.parent?.uid)).map(issue => issue.qualified_id ?? `${name}#${issue.short_id}`);
+		},
 		// The folder's project, chosen and marked when none is yet: `before`, then Kata's names in order. Kata's revision guard lets only
 		// one folder mark a project. Any failed read or write is thrown: a guessed name could be another folder's project.
 		async take(job: Job, folder: LocalFolder, before: string, cwd: string): Promise<string> {

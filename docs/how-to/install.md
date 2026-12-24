@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:39:38Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
 ---
 
 # Install
@@ -48,7 +48,7 @@ todo:
   backend: kata
 ```
 
-The plugin does not change the setting itself. Until Kata is selected, omp's todo works as it does without the plugin: nothing reaches Kata, no `todo` call is refused, and each session shows one notice naming the setting. omp's own todo tool, `/todo`, HUD and reminders keep running either way, so leave omp's todo tool on (`todo.enabled`, the default).
+After selecting it, run `/kata status` again: its `todos` line reads `kata`. The plugin does not change the setting itself. Until Kata is selected, omp's todo works as it does without the plugin: nothing reaches Kata, no `todo` call is refused, and each session shows one notice naming the setting, which `/kata status` repeats. omp's own todo tool, `/todo`, HUD and reminders keep running either way, so leave omp's todo tool on (`todo.enabled`, the default).
 
 To update, refresh the marketplace first: `upgrade` reads plugin versions from omp's cached copy of the marketplace, which it does not fetch, so without the first line it reports the version you already have.
 

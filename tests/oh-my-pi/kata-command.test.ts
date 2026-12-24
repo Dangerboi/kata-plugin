@@ -12,10 +12,10 @@ const { scratch, cwd, run, kata } = store;
 const apps: { event: (name: string, data?: any, ctx?: any) => Promise<any> }[] = [];
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 
-function omp(options: { agent?: object; live?: boolean; whoami?: object } = {}) {
+function omp(options: { agent?: object; live?: boolean; whoami?: object; ompVersion?: string } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
 	const outage = { down: false };
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ompVersion: options.ompVersion, ...options.live && { sendUserMessage: () => {} },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
@@ -166,6 +166,30 @@ test("omp /kata status makes no whoami call while the daemon is down", async () 
 	await app.event("session_start");
 	await app.command("status");
 	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
+});
+
+test("omp /kata status reads the todo backend at each call and names the fix while it is not Kata", async () => {
+	const app = omp();
+	await app.event("session_start");
+	expect((await statusRows(app)).todos).toBe("kata");
+	await app.backend("native");
+	expect((await statusRows(app)).todos).toStartWith("native");
+	expect(app.notes().at(-1)!.split("\n").at(-1)).toMatch(/^Next: .*Todo Backend/);
+	app.outage.down = true;
+	expect((await statusRows(app)).todos).toStartWith("native");
+	app.outage.down = false;
+	await app.backend("kata");
+	expect((await statusRows(app)).todos).toBe("kata");
+});
+
+test("omp /kata status marks an omp below the minimum, and only such a one", async () => {
+	const versions = async (ompVersion: string) => {
+		const app = omp({ ompVersion });
+		await app.event("session_start");
+		return (await statusRows(app)).versions;
+	};
+	expect(await versions("19.2.9")).toContain("omp 19.2.9 (below 19.3.0)");
+	expect(await versions("19.3.0")).toEndWith("omp 19.3.0");
 });
 
 const showsSince = (app: { calls: any[][] }, from: number) => app.calls.slice(from).filter(c => c[0] === "show").map(c => c[1]);

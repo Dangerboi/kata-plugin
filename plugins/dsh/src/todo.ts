@@ -130,11 +130,11 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 	const plan = planOf(result);
 	const hasPlan = !!result.view?.parent || plan.length > 0;
 	const accepted = new Set(planner.accepted());
-	// A task somebody reopened and the list still sends completed: said first, and left out of the checks that would tell the agent to close it.
+	// A task somebody reopened and the list still sends completed (its spelling of a dropped one too): said first, and left out of the checks that would tell the agent to close it.
 	const groups = groupsOf(plan);
 	const reopened = new Map(items.flatMap(item => {
 		const task = item.status === "completed" ? groups.get(item.content)?.find(t => OPEN.has(t.status) && t.reopened && !t.owner) : undefined;
-		return task ? [[item.content, listItemReopenedClose(item.content, task.ref ?? "<ref>")] as const] : [];
+		return task ? [[item.content, listItemReopenedClose(item.content, task.ref ?? "<ref>", task.reopened!)] as const] : [];
 	}));
 	const tracked = !!result.view?.parent && !result.view.local;
 	// An item whose issue left the plan is no new item to the checks: the diff writes nothing for it.

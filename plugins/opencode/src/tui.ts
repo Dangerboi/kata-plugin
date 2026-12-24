@@ -1,6 +1,7 @@
 import type { TuiContext } from "./host-api";
 import { answerKataCommand, KATA_DESCRIPTION } from "../core/session-status";
 import { LIMITS } from "../core/limits";
+import { clip } from "../core/model";
 import { messageOf } from "../core/platform";
 import { installFailed, KATA_RPC, type CheckAnswer, type InstallAnswer, type StatusAnswer } from "./tui-rpc";
 
@@ -62,7 +63,7 @@ export function tuiPlugin() {
 		const [saved, save] = context.storage.store("launch", { initial: { declined: "" } });
 		const { client, location } = rpcOf(context, context.location);
 		// Best effort and never waited for: a diagnostics line must not hold up a dialog. One line, bounded (the server refuses a longer one).
-		const report = (message: string) => void track(client.report({ message: message.replace(/\s+/g, " ").slice(0, 2000) }, { location }));
+		const report = (message: string) => void track(client.report({ message: clip(message.replace(/\s+/g, " "), 2000) }, { location }));
 		const signal = AbortSignal.timeout(LIMITS.tuiCheckMs);
 		let found: CheckAnswer;
 		try { found = await call(() => client.check({}, { location, signal }), signal) as CheckAnswer; }

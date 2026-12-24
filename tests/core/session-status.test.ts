@@ -28,6 +28,22 @@ test("/kata status prints one label-value line each, in order, and the doctor po
 	expect(lines.at(-1)).toContain("kata doctor");
 });
 
+test("/kata status names the todo backend, and how to select Kata when another one is selected", () => {
+	const off = view({ todoBackend: "native" });
+	expect(rowsOf(off).todos).toStartWith("native");
+	expect(rowsOf(off).todos).toContain("not tracking");
+	expect(statusText(off).split("\n").at(-1)).toMatch(/^Next: .*Todo Backend/);
+	expect(rowsOf(view({ todoBackend: "kata" })).todos).toBe("kata");
+	expect(statusText(view({ todoBackend: "kata" })).split("\n").at(-1)).toBe("More: kata doctor");
+	// A host with no such setting, or one that cannot read it, has no row.
+	expect(rowsOf(view()).todos).toBeUndefined();
+	const down = view({ todoBackend: "native", scope: "down", outageKind: "unreachable", outage: "daemon unreachable" });
+	expect(rowsOf(down).todos).toStartWith("native");
+	expect(statusText(down).split("\n").at(-1)).toStartWith("Next: Run kata doctor");
+	const below = view({ todoBackend: "native", versions: { kata: { version: "0.22.1", meets: false } } });
+	expect(statusText(below).split("\n").at(-1)).toStartWith("Next: Upgrade");
+});
+
 test("/kata status says what Kata's hook supplies where the plugin leaves the contract and the inbox to it", () => {
 	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
 	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "claude" } as const;

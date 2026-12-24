@@ -56,6 +56,18 @@ test("a conversation taken up after an idle gap asks gh about a waiting step, an
   }
 });
 
+test("a tick the file kept over a reopened issue is told to the lead by ref", async () => {
+  const c = await planned("- [ ] Ship the parser\n");
+  const ref = await planRef(c.id, "Ship the parser");
+  await close(ref);
+  const ticked = "- [x] Ship the parser\n";
+  await written(c, writeTask(c, ticked), ticked, "Updated file.");
+  await firstTurn(c);
+  await kata(["reopen", ref, "--json"]);
+  await written(c, writeTask(c, ticked), ticked, "Updated file.");
+  expect(injected(await firstTurn(c, 1))).toContain(`(${ref}) was reopened`);
+});
+
 test("a numbered checklist is mirrored like a bulleted one", async () => {
   const c = await planned("1. [ ] Count files\n2) [ ] Write summary\n");
   expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Count files", "Write summary"]);

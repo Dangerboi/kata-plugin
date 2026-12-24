@@ -1,10 +1,10 @@
 // Generated from core/list-diff.ts; edit there.
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
-import { proofProblem, citedClose, docbankSelector, waitingOnReviewReason, parkedPrs, waitedPrs } from "./model";
+import { proofProblem, citedClose, waitingOnReviewReason, parkedPrs, waitedPrs } from "./model";
 import { isStructuredRef } from "./refs";
 import { messageOf } from "./platform";
 import { OPEN, type Status } from "./status";
-import { delegatedDoneLine, delegatedTicketLine, EMPTY_DOCBANK, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine, delegatedKeepLine } from "./wording";
+import { delegatedDoneLine, delegatedTicketLine, docbankProblem, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemReopenedDropped, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine, delegatedKeepLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -58,7 +58,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	const finish = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
 		const missing = proofMissing(item, cited);
 		if (missing) problems.push(missing);
-		else if (item.evidence!.some(e => docbankSelector(e) === "")) problems.push(`"${item.content}": ${EMPTY_DOCBANK}`);
+		else if (docbankProblem(item.evidence)) problems.push(`"${item.content}": ${docbankProblem(item.evidence)}`);
 		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message: item.message!, evidence: item.evidence!.filter(e => e.trim()) });
 	};
 	const cancel = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
@@ -148,11 +148,17 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		}
 		if (item.status === "completed") {
 			// The proof resent with a reopened task is the one its earlier close already took.
-			if (copies.some(t => t.reopened)) problems.push(listItemReopened(item.content));
+			// Any mark but a dropped one, so a saved item that only says it was reopened counts too.
+			if (copies.some(t => t.reopened && t.reopened !== "abandoned")) problems.push(listItemReopened(item.content));
 			else finish(item, copies, all);
 			continue;
 		}
-		if (item.status === "cancelled") { cancel(item, copies, all); continue; }
+		if (item.status === "cancelled") {
+			// The same for the reason of an earlier drop.
+			if (copies.some(t => t.reopened === "abandoned")) problems.push(listItemReopenedDropped(item.content));
+			else cancel(item, copies, all);
+			continue;
+		}
 
 		const ofStatus = (...statuses: Status[]) => copies.filter(t => statuses.includes(t.status));
 		if (blocker) block(item, blocker, current, ofStatus("pending", "in_progress", "blocked"), all);

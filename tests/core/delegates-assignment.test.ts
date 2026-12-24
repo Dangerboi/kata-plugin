@@ -1159,3 +1159,16 @@ test("a restored agent that is woken again no longer carries the session's end a
   await b.delegates.apply(b.started("wk", "Try again.", { run: "wf_auto" }));
   expect(b.delegates.agent("wk")?.ended).toBe(false);
 });
+
+test("a Kata task line naming a removed item that was reopened binds that item", async () => {
+  const a = lead(); const parent = await a.plan(["Build the psi widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the psi widget");
+  expect((await a.core.todo.apply(a.ctx, "rm", { task: "Build the psi widget" })).failed).toBeUndefined();
+  await kata(["reopen", ref, "--json"]);
+  await a.delegates.apply(a.started("psi", "Kata task: Build the psi widget"));
+  expect(await a.delegate("psi").assignment()).toContain(ref);
+  const meta = (await show(ref)).issue.metadata;
+  expect(meta.teammate).toBe("mate-psi");
+  expect(meta["todo.removed"]).toBeUndefined();
+  expect((await show(parent)).children.filter((c: any) => c.title === "Build the psi widget")).toHaveLength(1);
+});

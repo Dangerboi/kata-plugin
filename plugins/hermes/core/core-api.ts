@@ -32,7 +32,7 @@ export type ChildLead = { sessionId: string; workspace: string; teammate: string
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; prs?: string[]; reopened?: true; held?: string; delegate?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string; delegated?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; prs?: string[]; reopened?: "completed" | "abandoned"; held?: string; delegate?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string; delegated?: true }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did

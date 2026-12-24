@@ -2,7 +2,7 @@
 type: Guide
 title: Developing kata-plugin
 description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes, dsh, Antigravity and Claude Code, docs frontmatter, the changelog and releases.
-generated: { by: omp/claude-sonnet-5-6, at: "2026-12-24T02:26:42Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
 ---
 
 # Development
@@ -135,7 +135,7 @@ The prompt sections are named once, by `PROMPT_TAGS` and `tagged` in `core/wordi
 
 ### Leaves
 
-- `core/model.ts`: the plan vocabulary every module shares: `Task`, `Plan`, `Binding` (a plan parent with its workspace, the one record the saved entries and the delegates use), the Kata issue shape (`KataIssue`), `Who` and `OwnedOptions` for an ownership check, `META` (the metadata keys of a plan task and of an issue's attention), every evidence kind a close takes (`EVIDENCE`) and the close arguments built from them (`evidenceArgs`, `doneCloseArgs`, `closeReasonOf`), `ownWriteLanded` for a write whose output shows it alone changed the issue and left it the owner's, the proof rule `PROOF_MIN`/`proofProblem` and `TITLE_MAX`, `CLAIM_EXPIRED` (the message Kata's claim-expiry sweep writes beside `needs-human`) with `sweepMarked` and `swept`, and `digest`.
+- `core/model.ts`: the plan vocabulary every module shares: `Task`, `Plan`, `Binding` (a plan parent with its workspace, the one record the saved entries and the delegates use), the Kata issue shape (`KataIssue`), `Who` and `OwnedOptions` for an ownership check, `META` (the metadata keys of a plan task and of an issue's attention), every evidence kind a close takes (`EVIDENCE`) and the close arguments built from them (`evidenceArgs`, `doneCloseArgs`, `closeReasonOf`), `ownWriteLanded` for a write whose output shows it alone changed the issue and left it the owner's, the proof rule `PROOF_MIN`/`proofProblem` and `TITLE_MAX` with `clip` (a cut that never splits a surrogate pair), `CLAIM_EXPIRED` (the message Kata's claim-expiry sweep writes beside `needs-human`) with `sweepMarked` and `swept`, and `digest`.
 - `core/status.ts`: the plan statuses (`Status`, `OPEN`, `WORKING`) and the record guards (`isRecord`, `asRecord`), which the stable leaf modules import instead of `core/model.ts`.
 - `core/refs.ts`: the ref grammar: qualified refs, `qualify`, `shortIdOf`, `sameRef`, `hasRef` for a ref as a plan or an agent names it, `wholeRef`, and the comment-handle builders (`handleSuffix`, `uidSuffix`, `commentHandle`).
 - `core/wording.ts`: the sentences the model reads about the plan and the todo tool: `ToolWording`, the default `TODO_WORDING`, omp's `NATIVE_WORDING`, `RULES`, the `todo` tool's description and parameters (`DESCRIPTION`, `TODO_PARAMS`), `listRules` (the one template of the rules a mirror host's prompt carries), the plan render, the reminder, the one-time lines the engine and its modules tell, and the refusals of a whole-list tool (`listRefusal` and its lines: `core/list-diff.ts` and `core/list-apply.ts` build no sentence of their own). A host whose own tool differs words it in `src/host-wording.ts` (OpenCode, dsh, Codex, Antigravity, Hermes); the core's messages name the host's tool through the `wording` option.

@@ -1,7 +1,7 @@
 // Generated from core/delegates.ts; edit there.
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
+import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
@@ -432,9 +432,9 @@ const REPORT_LIMIT = LIMITS.reportChars;
 const ARGV_REPORT_MAX = 8_000;
 // A failure reason is the host's text on one line, at most FAILURE_MAX characters.
 const FAILURE_MAX = 300;
-const oneLine = (text: string) => { const line = text.replace(/\s+/g, " ").trim(); return line.length > FAILURE_MAX ? `${line.slice(0, FAILURE_MAX - 1)}…` : line; };
+const oneLine = (text: string) => { const line = text.replace(/\s+/g, " ").trim(); return line.length > FAILURE_MAX ? `${clip(line, FAILURE_MAX - 1)}…` : line; };
 const CUT_NOTE = `\n\n(cut at ${REPORT_LIMIT} characters)`;
-const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}${CUT_NOTE}` : text;
+const cut = (text: string) => text.length > REPORT_LIMIT ? `${clip(text, REPORT_LIMIT)}${CUT_NOTE}` : text;
 // Whether `posted`, a record's report, holds `report`, an earlier run's: whole, or as the start of it up to the cut.
 export function carries(posted: string, report: string): boolean {
 	const text = report.trim(), at = posted.indexOf(CUT_NOTE);
@@ -812,7 +812,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (noPlan && !(r.followUp && r.binding)) return;
 		const planned = r.planRef!;
 		const binding: Binding = noPlan ? r.binding! : r.ticket
-			? { parent: planned, workspace: src.workspace, sessionId: r.leadSessionId }
+			? { parent: planned, workspace: src.workspace, sessionId: r.leadSessionId, label: src.label }
 			: { parent: src.parent!, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
 		r.binding = binding;
 		const ref = planned, cwd = binding.workspace;
@@ -1332,7 +1332,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r.held) return;
 			if (r.lostExit) { if (earlier === undefined) own = r.report; earlier = [earlier, r.held].filter(Boolean).join("\n\n"); }
 			const newer = r.report ?? "", room = Math.max(0, REPORT_LIMIT - newer.length - 2 - CUT_NOTE.length);
-			r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${CUT_NOTE}` : r.held}\n\n${newer}` : cut(r.held);
+			r.report = newer ? `${r.held.length > room ? `${clip(r.held, room)}${CUT_NOTE}` : r.held}\n\n${newer}` : cut(r.held);
 			r.held = undefined; r.posted = undefined;
 		};
 		// A failed run with no answer of its own reports its reason when it did work; one that ran no tool leaves no comment (the lead is told instead).
@@ -1463,7 +1463,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!decision) return false;
 		if (ownFlag(decision, r)) return true;
 		// The message first: a flag without it, left by a write cut short, would read as the delegate's own.
-		const written = await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, decision);
+		const written = await env.guard.work(job, ref, META.attentionMsg, clip(message, LIMITS.attentionMessage), cwd, decision);
 		await env.guard.work(job, ref, META.attention, value, cwd, written);
 		return true;
 	}

@@ -11,7 +11,7 @@ import { isRecord } from "../core/status";
 import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
 import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
 import { inboxSection, PLAN_CLEARED, type Unsent } from "../core/session-ledger";
-import { INBOX_EMPTY } from "../core/wording";
+import { cutPlan, INBOX_EMPTY } from "../core/wording";
 import { spawnText } from "../core/delegates";
 import { describe } from "../core/delegate-record";
 import { debugTo, waitAtMost } from "../core/platform";
@@ -392,7 +392,7 @@ export function createSidecar(init: Init) {
 			{ name: "contract", text: sections.contract },
 			{ name: "rules", text: unplanned(root) ? undefined : sections.todoRules },
 			inboxSection(sections),
-			{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED },
+			{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED, cut: (text, limit) => cutPlan(text, limit, WORDING) },
 		], PROMPT_BUDGET), deadline);
 		// After a compaction the contract stays due until Kata's own text has gone, not the stub for a failed read.
 		if (answer && !sections.contractStub && ledger.holds(root.id, "contract")) root.saved.compacted = false;

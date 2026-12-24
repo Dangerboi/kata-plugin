@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-24T01:29:14Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T13:38:06Z" }
 ---
 
 # Hermes Agent
@@ -86,7 +86,7 @@ A leading `~/` in a path setting (the executable, the debug file, the contract s
 
 A lead is a session no other session started. The plugin tells a lead's surface from its first event: `cron` for a session id that starts with `cron_`, `kanban` for a worker that owns a kanban task, `gateway` for a messaging chat, and `local` for the CLI, TUI, desktop, ACP and one-shot runs. A subagent keeps its lead's surface.
 
-- **Prompts.** Each lead turn's `pre_llm_call` context carries the notices owed to the lead, the contract (unless Kata's hook supplies it), the `todo_list` rules, the inbox and the plan, each only when it changed since it was last given (a plan or an inbox that becomes empty sends one line saying so). The context holds at most 9,000 characters, under the 10,000 at which Hermes moves a context to a file; a part that does not fit goes with a later prompt. After a context compression everything is given again, the contract included even when Kata's hook supplies it; the contract stays due until Kata's own text has been given, not the line that says it could not be read. A one-time notice that did not fit, or whose prompt came too late, goes with a later one. Each prompt reads the plan from Kata again.
+- **Prompts.** Each lead turn's `pre_llm_call` context carries the notices owed to the lead, the contract (unless Kata's hook supplies it), the `todo_list` rules, the inbox and the plan, each only when it changed since it was last given (a plan or an inbox that becomes empty sends one line saying so). The context holds at most 9,000 characters, under the 10,000 at which Hermes moves a context to a file; a part that does not fit goes with a later prompt. A plan longer than that on its own is cut at whole lines: its open items are kept before the finished ones, and the last line says how many items are left out; it is not sent again until it changes. The contract is never cut, so one of more than 9,000 characters (a long `KATA_CONTRACT_SOURCE` file) goes whole. After a context compression everything is given again, the contract included even when Kata's hook supplies it; the contract stays due until Kata's own text has been given, not the line that says it could not be read. A one-time notice that did not fit, or whose prompt came too late, goes with a later one. Each prompt reads the plan from Kata again.
 - **Inbox.** A request that arrives mid-turn is added to the next tool result that is text. A result that is a JSON object keeps its shape: the line goes under a `kata` key.
 - **Turn end.** Each `on_session_end` settles the session's Kata work. When a turn in which a tool ran completed, plan items are still open and the reply (read at `post_llm_call`) does not end in a question, a reminder is due: the next prompt carries it, naming the items Kata then has open. A turn with no tool call brings none.
 - **Session end.** CLI exit, `/new`, a gateway reset, the exit of the gateway process that ran a `hermes -z` session and the end of a cron run's turn settle the session's work and close its automatic plan parent. A later prompt in the same session takes it up again.

@@ -6,7 +6,7 @@ import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable } from "./kata-cli";
 import { archiveId } from "./settings";
 import type { ChildLead, KataCore } from "./core-api";
-import { slug, type Binding } from "./model";
+import { clip, slug, type Binding } from "./model";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	// The lead's session inbox (`<actor>/<name>`) when it has one: where a hand-back's notice goes.
@@ -18,7 +18,7 @@ export type ChildParent = { sessionId: string; ref?: string; workspace: string; 
 
 const CHILD_NAME_LIMIT = 40;
 function childName(sessionName: string | undefined, reserved: Reservation | undefined, id: string): string {
-	const short = (text: string | undefined) => text?.slice(0, CHILD_NAME_LIMIT).replace(/[-._\s]+$/, "") || undefined;
+	const short = (text: string | undefined) => clip(text ?? "", CHILD_NAME_LIMIT).replace(/[-._\s]+$/, "") || undefined;
 	return short(sessionName?.trim()) ?? short(slug(reserved?.title)) ?? `pi-${id.replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase()}`;
 }
 
