@@ -9,6 +9,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Plans
 
 - A blocked task can wait for several pull requests (`pr:` evidence may repeat, up to 10) and closes once all of them are merged. Thanks to @salmonumbrella ([#507](https://github.com/Dangerboi/kata-plugin/issues/507)).
+- A new item that Kata finds alike an open issue is linked to it as related, and the agent is told which. This also holds for items made for a subagent. Thanks to @salmonumbrella ([#329](https://github.com/Dangerboi/kata-plugin/issues/329), [#330](https://github.com/Dangerboi/kata-plugin/issues/330)).
 
 #### Status
 
@@ -30,6 +31,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - `/todo block <task>` blocks the task it names; a reason goes after `--`. Thanks to @salmonumbrella ([#718](https://github.com/Dangerboi/kata-plugin/issues/718)).
 - Inserting, reordering or removing phases rebuilds the blockers the plugin put between them, in the order the plan was submitted. Blockers you add stay, and one you remove during the session is not put back. Thanks to @salmonumbrella ([#610](https://github.com/Dangerboi/kata-plugin/issues/610)).
 - The reminder tells ticket steps apart and says to leave their ticket open for its review. Thanks to @salmonumbrella ([#533](https://github.com/Dangerboi/kata-plugin/issues/533)).
+- `init` with a `ref` while items of the current plan are open is refused and names them; `replace: true` closes them as replaced. Thanks to @salmonumbrella ([#707](https://github.com/Dangerboi/kata-plugin/issues/707)).
+- A session that is resumed or forked after its plan was finished goes on under the same parent: the automatic parent the plugin closed is opened again for new work. One a person closed stays closed. Thanks to @salmonumbrella ([#756](https://github.com/Dangerboi/kata-plugin/issues/756), [#761](https://github.com/Dangerboi/kata-plugin/issues/761), [#762](https://github.com/Dangerboi/kata-plugin/issues/762), [#802](https://github.com/Dangerboi/kata-plugin/issues/802), [#814](https://github.com/Dangerboi/kata-plugin/issues/814)).
 
 ### Fixed
 
@@ -83,6 +86,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - When two steps of one ticket wait for different pull requests, finishing one leaves the ticket waiting for the other. Thanks to @salmonumbrella ([#555](https://github.com/Dangerboi/kata-plugin/issues/555)).
 - When Kata does not answer, `todo view` says so instead of reporting that there is no plan yet. Thanks to @salmonumbrella ([#505](https://github.com/Dangerboi/kata-plugin/issues/505)).
 - A first plan made after Kata went away is kept in the session and written once Kata answers. Thanks to @salmonumbrella ([#797](https://github.com/Dangerboi/kata-plugin/issues/797)).
+- A folder linked to a Kata project during the session is noticed. Thanks to @salmonumbrella ([#579](https://github.com/Dangerboi/kata-plugin/issues/579)).
+- A claim Kata refused is no longer taken as made when the same command prints the issue afterwards. Thanks to @salmonumbrella ([#639](https://github.com/Dangerboi/kata-plugin/issues/639)).
+- A `kata claim` whose ref is in a shell variable, or that is piped, becomes the plan parent when its output shows the claim; otherwise the agent is told how to claim it. Thanks to @salmonumbrella ([#738](https://github.com/Dangerboi/kata-plugin/issues/738), [#783](https://github.com/Dangerboi/kata-plugin/issues/783)).
+- Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
+- An item whose issue was deleted in Kata leaves the plan with one line. Thanks to @salmonumbrella ([#770](https://github.com/Dangerboi/kata-plugin/issues/770)).
+- A plan goes on working after its Kata project was renamed. Thanks to @salmonumbrella ([#771](https://github.com/Dangerboi/kata-plugin/issues/771)).
+- A `workspace` that is quoted, starts with `~` or does not exist is read as meant or refused, instead of falling back to the current project. Thanks to @salmonumbrella ([#811](https://github.com/Dangerboi/kata-plugin/issues/811)).
 
 #### Delegates
 
