@@ -36,10 +36,7 @@ export function createLeadNotices() {
 			trim();
 			return true;
 		},
-		// Forgets what `key` told, and a line of it still queued: what it says no longer holds.
-		untell(key: string): void { queue = queue.filter(n => n.key !== key); told.delete(key); },
-		// Drops the queued lines under `prefix` without touching what was told: for lines judged again before they are shown.
-		unqueue(prefix: string): void { queue = queue.filter(n => !n.key.startsWith(prefix)); },
+		untell(key: string): void { told.delete(key); },
 		told(key: string): void {
 			queue = queue.filter(n => n.key !== key);
 			told.delete(key); told.add(key);

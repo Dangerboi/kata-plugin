@@ -158,9 +158,10 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 	const phases: NativePhase[] = [];
 	for (const item of items) {
 		if (Object.hasOwn(headings, item.id)) continue;
-		const top = topOf(item), name = top === item ? "Plan" : top.content;
-		let phase = phases.find(p => p.name === name);
-		if (!phase) phases.push(phase = { name, tasks: [] });
+		// An item with no heading above it is under no named phase: "Plan" is a placeholder, apart from a heading of that name.
+		const top = topOf(item), unnamed = top === item, name = unnamed ? "Plan" : top.content;
+		let phase = phases.find(p => p.name === name && !!p.unnamed === unnamed);
+		if (!phase) phases.push(phase = { name, ...(unnamed ? { unnamed } : {}), tasks: [] });
 		phase.tasks.push({ content: titles[item.id] ?? item.content, status: (item.status === "cancelled" ? "abandoned" : item.status) as NativeStatus });
 	}
 	return phases;

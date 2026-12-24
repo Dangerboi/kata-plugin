@@ -401,6 +401,20 @@ const led = () => true;
 const steps = (list: NativeStep[]) => list.map(s => s.step === "append" ? `append:${s.content}${s.start ? "+start" : ""}` : `${s.step}:${s.task.ref}`);
 
 describe("diffNativeList", () => {
+	test("a dropped step put back in the same plan keeps its issue though the list renamed its phase", () => {
+		const dropped = task("p#1", "a", "abandoned", { phase: "Build" });
+		const out = diffNativeList([dropped], new Map([["a", "abandoned"]]), [{ phase: "Implementation", content: "a", status: "pending" }], led);
+		expect(out).toMatchObject([{ step: "append", content: "a", reopen: dropped }]);
+	});
+
+	test("a new plan's step is an earlier plan's dropped one only under the same phase, or when the list names no phase", () => {
+		const dropped = task("p#1", "a", "abandoned", { phase: "Build" });
+		const sent = (item: Partial<NativeItem> & { phase: string }) => diffNativeList([dropped], new Map([["a", "abandoned"]]), [{ content: "a", status: "pending", ...item }], led, undefined, undefined, new Set(["a"]));
+		expect(sent({ phase: "Polish" })).toEqual([{ step: "append", phase: "Polish", content: "a", start: false }]);
+		expect(sent({ phase: "Build" })).toEqual([{ step: "append", phase: "Build", content: "a", reopen: dropped }]);
+		expect(sent({ phase: "Tasks", unnamed: true })).toEqual([{ step: "append", phase: "Tasks", content: "a", reopen: dropped }]);
+	});
+
 	const ticketPair = [task("t#1", "x", "pending", { ticket: "k#1" }), task("t#2", "y", "pending", { ticket: "k#1" })];
 
 	test("a ticket item omp never listed still counts as open for the last-of-ticket flag", () => {

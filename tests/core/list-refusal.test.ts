@@ -639,19 +639,39 @@ test("a new plan's repeat whose create failed in a pass that ended gets a new is
   expect((await issues()).map((issue: any) => issue.status).sort()).toEqual(["closed", "open"]);
 });
 
-test("a dropped step Kata refused to restore cannot be completed, and is called closed, not missing", async () => {
+// Back as pending the list appends it; back in progress it starts the dropped issue.
+for (const sent of ["pending", "in_progress"] as const) test(`a dropped step Kata refused to restore as ${sent} cannot be completed, and is called closed, not missing`, async () => {
   let failing = false;
   const step = title("Dropped");
-  const s = session(args => failing && args[0] === "create" && args.includes(step) ? { code: 1, stdout: "", stderr: "create refused by the test" } : undefined);
+  const s = session(args => failing && args[0] === "reopen" ? { code: 1, stdout: "", stderr: "reopen refused by the test" } : undefined);
   const other = title("Open");
   await s.core.todo.mirror(s.ctx, list({ [step]: "pending", [other]: "pending" }));
   const task = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === step);
   await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test so that the step is a dropped one the list then puts back."]);
   await s.core.todo.mirror(s.ctx, list({ [step]: "completed", [other]: "pending" }));
   failing = true;
-  const back = list({ [step]: "pending", [other]: "pending" });
+  const back = list({ [step]: sent, [other]: "pending" });
   await s.core.todo.mirror(s.ctx, back);
+  const said = await s.core.todo.result(s.ctx, back, { applies: true, plan: true });
+  expect(said.notice).toContain(step);
+  expect(said.plan).toContain(other);
   expect(await s.core.todo.listRefusal(s.ctx, back, list({ [step]: "completed", [other]: "pending" }))).toContain("still closed as wontfix");
+});
+
+test("a new plan's create Kata refuses for a step an earlier phase dropped is not called a failed restore", async () => {
+  let failing = false;
+  const step = title("Redrafted");
+  const s = session(args => failing && args[0] === "create" && args.includes(step) ? { code: 1, stdout: "", stderr: "create refused by the test" } : undefined, { wholeList: true });
+  const under = (name: string, status: "pending" | "completed"): NativePhase[] => [{ name, tasks: [{ content: step, status }] }];
+  await s.core.todo.mirror(s.ctx, under("Build", "pending"));
+  const task = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: { title: string }) => issue.title === step);
+  await text(["close", `${PROJECT}#${task.short_id}`, "--wontfix", "--message", "Closed by the test so that the step is a dropped one of an earlier plan."]);
+  await s.core.todo.mirror(s.ctx, under("Build", "completed"));
+  failing = true;
+  await s.core.todo.mirror(s.ctx, under("Polish", "pending"));
+  const refusal = await s.core.todo.listRefusal(s.ctx, under("Polish", "pending"), under("Polish", "completed"));
+  expect(refusal).toContain(step);
+  expect(refusal).not.toContain("wontfix");
 });
 
 test("KATA_REF keeps naming the parent after its project is renamed, also for a session bound later", async () => {

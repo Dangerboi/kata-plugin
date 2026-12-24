@@ -122,7 +122,7 @@ test("an update_plan Codex accepted survives a lock it never got: the session's 
   const f = planFixture("kept-plan-lead"), kata = stuckKata(f);
   try {
     const plan = (status: string) => ({ tool_input: { plan: [{ step: "Count the files", status }, { step: "Write the docs", status: "pending" }] } });
-    const tasks = (status: string) => [{ name: "Tasks", tasks: [{ content: "Count the files", status }, { content: "Write the docs", status: "pending" }] }];
+    const tasks = (status: string) => [{ name: "Tasks", unnamed: true, tasks: [{ content: "Count the files", status }, { content: "Write the docs", status: "pending" }] }];
     const kept = await underLock(f, kata, "kept-plan-lead", E.planPost(plan("in_progress")));
     expect(kept.stderr).toContain("The plan is kept for the session's next hook.");
     const dir = path.join(f.root, "session", "kept-plan-lead.plan");

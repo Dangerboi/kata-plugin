@@ -41,14 +41,15 @@ const deny = (reason: string): HookResult => ({ decision: "deny", reason });
 const MARKS: Record<string, NativeStatus> = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
 function parseTask(text: string): NativePhase[] {
 	const phases: NativePhase[] = [];
-	let name = "Tasks";
+	let name: string | undefined;
 	for (const line of text.split(/\r?\n/)) {
 		const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
 		if (heading) { name = heading[1]; continue; }
 		const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\[([ /xX])\]\s+(.+?)\s*$/.exec(line);
 		if (!item) continue;
 		let phase = phases.at(-1);
-		if (phase?.name !== name) phases.push(phase = { name, tasks: [] });
+		// A `# Tasks` heading is not the placeholder of the items above any heading.
+		if (phase?.name !== (name ?? "Tasks") || phase.unnamed && name) phases.push(phase = { name: name ?? "Tasks", ...(name ? {} : { unnamed: true }), tasks: [] });
 		phase.tasks.push({ content: item[2], status: MARKS[item[1]] });
 	}
 	return phases;
@@ -135,7 +136,12 @@ const SPAWN_TTL = 3_000;
 const store = () => fileStore(dataRoot("kata-antigravity"));
 const childRootName = (id: string) => `child-${createHash("sha256").update(id).digest("hex")}.root`;
 
-const stateOf = (value: Partial<State> | undefined): State => ({ ...value, entries: value?.entries ?? [], delegates: value?.delegates ?? [] });
+const stateOf = (value: Partial<State> | undefined): State => {
+	// A list an earlier version saved does not mark the placeholder: a lone `Tasks` phase is taken for it.
+	const [phase, more] = value?.mirrored ?? [];
+	if (phase?.name === "Tasks" && !more) phase.unnamed = true;
+	return { ...value, entries: value?.entries ?? [], delegates: value?.delegates ?? [] };
+};
 
 async function load(id: string): Promise<State> {
 	const { value, moved } = await store().load<State>(id);

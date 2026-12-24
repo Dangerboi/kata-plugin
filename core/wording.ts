@@ -398,9 +398,8 @@ export const markerWaitingLine = (name: string, marker: SpawnMarker, ref: string
 export const markerParentClosedLine = (name: string, marker: SpawnMarker, parent: string, advice: string) => `Kata: subagent ${name}'s ${marker.quoted} made no item and it ran untracked, because ${parent} is closed. ${advice}`;
 export const markerRefusedLine = (name: string, marker: SpawnMarker, why: string) => `Kata: subagent ${name}'s ${marker.quoted} made no item and it ran untracked: it ${why}`;
 export const markerClosedLine = (name: string, marker: SpawnMarker, ref: string) => `Kata: subagent ${name}'s ${marker.quoted} names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${shellRef(ref)}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
-// The lead's line when this folder's open work is still in the stand-in project an earlier version made for the `.kata.toml` name.
-export const oldProjectRenameLine = (old: string, name: string) => `Kata: this folder's earlier plan is still open in project ${old}; .kata.toml names ${name}, where new plans go. Bring it over: \`kata projects rename ${shellRef(old)} ${shellRef(name)}\`.`;
 const MOVES_NAMED = 5;
+// The lead's line when this folder's open work is still in the stand-in project an earlier version made for the `.kata.toml` name.
 // `create`: the written name has no project yet.
 export const oldProjectMoveLine = (old: string, name: string, refs: readonly string[], create: boolean) => {
 	const commands = [...create ? [`kata projects create -- ${shellRef(name)}`] : [], ...refs.slice(0, MOVES_NAMED).map(ref => `kata move ${shellRef(ref)} ${shellRef(name)}`)];
@@ -857,6 +856,7 @@ export const APPEND_NEEDS_ITEMS = "append needs items.";
 export const listAndItemsLine = (op: string) => `${op} takes \`list\` or \`items\`, not both. Nothing changed; send one of them.`;
 export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
 export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
+export const phaseStaysLine = (content: string, ref: string, phase: string, why: string) => `"${content}" (${ref}) is still in phase "${phase}" in Kata, which refused to move it (${why.replace(/\.+$/, "")}). The next change to the list tries again.`;
 export const phaseOrderUnsavedLine = (why: string) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links keep the old order; send the list again.`;
 export const linkRefusedLine = (ref: string, more: number, why: string) => `A phase link of ${ref}${more ? ` (and ${more} more)` : ""} was refused (${why.replace(/\.+$/, "")}) and is not retried until the plugin restarts.`;
 export const linkWaitingLine = (ref: string, why: string) => `A phase link of ${ref} is refused (${why.replace(/\.+$/, "")}); it is tried again on each plan change.`;

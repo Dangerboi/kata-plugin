@@ -5,7 +5,7 @@ import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
 import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
-import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, clip, type KataIssue, type KataShow } from "./model";
+import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, clip, type KataIssue, type KataShow, RUN_PHASE_PREFIX } from "./model";
 import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
@@ -82,8 +82,6 @@ export const ownCloses = (shell: Pick<KataShell, "commands">, call: OwnClose, wo
 	const close = mcpDoneClose(call.mcp.tool, call.mcp.input);
 	return close ? [close] : [];
 };
-
-const PHASE_PREFIX = "Workflow: ";
 
 const trackedLine = (parent?: string) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
 const localLine = `Kata: this Workflow's agents run untracked: the plan is local (Kata was unreachable when it was made), so no item can be made for an agent. A "Kata task:" line makes none either until the plan reaches Kata.`;
@@ -342,8 +340,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 			if (p) throw new Error("The Workflow runs plug-in is attached to the lead's core once.");
 			p = given;
 		},
-		phase: name => `${PHASE_PREFIX}${name}`,
-		owns: phase => phase.startsWith(PHASE_PREFIX),
+		phase: name => `${RUN_PHASE_PREFIX}${name}`,
+		owns: phase => phase.startsWith(RUN_PHASE_PREFIX),
 
 		claims(r) {
 			if (r.run === undefined) return undefined;

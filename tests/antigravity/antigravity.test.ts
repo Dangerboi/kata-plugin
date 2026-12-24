@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, injected, firstTurn, shell, withBound, later } from "./antigravity-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // The Antigravity hook against a real Kata: task.md mirrored into a plan and gated, what the lead is told about it, and the claims that pick its parent.
 
@@ -68,6 +69,21 @@ test("a tick the file kept over a reopened issue is told to the lead by ref", as
   expect(injected(await firstTurn(c, 1))).toContain(`(${ref}) was reopened`);
 });
 
+test("the event after an outage at a reopened item's start does not say the list still shows it done", async () => {
+  const c = await planned("- [ ] Ship the loader\n- [ ] Keep going\n");
+  const ref = await planRef(c.id, "Ship the loader");
+  await close(ref);
+  const ticked = "- [x] Ship the loader\n- [ ] Keep going\n";
+  await written(c, writeTask(c, ticked), ticked, "Updated file.");
+  await kata(["reopen", ref, "--json"]);
+  const started = "- [/] Ship the loader\n- [ ] Keep going\n";
+  const failing = wrapKata("start-after-reopen");
+  failing.refuse("claim*", daemonUnavailable());
+  await withKata(failing.path, () => written(c, writeTask(c, started), started, "Updated file."));
+  // A new process, with Kata answering: only the saved state says what task.md holds.
+  expect(injected(await firstTurn(c, 1))).not.toContain("was reopened");
+});
+
 test("a numbered checklist is mirrored like a bulleted one", async () => {
   const c = await planned("1. [ ] Count files\n2) [ ] Write summary\n");
   expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Count files", "Write summary"]);
@@ -86,6 +102,58 @@ test("a renamed heading moves its items under the new phase", async () => {
   await written(c, writeTask(c, next), next, "Updated file.");
   const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
   expect(phaseOf).toEqual({ "Head one": "Implementation", "Head new": "Implementation", "Head ship": "Ship" });
+});
+
+test("a task.md without headings leaves the items in the phases they have", async () => {
+  const c = await planned("# Design\n- [ ] Bare design\n# Build\n- [ ] Bare build\n");
+  const next = "- [ ] Bare design\n- [ ] Bare build\n- [ ] Bare more\n";
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
+  expect(phaseOf).toEqual({ "Bare design": "Design", "Bare build": "Build", "Bare more": "Build" });
+});
+
+test("items above the first heading keep their phase, and a `# Tasks` heading below them moves its own", async () => {
+  const c = await planned("# Design\n- [ ] Mixed loose\n- [ ] Mixed headed\n# Build\n- [ ] Mixed build\n");
+  const next = "- [ ] Mixed loose\n- [ ] Mixed more\n# Tasks\n- [ ] Mixed headed\n# Build\n- [ ] Mixed build\n";
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
+  expect(phaseOf).toEqual({ "Mixed loose": "Design", "Mixed headed": "Tasks", "Mixed build": "Build", "Mixed more": "Tasks" });
+});
+
+// All items, and the phases of the open ones, after `next` follows a first list whose items were all closed in Kata.
+async function afterFinished(first: string, next: string) {
+  const c = await planned(first);
+  for (const item of await childrenOf(c.id)) await kata(["close", item.short_id, "--done", "--message", "Closed by the test so that the whole first list is finished work.", "--test", "true", "--json"]);
+  const done = first.replaceAll("[ ]", "[x]");
+  await written(c, writeTask(c, done), done, "Updated file.");
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const items = await childrenOf(c.id);
+  return { items, open: Object.fromEntries(items.filter(item => item.status === "open").map(item => [item.title, item.metadata["todo.phase"]])) };
+}
+
+test("a finished title listed again above the first heading stays ahead of what the list puts below it", async () => {
+  const { items, open } = await afterFinished("# Docs\n- [ ] Again guide\n", "- [ ] Again guide\n# Docs\n- [ ] Again index\n");
+  expect(open).toEqual({ "Again guide": "Tasks", "Again index": "Docs" });
+  const qualified = (title: string) => items.filter(item => item.status === "open" && item.title === title).map(item => item.qualified_id);
+  expect(items.filter(item => item.status === "open").map(item => [item.title, (item.blocked_by ?? []).map((by: { qualified_id: string }) => by.qualified_id)]).sort()).toEqual([["Again guide", []], ["Again index", qualified("Again guide")]]);
+});
+
+test("a new item without a heading goes beside a finished one the list still holds, not in another heading's phase", async () => {
+  const { open } = await afterFinished("- [ ] Beside done\n# Release\n- [ ] Beside release\n", "- [x] Beside done\n- [ ] Beside new\n");
+  expect(open).toEqual({ "Beside new": "Tasks" });
+});
+
+test("a list an earlier version saved, a lone unmarked `Tasks` phase, moves nothing when it is replayed", async () => {
+  const c = await planned("# Design\n- [ ] Saved design\n# Build\n- [ ] Saved build\n");
+  const file = path.join(data, `${c.id}.json`), state = JSON.parse(readFileSync(file, "utf8"));
+  state.mirrored = [{ name: "Tasks", tasks: [{ content: "Saved design", status: "in_progress" }, { content: "Saved build", status: "pending" }] }];
+  writeFileSync(file, JSON.stringify(state));
+  const next = "- [/] Saved design\n- [ ] Saved build\n";
+  expect(await writeTask(c, next).pre()).toEqual({ decision: "ask" });
+  const items = await childrenOf(c.id);
+  // The replay ran: the item it starts is claimed.
+  expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Saved design"]);
+  expect(Object.fromEntries(items.map(item => [item.title, item.metadata["todo.phase"]]))).toEqual({ "Saved design": "Design", "Saved build": "Build" });
 });
 
 test("task.md rejects duplicate titles within or across headings", async () => {

@@ -77,19 +77,12 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 		},
 		marked: async (job: Job, folder: LocalFolder, cwd: string) => markedIn(await fresh(job, cwd), folder.root),
 		// The folder's open plans and open plan tasks in a project, each named once: Kata moves an issue's children along.
-		// `sole`: no plan there is another folder's, and no other folder's mark or alias is on it, so the whole project is this folder's.
-		async openWork(job: Job, project: Project, folder: string, cwd: string): Promise<{ refs: string[]; sole: boolean }> {
-			const issues = await issuesOf(job, project.name, cwd), root = { root: await canonicalPath(platform, folder, cwd), repo: true };
+		async openWork(job: Job, project: string, folder: string, cwd: string): Promise<string[]> {
+			const issues = await issuesOf(job, project, cwd), root = { root: await canonicalPath(platform, folder, cwd), repo: true };
 			const plans = new Set<string>();
-			let sole = project.folder === undefined || project.folder === root.root;
-			for (const issue of issues) for (const file of foldersOf(issue)) {
-				if (await within(root, file, cwd)) plans.add(issue.uid);
-				else sole = false;
-			}
+			for (const issue of issues) for (const file of foldersOf(issue)) if (await within(root, file, cwd)) plans.add(issue.uid);
 			const open = issues.filter(issue => issue.status === "open" && (plans.has(issue.uid) || plans.has(issue.parent?.uid ?? "")));
-			const refs = open.filter(issue => !open.some(other => other.uid === issue.parent?.uid)).map(issue => issue.qualified_id ?? `${project.name}#${issue.short_id}`);
-			if (sole && refs.length) sole = (await kata.aliases(job, project, cwd)).every(alias => alias === `local://${root.root}` || alias === `local://${folder}`);
-			return { refs, sole };
+			return open.filter(issue => !open.some(other => other.uid === issue.parent?.uid)).map(issue => issue.qualified_id ?? `${project}#${issue.short_id}`);
 		},
 		// The folder's project, chosen and marked when none is yet: `before`, then Kata's names in order. Kata's revision guard lets only
 		// one folder mark a project. Any failed read or write is thrown: a guessed name could be another folder's project.
