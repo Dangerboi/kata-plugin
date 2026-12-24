@@ -17,6 +17,10 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ### Changed
 
+#### Requirements
+
+- dsh 0.3 is supported, npm's `latest` included: dsh refused to install or load earlier versions of the plugin there.
+
 #### Contract
 
 - A subagent is told to write its Kata command out instead of keeping it in a variable. Thanks to @salmonumbrella ([#508](https://github.com/Dangerboi/kata-plugin/issues/508)).

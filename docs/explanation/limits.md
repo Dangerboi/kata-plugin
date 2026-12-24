@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T19:57:46Z" }
 ---
 
 # Limits
@@ -106,10 +106,11 @@ The limits above that name no host apply to the dsh plugin too. These are its ow
 - **External subagents are never bound — host API.** A `subagent` run from an external provider (`local: false`: ACP, Codex, Claude Code) runs its tools outside dsh's pipeline, so the plugin cannot give it its teammate or see its tool calls. It runs untracked.
 - **`workflow` children are untracked — by design.** The plugin reserves and binds only the `subagent` tool's calls. The children dsh's `workflow` tool starts are never bound to a plan item.
 - **The bind wait — by design.** A subagent's first step waits up to the core's wait for a delegate's assignment (24 s) for its binding; a step that runs before its binding lands carries no assignment, and a binding that lands later reaches the child at its next step.
-- **The plan is sent once — by design.** The lead gets Kata's plan at its first step and again after a compaction that succeeded (dsh 0.2.3-alpha.4 has no `/clear`, and announces an agent only as `startup` or `resume`), not on every step, so dsh's todo panel and the model's copy go stale when the plan changes in Kata outside the session (a close in the shell, another actor's item), until the next `todo_write` result carries Kata's current state. The compaction signal is read from dsh's source and was not seen in a live run.
+- **The plan is sent once — by design.** The lead gets Kata's plan at its first step and again after a compaction that succeeded (dsh has no `/clear`, and announces an agent only as `startup` or `resume`), not on every step, so dsh's todo panel and the model's copy go stale when the plan changes in Kata outside the session (a close in the shell, another actor's item), until the next `todo_write` result carries Kata's current state. The compaction signal is read from dsh's source and was not seen in a live run.
 - **No transcript on close — host API.** dsh has no transcript reader in Kata, so a close records no agent session.
 - **Resume through dsh's storage domain — by design.** State lives in the `kata_dsh` domain (table `leads`). A record the plugin cannot read is skipped, left in storage and counted at start; its session starts a new plan.
-- **The version range stops below every 0.3.0 release — host API.** dsh is alpha and a new minor may break the plugin API, so `engines.dsh` is `>=0.2.3-alpha.3 <0.3.0-0` (the `-0` also keeps out 0.3.0's alphas and release candidates, which dsh's check counts as below 0.3.0) and widens only after a retest ([install](../how-to/install.md#dsh)).
+- **Chat mode still gets the plan and the reminder — gap.** dsh 0.3's `chat` preset (web, desktop) offers the model no `todo_write` and no shell. With a plan parent set (`ref` or `KATA_REF`) that has open items, the lead still gets the plan message and the reminder to go on, which it cannot act on. Use another mode for a session with a plan.
+- **The version range stops below every 0.4.0 release — host API.** dsh is alpha and a new minor may break the plugin API, so `engines.dsh` is `>=0.2.3-alpha.3 <0.4.0-0` (the `-0` also keeps out 0.4.0's alphas and release candidates, which dsh's check counts as below 0.4.0) and widens only after a retest ([install](../how-to/install.md#dsh)).
 
 ## Hermes
 
