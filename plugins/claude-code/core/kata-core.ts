@@ -39,7 +39,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine } from "./wording";
+import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine } from "./wording";
 import { isHandBackAttention } from "./delegate-text";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -681,6 +681,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	let loaded: KataIssue[] = [];
 	// The phase order the parent of `loaded` saves.
 	let loadedPhases: string[] = [];
+	// A submitted order the parent refused to save: the next rebuild saves it before it works out any link.
+	let unsavedOrder: { parent: string; order: string[] } | undefined;
 	// Tickets the plugin closed after the plan's rows were last read, which may still show them open.
 	const closedSinceLoad = new Set<string>();
 	// Set while a mirrored pass runs: it rebuilds the phase links once, at its end.
@@ -889,7 +891,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				refs.set(t, state.named.find(n => itemKey(n) === itemKey(t))!.ref);
 			}
 			await load(job, cwd);
-			const unsaved = await keepShape(job, cwd, submittedPhases(knownPhases(), order));
+			const unsaved = await keepShape(job, cwd, submittedPhases(lastOrder(), order));
 			if (unsaved) tellLead("phase-order", `Kata: ${unsaved}`);
 			const replayed = (t: Task) => { const ref = refs.get(t); return ref === undefined ? undefined : state.plan.tasks.find(x => sameRef(x.ref, ref)); };
 			for (const t of local) {
@@ -2034,16 +2036,21 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// The saved order; a plan that never saved one has the order its tasks were made in.
-	const knownPhases = () => loadedPhases.length ? loadedPhases : [...new Set(state.plan.tasks.map(t => t.phase))];
+	// A local plan has only its tasks: `loadedPhases` may still be an earlier parent's.
+	const knownPhases = () => !state.plan.local && loadedPhases.length ? loadedPhases : [...new Set(state.plan.tasks.map(t => t.phase))];
+	const pendingOrder = () => unsavedOrder && unsavedOrder.parent === state.plan.parent ? unsavedOrder.order : undefined;
+	// The order last submitted, saved or not.
+	const lastOrder = () => pendingOrder() ?? knownPhases();
 	// Saves the submitted phase order on the plan parent, once it differs from `knownPhases`. Answers the line of a save that failed.
 	async function keepShape(job: Job, cwd: string, order: string[]): Promise<string | undefined> {
 		// A local plan keeps the order in its tasks, which the replay makes its issues in.
 		if (state.plan.local) { state.plan.tasks = byPhase(state.plan.tasks, order); return; }
 		if (!state.plan.parent) return;
 		const current = knownPhases(), next = loadedPhases.length ? order : order.filter(phase => current.includes(phase));
-		if (next.join("\0") === current.join("\0")) return;
+		if (next.join("\0") === current.join("\0")) { unsavedOrder = undefined; return; }
 		try { await kata.run(job, ["meta", "set", state.plan.parent, META.phases, JSON.stringify(order)], cwd); }
-		catch (error) { debug(error); return phaseOrderUnsavedLine(messageOf(error)); }
+		catch (error) { debug(error); unsavedOrder = { parent: state.plan.parent, order }; return phaseOrderUnsavedLine(messageOf(error)); }
+		unsavedOrder = undefined;
 		loadedPhases = order;
 		state.plan.tasks = byPhase(state.plan.tasks, order);
 	}
@@ -2080,6 +2087,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function relink(job: Job, cwd: string, again = false): Promise<void> {
 		const parent = state.plan.parent;
 		if (linksHeld || state.plan.local || state.plan.error || !parent) return;
+		const pending = pendingOrder();
+		if (pending && await keepShape(job, cwd, pending)) return;
 		noteSettled();
 		const noted = mem.linkNotes;
 		const rows = new Map(loaded.map(row => [qualifiedRef(row, parent), row]));
@@ -2120,6 +2129,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const failed = (error: unknown, ref: string, note: string) => {
 			debug(error);
 			if (!passingRefusal(error)) refused.push({ ref, note, error });
+			// These pass only once somebody acts, so the lead hears of them, once a session.
+			else if (["claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "")) tellLead("link-waiting", linkWaitingLine(ref, messageOf(error)));
 		};
 		let moved = false;
 		// Every record first, each guarded by the revision just read, which no link write has moved yet.
@@ -2176,7 +2187,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A plan of one phase has no links to work out from fresh rows.
 		if (stale && new Set(state.plan.tasks.map(t => t.phase)).size > 1) await load(job, cwd);
 		await markLeftOut(job, cwd, t => contents.has(t.content));
-		const unsaved = await keepShape(job, cwd, submittedPhases(knownPhases(), listed));
+		const unsaved = await keepShape(job, cwd, submittedPhases(lastOrder(), listed));
 		if (unsaved) tellLead("phase-order", `Kata: ${unsaved}`);
 		else await relink(job, cwd);
 	}
@@ -2906,7 +2917,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (creates) await reopenForChild(job);
 				const pool = [...state.plan.tasks];
 				// A mirrored host's list was submitted whole, in its own order; any other append puts a new phase last.
-				const known = knownPhases(), listed = mem.listPhases;
+				const known = lastOrder(), listed = mem.listPhases;
 				const order = submittedPhases(known, listed?.includes(phase) ? listed : [...known, phase]);
 				// The rows this append created, to add to the plan without a read; any other outcome reads the parent again.
 				const made: KataIssue[] = [];

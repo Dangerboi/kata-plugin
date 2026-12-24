@@ -519,6 +519,40 @@ test("an inserted phase is not linked backwards when the order cannot be saved",
 	fault.failing = args => args[0] === "meta" && args.includes("todo.phases");
 	await ok(a, "init", phases(["A", ["Back a"]], ["B", ["Back b"]], ["C", ["Back c"]]));
 	expect(await blockers("Back b")).toEqual(await refs("Back a"));
+	await ok(a, "start", { task: "Back a" });
+	expect(await blockers("Back b")).toEqual(await refs("Back a"));
+	fault.failing = undefined;
+	await ok(a, "start", { task: "Back a" });
+	expect(await blockers("Back b")).toEqual(await refs("Back a"));
+	expect(await blockers("Back c")).toEqual(await refs("Back b"));
+});
+
+test("a link refused for a missing claim is told once a session", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Claimless a"]], ["B", ["Claimless b"]]));
+	fault.refuse = args => args[0] === "edit" ? refusal("claim_required") : undefined;
+	const first = await ok(a, "append", { phase: "A", items: ["Claimless a2"] });
+	expect(first.text).toContain("is tried again");
+	const next = await ok(a, "start", { task: "Claimless a2" });
+	expect(next.text).not.toContain("is tried again");
+});
+
+test("a local plan is not sorted by the saved order of an earlier session's plan", async () => {
+	const { core, ctx } = native();
+	const apply = async (op: string, params: Record<string, unknown>) => await core.todo.apply(ctx, op, params);
+	await apply("init", phases(["Stale A", ["Stale a"]], ["Stale B", ["Stale b"]]));
+	await apply("init", phases(["Stale B", ["Stale b"]], ["Stale A", ["Stale a"]]));
+	await apply("init", phases(["Stale A", ["Stale a"]], ["Stale B", ["Stale b"]]));
+	const next = `phase-links-${unique()}`;
+	ctx.sessionManager.getSessionId = () => next;
+	fault.unreachable = () => true;
+	await core.session.start(ctx, { resumed: false });
+	await apply("init", phases(["Stale B", ["Fresh b"]], ["Stale A", ["Fresh a"]]));
+	await apply("append", { phase: "Stale A", items: ["Fresh a2"] });
+	fault.unreachable = undefined;
+	await apply("append", { phase: "Stale A", items: ["Fresh a3"] });
+	expect(await blockers("Fresh b")).toEqual([]);
+	expect(await blockers("Fresh a")).toEqual(await refs("Fresh b"));
 });
 
 test("unblocking a left-out task links it in the same call, and restarting a closed one drops its mark", async () => {

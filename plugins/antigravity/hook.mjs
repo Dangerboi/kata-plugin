@@ -2421,6 +2421,7 @@ var notStartedLine = (content, why) => `"${content}" was not started: ${why.repl
 var nothingStartedLine = (content, why) => `Nothing was started: "${content}" ${why}.`;
 var phaseOrderUnsavedLine = (why) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links keep the old order; send the list again.`;
 var linkRefusedLine = (ref, more, why) => `A phase link of ${ref}${more ? ` (and ${more} more)` : ""} was refused (${why.replace(/\.+$/, "")}) and is not retried until the plugin restarts.`;
+var linkWaitingLine = (ref, why) => `A phase link of ${ref} is refused (${why.replace(/\.+$/, "")}); it is tried again on each plan change.`;
 var blockedFirstLine = (content) => `"${content}" is blocked; unblock it first.`;
 var sentBackLine = (names) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
 var PIN_REF_NEEDS_REF = "/todo ref needs the Kata issue the todo plan serves: /todo ref <project>#<id>.";
@@ -12618,6 +12619,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   }
   let loaded = [];
   let loadedPhases = [];
+  let unsavedOrder;
   const closedSinceLoad = new Set;
   let linksHeld = false;
   const windowKey = (task) => task.ticket ? `${task.ticket}
@@ -12876,7 +12878,7 @@ ${task.content}` : task.ref || task.content;
         refs.set(t, state.named.find((n) => itemKey(n) === itemKey(t)).ref);
       }
       await load(job, cwd);
-      const unsaved = await keepShape(job, cwd, submittedPhases(knownPhases(), order));
+      const unsaved = await keepShape(job, cwd, submittedPhases(lastOrder(), order));
       if (unsaved)
         tellLead("phase-order", `Kata: ${unsaved}`);
       const replayed = (t) => {
@@ -14171,7 +14173,9 @@ ${task.content}` : task.ref || task.content;
       debug(error);
     }
   }
-  const knownPhases = () => loadedPhases.length ? loadedPhases : [...new Set(state.plan.tasks.map((t) => t.phase))];
+  const knownPhases = () => !state.plan.local && loadedPhases.length ? loadedPhases : [...new Set(state.plan.tasks.map((t) => t.phase))];
+  const pendingOrder = () => unsavedOrder && unsavedOrder.parent === state.plan.parent ? unsavedOrder.order : undefined;
+  const lastOrder = () => pendingOrder() ?? knownPhases();
   async function keepShape(job, cwd, order) {
     if (state.plan.local) {
       state.plan.tasks = byPhase(state.plan.tasks, order);
@@ -14180,14 +14184,18 @@ ${task.content}` : task.ref || task.content;
     if (!state.plan.parent)
       return;
     const current = knownPhases(), next = loadedPhases.length ? order : order.filter((phase) => current.includes(phase));
-    if (next.join("\x00") === current.join("\x00"))
+    if (next.join("\x00") === current.join("\x00")) {
+      unsavedOrder = undefined;
       return;
+    }
     try {
       await kata.run(job, ["meta", "set", state.plan.parent, META.phases, JSON.stringify(order)], cwd);
     } catch (error) {
       debug(error);
+      unsavedOrder = { parent: state.plan.parent, order };
       return phaseOrderUnsavedLine(messageOf(error));
     }
+    unsavedOrder = undefined;
     loadedPhases = order;
     state.plan.tasks = byPhase(state.plan.tasks, order);
   }
@@ -14217,6 +14225,9 @@ ${task.content}` : task.ref || task.content;
   async function relink(job, cwd, again = false) {
     const parent = state.plan.parent;
     if (linksHeld || state.plan.local || state.plan.error || !parent)
+      return;
+    const pending = pendingOrder();
+    if (pending && await keepShape(job, cwd, pending))
       return;
     noteSettled();
     const noted = mem.linkNotes;
@@ -14254,6 +14265,8 @@ ${task.content}` : task.ref || task.content;
       debug(error);
       if (!passingRefusal(error))
         refused.push({ ref, note, error });
+      else if (["claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? ""))
+        tellLead("link-waiting", linkWaitingLine(ref, messageOf(error)));
     };
     let moved = false;
     for (const { ref, uid, revision, value } of records) {
@@ -14320,7 +14333,7 @@ ${task.content}` : task.ref || task.content;
     if (stale && new Set(state.plan.tasks.map((t) => t.phase)).size > 1)
       await load(job, cwd);
     await markLeftOut(job, cwd, (t) => contents.has(t.content));
-    const unsaved = await keepShape(job, cwd, submittedPhases(knownPhases(), listed));
+    const unsaved = await keepShape(job, cwd, submittedPhases(lastOrder(), listed));
     if (unsaved)
       tellLead("phase-order", `Kata: ${unsaved}`);
     else
@@ -15144,7 +15157,7 @@ ${unmade}` : report);
         if (creates)
           await reopenForChild(job);
         const pool = [...state.plan.tasks];
-        const known = knownPhases(), listed = mem.listPhases;
+        const known = lastOrder(), listed = mem.listPhases;
         const order = submittedPhases(known, listed?.includes(phase) ? listed : [...known, phase]);
         const made = [];
         let reread = false;

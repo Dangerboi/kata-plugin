@@ -279,7 +279,7 @@ Documentation pages use the [OKF v0.3](https://github.com/open-knowledge-format/
 type: Guide
 title: Bind a session to an existing Kata issue
 description: One sentence, 280 characters or fewer, saying what the page covers.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-24T01:19:03Z" }
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T08:00:00Z" }
 ---
 ```
 
