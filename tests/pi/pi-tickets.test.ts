@@ -501,9 +501,9 @@ test("a resumed session takes back Kata's session-end flag and still reminds of 
   await kata(["meta", "set", `pitest#${t}`, "work.attention", "needs-human", "--json"]);
   await kata(["meta", "set", `pitest#${t}`, "work.attention_msg", "session ended without hand-off", "--json"]);
   const resumed = await start({ sid: app.sid, entries: copy(app.entries) });
-  const after = (await show(t)).issue;
-  expect(after.metadata["work.attention"]).toBe("ok");
-  expect(after.metadata["work.attention_msg"]).toBeUndefined();
+  // The start does not wait for the clear, which is two writes.
+  await eventually(async () => (await show(t)).issue.metadata["work.attention_msg"], undefined);
+  expect((await show(t)).issue.metadata["work.attention"]).toBe("ok");
   const stopped = await resumed.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
   expect(stopped.entries[0].content).toContain("left step");
 });
