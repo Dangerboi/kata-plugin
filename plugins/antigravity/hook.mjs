@@ -15258,17 +15258,22 @@ ${unmade}` : report);
           if (op === "done" && !state.plan.local)
             adviseCall(ctx, { cited: citedEvidence(task.ticket ?? task.ref, change.evidence) }, settled);
         };
-        const pending = await closeEach(op === "done" ? "Done" : "Dropped", tasks, call, async (task) => {
-          try {
-            await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
-          } catch (error) {
-            if (error instanceof ClosePending)
-              cite(task, false);
-            throw error;
-          }
-          if (!task.ticket || task.shut)
-            cite(task, true);
-        }).finally(() => relink(job, cwd).catch(debug));
+        let pending;
+        try {
+          pending = await closeEach(op === "done" ? "Done" : "Dropped", tasks, call, async (task) => {
+            try {
+              await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
+            } catch (error) {
+              if (error instanceof ClosePending)
+                cite(task, false);
+              throw error;
+            }
+            if (!task.ticket || task.shut)
+              cite(task, true);
+          });
+        } finally {
+          await relink(job, cwd).catch(debug);
+        }
         if (pending)
           throw pending;
         break;
@@ -15280,10 +15285,13 @@ ${unmade}` : report);
         if (tasks.length > 1)
           await checkCloses(job, openPlain(tasks), "abandoned", cwd);
         const phased = knownPhases().length > 1;
-        const pending = await closeEach("Removed", tasks, call, (task) => remove(job, task, change, cwd, false, call)).finally(async () => {
+        let pending;
+        try {
+          pending = await closeEach("Removed", tasks, call, (task) => remove(job, task, change, cwd, false, call));
+        } finally {
           if (phased)
             await load(job, cwd).then(() => relink(job, cwd)).catch(debug);
-        });
+        }
         if (pending)
           throw pending;
         break;

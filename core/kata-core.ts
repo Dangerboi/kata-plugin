@@ -2994,13 +2994,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				finishing = op === "done" && tasks.length > 0;
 				// A done that cites a test is checked like a shell close: once it stands, or once it waits for Kata to allow it.
 				const cite = (task: Task, settled: boolean) => { if (op === "done" && !state.plan.local) adviseCall(ctx, { cited: citedEvidence(task.ticket ?? task.ref, change.evidence) }, settled); };
-				const pending = await closeEach(op === "done" ? "Done" : "Dropped", tasks, call, async task => {
-					try { await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call); }
-					catch (error) { if (error instanceof ClosePending) cite(task, false); throw error; }
-					// A ticket item's done that leaves its ticket open closes nothing.
-					if (!task.ticket || task.shut) cite(task, true);
+				let pending: Error | undefined;
+				try {
+					pending = await closeEach(op === "done" ? "Done" : "Dropped", tasks, call, async task => {
+						try { await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call); }
+						catch (error) { if (error instanceof ClosePending) cite(task, false); throw error; }
+						// A ticket item's done that leaves its ticket open closes nothing.
+						if (!task.ticket || task.shut) cite(task, true);
+					});
 				// Also part way: a later phase may now wait on another one.
-				}).finally(() => relink(job, cwd).catch(debug));
+				} finally { await relink(job, cwd).catch(debug); }
 				if (pending) throw pending;
 				break;
 			}
@@ -3011,8 +3014,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (tasks.length > 1) await checkCloses(job, openPlain(tasks), "abandoned", cwd);
 				// A refusal part way leaves earlier tasks removed, so the links are rebuilt whatever the outcome.
 				const phased = knownPhases().length > 1;
-				const pending = await closeEach("Removed", tasks, call, task => remove(job, task, change, cwd, false, call))
-					.finally(async () => { if (phased) await load(job, cwd).then(() => relink(job, cwd)).catch(debug); });
+				let pending: Error | undefined;
+				try { pending = await closeEach("Removed", tasks, call, task => remove(job, task, change, cwd, false, call)); }
+				finally { if (phased) await load(job, cwd).then(() => relink(job, cwd)).catch(debug); }
 				if (pending) throw pending;
 				break;
 			}
