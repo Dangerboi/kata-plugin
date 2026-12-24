@@ -4,7 +4,7 @@ import { LIMITS } from "../../plugins/codex/core/limits";
 import { payload } from "./codex-fixtures";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { codexReal, E, hook, planFixture, contextOf, mcpCall, COMMENT, RAN_OUT } from "./codex-host";
+import { codexReal, E, hook, planFixture, contextOf, mcpCall, COMMENT, RAN_OUT, askVersionAgain } from "./codex-host";
 
 // Kata MCP calls of the lead and its delegates.
 
@@ -31,6 +31,7 @@ test("a delegate's Kata MCP close, claim and other writes go under its teammate 
   const f = planFixture("mcp-since-lead");
   try {
     writeFileSync(path.join(f.root, "version"), "0.27.0\n");
+    askVersionAgain(f.root);
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12");
     const teammate = f.teammate("ab12");
@@ -40,6 +41,7 @@ test("a delegate's Kata MCP close, claim and other writes go under its teammate 
     expect(f.state().mcp.version).toBe("0.27.0");
     // A hook whose Kata does not answer the version probe still has the saved one.
     writeFileSync(path.join(f.root, "fail-version"), "");
+    askVersionAgain(f.root);
     for (const [index, out] of through().entries()) expect(JSON.parse(out).hookSpecificOutput.updatedInput.teammate, writes[index][0]).toBe(teammate);
   } finally { f.close(); }
 });
@@ -48,6 +50,7 @@ test("a server that refuses a teammate on close is left alone for the extended w
   const f = planFixture("mcp-noextended-lead");
   try {
     writeFileSync(path.join(f.root, "version"), "0.27.0\n");
+    askVersionAgain(f.root);
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12");
     const close = { ref: "demo#ab12", reason: "done", message: "x" };

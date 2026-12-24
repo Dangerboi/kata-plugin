@@ -106,6 +106,12 @@ export interface Job {
 }
 export const NO_JOB: Job = {};
 
+export interface VersionCache {
+	read(executable: string): Promise<string | undefined>;
+	// Only a release that meets the minimum is kept: a refused one is asked again.
+	write(executable: string, version: string): Promise<void>;
+}
+
 export interface Kata {
 	argv(args: string[], cwd: string, workspace?: boolean, bare?: boolean): string[];
 	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string>;
@@ -174,6 +180,10 @@ export function createKata(env: {
 	configured?(): ConfiguredValues;
 	// Asked before every call starts; true refuses it with KataAbandoned. A call already running is not interrupted.
 	abandoned?(): boolean;
+	// The client serves one short process, so a `kata show` is read once until a write, whatever operation asks (`fresh` still reads again).
+	lasting?: boolean;
+	// The release an earlier process's probe proved for this executable, and where this one keeps it; none for a changed file.
+	versions?: VersionCache;
 }): Kata {
 	// The held list: `list` once its read answered.
 	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
@@ -184,8 +194,10 @@ export function createKata(env: {
 	// The read each operation made for a name the held list lacked: one, whatever its items.
 	const nameReads = new WeakMap<object, Promise<Project[]>>();
 	let frozen = false, refused = 0, started = 0, changes = 0;
+	const shared: Reads | undefined = env.lasting ? { open: true, seen: new Map() } : undefined;
 	async function operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T> {
 		if (from.reads?.open) return fn(from);
+		if (shared) return fn({ ...from, reads: shared });
 		const store: Reads = { open: true, seen: new Map() };
 		try { return await fn({ ...from, reads: store }); } finally { store.open = false; store.seen.clear(); }
 	}
@@ -260,13 +272,18 @@ export function createKata(env: {
 	const minimum = env.minimum ?? MINIMUM_VERSION;
 	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string> {
 		await (compatible ??= (async () => {
-			let version: unknown, output = "";
-			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }
-			catch (error) { if (!(error instanceof KataError) || isUnusable(error)) throw error; }
-			try {
-				const identity = JSON.parse(output);
-				if (identity?.kata_api_version === 1) version = identity.version;
-			} catch { /* Malformed JSON cannot prove a compatible release. */ }
+			const kept = await env.versions?.read(env.executable);
+			let version: unknown = kept, output = "";
+			if (kept === undefined || !meetsMinimum(kept, minimum)) {
+				version = undefined;
+				try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }
+				catch (error) { if (!(error instanceof KataError) || isUnusable(error)) throw error; }
+				try {
+					const identity = JSON.parse(output);
+					if (identity?.kata_api_version === 1) version = identity.version;
+				} catch { /* Malformed JSON cannot prove a compatible release. */ }
+				if (typeof version === "string" && meetsMinimum(version, minimum)) await env.versions?.write(env.executable, version);
+			}
 			const meets = typeof version === "string" ? meetsMinimum(version, minimum) : undefined;
 			release = { version: typeof version === "string" ? version : undefined, meets, minimum };
 			if (meets === undefined) {

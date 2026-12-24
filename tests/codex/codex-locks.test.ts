@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { until } from "../support/kata-fixture";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, spawnCall, record, underLock, spillDir, childPre } from "./codex-host";
+import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, spawnCall, record, underLock, spillDir, childPre, lockHolder } from "./codex-host";
 
 // Many hooks contending for one session lock, and what a cut or failed lock leaves.
 
@@ -115,5 +115,83 @@ test("a lock that cannot be made for a real reason fails at once with that reaso
     const result = f.run(POLLED);
     expect(result.stderr).toMatch(/ENOTDIR|EEXIST/);
     expect(result.stderr).not.toContain("Timed out");
+  } finally { f.close(); }
+});
+
+test("an update_plan Codex accepted survives a lock it never got: the session's next hook takes it in before anything, and once", { timeout: 60000 }, async () => {
+  const f = planFixture("kept-plan-lead"), kata = stuckKata(f);
+  try {
+    const plan = (status: string) => ({ tool_input: { plan: [{ step: "Count the files", status }, { step: "Write the docs", status: "pending" }] } });
+    const tasks = (status: string) => [{ name: "Tasks", tasks: [{ content: "Count the files", status }, { content: "Write the docs", status: "pending" }] }];
+    const kept = await underLock(f, kata, "kept-plan-lead", E.planPost(plan("in_progress")));
+    expect(kept.stderr).toContain("The plan is kept for the session's next hook.");
+    const dir = path.join(f.root, "session", "kept-plan-lead.plan");
+    const [name] = readdirSync(dir), spilled = readFileSync(path.join(dir, name!), "utf8");
+    f.run(E.bashPre({ tool_input: { command: "ls" } }));
+    expect(f.state().plans).toEqual(tasks("in_progress"));
+    expect(f.state().interrupted.list).toEqual(tasks("in_progress"));
+    expect(readdirSync(dir)).toEqual([]);
+    // The same file back (a hook cut off before it removed it) changes nothing once a later list is recorded.
+    f.run(E.planPost(plan("pending")));
+    writeFileSync(path.join(dir, name!), spilled);
+    f.run(E.bashPre({ tool_input: { command: "ls" } }));
+    expect(f.state().plans).toEqual(tasks("pending"));
+    expect(readdirSync(dir)).toEqual([]);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+// No time decides this: a hook that queued for the held lock would be refused at its deadline instead of answering.
+test("running children's read-only tool calls are answered from the saved state while another hook holds the session lock", { timeout: 60000 }, async () => {
+  const f = planFixture("fan-out-lead"), kata = stuckKata(f);
+  try {
+    const lead = { session_id: "fan-out-lead", cwd: f.root };
+    const children = [["child-a", "demo_ab12"], ["child-b", "demo_cd34"]].map(([id, name]) => {
+      f.spawn(`call-${id}`, name!);
+      f.start(id!, `/root/${name}`, `t-${id}`);
+      const use = (command: string) => E.childBashPre({ agent_id: id, transcript_path: f.rollout(id!, `/root/${name}`), turn_id: `t-${id}`, tool_input: { command } });
+      // The first use is recorded, under the lock.
+      f.run(use("ls"));
+      return use;
+    });
+    const holder = await lockHolder(f, kata, "fan-out-lead");
+    try {
+      const saved = readFileSync(f.stateFile, "utf8"), asked = f.log().length;
+      const answer = (event: Record<string, unknown>) => startHook(bounded(f.env), { ...event, ...lead }).done;
+      const plain = await Promise.all(children.flatMap(use => [answer(use("ls")), answer(use("cat notes.txt"))]));
+      for (const result of plain) expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+      // The guard still judges them, on the same saved state.
+      const guarded = await answer(children[0]!('git commit -m "demo#ab12"'));
+      expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(readFileSync(f.stateFile, "utf8")).toBe(saved);
+      expect(f.log()).toHaveLength(asked);
+    } finally { holder.child.kill("SIGKILL"); await holder.done; }
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test("a child's first command is judged without the lock another hook holds, and the next hook with it records that the child ran", { timeout: 60000 }, async () => {
+  const f = planFixture("first-use-lead"), kata = stuckKata(f);
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12", "t-1");
+    const use = childPre("child-a", f.rollout("child-a", "/root/demo_ab12"), "t-1");
+    const holder = await lockHolder(f, kata, "first-use-lead");
+    try {
+      const result = await startHook(bounded(f.env), { ...use, tool_input: { command: "ls" }, session_id: "first-use-lead", cwd: f.root }).done;
+      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    } finally { holder.child.kill("SIGKILL"); await holder.done; }
+    expect(record(f, "child-a").ranTool).toBeUndefined();
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a").ranTool).toBe(true);
+    expect(readdirSync(path.join(f.root, "session", "first-use-lead.ran"))).toEqual([]);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test("a recorded plan time later than now, left by a clock since set back, does not stop a newer list", { timeout: 30000 }, () => {
+  const f = planFixture("clock-lead");
+  try {
+    f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } }));
+    writeFileSync(f.stateFile, JSON.stringify({ ...f.state(), planAt: Date.now() + 3_600_000 }));
+    f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "in_progress" }] } }));
+    expect(f.state().plans[0].tasks[0].status).toBe("in_progress");
   } finally { f.close(); }
 });

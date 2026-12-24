@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { codexReal, E, POLLED, hook, planFixture, contextOf, orderedLead } from "./codex-host";
 
 // The order of the plan, and steps waiting on a PR.
@@ -128,4 +129,34 @@ test("the Stop reminder lists the open steps in the order of the last update_pla
   const reason = JSON.parse(s.run(E.stop({ last_assistant_message: "Done for now." })).stdout).reason as string;
   expect(reason.indexOf("Deploy order-stop")).toBeGreaterThan(-1);
   expect(reason.indexOf("Deploy order-stop")).toBeLessThan(reason.indexOf("Backup order-stop"));
+});
+
+// An accepted list whose PostToolUse never got the lock, as that hook leaves it.
+const keptList = (lead: ReturnType<typeof orderedLead>, session: string, ...steps: string[]) => {
+  const dir = path.join(lead.env.PLUGIN_DATA!, "session", `${session}.plan`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "1.json"), JSON.stringify({ at: Date.now(), list: [{ name: "Tasks", tasks: steps.map(step => ({ content: `${step} ${session}`, status: "pending" })) }] }));
+};
+const made = async (session: string) => (await real.run(["list", "--agent", "--all"], real.cwd, undefined, real.env)).stdout.includes(`Added later ${session}`);
+
+for (const [event, run] of [["Stop", () => E.stop()], ["SessionEnd", () => E.end()]] as const) {
+  test(`${event} sends Kata the kept list before it judges the plan`, { timeout: 60000 }, async () => {
+    const session = `kept-${event.toLowerCase()}`, lead = orderedLead(real, session);
+    lead.send("First step");
+    keptList(lead, session, "First step", "Added later");
+    lead.run(run());
+    expect(await made(session)).toBe(true);
+  });
+}
+
+test("a fork takes the list its source kept, and leaves the source its file", { timeout: 60000 }, () => {
+  const source = "kept-source", lead = orderedLead(real, source);
+  lead.send("First step");
+  keptList(lead, source, "First step", "Added later");
+  const transcript = path.join(real.scratch, "kept-fork-rollout.jsonl");
+  writeFileSync(transcript, `${JSON.stringify({ type: "session_meta", payload: { id: "kept-fork", forked_from_id: source } })}\n`);
+  hook(real.cwd, lead.env, { ...E.start({ transcript_path: transcript }), session_id: "kept-fork", cwd: real.cwd });
+  const forked = JSON.parse(readFileSync(path.join(lead.env.PLUGIN_DATA!, "session", "kept-fork.json"), "utf8"));
+  expect(forked.plans[0].tasks).toHaveLength(2);
+  expect(existsSync(path.join(lead.env.PLUGIN_DATA!, "session", `${source}.plan`, "1.json"))).toBe(true);
 });

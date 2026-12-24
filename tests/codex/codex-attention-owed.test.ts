@@ -4,7 +4,7 @@ import { fileStore } from "../../plugins/codex/core/file-session";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { codexReal, E, CONFIGURED_HOME, hook, planFixture, hookStatus, attentionCalls, suppliedLead, recordOf, runAs, statusOf, endCalls, flag, idleFor, contextOf } from "./codex-host";
+import { codexReal, E, CONFIGURED_HOME, hook, planFixture, hookStatus, attentionCalls, suppliedLead, recordOf, runAs, statusOf, endCalls, flag, idleFor, contextOf, askVersionAgain } from "./codex-host";
 
 // The attention sweep under limits, locks, slow or unreachable Kata, and what status says of it.
 
@@ -296,6 +296,7 @@ test("a SessionEnd whose Kata version check is slow counts its end as unreachabl
     record.entries[0].ending = { at: Date.now(), attempts: 2 };
     writeFileSync(file, JSON.stringify(record));
     writeFileSync(path.join(f.root, "slow-version"), "5");
+    askVersionAgain(f.root);
     const ended = f.run(E.end());
     expect(ended.status).toBe(0);
     expect(recordOf(f.root, "slow-probe")).toBeUndefined();

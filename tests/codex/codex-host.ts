@@ -252,6 +252,9 @@ export const statusOf = (f: { root: string; env: NodeJS.ProcessEnv }) => spawnSy
 
 export const endCalls = (root: string) => attentionCalls(root).filter(call => call.split(" ")[4] === "end");
 
+// The hooks keep a proved Kata release for its executable until the file changes: a test that changes what the fake answers `version` touches it.
+export const askVersionAgain = (root: string) => { const later = new Date(Date.now() + 60_000); utimesSync(path.join(root, "kata"), later, later); };
+
 export const flag = (root: string, name: string, on: boolean) => { if (on) writeFileSync(path.join(root, name), ""); else rmSync(path.join(root, name), { force: true }); };
 
 // A session that ran its last hook `hours` ago: its state file and its entries' start are moved back, and the record file with them.

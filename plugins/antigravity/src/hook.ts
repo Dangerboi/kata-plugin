@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { hostSettings } from "../core/settings";
 import { LIMITS } from "../core/limits";
 import type { KataCore } from "../core/core-api";
-import { dataRoot, fileCore, fileStore, type FileCore, type FileState } from "../core/file-session";
+import { dataRoot, fileCore, fileStore, namesKata, versionCache, type FileCore, type FileState } from "../core/file-session";
 import { inboxSection, PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
@@ -156,6 +156,14 @@ export type HandleOptions = { budgetMs?: number; now?: () => number; spawnPendin
 
 type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; files: FileCore; rootId: string; claim: Claim; child?: string };
 
+// Whether the event needs nothing of Kata: a tool call that neither writes the lead's plan nor starts a subagent, and runs no command that names Kata.
+function asksNothing(event: HookEvent): boolean {
+	const name = event.toolCall?.name;
+	if ((event.hookEventName !== "PreToolUse" && event.hookEventName !== "PostToolUse") || name === "invoke_subagent" || taskFile(event)) return false;
+	const command = event.toolCall?.args?.CommandLine;
+	return name !== "run_command" || (typeof command === "string" && !namesKata(command, settings.executable));
+}
+
 // Waits, outside the lock, for the lead's PostToolUse to bind this child: through its root's state, or every root's pending spawns when its events name no root.
 async function awaitSpawn(event: HookEvent, id: string, { now, spawnPending }: Claim): Promise<void> {
 	for (const deadline = now() + SPAWN_TTL; now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
@@ -180,7 +188,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		let released = false;
 		const file = fileCore({
 			state,
-			host: { exec: (...args) => released ? Promise.reject(new Error("the session lock was released")) : execKata(...args) },
+			host: { exec: (...args) => released ? Promise.reject(new Error("the session lock was released")) : execKata(...args), versions: versionCache(store()) },
 			save: async entries => { state.entries = entries; },
 			settings,
 			options: { perEventProcess: true, mirror: true, wholeList: true, wording: WORDING },
@@ -192,13 +200,17 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		const wait = claim.startWait ? claim.startWait(core) : LIMITS.fileStartWaitAntigravityMs;
 		// agy sends no SessionStart, so a conversation opens at its lead's first event and the first after an idle gap.
 		const opening = !child && !claim.startWait && (state.seen === undefined || claim.now() - state.seen > RESUME_GAP_MS);
-		if (wait !== null) await core.session.start(ctx, { wait, ...opening ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, deadline - claim.now() - 3_000) } : {} }).catch(file.debug);
+		// A plain tool call of a lead whose conversation is open works from the saved state; a child is plain once it is known, assigned and running.
+		const agent = child ? root.delegates.agent(child) : undefined;
+		let plain = !opening && asksNothing(event) && (!child || (!!agent && !agent.finished && !agent.unassigned));
+		if (plain && !child) plain = await root.session.restore(ctx).catch(error => { file.debug(error); return false; });
+		if (wait !== null && !plain) await core.session.start(ctx, { wait, ...opening ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, deadline - claim.now() - 3_000) } : {} }).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later. A drain is no event of the lead's.
 		const now = claim.now();
 		const drain = !!claim.startWait;
 		if (!drain && state.seen !== undefined && now - state.seen > RESUME_GAP_MS) state.hookRead = state.hookTried = undefined;
 		if (!drain) state.seen = now;
-		if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
+		if (!drain && !child && !plain && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
 			state.hookTried = now;
 			// With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report; a payload without rootConversationId gets nothing supplied, so it is told as with the switch off.
 			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE, status: "" }).catch(file.debug)]);

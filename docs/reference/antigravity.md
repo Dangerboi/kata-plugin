@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: omp/claude-sonnet-5-5, at: "2026-12-24T01:00:00Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-24T02:26:42Z" }
 ---
 
 # Antigravity CLI
@@ -33,6 +33,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines, bare 
 
 ## Shell and repository writes
 
+- A tool call that writes no `task.md`, starts no subagent and runs no command naming `kata` or the configured executable asks Kata nothing: the hook restores the saved session, so the ref guard, the folder notes and the command route work from what was last saved, and deferred closes and parent checks wait for the next prompt, plan write, Kata command or `Stop`. The first event of a conversation and the first after an idle gap still ask, as does a saved claim still to qualify or a plan a claim moved, and a subagent that is unknown, restarted or not yet assigned. A plan moved in Kata since the last event that asked is not known to the ref guard until one asks again. The `kata version` check is kept for 10 minutes for the executable's path, size and modification time, so a version-manager shim whose Kata changed keeps the earlier release that long.
 - `run_command`: a `kata close` gets the conversation's transcript pair (`KATA_TRANSCRIPT_AGENT=antigravity`); a child's Kata commands are pinned to its teammate. `PostToolUse` reads the exit code from the `Command exited with code N.` line of `result` (agy leaves `error` empty when a command fails); without that line the result proves nothing.
 - A Git commit, merge, tag or notes message, or a `write_file`/`edit_file` into the workspace, that names a Kata ref the session knows is refused.
 
