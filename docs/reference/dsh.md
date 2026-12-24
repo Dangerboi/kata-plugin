@@ -2,14 +2,14 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T19:47:45Z" }
 ---
 
 # dsh reference
 
 Terms are defined in the [glossary](../../GLOSSARY.md).
 
-Verified against dsh 0.2.3-alpha.4: the host behavior this page describes (event names, payload shapes, the sandbox, the plugin manager) was checked against that release and a later dsh may have drifted. The plugin is also typechecked against the `@deepseek-ai` packages at exactly that version. Why the adapter is native and does not go through dsh's hook bridges is in [#144](https://github.com/Dangerboi/kata-plugin/issues/144).
+The host behavior this page describes (event names, payload shapes, the sandbox, the plugin manager) was checked in detail against dsh 0.2.3-alpha.4, and a later dsh may have drifted. The live smoke and the typecheck against the `@deepseek-ai` packages run on the tested version in [Compatibility](../how-to/install.md#compatibility). Why the adapter is native and does not go through dsh's hook bridges is in [#144](https://github.com/Dangerboi/kata-plugin/issues/144).
 
 Package: `@dangerboi/kata-dsh` on npm; a checkout of this repository installs too. Source entry: `plugins/dsh/src/kata.ts`, built to `lib/kata.js` (`bun run build` in `plugins/dsh`, and by the package's `prepack`), which the package's `main` and `exports` name; the npm package ships only the built file. Needs dsh and Kata at the versions in [compatibility](../how-to/install.md#compatibility), Kata checked before CLI use (see [runtime compatibility](../how-to/install.md#runtime-compatibility)). It is a Cordis plugin named `kata`: dsh calls its `apply` with the plugin row's `config` and injects the `subprocess`, `storageDomain`, `systemPrompt`, `commands` and `agents` services. The package declares its bundle layer (`dsh.bundle.patch`), so `dsh plugin add @dangerboi/kata-dsh` (or `dsh plugin add <path to plugins/dsh>` for a checkout, which it links) installs it into a profile (dsh's plugin manager runs `pnpm add`, so pnpm must be on `PATH`); see [install](../how-to/install.md#dsh).
 
