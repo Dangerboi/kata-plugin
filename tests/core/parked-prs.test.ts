@@ -661,7 +661,7 @@ test("replacing the plan leaves a task waiting on its PR open and tells the lead
   const replaced = await a.core.todo.apply(a.ctx, "init", { items: ["The new plan"], replace: true });
   expect(replaced.failed, replaced.text).toBeFalsy();
   expect((await show(ref)).issue.status).toBe("open");
-  expect((await show(ref)).issue.metadata).toEqual(before);
+  expect((await show(ref)).issue.metadata).toEqual({ ...before, "todo.left_out": "true" });
   expect(replaced.text).toContain(`${ref} ("Waits through a new plan")`);
 });
 

@@ -105,6 +105,10 @@ export type Memory = {
 	// Qualified refs the lead was told to claim (its Kata page assigned them to it): the claim is the lead's own work, never the plan parent, whatever the plan holds. Memory only, like `claimNotes`.
 	// Saved in the snapshot for a resumed lead, as `unqualified` is: a host that runs one process per hook needs it in the hook that claims.
 	hinted: Set<string>;
+	// Pending phase link entries a read showed done (see `doneEntries`), which no write holds: saved in the snapshot.
+	linkNotes: Set<string>;
+	// Phase link writes Kata refused: not tried again by this process. Never saved, as the reason may pass.
+	linkRefused: Set<string>;
 	// Bare ids the plan keeps its parent against whose qualifying pin had not answered when the process that claimed them stopped waiting, by `folder\0id`. Saved in the snapshot: a later process pins them again and tells the claim.
 	unqualified: Map<string, SavedClaim>;
 	// The record of each key of `unqualified` whose claim step is queued or running in this process: the step finishes its own record, and a hook's keep leaves it alone. Never saved.
@@ -134,10 +138,12 @@ export type Memory = {
 	closes: number;
 	stopOps: number;
 	deferredDone: Map<string, number>;
+	// The phases of the list a mirrored host last sent, in its order.
+	listPhases?: string[];
 };
 
 export const newMemory = (): Memory => ({
-	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), unqualified: new Map(), stepping: new Map(),
+	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), linkNotes: new Set(), linkRefused: new Set(), unqualified: new Map(), stepping: new Map(),
 	planned: false, names: new Set(), lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	closes: 0, stopOps: 0, deferredDone: new Map(),
 });
@@ -157,8 +163,9 @@ export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new S
 // What one todo call tallies as it runs, for its result: the tickets it plans as items (an item citing one is no cite), and the plan tasks it closed or
 // deferred as wontfix (a drop or rm that did, says what else a close can cite).
 // `reasonInTask`: `task` is `/todo block`'s argument, with the reason still in it.
-export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number; reasonInTask?: boolean };
-export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
+// `lines`: `Kata:` lines this call's own result carries.
+export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number; lines: string[]; reasonInTask?: boolean; user?: boolean };
+export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0, lines: [] });
 
 // A close Kata deferred (its throttle) or the plugin holds: the call that made it is no failure, and the plugin closes the item later.
 export class ClosePending extends Error {}

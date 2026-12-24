@@ -1,4 +1,4 @@
-import { CLAIM_SHAPE, listRules, OWN_LIST_WORDING, wontfixCommand, type ToolWording } from "../core/wording";
+import { CLAIM_SHAPE, listRules, OWN_LIST_WORDING, prException, wontfixCommand, type ToolWording } from "../core/wording";
 import { shellRef } from "../core/refs";
 
 // `update_plan` takes the whole list, items `{step, status}`, and no other parameter, so the advice names Kata commands for a close, a drop, a takeover.
@@ -8,7 +8,7 @@ const KEEP_OR_WONTFIX = `Keep the steps in the list, or close their issues with 
 const delegate = (trackFree: boolean) => `Delegate: put the work in the list. If the spawn tool has \`task_name\`, set it to the item's ref with every character other than a lowercase letter or digit written as \`_\` (\`kata-plugin#ab12\` becomes \`kata_plugin_ab12\`); ${trackFree ? "any other name becomes a new plan item. Without `task_name` the delegate" : "a delegate under any other name, or without `task_name`,"} has no issue: you keep it, get its answer, and its report is posted on the plan parent too. The message is encrypted.`;
 
 // A regular step whose work is done and only review or merge remains: the PR URL is saved first, then the step is sent completed; the issue stays open until the merge.
-const PR_EXCEPTION = (ref: string) => `Exception: for a regular step where only review or merge remains, first run \`kata meta set ${shellRef(ref)} work.pr_url <url>\` for its PR, then send the step completed; its issue stays open until the PR merges.`;
+const PR_EXCEPTION = prException("step", "send the step completed");
 
 export const wordingFor = (trackFree: () => boolean): ToolWording => ({
 	...OWN_LIST_WORDING,

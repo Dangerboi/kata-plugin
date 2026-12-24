@@ -136,10 +136,11 @@ describe("diffTodoList", () => {
 
 	test("blocked item transitions", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "old" }];
-		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "new text" }])).toEqual([]);
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "new text" }])).toEqual([{ op: "block", task: "a", reason: "new text" }]);
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "old" }])).toEqual([]);
 		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([{ op: "unblock", task: "a" }, { op: "start", task: "a" }]);
 		expect(ops(plan, [{ content: "a", status: "pending" }])).toEqual([{ op: "unblock", task: "a" }]);
-		expect(ops(plan, [{ content: "a", status: "pending", blocker: "w" }])).toEqual([]);
+		expect(ops(plan, [{ content: "a", status: "pending", blocker: "w" }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
 	});
 
 	test("a missing open item is refused by who added it", () => {
@@ -197,7 +198,7 @@ const incomingArb = fc.uniqueArray(fc.constantFrom(...CONTENTS), { maxLength: 6 
 const acceptedArb = fc.subarray(CONTENTS).map(list => new Set(list));
 
 // The meaning of each op (the status its task ends in), applied to the plan the way the core names tasks: by ref, else by a content only one task has.
-const STATUS_OF: Record<ListOp["op"], PlanItem["status"]> = { append: "pending", start: "in_progress", done: "completed", drop: "abandoned", block: "blocked", unblock: "pending" };
+const STATUS_OF: Record<ListOp["op"], PlanItem["status"]> = { append: "pending", start: "in_progress", done: "completed", drop: "abandoned", block: "blocked", unblock: "pending", park: "pending" };
 const applyOps = (plan: PlanItem[], list: readonly ListOp[]): PlanItem[] => {
 	const next = plan.map(t => ({ ...t }));
 	for (const o of list) {
@@ -212,6 +213,73 @@ const applyOps = (plan: PlanItem[], list: readonly ListOp[]): PlanItem[] => {
 	}
 	return next;
 };
+
+// What each item state asks for when the list sends each status: the ops, or `null` for a refused list.
+describe("diffTodoList over item state and sent status", () => {
+	const proof = { message: LONG, evidence: ["test:bun test"] };
+	const sent: Record<ListStatus, ListItem> = { pending: { content: "a", status: "pending" }, in_progress: { content: "a", status: "in_progress" }, completed: { content: "a", status: "completed", ...proof }, cancelled: { content: "a", status: "cancelled", reason: "not needed" } };
+	const append: ListOp = { op: "append", items: ["a"] }, start: ListOp = { op: "start", task: "a" }, unblock: ListOp = { op: "unblock", task: "a" };
+	const done: ListOp = { op: "done", task: "a", ...proof }, drop: ListOp = { op: "drop", task: "a", message: "not needed" };
+	const states: [string, PlanItem[], Record<ListStatus, ListOp[] | null>][] = [
+		["new", [], { pending: [append], in_progress: [append, start], completed: [append, done], cancelled: null }],
+		["pending", [{ content: "a", status: "pending" }], { pending: [], in_progress: [start], completed: [done], cancelled: [drop] }],
+		["handed back", [{ content: "a", status: "pending", handedBack: true }], { pending: [], in_progress: [start], completed: [done], cancelled: [drop] }],
+		["in progress", [{ content: "a", status: "in_progress" }], { pending: null, in_progress: [], completed: [done], cancelled: [drop] }],
+		["blocked", [{ content: "a", status: "blocked", blocker: "w" }], { pending: [unblock], in_progress: [unblock, start], completed: [done], cancelled: [drop] }],
+		["completed", [{ content: "a", status: "completed" }], { pending: null, in_progress: null, completed: [], cancelled: null }],
+		["cancelled", [{ content: "a", status: "abandoned" }], { pending: null, in_progress: null, completed: null, cancelled: [] }],
+	];
+	for (const [state, plan, expected] of states) for (const status of Object.keys(sent) as ListStatus[]) {
+		test(`${state} sent ${status}`, () => {
+			const result = diffTodoList(plan, none, [sent[status]]);
+			expect("ops" in result ? result.ops : null).toEqual(expected[status]);
+		});
+	}
+
+	const URL = "https://github.com/o/r/pull/9", OTHER = "https://github.com/o/r/pull/3", rendered = `Waiting on review of ${URL}: r1`;
+	const plain: PlanItem = { content: "a", status: "blocked", blocker: "r1" }, held: PlanItem = { content: "a", status: "blocked", blocker: rendered, pr: URL };
+	const block = (reason: string, evidence?: string[], task = "a"): ListOp => ({ op: "block", task, reason, ...(evidence ? { evidence } : {}) });
+	const blockers: [string, PlanItem[], string, string[] | undefined, ListOp[]][] = [
+		["the same reason", [plain], "r1", undefined, []],
+		["the placeholder a reasonless block reads as", [{ content: "a", status: "blocked" }], "blocked", undefined, []],
+		["a changed reason", [plain], "r2", undefined, [block("r2")]],
+		["the rendered text of a PR hold", [held], rendered, undefined, []],
+		["the bare reason of a PR hold", [held], "r1", undefined, []],
+		["a changed reason of a PR hold, which keeps the PR", [held], "r2", undefined, [block("r2", [`pr:${URL}`])]],
+		["a changed reason behind the rendered prefix", [held], `Waiting on review of ${URL}: r2`, undefined, [block("r2", [`pr:${URL}`])]],
+		["the echo with another PR", [{ ...held, blocker: `Waiting on review of ${OTHER}: r1`, pr: OTHER }], `Waiting on review of ${OTHER}: r1`, [`pr:${URL}`], [block("r1", [`pr:${URL}`])]],
+		["the echo of a PR hold one open copy lacks", [{ ...held, ref: "p#1" }, { content: "a", status: "pending", ref: "p#2" }], rendered, [`pr:${URL}`], [block("r1", [`pr:${URL}`], "p#2")]],
+		["a new PR over a copy that is pending", [{ ...plain, ref: "p#1" }, { content: "a", status: "pending", ref: "p#2" }], "r1", [`pr:${URL}`], [block("r1", [`pr:${URL}`], "p#1"), block("r1", [`pr:${URL}`], "p#2")]],
+	];
+	blockers.push(["a blocker over a started copy, which reaches the blocked copy too", [{ ...plain, ref: "p#1" }, { content: "a", status: "in_progress", ref: "p#2" }], "r2", undefined, [block("r2", undefined, "p#1"), block("r2", undefined, "p#2")]]);
+	test.each(blockers)("%s", (_name, plan, blocker, evidence, expected) => {
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker, ...(evidence ? { evidence } : {}) }])).toEqual(expected);
+	});
+
+	test("a malformed or doubled pr: refuses the whole list before any op, naming the item", () => {
+		for (const evidence of [["pr:not-a-url"], [`pr:${URL}`, `pr:${OTHER}`]]) {
+			const result = refusal([{ content: "a", status: "pending" }], [{ content: "a", status: "cancelled", reason: "not needed" }, { content: "b", status: "in_progress", blocker: "review", evidence }]);
+			refusedWith(result.problems, '"b"', "at most one pr:");
+		}
+	});
+
+	test("an item marked to wait on its PR is parked, also without proof", () => {
+		expect(ops([{ content: "a", status: "pending", prUrl: URL }], [{ content: "a", status: "completed", onPr: true }])).toEqual([{ op: "park", task: "a" }]);
+	});
+});
+
+describe("what the plan already shows is refused before the first write", () => {
+	test("a change of a task a subagent holds", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "in_progress", ref: "p#a", delegated: true }];
+		for (const item of [{ content: "a", status: "completed", message: LONG, evidence: ["e"] }, { content: "a", status: "cancelled", reason: "why" }, { content: "a", status: "in_progress", blocker: "w" }] satisfies ListItem[])
+			refusedWith(refusal(plan, [item, { content: "new", status: "pending" }]).problems, "delegated as p#a");
+		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([]);
+	});
+	test("a ticket item cancelled with a close reason", () => {
+		const content = "p#abcd: ship it";
+		refusedWith(refusal([{ content, status: "pending", ref: "p#abcd", ticket: true }], [{ content, status: "cancelled", reason: "why", evidence: ["superseded-by:p#efgh"] }]).problems, content, "p#abcd");
+	});
+});
 
 describe("a content that appears in several plan tasks", () => {
 	const twice = (a: PlanItem["status"], b: PlanItem["status"]): PlanItem[] => [{ content: "t", ref: "p#1", status: a }, { content: "t", ref: "p#2", status: b }];

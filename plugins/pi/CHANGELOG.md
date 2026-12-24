@@ -24,6 +24,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - An item that somebody else owns stays in the plan with its owner's name, out of the reminders and automatic starts. The agent can start others, may leave it out of its list, and is not told to close it. The plan's parent stays open until it is closed, and such an item does not keep the plan from moving on. Thanks to @salmonumbrella ([#743](https://github.com/Dangerboi/kata-plugin/issues/743), [#812](https://github.com/Dangerboi/kata-plugin/issues/812)).
 - Todo ops act on a task only by its whole title or its ref: part of a title is refused with the closest titles. A call that names its task in another argument (`items`, `ref`, `content`) is refused, a `phase` limits the match, and a block with only a phase needs exactly one task in progress there. Thanks to @salmonumbrella ([#705](https://github.com/Dangerboi/kata-plugin/issues/705), [#710](https://github.com/Dangerboi/kata-plugin/issues/710), [#559](https://github.com/Dangerboi/kata-plugin/issues/559), [#578](https://github.com/Dangerboi/kata-plugin/issues/578)).
 - `/todo block <task>` blocks the task it names; a reason goes after `--`. Thanks to @salmonumbrella ([#718](https://github.com/Dangerboi/kata-plugin/issues/718)).
+- Inserting, reordering or removing phases rebuilds the blockers the plugin put between them, in the order the plan was submitted. Blockers you add stay, and one you remove during the session is not put back. Thanks to @salmonumbrella ([#610](https://github.com/Dangerboi/kata-plugin/issues/610)).
 
 ### Fixed
 
@@ -57,6 +58,14 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The reason of a dropped item no longer ends in two full stops in the texts the plugin writes. Thanks to @salmonumbrella ([#791](https://github.com/Dangerboi/kata-plugin/issues/791)).
 - The note that a cited test never succeeded is right for tests run in a subshell, quoted or continued over lines, and silent when the plugin could not keep a long command. A run in one folder no longer stands for a test cited in another. Thanks to @salmonumbrella ([#567](https://github.com/Dangerboi/kata-plugin/issues/567), [#684](https://github.com/Dangerboi/kata-plugin/issues/684), [#765](https://github.com/Dangerboi/kata-plugin/issues/765)).
 - A `done` that cites a test the plugin never saw succeed says so, as a `kata close` in the shell does. Thanks to @salmonumbrella ([#568](https://github.com/Dangerboi/kata-plugin/issues/568)).
+- `init` and `done` start a task by themselves only when it can start: not one that is marked someday, scheduled for later or blocked by an open task. The result says what the next task waits on. Thanks to @salmonumbrella ([#562](https://github.com/Dangerboi/kata-plugin/issues/562), [#744](https://github.com/Dangerboi/kata-plugin/issues/744)).
+- A `done` that changes nothing starts nothing, and an automatic start that Kata refuses no longer makes the `done` look failed. Thanks to @salmonumbrella ([#582](https://github.com/Dangerboi/kata-plugin/issues/582), [#744](https://github.com/Dangerboi/kata-plugin/issues/744)).
+- A refused `start` leaves the task in progress as it was. Thanks to @salmonumbrella ([#581](https://github.com/Dangerboi/kata-plugin/issues/581)).
+- Replacing a plan, or finishing, dropping or removing several tasks at once, checks ownership and open sub-issues before it changes anything. Thanks to @salmonumbrella ([#615](https://github.com/Dangerboi/kata-plugin/issues/615)).
+- With Kata's close throttle on, a delayed close no longer stops the closes after it, and is reported as delayed instead of refused or left out. Thanks to @salmonumbrella ([#768](https://github.com/Dangerboi/kata-plugin/issues/768), [#769](https://github.com/Dangerboi/kata-plugin/issues/769)).
+- Finishing an item of a ticket that has an open sub-issue outside the plan says that the ticket stays open, and which sub-issue holds it. Thanks to @salmonumbrella ([#754](https://github.com/Dangerboi/kata-plugin/issues/754)).
+- The comment of a `done` that closes a ticket is written with the close, so a refused close leaves none; an item started again posts a new comment. Thanks to @salmonumbrella ([#603](https://github.com/Dangerboi/kata-plugin/issues/603), [#604](https://github.com/Dangerboi/kata-plugin/issues/604)).
+- A close that was put off is dropped when the issue's title or description has changed since, the agent is told of every close that is dropped, and the count of failed attempts survives a restart. Thanks to @salmonumbrella ([#542](https://github.com/Dangerboi/kata-plugin/issues/542), [#683](https://github.com/Dangerboi/kata-plugin/issues/683), [#774](https://github.com/Dangerboi/kata-plugin/issues/774)).
 
 #### Delegates
 
@@ -73,6 +82,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A subagent's `kata inbox` reads its own address, and its reads with `--all` or `--project-id` run without an added `--project` or `--workspace`. Thanks to @salmonumbrella ([#799](https://github.com/Dangerboi/kata-plugin/issues/799), [#813](https://github.com/Dangerboi/kata-plugin/issues/813)).
 - "Leave every (or any, or all) Kata issue open" in a subagent's task keeps its issue open, as "leave the Kata issue open" does. Thanks to @salmonumbrella ([#551](https://github.com/Dangerboi/kata-plugin/issues/551)).
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
+- A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 
 #### Inbox and attention
 

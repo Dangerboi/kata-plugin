@@ -18,7 +18,8 @@ import { BODY_NO_AUTO_PARENT, endedParentAttention, explicitParentKeepsLine, INI
 
 // What one `todo` op takes: the tool's input (`TODO_SCHEMA`), checked before it gets here.
 export type PlanParams = {
-	op: (typeof TODO_OPS)[number];
+	// `park` comes from a host's list (`TodoApi.park`), never from the tool.
+	op: (typeof TODO_OPS)[number] | "park";
 	task?: string; phase?: string; items?: string[]; list?: { phase: string; items: string[] }[];
 	reason?: string; ref?: string; workspace?: string; replace?: boolean; takeover?: boolean; message?: string; body?: string; evidence?: string[];
 };
@@ -129,12 +130,12 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 
 	const flagKey = (task: Task) => `${namespace}-done:${digest(task.ticket!, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
 	const noteKey = (task: Task, verb: string) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket!, task.phase, task.content, String(task.again ?? task.at ?? 0))}:${verb}`;
-	// The done note has one key per item, and its body carries the evidence: a retry after a refused close with other evidence answers `idempotency_mismatch`.
-	// The item is already noted then, and the retry goes on to the close.
+	// The done note has one key per run of an item, and its body carries the evidence: a retry with other evidence answers `idempotency_mismatch`.
+	// The item is already noted then, and the retry goes on.
 	const note = (job: Job, task: Task, verb: string, body: string, cwd: string) => kata.run(job, ["comment", task.ticket!, "--idempotency-key", noteKey(task, verb), "--body", body], cwd)
 		.catch(error => { if (verb === "done" && isKataCode(error, "idempotency_mismatch")) return ""; throw error; });
 	// An item that starts or pauses again is done afresh the next time: its done and notice keys are cleared, so the second done takes the whole path
-	// (its comment keeps its key: the same item's second done comment would repeat the first).
+	// (its comment keeps its key unless the engine gives the item a new stamp, as it does where the comment carries evidence).
 	function unflag(task: Task): void {
 		const flag = flagKey(task), mem = memory();
 		mem.flagged.delete(`${flag}:true`); mem.flagged.delete(`${flag}:false`);
@@ -313,7 +314,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			for (const task of left) {
 				try { await d.remove(job, task, { message: replacedByPlanMessage({ project: to.project, parent: made }) }, oldWorkspace); }
 				catch (error) {
-					if (error instanceof ClosePending) continue;
+					if (error instanceof ClosePending) { failed.push(error.message); continue; }
 					debug(error);
 					failed.push(movedLeftFailedLine(made, task.ref, task.content, messageOf(error)));
 				}

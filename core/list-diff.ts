@@ -1,19 +1,22 @@
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
-import { proofProblem } from "./model";
+import { proofProblem, citedClose, docbankSelector, parkedPr, waitingOnReviewReason } from "./model";
 import { isStructuredRef } from "./refs";
+import { messageOf } from "./platform";
 import { OPEN, type Status } from "./status";
-import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
+import { delegatedDoneLine, delegatedTicketLine, EMPTY_DOCBANK, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 export type ListStatus = (typeof LIST_STATUSES)[number];
-export type ListItem = { content: string; status: ListStatus; message?: string; evidence?: string[]; reason?: string; blocker?: string };
+// `onPr`: completed without proof, on a task whose PR is not merged: it is parked on the merge (dsh, whose items carry no proof).
+export type ListItem = { content: string; status: ListStatus; message?: string; evidence?: string[]; reason?: string; blocker?: string; onPr?: true };
 export type ListOp =
 	| { op: "append"; items: string[] }
 	| { op: "start"; task: string }
 	| { op: "done"; task: string; message: string; evidence: string[] }
 	| { op: "drop"; task: string; message: string; evidence?: string[] }
 	| { op: "block"; task: string; reason: string; evidence?: string[] }
+	| { op: "park"; task: string }
 	| { op: "unblock"; task: string };
 type ListView = { content: string; status: ListStatus; blocker?: string };
 
@@ -51,11 +54,41 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	const finish = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
 		const missing = proofMissing(item, cited);
 		if (missing) problems.push(missing);
+		else if (item.evidence!.some(e => docbankSelector(e) === "")) problems.push(`"${item.content}": ${EMPTY_DOCBANK}`);
 		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message: item.message!, evidence: item.evidence!.filter(e => e.trim()) });
 	};
 	const cancel = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
-		if (!item.reason?.trim()) problems.push(listCancelNeedsReason(item.content));
-		else for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
+		if (!item.reason?.trim()) { problems.push(listCancelNeedsReason(item.content)); return; }
+		let cited: ReturnType<typeof citedClose>;
+		try { cited = citedClose(item.evidence); }
+		catch (error) { problems.push(`"${item.content}": ${messageOf(error)}`); return; }
+		// A ticket item's drop only comments on its ticket, so a close reason it cites cannot take effect.
+		const ticket = copies.find(t => t.ticket);
+		if (cited && ticket) { problems.push(`"${item.content}": ${ticketDropCitedLine(ticket.ref!, cited, cited.ref)}`); return; }
+		for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
+	};
+	// The PR a blocked item's evidence cites; false: its `pr:` entries are malformed, which is a problem of the list.
+	const citedPr = (item: ListItem): string | undefined | false => {
+		try { return parkedPr(item.evidence); }
+		catch (error) { problems.push(`"${item.content}": ${messageOf(error)}`); return false; }
+	};
+	// The blocks an item with a blocker asks for. The list reads a blocked task back with the reason the plugin rendered, so that echo changes
+	// nothing by itself; a PR hold reaches every open copy.
+	const block = (item: ListItem, blocker: string, current: PlanItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
+		const pr = citedPr(item);
+		if (pr === false) return;
+		const cited = item.evidence?.filter(e => e.trim());
+		const blocked = current.status === "blocked", echo = blocked && blocker === (current.blocker || "blocked");
+		const rendered = current.pr ? waitingOnReviewReason(current.pr) : undefined;
+		const reason = rendered && blocker === rendered ? "" : rendered && blocker.startsWith(`${rendered}: `) ? blocker.slice(rendered.length + 2) : blocker;
+		for (const copy of copies) {
+			const on = pr ?? copy.pr;
+			const changed = !echo && copy.blocker !== (on ? waitingOnReviewReason(on, reason || undefined) : reason);
+			if (copy.status === "blocked" ? !changed && !(pr && pr !== copy.pr) : !pr && blocked) continue;
+			// A block without the PR would end the wait on it, so a new reason names it again.
+			const evidence = !pr && copy.pr ? [`pr:${copy.pr}`] : cited;
+			for (const task of names(item, [copy], all)) blocks.push({ op: "block", task, reason, ...(evidence?.length ? { evidence } : {}) });
+		}
 	};
 
 	for (const item of incoming) {
@@ -63,9 +96,6 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (seen.has(item.content)) { problems.push(listRepeatedItem(item.content)); continue; }
 		seen.add(item.content);
 		const blocker = item.blocker?.trim() ? item.blocker : undefined;
-		// The evidence a blocked item carries (a `pr:<url>` parks it on that PR); the core reads only that kind of it.
-		const cited = item.evidence?.filter(e => e.trim());
-		const parked = cited?.length ? { evidence: cited } : {};
 		const all = known.get(item.content);
 
 		if (!all) {
@@ -77,7 +107,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
 			if (item.status === "completed") finish(item, fresh, fresh);
-			else if (blocker) blocks.push({ op: "block", task: item.content, reason: blocker, ...parked });
+			else if (blocker) block(item, blocker, fresh[0]!, fresh, fresh);
 			else if (item.status === "in_progress") starts.push({ op: "start", task: item.content });
 			continue;
 		}
@@ -104,6 +134,10 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			continue;
 		}
 		const copies = all.filter(t => OPEN.has(t.status) && !t.owner);
+		if (item.status === "completed" && item.onPr) {
+			for (const task of names(item, copies.filter(t => t.prUrl && (t.status === "blocked" || !t.waits)), all)) closes.push({ op: "park", task });
+			continue;
+		}
 		if (item.status === "completed") {
 			// The proof resent with a reopened task is the one its earlier close already took.
 			if (copies.some(t => t.reopened)) problems.push(listItemReopened(item.content));
@@ -113,18 +147,10 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (item.status === "cancelled") { cancel(item, copies, all); continue; }
 
 		const ofStatus = (...statuses: Status[]) => copies.filter(t => statuses.includes(t.status));
-		if (current.status === "blocked") {
-			if (item.status === "in_progress") {
-				if (!blocker) {
-					for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
-					for (const task of names(item, ofStatus("blocked", "pending"), all)) starts.push({ op: "start", task });
-				// A blocked item sent with a PR it is not parked on yet is parked on it now; the same blocker alone changes nothing.
-				} else if (cited?.some(e => e.trim().startsWith("pr:")) && !cited.some(e => e.trim().startsWith("pr:") && e.trim().slice("pr:".length).trim() === current.pr)) {
-					for (const task of names(item, ofStatus("blocked"), all)) blocks.push({ op: "block", task, reason: blocker, ...parked });
-				}
-			} else if (!blocker) for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
-		} else if (blocker) {
-			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker, ...parked });
+		if (blocker) block(item, blocker, current, ofStatus("pending", "in_progress", "blocked"), all);
+		else if (current.status === "blocked") {
+			for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
+			if (item.status === "in_progress") for (const task of names(item, ofStatus("blocked", "pending"), all)) starts.push({ op: "start", task });
 		} else if (current.status === "pending") {
 			if (item.status === "in_progress") for (const task of names(item, copies, all)) starts.push({ op: "start", task });
 		} else if (item.status === "pending") {
@@ -138,6 +164,16 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner || t.waits) continue;
 		reported.add(t.content);
 		problems.push(listItemMissing(t.content, accepted.has(t.content)));
+	}
+
+	// What the core would refuse part way through: a change of a task a subagent holds. A ticket item's start stays pending instead (see `applyList`).
+	for (const op of [...closes, ...unblocks, ...blocks, ...starts]) {
+		if (op.op === "append") continue;
+		const task = plan.find(t => t.delegated && (t.ref === op.task || t.content === op.task));
+		if (!task) continue;
+		if (task.ticket && op.op === "start") continue;
+		const problem = task.ticket ? delegatedTicketLine(task.content, task.ref!) : delegatedDoneLine(task.content, task.ref!);
+		if (!problems.includes(problem)) problems.push(problem);
 	}
 
 	if (problems.length) {

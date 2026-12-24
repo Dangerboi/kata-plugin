@@ -201,3 +201,15 @@ test("an agent cut off after its close was held keeps the hold: the close lands 
 	await landed(h, item);
 	expect((await show(item)).issue.closed_reason).toBe("done");
 });
+
+test("a phase done goes past an item whose close is held for its children, closes the rest and says so", async () => {
+	const h = await started(["First step", "Implement parser module", "Third step", "Fourth step"]);
+	const { holder, item } = await sharedItem(h, "wf_ph");
+	await finishAndHandBack(h, holder, item);
+	const result = JSON.stringify(await h.todo({ op: "done", phase: "Tasks", message: MESSAGE, evidence: EVIDENCE }));
+	expect(result).toContain("is held");
+	expect(result).toContain("Fourth step");
+	expect((await show(item)).issue.status).toBe("open");
+	const siblings = (await show((await show(item)).parent.qualified_id)).children.filter((c: any) => c.title !== "Implement parser module");
+	expect(siblings.map((c: any) => c.status)).toEqual(["closed", "closed", "closed"]);
+});

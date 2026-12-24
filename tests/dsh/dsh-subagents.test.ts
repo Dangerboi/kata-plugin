@@ -8,7 +8,7 @@ import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 import { dshFixture, todos } from "./dsh-fixture";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
-const { cwd, show, commentsOf, binary, qref, wrapper, hosts, startLead, planOf } = dshFixture();
+const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close, kataBehind } = dshFixture();
 
 test("a subagent binds through dsh's catalog, gets its assignment, and is handed back from subagent/end", async () => {
 	const { host, id } = await startLead();
@@ -322,3 +322,91 @@ test("a child that ran a tool before the lead's exit gets its assignment again w
 	await second.continueChild(first.id, childId!);
 	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
 }, 60_000);
+
+test("an item a subagent handed back with a question stays unstarted until the list sends it pending first, also across another spawn", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"], ["Other work", "pending"]));
+	const ref = qref((await planOf(id)).children.find((c: any) => c.title === "Count the files"));
+	const { childId } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name: "counter" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "ls" });
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which folder do you mean?", "--json"]);
+	await host.endSubagent(id, childId!, "completed", "Asked.");
+	await host.turnStopping(id);
+	const list = (status: string) => todos(["Count the files", status], ["Other work", "pending"]);
+	expect((await host.callTool(id, "todo_write", list("in_progress"))).text).toContain("the hand-back is for you to review");
+	expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe("Which folder do you mean?");
+	await host.callTool(id, "todo_write", list("pending"));
+	// A spawn on another item leaves the release in place.
+	await host.spawnSubagent(id, { prompt: "Plan item Other work: report.", description: "Other work", name: "other" });
+	// The spawn started the other item, which cannot go back to pending.
+	const started = await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"], ["Other work", "in_progress"]));
+	expect(started.denied).toBeUndefined();
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+	expect((await commentsOf(ref)).join("\n")).toContain("Which folder do you mean?");
+});
+
+test("the hand-back's mark goes with a new subagent's start on the item and with its close", async () => {
+	const { host, id } = await startLead();
+	const list = todos(["Count the files", "pending"]);
+	await host.callTool(id, "todo_write", list);
+	const ref = qref((await planOf(id)).children[0]);
+	const handBack = async (name: string) => {
+		const { childId } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name });
+		await host.step(childId!);
+		expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeUndefined();
+		await host.callTool(childId!, "bash", { command: "ls" });
+		await host.endSubagent(id, childId!, "completed", "Left it open.");
+		await host.turnStopping(id);
+		expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeDefined();
+	};
+	await handBack("first");
+	await handBack("second");
+	await close(ref);
+	await host.callTool(id, "todo_write", todos(["Count the files", "completed"]));
+	expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeUndefined();
+});
+
+test("a new subagent's start ends the earlier review: its question is kept and a run that leaves the item open holds no start", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	const run = async (name: string, prompt: string) => {
+		const { childId } = await host.spawnSubagent(id, { prompt, description: "Count the files", name });
+		await host.step(childId!);
+		await host.callTool(childId!, "bash", { command: "ls" });
+		return childId!;
+	};
+	const first = await run("first", "Plan item Count the files: run ls and report.");
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which folder do you mean?", "--json"]);
+	await host.endSubagent(id, first, "completed", "Asked.");
+	await host.turnStopping(id);
+	const second = await run("second", "Plan item Count the files: run ls and report, leave the Kata issue open.");
+	expect((await commentsOf(ref)).join("\n")).toContain("Which folder do you mean?");
+	expect((await show(ref)).labels?.map((l: any) => l.label) ?? []).not.toContain("needs-review");
+	await host.endSubagent(id, second, "completed", "Done, left open.");
+	await host.turnStopping(id);
+	const started = await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"]));
+	expect(started.text).not.toContain("hand-back");
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a question another teammate already kept in a comment does not refuse the start", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	const { childId } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name: "counter" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "ls" });
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which folder do you mean?", "--json"]);
+	await host.endSubagent(id, childId!, "completed", "Asked.");
+	await host.turnStopping(id);
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	kataBehind.refuse("comment*", { code: 6, stderr: '{"error":{"kind":"confirm","code":"idempotency_mismatch","message":"idempotency key reused with a different request","exit_code":6}}\n' });
+	await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"]));
+	kataBehind.refuse(undefined);
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});

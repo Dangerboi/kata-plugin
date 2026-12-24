@@ -1,12 +1,13 @@
 // Who may write to an issue: Kata's effective actor, the ownership check every plan write starts with, and the guarded metadata writes
 // that keep a claim.
 import { kataWait, LIMITS } from "./limits";
-import type { Job, Kata } from "./kata-cli";
-import { CLAIM_EXPIRED, heldBySession, META, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
+import { isKataCode, type Job, type Kata } from "./kata-cli";
+import { isHandBackAttention, isPluginAttention } from "./delegate-text";
+import { CLAIM_EXPIRED, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
 import { releaseTakesTeammate } from "./mcp";
 import { isQualifiedRef, projectOf, sameRef } from "./refs";
-import { ownership } from "./wording";
+import { handBackQuestionComment, ownership } from "./wording";
 
 export class OwnershipRefused extends Error {
 	constructor(readonly why: string, readonly advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
@@ -28,6 +29,7 @@ interface GuardSession {
 }
 
 interface IssueGuardDeps {
+	namespace: string;
 	kata: Kata;
 	exec: Exec;
 	path: { resolve(...segments: string[]): string };
@@ -59,6 +61,11 @@ export interface IssueGuard {
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	markReview(job: Job, task: Reviewed, on: boolean, cwd: string, revision?: number): Promise<void>;
 	flagForReview(job: Job, task: Reviewed, key: string, body: string, cwd: string, labelFailure?: (error: unknown) => never): Promise<void>;
+	// Keeps in a comment the question on a handed-back item, before a write that replaces or clears its flag.
+	keepQuestion(job: Job, ref: string, issue: KataIssue, cwd: string): Promise<void>;
+	// Ends the review a hand-back asked for: the question kept, then the label, the hand back's own flag and sentence, and its mark gone.
+	// An issue with no hand-back is returned as it was. `ask`: false when the message is the lead's own block.
+	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
 	localActor(): string | undefined;
 	confirmed(session: string | undefined): string | undefined;
 	// Who else holds an open issue, as `owned` reads it: another actor, or a teammate of this actor this session may not take over from. Nothing until Kata named the actor.
@@ -245,7 +252,11 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	async function markReview(job: Job, task: Reviewed, on: boolean, cwd: string, revision?: number): Promise<void> {
-		if (!on) await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision });
+		if (!on) {
+			const issue = await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision });
+			// The hand-back's mark goes wherever its label does.
+			if (issue.metadata?.[META.handedBack] !== undefined) await kata.run(job, ["meta", "unset", task.ref, META.handedBack], cwd);
+		}
 		await kata.run(job, reviewLabelArgs(task.ref, on), cwd);
 		task.review = on;
 	}
@@ -256,8 +267,32 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		await (labelFailure ? labelled.catch(labelFailure) : labelled);
 	}
 
+	async function keepQuestion(job: Job, ref: string, issue: KataIssue, cwd: string): Promise<void> {
+		const asked = issue.metadata?.[META.attentionMsg];
+		if (issue.metadata?.[META.handedBack] === undefined || typeof asked !== "string" || !asked || isPluginAttention(asked)) return;
+		try { await kata.run(job, ["comment", ref, "--idempotency-key", `${deps.namespace}-handback-question:${digest(ref, asked)}`, "--body", handBackQuestionComment(asked)], cwd); }
+		// The key is the question's: a mismatch is another teammate's copy of it, already kept.
+		catch (error) { if (!isKataCode(error, "idempotency_mismatch")) throw error; }
+	}
+
+	async function endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask = true): Promise<KataIssue> {
+		const sentence = isHandBackAttention(issue.metadata?.[META.attentionMsg]);
+		if (issue.metadata?.[META.handedBack] === undefined && !sentence) return issue;
+		if (ask) await keepQuestion(job, ref, issue, cwd);
+		let current = issue;
+		// A read of one issue may list its labels beside it, not on it.
+		const labels = issue.labels ?? (await kata.show(job, ref, cwd)).labels;
+		if (hasLabel({ labels }, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
+		if (sentence) {
+			const flag = current.metadata?.[META.attention];
+			if (flag === "needs-human" || flag === "stuck") current = await work(job, ref, META.attention, "ok", cwd, current);
+			current = await work(job, ref, META.attentionMsg, undefined, cwd, current);
+		}
+		return work(job, ref, META.handedBack, undefined, cwd, current);
+	}
+
 	return {
-		actor, whoami, work, markReview, flagForReview, owned, dropExpiry, recoverClaim, clearExpiryFlag, localActor,
+		actor, whoami, work, markReview, flagForReview, keepQuestion, endReview, owned, dropExpiry, recoverClaim, clearExpiryFlag, localActor,
 		confirmed: id => confirmed.get(id), elsewhere,
 	};
 }

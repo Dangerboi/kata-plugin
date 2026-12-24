@@ -57,6 +57,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "remaining-leaves-open", says: "a delegate whose report lists work that remains leaves its issue open for the lead", in: BINDINGS, all: [new RegExp(escape(REMAINING_LEAVES_OPEN))] },
 	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...LISTS, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },
 	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...CODEX, ...DSH_LISTS, AGY_LEAD, HERMES_LEAD, ...BINDINGS], all: [/work\.pr_url/] },
+	{ id: "pr-wait-done", says: "an item that only waits on its PR may be done once work.pr_url records it", in: [OMP_LEAD, ...CODEX, DSH_LEAD, AGY_LEAD, HERMES_LEAD], all: [/work\.pr_url[\s\S]{0,120}stays open until the PR merges/i] },
 	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...LISTS, ...BINDINGS], all: [/(\bcommit:|--commit\b)/, /(\btest:|--test\b)/, /(\bpr:|--pr\b)/] },
 	{ id: "message-length", says: `a close needs a message of ${PROOF_MIN}+ characters`, in: [...LISTS, ...BINDINGS], all: [new RegExp(`${PROOF_MIN}\\+ characters`)] },
 	{ id: "unverified-holds", says: "unverified work is held, not done", in: TOOLS, all: [/unverified/i] },

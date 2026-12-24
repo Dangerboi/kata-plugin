@@ -147,6 +147,8 @@ export interface Kata {
 	refused(): number;
 	// How many writes this client has started: a step that read the same count before and after it failed started none.
 	started(): number;
+	// How many writes may have changed Kata: those that succeeded, or failed without Kata answering with a refusal.
+	changes(): number;
 }
 
 /** The daemon a folder's requests go to: `kata daemon locate`'s `request_base_url`, else its address. */
@@ -180,7 +182,7 @@ export function createKata(env: {
 	let heard: Names & { id?: string } = { ...NO_NAMES };
 	// The read each operation made for a name the held list lacked: one, whatever its items.
 	const nameReads = new WeakMap<object, Promise<Project[]>>();
-	let frozen = false, refused = 0, started = 0;
+	let frozen = false, refused = 0, started = 0, changes = 0;
 	async function operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T> {
 		if (from.reads?.open) return fn(from);
 		const store: Reads = { open: true, seen: new Map() };
@@ -205,7 +207,14 @@ export function createKata(env: {
 			started++;
 			// Counted when it starts and when it ends, so a read that overlapped it is not reused either.
 			writes.count++;
-			try { return await call(job, args, cwd, timeout, childEnv, stdin); } finally { writes.count++; }
+			try {
+				const out = await call(job, args, cwd, timeout, childEnv, stdin);
+				changes++;
+				return out;
+			} catch (error) {
+				if (!(error instanceof KataError && (error.info.code !== undefined || error.info.notRun))) changes++;
+				throw error;
+			} finally { writes.count++; }
 		}
 		const store = args[0] === "show" ? job.reads : undefined;
 		if (!store?.open) return call(job, args, cwd, timeout, childEnv, stdin);
@@ -324,6 +333,7 @@ export function createKata(env: {
 		refused: () => refused,
 		started: () => started,
 		// The read the operation made for a plan item serves it: a failed one is not asked again.
+		changes: () => changes,
 		projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
 		names: () => heard.id === env.session() ? heard : NO_NAMES,
 		forgetProjects,

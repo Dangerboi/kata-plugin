@@ -50,6 +50,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - The reason of a dropped item no longer ends in two full stops in the texts the plugin writes. Thanks to @salmonumbrella ([#791](https://github.com/Dangerboi/kata-plugin/issues/791)).
 - The note that a cited test never succeeded is right for tests run in a subshell, quoted or continued over lines, and silent when the plugin could not keep a long command. A run in one folder no longer stands for a test cited in another. Thanks to @salmonumbrella ([#567](https://github.com/Dangerboi/kata-plugin/issues/567), [#684](https://github.com/Dangerboi/kata-plugin/issues/684), [#765](https://github.com/Dangerboi/kata-plugin/issues/765)).
 - A `done` that cites a test the plugin never saw succeed says so, as a `kata close` in the shell does. Thanks to @salmonumbrella ([#568](https://github.com/Dangerboi/kata-plugin/issues/568)).
+- With Kata's close throttle on, a delayed close no longer stops the closes after it, and is reported as delayed instead of refused or left out. Thanks to @salmonumbrella ([#768](https://github.com/Dangerboi/kata-plugin/issues/768), [#769](https://github.com/Dangerboi/kata-plugin/issues/769)).
+- A close that was put off is dropped when the issue's title or description has changed since, the agent is told of every close that is dropped, and the count of failed attempts survives a restart. Thanks to @salmonumbrella ([#542](https://github.com/Dangerboi/kata-plugin/issues/542), [#683](https://github.com/Dangerboi/kata-plugin/issues/683), [#774](https://github.com/Dangerboi/kata-plugin/issues/774)).
+- A list is checked as a whole before anything is written, and a list refused on its first change says that nothing changed. Thanks to @salmonumbrella ([#663](https://github.com/Dangerboi/kata-plugin/issues/663), [#730](https://github.com/Dangerboi/kata-plugin/issues/730)).
+- An item a subagent handed back starts again only once the list has sent it as pending and then in progress, also after a restart. Thanks to @salmonumbrella ([#591](https://github.com/Dangerboi/kata-plugin/issues/591), [#727](https://github.com/Dangerboi/kata-plugin/issues/727)).
+- A ticket that cannot be used is named with the reason, and the other items of the list are written. Thanks to @salmonumbrella ([#785](https://github.com/Dangerboi/kata-plugin/issues/785)).
+- An item whose pull request is not merged yet can be sent as completed and then waits for the merge. Thanks to @salmonumbrella ([#740](https://github.com/Dangerboi/kata-plugin/issues/740)).
 
 #### Delegates
 
@@ -67,6 +73,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A subagent's `kata inbox` reads its own address, and its reads with `--all` or `--project-id` run without an added `--project` or `--workspace`. Thanks to @salmonumbrella ([#799](https://github.com/Dangerboi/kata-plugin/issues/799), [#813](https://github.com/Dangerboi/kata-plugin/issues/813)).
 - "Leave every (or any, or all) Kata issue open" in a subagent's task keeps its issue open, as "leave the Kata issue open" does. Thanks to @salmonumbrella ([#551](https://github.com/Dangerboi/kata-plugin/issues/551)).
 - A report on an item that waits is told as reported on, not as finished. Thanks to @salmonumbrella ([#558](https://github.com/Dangerboi/kata-plugin/issues/558)).
+- A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 
 #### Inbox and attention
 

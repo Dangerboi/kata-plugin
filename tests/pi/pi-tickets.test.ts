@@ -84,7 +84,9 @@ test("an umbrella ticket stays open after its outside children close, even acros
   const umbrella = await issue("Umbrella with outside child"), other = await issue("Other ticket");
   const outside = await issue("Outside child", { parent: umbrella });
   await app.call({ op: "init", items: [`pitest#${umbrella}: finish the umbrella`, `pitest#${other}: unrelated step`] });
-  await app.call({ op: "done", task: `pitest#${umbrella}: finish the umbrella`, message, evidence });
+  const finished = await app.call({ op: "done", task: `pitest#${umbrella}: finish the umbrella`, message, evidence });
+  // The result itself says the ticket stays open and names what holds it.
+  expect(finished.content[0].text).toContain(`pitest#${umbrella} stays open: pitest#${outside}`);
   expect(await blockingComments(umbrella)).toHaveLength(1);
   expect((await blockingComments(umbrella))[0]).toMatch(/outside this todo plan/);
   expect((await blockingComments(umbrella))[0]).toMatch(/close the ticket yourself/);
@@ -121,7 +123,8 @@ test("a done replayed after the close failed leaves one comment and closes once"
   await app.call({ op: "start", task: `pitest#${a}: only step` });
   const failed = await app.call({ op: "done", message, evidence });
   expect(failed.isError).toBe(true);
-  expect(await commentsOf(a)).toHaveLength(1);
+  // The done comment goes with the close: none for a close that did not land.
+  expect(await commentsOf(a)).toEqual([]);
   outage = false;
   const replayed = await app.call({ op: "done", task: `pitest#${a}: only step`, message, evidence });
   expect(replayed.isError).toBeUndefined();
@@ -233,8 +236,11 @@ test("a ticket item done with a short message extends the note, and the item tha
   const partial = await app.call({ op: "done", task: first, message: "Wrote it", evidence: ["test:bun test"] });
   expect(partial.isError, partial.content[0].text).toBeUndefined();
   expect((await show(ticket)).issue.status).toBe("open");
-  expect((await commentsOf(ticket)).some(c => c.includes("Wrote it; verified by test:bun test\nEvidence: test:bun test"))).toBe(true);
+  // The ticket waits on a plan task, so its close is held and the done comment waits for it.
+  expect((await commentsOf(ticket)).filter(c => c.startsWith("Todo item done"))).toEqual([]);
   await app.call({ op: "done", task: "Add the ignore file", message, evidence });
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect((await commentsOf(ticket)).some(c => c.includes("Wrote it; verified by test:bun test\nEvidence: test:bun test"))).toBe(true);
   await app.call({ op: "start", task: first });
   const ticketTwo = await claimed(app, "Closing ticket");
   const solo = await app.call({ op: "append", items: [`pitest#${ticketTwo}: only step`] });
@@ -257,10 +263,10 @@ test("a ticket item's done refused for evidence lists what the shell ran since t
   expect(refused.content[0].text).toContain("test:bun test (exit 0)");
 });
 
-// `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, note, close.
+// `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, close, and the close carries the done comment.
 const ticketCalls = (app: { calls: string[][] }, ticket: string) => app.calls.filter(c => (c[0] === "docbank" ? c[3] : c[1])?.endsWith(`#${ticket}`) && ["docbank", "comment", "close"].includes(c[0]));
 
-test("the item that closes a ticket links the Docbank file to the ticket, then notes, then closes with the key, the revision guard and the attachment", async () => {
+test("the item that closes a ticket links the Docbank file to the ticket, then closes with the comment, the key, the revision guard and the attachment", async () => {
   const link = docbankLink({ kata });
   const app = await start({ before: link.before });
   const ticket = await claimed(app, "Ticket with a document");
@@ -272,8 +278,9 @@ test("the item that closes a ticket links the Docbank file to the ticket, then n
   expect(link.links).toHaveLength(1);
   expect(link.links[0][3]).toEndWith(`#${ticket}`);
   const order = ticketCalls(app, ticket).map(c => c[0]);
-  expect(order).toEqual(["docbank", "comment", "close"]);
+  expect(order).toEqual(["docbank", "close"]);
   const close = closeCalls(app, ticket)[0];
+  expect(close).toContain("--comment");
   expect(close).toContain("--idempotency-key");
   expect(close).toContain("--if-match");
   expect(close).toContain(`attachment:${id}`);
@@ -408,7 +415,7 @@ test("a block that parks a task on its PR leaves the next plain task pending, an
   expect(done.content[0].text).toMatch(/\[\/\] Last one/);
 });
 
-test("a ticket close Kata refuses for lack of confirmation says what to do; the retry with confirmed evidence closes though its done note answers idempotency_mismatch", async () => {
+test("a ticket close Kata refuses for lack of confirmation says what to do; the retry with confirmed evidence closes and posts the done comment then", async () => {
   let closes = 0, retried: string[] = [];
   const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", hint: "Post a claim comment first.", exit_code: 5 } })}\n` };
   const app = await start({ before: (args: string[], opts: any) => {
@@ -422,13 +429,14 @@ test("a ticket close Kata refuses for lack of confirmation says what to do; the 
   expect(first.isError).toBe(true);
   expect(first.content[0].text).toContain("confirmed:c:<claim>");
   expect((await show(ticket)).issue.status).toBe("open");
-  // The retry's done note differs from the first (other evidence) but reuses its key.
+  // The refused attempt posted nothing, so the retry's close carries the only done comment.
   const at = (await commentsOf(ticket)).length;
   const second = await app.call({ op: "done", task: `pitest#${ticket}: only step`, message, evidence: ["test:first proof", "confirmed:c:abc"] });
   expect(second.isError, second.content[0].text).toBeUndefined();
   expect(retried).toContain("confirmed:c:abc");
   expect((await show(ticket)).issue.status).toBe("closed");
-  expect((await commentsOf(ticket)).length).toBe(at);
+  expect((await commentsOf(ticket)).length).toBe(at + 1);
+  expect((await commentsOf(ticket)).at(-1)).toContain("confirmed:c:abc");
 });
 
 test("a ticket close Kata refuses under a code the plugin does not map shows Kata's message as it is", async () => {

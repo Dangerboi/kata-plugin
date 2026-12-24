@@ -1,5 +1,5 @@
 import type { Job } from "./kata-cli";
-import { delegateKeys, digest, META, teammateOf, type KataIssue, type KataShow } from "./model";
+import { delegateKeys, digest, editedSince, META, teammateOf, type KataIssue, type KataShow } from "./model";
 import { qualifiedRef } from "./refs";
 import { closeDroppedLine, heldStuckNote } from "./wording";
 import type { RunEngine } from "./core-api";
@@ -10,14 +10,15 @@ import type { RunEngine } from "./core-api";
 
 // What a held close stands on: the item's work status and teammate in Kata, and the identity of the last agent that took it up (its name, and the Workflow run and place
 // it has, joined by NUL). A block, a restart, another agent taking the item up, or any other write that moves one of them means the item is no longer the finished one the close was made for.
-export type HeldMark = { status: string; teammate: string; agent: string };
+// `content`: the item's `content_revision`, where Kata has one: an edit of its title or body asks for new evidence.
+export type HeldMark = { status: string; teammate: string; agent: string; content?: number };
 export const LEAD = "lead";
 // `args`: the close as it was written (`close <ref> --done --message …`) without the revision guard and the idempotency key, and its retry sends it whole.
 // `holder`: whose close it is, a delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
 // `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
 // `cleared`: the attention (and message) the first attempt cleared from the item just before its close and a retry may clear again; see `clearedBy` in kata-core.ts.
 export type Cleared = { attention?: string; message?: string };
-export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared };
+export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared; failures?: number };
 
 type HeldReview =
 	| { kind: "gone" }
@@ -74,10 +75,11 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		const values = new Map(identity);
 		return identityKeys.map(key => values.get(key) ?? "").join("\u0000");
 	};
-	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return [key, value === undefined ? undefined : String(value)] as const; })) });
+	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return [key, value === undefined ? undefined : String(value)] as const; })), ...(issue.content_revision === undefined ? {} : { content: issue.content_revision }) });
 	function changed(issue: KataIssue, mark: HeldMark): string | undefined {
 		const now = markOf(issue);
 		if (now.agent !== mark.agent) return "another agent took the item up";
+		if (editedSince(issue, mark.content)) return "its title or body changed";
 		if (now.status !== mark.status) return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;
 		if (now.teammate !== mark.teammate) return "its teammate changed in Kata";
 		return undefined;
