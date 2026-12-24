@@ -1,4 +1,4 @@
-import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
+import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta, keptStopAgents } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -11,6 +11,7 @@ import { OPEN } from "../core/status";
 import { quote } from "../core/shell-lex";
 import path from "node:path";
 import { supplierOf, unclearText } from "../core/agent-hook";
+import { hostRun, loseHostRuns, sameRun } from "../core/node-host";
 import { SPAWN_PHASE } from "../core/model";
 import type { KataCore } from "../core/core-api";
 import type { HostContext } from "../core/host-types";
@@ -342,7 +343,7 @@ async function run() {
         ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: true }
         : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
       // Any caller's result shows what its server answers with.
-      root.mcp.learn(tool, source);
+      root.mcp.learn(tool, { ...source, input: inputOf }, agentId ? { ctx, delegate: agentId } : undefined);
       // One deadline for the result's waits, the idle wait and the kept claim's pin wait: what the hook has left when it starts, short of what saving and ending need.
       const deadline = Date.now() + hookLeft(name, 2_500);
       await core.tools.result(ctx, { mcp: tool, input: inputOf, ...source, deadline });
@@ -443,8 +444,14 @@ async function run() {
     if (!agentId) {
       await markEnding(dataRoot(), rootId, hookLeft(name, 1_000));
     }
-    await withCore(event, async (core, ctx, _state, _save, root) => {
+    await withCore(event, async (core, ctx, state, _save, root) => {
       root.delegates.releaseAll();
+      // The subagents of this Codex process end with its session.
+      const own = agentId ? undefined : hostRun("codex");
+      if (own) {
+        const kept = await keptStopAgents(rootId, state);
+        loseHostRuns(root.delegates, state, (run, who) => !kept.has(who) && sameRun(run, own));
+      }
       if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 1_500));
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({

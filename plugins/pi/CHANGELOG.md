@@ -98,6 +98,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - An `init` or `append` with both `list` and `items` is refused, instead of dropping one of them. Thanks to @salmonumbrella ([#858](https://github.com/Dangerboi/kata-plugin/issues/858)).
 - A finished item that cites a `docbank:` file beside evidence its close would refuse (`no-change-audit:`, for one) is refused before the file is linked. Thanks to @salmonumbrella ([#847](https://github.com/Dangerboi/kata-plugin/issues/847)).
 - A plan parent named after the first request skips code fences and rules, and leaves out heading, list, task and quote marks and emphasis around the whole line. Thanks to @salmonumbrella ([#851](https://github.com/Dangerboi/kata-plugin/issues/851)).
+- A plan parent a child process makes for its lead is titled from the lead's session name, not from the child's prompt.
 - A long title, name or report no longer ends in a broken character when the cut falls on an emoji. Thanks to @salmonumbrella ([#859](https://github.com/Dangerboi/kata-plugin/issues/859)).
 
 #### Delegates
@@ -124,6 +125,9 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
 - Two tasks of one call for the same item are refused as that, not with "wait for the agent that holds it". Thanks to @salmonumbrella ([#735](https://github.com/Dangerboi/kata-plugin/issues/735)).
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
+- A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
+- A question a subagent asks again from the shell while its earlier one is being cleared stays.
+- A flag a subagent sets through Kata's MCP tools counts as its own once Kata accepted it, as one set in the shell does.
 
 #### Inbox and attention
 

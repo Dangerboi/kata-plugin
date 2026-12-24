@@ -54,6 +54,8 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		const held = await sentOf($);
 		const out = await rt.core.todo.apply(ctx, op, params, { force: op === "view" });
 		const { text } = out, isError = out.failed !== undefined;
+		// Before the section is read below: the call reached the tool, so it is worded for `todo` again.
+		rt.todoGone.clear();
 		await rt.core.tools.result(ctx, { isError });
 		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now, unless the
 		// call was interrupted (it never saw the result) or a compaction cleared what it held meanwhile (the write then misses).
@@ -64,7 +66,6 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 			ledger.mark(LEAD_RECIPIENT, "todo", tagged("todo", section));
 			await remember($, held, ledger).catch(rt.debug);
 		}
-		rt.todoGone.clear();
 		if (isError) return failure(text);
 		await rememberCard($, rt.cards, String(callId), text, { ...out.view, ...(out.notice ? { notice: out.notice } : {}) }).catch(rt.debug);
 		return { result: text };

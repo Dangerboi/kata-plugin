@@ -71,6 +71,8 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 			const tasks = Array.isArray(e.background_tasks) ? e.background_tasks : undefined;
 			// No Workflow in flight any more: the tasks waiting on one are the lead's again.
 			if (tasks && !tasks.some(t => t.type === "workflow")) rt.workflow.waitsEnded(ctx);
+			// This runs before the turn end's scan: a `todo` refused in this turn must already word the reminder.
+			await rt.todoGone.scan(ctx.held.id).catch(rt.debug);
 			// A Workflow, a subagent or a shell that is running or pending holds the reminder back. A monitor can outlive every piece of work, so it alone does not.
 			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent" || t.type === "shell") && (t.status === "running" || t.status === "pending"));
 			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], { signal: next.signal, plain: true, waiting: busy });

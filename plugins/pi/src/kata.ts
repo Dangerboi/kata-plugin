@@ -341,6 +341,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			workspace: child ? own?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? own?.binding?.label || child.label : lead.label,
 			teammate: instanceEnv.get("KATA_TEAMMATE") || core.session.teammate(),
+			...(pi.getSessionName() ? { sessionName: pi.getSessionName() } : {}),
 			...(core.session.teammateImplicit() ? { implicit: true } : {}),
 			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : core.session.address(),
 			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) };
@@ -494,6 +495,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	pi.on("tool_result", async (event, ctx) => {
 		released(event);
 		if (event.toolName === "subagent" || event.toolName === "subagent_launch") recordEnds(ctx);
+		if (childParent() && current) core.mcp.learn(event.toolName, toolResultOf(event), { ctx, delegate: current.id });
 		const next = await core.tools.result(ctx, { ...toolResultOf(event), details: undefined });
 		if (role.kind !== "child") lead = next;
 		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.

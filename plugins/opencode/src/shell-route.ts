@@ -18,7 +18,7 @@ export function install(seam: Seam): void {
 			const role = await seam.roleOf(event.sessionID);
 			if (role.kind === "other") return;
 			// Any session's result shows what its server answers with; only the lead's counts as its work.
-			role.lead.core.mcp.learn(event.tool, learned);
+			role.lead.core.mcp.learn(event.tool, { ...learned, input: event.input }, role.kind === "delegate" ? { ctx: role.lead.contextOf(event.sessionID), delegate: event.sessionID } : undefined);
 			if (role.kind === "lead") {
 				const ctx = role.lead.contextOf(event.sessionID);
 				// A failed MCP claim is routed to `result`, which reads it (the owner of a ticket the lead was told to claim is checked); the other MCP results are only learned from.

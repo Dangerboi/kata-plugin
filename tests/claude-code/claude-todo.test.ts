@@ -477,6 +477,34 @@ test.each([
 	expect(await hinted(h)).toBe(toasts === 1);
 });
 
+test("while todo is refused the Stop reminder and the plan section name kata close and kata comment, and a todo call that works brings todo back", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Ship the fix", "Write the note"] });
+	// A compaction makes the next prompt carry the plan section again.
+	const section = async () => {
+		await h.fire("session.compact", { trigger: "auto", messages: [] }, () => ({ messages: [] }));
+		return ((await h.prompt()).context as string[]).find(c => c.startsWith("<kata_todo>"));
+	};
+	h.thread.push(refusal("todo"));
+	// Stop comes before the turn end: the refusal of this very turn already words the reminder.
+	const gone = (await h.stop()).block;
+	for (const text of [gone, await section()]) {
+		expect(text).toContain("Ship the fix");
+		expect(text).toContain("kata close");
+		expect(text).toContain("kata comment");
+		expect(text).not.toMatch(/todo (tool|tasks|op)|update the plan|block the/);
+	}
+	expect((await h.todo({ op: "view" })).isError).toBeUndefined();
+	const back = (await h.stop()).block;
+	expect(back).toContain("todo tasks");
+	expect(back).toContain("block with a reason");
+	expect(back).not.toContain("kata comment");
+	const restored = await section();
+	expect(restored).toContain("todo tool is backed by Kata");
+	expect(restored).not.toContain("kata close");
+});
+
 test("a new session (/clear, /resume) starts with todo available and its model is not hinted; a refusal found in its first turn is told and hinted", async () => {
 	const h = host();
 	await h.start();

@@ -1,14 +1,31 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { spawnDetached } from "../../core/node-host";
+import { ancestorNamed, processes, spawnDetached, statRow, type ProcessInfo } from "../../core/node-host";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
+
+test.skipIf(process.platform !== "linux")("the Linux process table reads this process's own row and pid namespace", () => {
+  const row = processes.table()(process.pid)!;
+  expect(row.ppid).toBe(process.ppid);
+  // `comm` is what the kernel names the main thread, cut to 15 bytes.
+  expect(row.command).toBe(readFileSync(`/proc/${process.pid}/comm`, "utf8").trim());
+  // Clock ticks since boot, so later than the start of the parent.
+  expect(Number(row.start)).toBeGreaterThanOrEqual(Number(processes.table()(process.ppid)!.start));
+  expect(row.ended).toBeUndefined();
+  expect(processes.namespace()).toMatch(/^pid:\[\d+\]$/);
+});
+
+test("a stat line gives a command holding parentheses, and a zombie or dead state as ended", () => {
+  const line = (state: string) => `57 (a) (b) ${state} 1 ${"0 ".repeat(17)}4242 0 0`;
+  expect(statRow(line("S"))).toEqual({ command: "a) (b", ppid: 1, start: "4242" });
+  expect([statRow(line("Z")).ended, statRow(line("X")).ended]).toEqual([true, true]);
+});
 
 /** Resolves once `file` exists: the watch is armed before the existence check, so a file created in between is not missed. */
 function appears(dir: string, file: string): { found: Promise<void>; stop: () => void } {
@@ -81,4 +98,14 @@ test("a guarded detached end reads an issue whose show prints megabytes of comme
     spawnDetached(file, ["agent-hook", "attention-native", "end"], { cwd: dir, guard: { show: ["show", "proj#a1"], owner: "lead", teammates: [""] } });
     await ran.found;
   } finally { ran.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the host process is the nearest ancestor with the host's command, through a shell, and no other process", () => {
+  const rows: Record<number, ProcessInfo> = { 10: { ppid: 1, command: "codex", start: "7" }, 20: { ppid: 10, command: "sh" }, 30: { ppid: 1, command: "bash" }, 40: { ppid: 30, command: "sh" } };
+  const table = (pid: number) => rows[pid];
+  expect(ancestorNamed("codex", 10, table)).toEqual({ pid: 10, start: "7" });
+  expect(ancestorNamed("codex", 20, table)).toEqual({ pid: 10, start: "7" });
+  expect(ancestorNamed("codex", 40, table)).toBeUndefined();
+  expect(ancestorNamed("codex", 99, table)).toBeUndefined();
+  expect(ancestorNamed("codex", 20, table, 1)).toBeUndefined();
 });

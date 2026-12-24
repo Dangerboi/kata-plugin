@@ -66,7 +66,7 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // commands set, and `--workspace`), or undefined when a `cd` left it unknown. `project`: an explicit `--project`. `target`: the issue
 // a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` other than a dry run names. `as`: the call passes `--as`.
 // `projects`: the call makes, renames or merges a project.
-// `flagged`: what a `meta set` of `work.attention` or its message writes.
+// `flagged`: what a `meta set` of `work.attention` or its message writes; empty for a `meta unset`.
 // `word`: what a claim named before its output told the ref (`kata claim "$ref"`).
 export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
 
@@ -167,9 +167,10 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		const calls = commands(command, cwd).map(invocation => {
 			const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
-			const key = kind === "meta" && first === "set" ? third === "work.attention" ? "attention" as const : third === "work.attention_msg" ? "message" as const : undefined : undefined;
+			const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" as const : third === "work.attention_msg" ? "message" as const : undefined : undefined;
+			const written = first === "unset" ? "" : fourth;
 			return {
-				...(key && second && fourth !== undefined ? { flagged: { ref: second, key, value: fourth } } : {}),
+				...(key && second && written !== undefined ? { flagged: { ref: second, key, value: written } } : {}),
 				kind, refs: callRefs(invocation.words, names?.()), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
 				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
 				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,

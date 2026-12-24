@@ -11,7 +11,7 @@ import { inboxSection, PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
-import { execKata, spawnDetached } from "../core/node-host";
+import { dropFinishedRuns, execKata, hostRunGone, loseHostRuns, recordRun, spawnDetached, type HostRun } from "../core/node-host";
 import { WORDING } from "./host-wording";
 import { supplierOf, unclearText, type Supplier } from "../core/agent-hook";
 
@@ -119,7 +119,8 @@ const str = (value: unknown): string | undefined => typeof value === "string" ? 
 // Per-root extras: the task.md list as last mirrored (a write's gate compares with it; the shell may have changed the file), whether the lead's last Stop ended its turn,
 // when the last event ran, and when Kata's contract hook status was last read conclusively (cleared after `RESUME_GAP_MS`) and last tried.
 // `supply`: with KATA_ANTIGRAVITY_CONTRACT on, who supplies the contract and KATA_REF's session attention, as the lead conversation's SessionStart decided from Kata's hook status.
-type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number; supply?: { contract: Supplier; attention: Supplier } };
+// `runs`: the agy process each subagent runs in, for a later process of the conversation to tell that it is gone.
+type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number; supply?: { contract: Supplier; attention: Supplier }; runs?: Record<string, HostRun> };
 
 // A child's Stop that gave up waiting for the lead's bind leaves a detached drain, which binds the lead and posts the report within this long.
 const DRAIN_MS = 30_000;
@@ -210,6 +211,14 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		const agent = child ? root.delegates.agent(child) : undefined;
 		let plain = !opening && asksNothing(event) && (!child || (!!agent && !agent.finished && !agent.unassigned));
 		if (plain && !child) plain = await root.session.restore(ctx).catch(error => { file.debug(error); return false; });
+		// A child's own events say which agy process runs it. A plain tool call looks nothing up.
+		if (child && !plain && !claim.startWait) recordRun(state, child, "agy");
+		// On a start, a prompt's invocation or a spawn of the lead, the runs of an agy process that is gone ended with it.
+		const spawning = event.hookEventName === "PreToolUse" && event.toolCall?.name === "invoke_subagent";
+		const judges = !child && !claim.startWait && (spawning || event.hookEventName === "SessionStart" || event.hookEventName === "PreInvocation");
+		const handBackLost = async () => {
+			if (loseHostRuns(root.delegates, state, hostRunGone)) await core.session.settle(ctx, AbortSignal.timeout(Math.max(0, Math.min(LIMITS.lostSettleMs, deadline - claim.now() - 1_500)))).catch(file.debug);
+		};
 		if (wait !== null && !plain) await core.session.start(ctx, { wait, ...opening ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, deadline - claim.now() - 3_000) } : {} }).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later. A drain is no event of the lead's.
 		const now = claim.now();
@@ -222,7 +231,13 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE, status: "" }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
-		try { return await fn({ core, root, ctx, state, files: file, rootId, claim, child }); }
+		try {
+			// A spawn may ask for a lost run's item, so it is handed back first. Elsewhere the event's own work comes first: a hung hand back would hold the queue it waits in.
+			if (judges && spawning) await handBackLost();
+			const result = await fn({ core, root, ctx, state, files: file, rootId, claim, child });
+			if (judges && !spawning) await handBackLost();
+			return result;
+		}
 		finally {
 			// Claimed before any await: past the budget the answer is already agy's, and what this event did is not saved.
 			const lost = claim.who === "late";
@@ -231,6 +246,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 				// The process ends with the event, so the work the core queued for it finishes first, within the budget.
 				await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - claim.now())))).catch(() => undefined);
 				await file.log.flush();
+				dropFinishedRuns(root.delegates, state);
 				await lock.save(() => file.capture());
 			}
 			released = true;
@@ -284,6 +300,8 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		// What PreToolUse reserved ended with its process: the start matches the prompt again.
 		if (id) {
 			await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role });
+			// The child runs in the agy process of the lead that started it.
+			recordRun(state, id, "agy");
 			await store().write(childRootName(id), rootId);
 		}
 		return;

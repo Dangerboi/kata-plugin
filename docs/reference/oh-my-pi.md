@@ -2,7 +2,7 @@
 type: Reference
 title: Oh-my-pi plugin settings and behavior
 description: Reference for the oh-my-pi Kata plugin, covering settings, the Kata todo backend, delegates, ticket items, claim detection, behavior when Kata is unreachable, hooks, the inbox and AgentsView labels.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T15:01:42Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:04:19Z" }
 ---
 
 # Oh-my-pi reference

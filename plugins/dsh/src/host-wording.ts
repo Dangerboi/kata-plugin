@@ -11,8 +11,8 @@ export const WORDING: ToolWording = {
 	plan: "Send the list with todo_write.",
 	planFirst: "Send the list with todo_write first.",
 	leftOut: "Send the list again with these items in it; to drop one, close its issue as wontfix in your shell first.",
-	retryTakeover: "ask the user to free the task's claim in Kata, then send the list again",
-	takeOverFirst: "ask the user to free the task's claim in Kata",
+	retryTakeover: "ask the user to run `kata meta unset <ref> todo.session`, then send the list again",
+	takeOverFirst: "ask the user to run `kata meta unset <ref> todo.session`, then send the list again",
 	list: "the todo_write list",
 	// The lead's `kata claim` in its shell is not read as the plan parent here: KATA_REF names it.
 	feedsClaims: false,
@@ -26,7 +26,7 @@ export const WORDING: ToolWording = {
 		// dsh items carry no evidence, so the confirmed close is made in the shell and the list sent after it.
 		mergedConfirmed: (ref, urls) => `Close it in your shell with kata close ${shellRef(ref)} --done --message '<what changed and how it was verified>' ${urls.map(url => `--pr ${url}`).join(" ")} --confirmed c:<claim>, then send the list with todo_write again.`,
 		doneAgain: "Then send the list with todo_write again.",
-		unresolved: `Keep the item in the list or replace it with an open ticket of yours; close an existing issue with ${wontfixCommand("<ref>")} before rewording it.`,
+		unresolved: "Keep or reword the item, or name an open ticket of yours in it.",
 		reminderNext: `Continue working, keep the items in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}; record a wait with kata comment <ref> --body-stdin.`,
 		reminderTicket: "Ticket action: finish that action and leave the ticket for its review: send its item completed only once the ticket is closed, and record the wait with kata comment <ref> --body-stdin.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining items in the list and stop.",

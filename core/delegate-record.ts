@@ -107,6 +107,8 @@ export interface DelegateRecord {
 	restore?: Restore;
 	// The flag its own shell commands set on its issue: a later run of this agent takes it off, as it does the hand back's.
 	leftFlag?: { attention?: string; message?: string };
+	// What a follow-up's clear took off a question the run had asked again, until it is written back: the flag it lowered, and whether it removed the message.
+	owedFlag?: { attention?: string; message?: true };
 	ranTool?: boolean;
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.

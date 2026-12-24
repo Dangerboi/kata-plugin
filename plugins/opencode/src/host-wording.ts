@@ -1,5 +1,8 @@
 import { OWN_LIST_WORDING, type ToolWording } from "../core/wording";
 
+// A subagent that may come from any of these calls: it is bound to no issue.
+export const tiedSubagentsLine = (descriptions: string[]) => `Kata: could not tell apart the subagent calls ${descriptions.map(d => `"${d}"`).join(" and ")} (same prompt), so a subagent of theirs runs untracked with no issue. Give each call its own prompt, naming its item.`;
+
 export const WORDING: ToolWording = {
 	...OWN_LIST_WORDING,
 	tool: "todowrite",

@@ -108,6 +108,18 @@ test("a spawn the plan refuses is denied before dsh starts a child", async () =>
 	expect(again.denied).toContain("Kata task: <title>");
 });
 
+test("an item another session holds is refused with the command that frees it, in the list and at a spawn", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Held elsewhere", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	await kata(["meta", "set", ref, "todo.session", "dead-session", "--json"]);
+	const command = `kata meta unset ${ref} todo.session`;
+	expect((await host.callTool(id, "todo_write", todos(["Held elsewhere", "in_progress"]))).denied).toContain(command);
+	const { denied } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Held elsewhere".', description: "Held elsewhere", name: "taker" });
+	expect(denied).toContain(command);
+	expect(denied).toMatch(/spawn again/i);
+});
+
 test("external children do not claim tasks", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["External work", "pending"]));

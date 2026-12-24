@@ -79,7 +79,6 @@ export interface OwnPlanOps {
 	reopenTicketStatus(job: Job, ticket: string, cwd: string): Promise<void>;
 	releaseToClose(job: Job, ref: string, cwd: string, shown: KataIssue, options: OwnedOptions): Promise<KataIssue | undefined>;
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
-	parentTitle(job: Job, request: ParentRequest, sessionId: string, sessionName?: string): string;
 	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
 	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean, request?: ParentRequest): Promise<void>;
 	ensureParent(job: Job, request: ParentRequest, ctx: HostContext): Promise<string | undefined>;
@@ -450,7 +449,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		d.dropAutoParent(old);
 	}
 
-	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, endWait, writeWait, sayStands, settleTicket, reopenTicketStatus, releaseToClose, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan, retireLeft };
+	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, endWait, writeWait, sayStands, settleTicket, reopenTicketStatus, releaseToClose, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan, retireLeft };
 }
 
 // Everything the mirror and the engine call a plan primitive through.

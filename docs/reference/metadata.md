@@ -2,7 +2,7 @@
 type: Reference
 title: Kata metadata keys and labels the plugins write
 description: The Kata metadata keys and labels the plugins write to describe observed execution and plan state, and what each one means.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:28:05Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:04:19Z" }
 ---
 
 # Metadata and labels
@@ -33,7 +33,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | `todo.blocked_by` | On a plan task: the phase blockers the plugin linked, by issue uid, comma-separated, `none` for none. `+<uid>` and `~<uid>` note a link to be added or removed, so an interrupted rebuild is finished later; once the plugin has read the result it keeps that in its session, without writing the key again. `-<uid>` is a link somebody removed, which is not made again while the phase order still asks for it. A task without the key (made by an earlier release) keeps its links as they are. |
 | `todo.left_out` | On a plan task: `true` while the submitted plan does not hold it, for example one a replacing `init` leaves waiting on a PR. No new phase link is made to or from it; links made before stay. Not written on a task another session holds or somebody else owns. Cleared when the task is planned, started or unblocked again. |
 | `todo.phases` | On the plan parent: the phase order last submitted, as a JSON array. Written only once it differs from the order the tasks were made in. |
-| `todo.session` | The lead session that created the plan task, then the one that last started or blocked it (its holder). While the task is open, in any status, only that session (or a fork of it) may change it, until it releases the task, a fork that replaces it in the same process inherits it, or another lead takes it over. |
+| `todo.session` | The lead session that created the plan task, then the one that last started or blocked it (its holder). While the task is open, in any status, only that session (or a fork of it) may change it, until it releases the task, a fork that replaces it in the same process inherits it, or another lead takes it over. On Codex, Antigravity, Hermes and dsh, which have no takeover, the user frees the task of a session that is gone with `kata meta unset <ref> todo.session`. |
 | (none) | An item naming a ticket (`<project>#<short_id>: <action>`) writes only `todo.status`, `work.attention` and `work.attention_msg` on that ticket, never `todo.phase`. The item-to-ticket record is kept in the session snapshot, not in Kata. |
 | `work.attention`, `work.attention_msg`, `work.attention_session` | Guarded attention state where the adapter owns that transition. A block that cites a PR sets `needs-human` and `Waiting on review of <url>`. |
 | `todo.handed_back` | The subagent that left the item for review, written with the `needs-review` label when it ends without closing the issue. OpenCode and dsh start such an item only after `pending`. A question the plugin did not write stays on a blocked item, and the block shows once it is answered. The lead's start, a new subagent's start and a close end the review: that comment, then the label, the hand back's own flag and message, and the key are removed. |

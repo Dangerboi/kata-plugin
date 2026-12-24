@@ -4,6 +4,7 @@ import { lastText, textOf } from "../core/model";
 import { PROMPT_TAGS } from "../core/wording";
 import type { Lead } from "./lead";
 import { CallRefused, EXECUTION_ENDED, EXECUTION_TYPES, SESSION_ENDED, type Seam } from "./seam";
+import { tiedSubagentsLine } from "./host-wording";
 
 // What OpenCode puts in front of a `subagent` call's prompt to make the child's first message.
 export const SUBAGENT_PREFIX = "You are a subagent spawned by another session.\n";
@@ -28,21 +29,26 @@ interface Call {
 	running?: boolean;
 	// A follow-up: the delegate record (the child's session id) it goes on with.
 	followUp?: string;
+	// The child session a still-running result named: no other child binds this call.
+	child?: string;
 	// The lead's turn ended with the call still without a child: what it reserved is free, and it binds a late child, losing a tie to a newer call.
 	late?: boolean;
 	run?: Run;
 }
 
-// The call a child's first message comes from: the one whose prompt is the whole message after OpenCode's preamble, else the
-// one with the longest prompt the message ends with (one prompt can be the end of another).
-function callFor(calls: Call[], message: { content?: unknown } | undefined): Call | undefined {
+// The calls a child may come from. A call whose result named this child is the one. Else they are matched by its first message:
+// those whose prompt is the whole message after OpenCode's preamble, else those with the longest prompt the message ends with
+// (one prompt can be the end of another). Calls that tie have one prompt.
+function callsFor(calls: Call[], childID: string, message: { content?: unknown } | undefined): Call[] {
+	const named = calls.find(call => !call.followUp && call.child === childID);
+	if (named) return [named];
 	// The hook's messages keep their text in content parts.
 	const text = textOf(message?.content);
-	const matching = calls.filter(call => !call.followUp && call.prompt && text.endsWith(call.prompt));
+	const matching = calls.filter(call => !call.followUp && !call.child && call.prompt && text.endsWith(call.prompt));
+	const exact = matching.filter(call => text === SUBAGENT_PREFIX + call.prompt);
+	const longest = Math.max(...matching.map(call => call.prompt.length));
 	// A late call is the older one: it loses only a tie.
-	const byLateness = (a: Call, b: Call) => Number(!!a.late) - Number(!!b.late);
-	const exact = matching.filter(call => text === SUBAGENT_PREFIX + call.prompt).sort(byLateness)[0];
-	return exact ?? matching.sort((a, b) => b.prompt.length - a.prompt.length || byLateness(a, b))[0];
+	return (exact.length ? exact : matching.filter(call => call.prompt.length === longest)).sort((a, b) => Number(!!a.late) - Number(!!b.late));
 }
 
 // The report of a finished foreground call: the child's final reply, without the `<subagent ...>` wrapper of the result text.
@@ -69,6 +75,8 @@ export function install(seam: Seam): void {
 		lead.release(call.id);
 	};
 	const runs = new Map<string, Run>();
+	// The spawn call each child began with, none for a child nothing told apart between calls; kept after its run ended.
+	const took = new Map<string, string | undefined>();
 	// A run ends once, with its report: by its foreground call's result or by the child's own end, whichever comes first.
 	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string, synthetic = false) {
 		if (run.over) return;
@@ -129,16 +137,43 @@ export function install(seam: Seam): void {
 		}
 		const { lead } = role;
 		await lead.ready();
-		const pending = callsOf(lead.id).filter(call => !call.run);
 		// A child with no record yet is bound from the call that spawned it, also when a follow-up to it was sent first.
-		const call = (!role.tracked && first ? callFor(pending, event.messages?.[0]) : undefined) ?? pending.find(other => other.followUp === event.sessionID);
+		const spawned = !role.tracked && first;
+		const candidates = () => spawned ? callsFor(callsOf(lead.id).filter(call => !call.run), event.sessionID, event.messages?.[0]) : [];
+		// OpenCode gives a child its call's description as the session's title: it tells apart calls with one prompt.
+		let title: string | undefined;
+		if (new Set(candidates().map(call => call.description)).size > 1) {
+			try { title = (await seam.ctx.session.get({ sessionID: event.sessionID }))?.title; } catch (error) { seam.debug(error); }
+		}
+		// Read again after the waits: another child may have taken a call meanwhile.
+		const pending = callsOf(lead.id).filter(call => !call.run);
+		let tied = candidates(), unsure = false;
+		if (new Set(tied.map(call => call.description)).size > 1) {
+			const titled = tied.filter(call => call.description === title);
+			if (titled.length) tied = titled;
+			// Nothing says which call it is: it is bound to none when the calls would work different items.
+			else if (new Set(tied.map(call => {
+				const reserved = lead.core.delegates.reservedFor(call.id)?.[0];
+				return reserved?.ref ?? reserved?.blocked?.ref ?? spawnText(call);
+			})).size > 1) {
+				unsure = true;
+				lead.core.todo.tell(lead.contextOf(lead.id), `tied-subagents:${tied.map(call => call.id).join()}`, tiedSubagentsLine(tied.map(call => call.description)));
+			}
+		}
+		const call = unsure ? undefined : tied[0] ?? pending.find(other => other.followUp === event.sessionID);
 		// A follow-up goes on with its delegate's record and matches nothing again (`untracked`); a follow-up to a session the
 		// lead holds no record of is not tracked.
-		const begins = !!call && (role.tracked || !call.followUp);
-		if (call && begins) {
+		const begins = unsure || (!!call && (role.tracked || !call.followUp));
+		if (begins) {
 			const last = runs.get(event.sessionID), before = last?.over ? last.earlier : last;
-			runs.set(event.sessionID, call.run = { childID: event.sessionID, startedAt: Date.now(), request: [...event.messages ?? []].reverse().find((message: { role?: string }) => message.role === "user")?.id, over: false, ...(before && !before.over ? { earlier: before } : {}) });
-			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, call: call.id, untracked: !!call.followUp });
+			const run: Run = { childID: event.sessionID, startedAt: Date.now(), request: [...event.messages ?? []].reverse().find((message: { role?: string }) => message.role === "user")?.id, over: false, ...(before && !before.over ? { earlier: before } : {}) };
+			runs.set(event.sessionID, run);
+			if (call) call.run = run;
+			if (spawned) took.set(event.sessionID, call?.id);
+			await lead.began(event.sessionID, call
+				? { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, call: call.id, untracked: !!call.followUp }
+				// A child that may come from several calls runs untracked and takes no call's reservation.
+				: { text: tied[0]!.prompt, name: title, description: title, untracked: true });
 		}
 		// A background call has returned by now: nothing is left to wait for.
 		if (call?.background) drop(lead, call);
@@ -157,7 +192,17 @@ export function install(seam: Seam): void {
 		const running = event.status !== "error" && (event.result?.metadata?.status ?? event.result?.output?.status) === "running";
 		// OpenCode 2.4.2 has no `background` input: a result that is still running says the call is a background one.
 		if (running) call.background = call.running = true;
-		if (running && !call.run) return;
+		if (running && !call.run) {
+			// A follow-up names a child that ran before: its run is still to begin.
+			if (call.followUp) return;
+			const child: unknown = event.result?.metadata?.sessionID ?? event.result?.output?.sessionID;
+			if (typeof child !== "string") return;
+			if (!took.has(child)) call.child = child;
+			// Its child began without a call (tied calls): no other child is this call's. A child that took another call, one with
+			// the same words, leaves this one to that call's child.
+			else if (!took.get(child)) drop(role.lead, call);
+			return;
+		}
 		drop(role.lead, call);
 		if (!call.run || running) return;
 		if (event.status === "error") {

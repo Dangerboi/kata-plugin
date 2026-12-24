@@ -19,8 +19,8 @@ export const wordingFor = (trackFree: () => boolean): ToolWording => ({
 	list: "Codex's update_plan list",
 	refresh: "Send the whole update_plan list again to refresh.",
 	leftOut: "Resend the complete update_plan list with omitted work restored.",
-	retryTakeover: "ask the user to take over the issue, then resend the update_plan list",
-	takeOverFirst: "ask the user to take over the issue before delegating it",
+	retryTakeover: "ask the user to run `kata meta unset <ref> todo.session`, then resend the update_plan list",
+	takeOverFirst: "ask the user to run `kata meta unset <ref> todo.session`, then resend the update_plan list",
 	bind: ref => `the bare kata claim ${shellRef(ref)}`,
 	planIn: folder => `start the next session in ${folder}`,
 	advice: {
@@ -29,12 +29,13 @@ export const wordingFor = (trackFree: () => boolean): ToolWording => ({
 		dropFirst: KEEP_OR_WONTFIX,
 		appendFirst: KEEP_OR_WONTFIX,
 		doneAgain: "Then call update_plan again.",
-		unresolved: `Keep the step in the list or replace it with an open ticket of yours; close an existing issue with ${wontfixCommand("<ref>")} before rewording it.`,
+		unresolved: "Keep or reword the step, or name an open ticket of yours in it.",
 		reminderNext: `Continue working, keep the steps in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}.`,
 		reminderTicket: "Ticket action: finish it and send its step completed; the ticket stays open for its review, so do not close it.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining steps in the list and stop.",
 		tasks: "plan steps",
 		nextCall: "update_plan call",
+		spawnName: "`task_name`",
 	},
 	// What update_plan does in Kata, which Codex's description cannot say. It goes into the prompt after Kata's contract; a subagent's list is the lead's, so it has none.
 	todoRules: lead => listRules({

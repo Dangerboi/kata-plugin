@@ -69,15 +69,18 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
 	bus.observePuts(left.put);
-	const store = recordStore(
-		lead => bus.records.of(lead ?? leadSession()),
-		ctx => {
-			const key = sessionKeyOf(ctx);
-			const record = key ? bus.records.at(key) : undefined;
-			return record?.id === ctx.agent?.id ? record : undefined;
-		},
-		bus.records.put,
-	);
+	const store = {
+		...recordStore(
+			lead => bus.records.of(lead ?? leadSession()),
+			ctx => {
+				const key = sessionKeyOf(ctx);
+				const record = key ? bus.records.at(key) : undefined;
+				return record?.id === ctx.agent?.id ? record : undefined;
+			},
+			bus.records.put,
+		),
+		flagSet: bus.records.flagSet,
+	};
 	const reload = async (ctx: any) => { stored = await loadPluginSettings(ctx.cwd, debug); };
 	const asides = createAsides({ branch: () => seen?.sessionManager?.getBranch?.(), idle: () => seen?.isIdle?.() });
 	const core = createKataCore({
@@ -617,6 +620,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			call.jobs = started;
 			await syncJobs(ctx);
 		} else if (call) over(event.toolCallId);
+		if (kindOf(ctx) === "sub") core.mcp.learn(event.toolName, toolResultOf(event), { ctx, delegate: core.delegates.agentOf(ctx)?.id ?? ctx.agent.id });
 		await core.tools.result(ctx, toolResultOf(event));
 		// The Kata lines for a todo call: what the mirror did for the tasks it dropped or removed, which the model cannot otherwise see.
 		let kataText: string | undefined, planText: string | undefined;
