@@ -2,7 +2,7 @@
 type: Guide
 title: Bind a session to an existing Kata issue
 description: How to make an existing open Kata issue a session's plan parent with KATA_REF, /todo ref, a kata claim from the lead's shell or the OpenCode ref option.
-generated: { by: omp/claude-opus-5-6, at: 2026-12-24T18:45:15Z }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
 ---
 
 # Bind work to an issue

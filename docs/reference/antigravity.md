@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: omp/claude-opus-5-6, at: 2026-12-24T18:45:15Z }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
 ---
 
 # Antigravity CLI
