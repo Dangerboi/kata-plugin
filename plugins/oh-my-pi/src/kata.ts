@@ -8,6 +8,7 @@ import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
 import { delegateEffortOffLine, effortText, itemRow, NATIVE_WORDING, REWRITTEN_NOTE, spawnResolvedLine, spawnResultLine, TODO_WORDING } from "../core/wording";
 import { taskMarker } from "../core/delegate-text";
+import { itemPrefix } from "../core/refs";
 import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
@@ -481,7 +482,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				: r.shares ? `works a new issue under ${r.shares}`
 				: r.blocked ? `untracked (${r.blocked.ref} stays blocked)`
 				: r.wait ? "binding decided once the local plan reaches Kata"
-				: bound[i] ? `works a new item ("${taskMarker(texts[i])}")` : "untracked";
+				: !bound[i] ? "untracked"
+				// A title in the form of a ticket is read, and may be refused, when the item is made.
+				: itemPrefix(taskMarker(texts[i])!) ? "binding decided when it starts" : `works a new item ("${taskMarker(texts[i])}")`;
 			return { label: labels[i], work, ...(typeof given[i]?.effort === "string" ? { effort: given[i].effort } : {}) };
 		});
 		if (given.some((item, i) => item !== items[i])) return { input: Array.isArray(event.input?.tasks) ? { ...event.input, tasks: given } : given[0] };

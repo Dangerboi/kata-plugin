@@ -85,6 +85,15 @@ test("a spawn whose check could not run is not changed and its line does not say
   expect(text).not.toContain("untracked");
 });
 
+test("a task line in the form of a ticket is not announced as a new item, a plain one is", async () => {
+  const app = await lead(undefined);
+  const input = { tasks: [{ name: "A", task: "Kata task: Gone App#ab12: fix it" }, { name: "B", task: "Kata task: Write the gadget guide" }] };
+  await spawn(app, "effort-forms", input);
+  const text = textOf(await asyncResult(app, "effort-forms", input, [{ index: 0, id: "A" }, { index: 1, id: "B" }]));
+  expect(text).toContain("Kata: A: binding decided when it starts");
+  expect(text).toContain('Kata: B: works a new item ("Write the gadget guide")');
+});
+
 test("a background result names each spawn by the id omp gave it, with the requested effort until omp reports the level, then tells the lead once", async () => {
   const app = await lead("hi");
   const input = { tasks: [{ name: "A", task: 'Finish "Implement gadget"' }, { task: "Look around" }] };
