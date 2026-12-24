@@ -83,7 +83,6 @@ export const ownCloses = (shell: Pick<KataShell, "commands">, call: OwnClose, wo
 	return close ? [close] : [];
 };
 
-
 const trackedLine = (parent?: string) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
 const localLine = `Kata: this Workflow's agents run untracked: the plan is local (Kata was unreachable when it was made), so no item can be made for an agent. A "Kata task:" line makes none either until the plan reaches Kata.`;
 const offLine = `Kata: this Workflow's agents are not tracked by default (the workflowItems option is off). An agent is tracked when its prompt names one open plan item by its exact title in quotes or "task: <ref>", or has a "Kata task: <title>" line.`;

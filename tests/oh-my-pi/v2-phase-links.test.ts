@@ -118,10 +118,8 @@ for (const cut of [undefined, "an outage", "a refusal"]) test(`a rename beside a
   await app.event("session_start");
   const name = (title: string) => `${title}${cut ? ` after ${cut}` : ""}`;
   const [build, review, ship] = [name("Beside build"), name("Beside review"), name("Beside ship")];
-  await app.call(phases(["Build", [build]], ["Ship", [ship]]));
-  // A phase added between two is one the plan has to save the order of: it differs from the order the tasks were made in.
-  const [first, last] = app.list();
-  await app.edit([first!, { name: "Review", tasks: [{ content: review, status: "pending" }] }, last!]);
+  // Nothing saves the order of a plan made in one call.
+  await app.call(phases(["Build", [build]], ["Review", [review]], ["Ship", [ship]]));
   await app.event("tool_call", { toolName: "task", toolCallId: "beside", input: { task: `Finish "${review}"` } });
   await app.emit("task:subagent:lifecycle", { id: "beside", status: "started", sessionFile: `${scratch}/${name("beside")}.jsonl`, parentToolCallId: "beside", index: 0 });
   await eventually(async () => (await taskOf(review)).metadata[OMP_KEYS.subagent], "beside");

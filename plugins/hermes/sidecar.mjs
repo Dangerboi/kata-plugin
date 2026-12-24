@@ -10842,7 +10842,7 @@ function createNativeMirror(e) {
       const tasks = [...new Map(members.flatMap((f) => f.task ? [[f.task.content, f.task]] : [])).values()];
       const line = mirrorRefusedLine(message, mirrorStaysLine(listName, tasks, removed));
       uiOf(ctx)?.notify?.(line, "warning");
-      if (!removed && (!members[0].task?.ref || members[0].reopen) && !(error instanceof UnresolvedItem))
+      if (!removed && members.some((f) => !f.task?.ref || f.reopen) && !(error instanceof UnresolvedItem))
         pushNotice(ctx, { kind: "lead", line });
     }
   }
@@ -11413,13 +11413,13 @@ function createNativeMirror(e) {
         memory().toldUnresolved.delete(key);
     await load(job, state.plan.workspace);
     bindRecord();
-    const last = lastPhase(), named = items.some((item) => !item.unnamed), inPlan = new Set(state.plan.tasks.map((t) => t.phase));
+    const last = lastPhase(), named = items.some((item) => !item.unnamed), inPlan = new Set(state.plan.tasks.filter((t) => OPEN.has(t.status)).map((t) => t.phase));
     if (!named && last !== undefined) {
       for (const item of items)
         if (!inPlan.has(item.phase))
           item.phase = last;
     }
-    const placed = new Map(listedTasks().map((t) => [t.content, t.phase]));
+    const placed = new Map(listedTasks().filter((t) => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map((t) => [t.content, t.phase]));
     const listPhases = memory().listPhases = named ? [...new Set(items.filter((item) => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map((item) => item.phase))] : undefined;
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
       const open = items.filter((item) => nativeOpen(item.status) || item.status === "completed" && state.native.owed.has(item.content));
@@ -15769,14 +15769,14 @@ ${task.content}` : task.ref || task.content;
   const knownPhases = () => !state.plan.local && loadedPhases.length ? loadedPhases : [...new Set(state.plan.tasks.map((t) => t.phase))];
   const pendingOrder = () => unsavedOrder && unsavedOrder.parent === state.plan.parent ? unsavedOrder.order : undefined;
   const lastOrder = () => pendingOrder() ?? knownPhases();
-  async function keepShape(job, cwd, order) {
+  async function keepShape(job, cwd, order, renamed = false) {
     if (state.plan.local) {
       state.plan.tasks = byPhase(state.plan.tasks, order);
       return;
     }
     if (!state.plan.parent)
       return;
-    const current = knownPhases(), next = loadedPhases.length ? order : order.filter((phase) => current.includes(phase));
+    const current = knownPhases(), next = loadedPhases.length || renamed ? order : order.filter((phase) => current.includes(phase));
     if (next.join("\x00") === current.join("\x00")) {
       unsavedOrder = undefined;
       return;
@@ -15819,7 +15819,7 @@ ${task.content}` : task.ref || task.content;
     if (!renames.length)
       return;
     const order = lastOrder();
-    await keepShape(job, cwd, [...new Set(order.flatMap((phase) => [phase, ...renames.flatMap(([from, to]) => from === phase && !order.includes(to) ? [to] : [])]))]);
+    await keepShape(job, cwd, [...new Set(order.flatMap((phase) => [phase, ...renames.flatMap(([from, to]) => from === phase && !order.includes(to) ? [to] : [])]))], true);
     let wrote = false;
     for (const [task, to] of moves) {
       const from = task.phase, key = `phase-stays:${task.ref}`;

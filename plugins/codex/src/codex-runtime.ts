@@ -83,7 +83,6 @@ export const PLAN_UPDATED = "Plan updated";
 // Whether a spawn whose task_name names no plan item gets an item of its own (`KATA_CODEX_DELEGATES=off`, `0`, `false` or `no` leaves it untracked).
 export const trackFreeSpawns = (): boolean => settings.on("delegates");
 
-
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
 // What the lead's hooks said to the user in this process: the core's warnings not yet delivered.

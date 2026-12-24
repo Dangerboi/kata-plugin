@@ -350,7 +350,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const line = mirrorRefusedLine(message, mirrorStaysLine(listName, tasks, removed));
 			uiOf(ctx)?.notify?.(line, "warning");
 			// A step that got no issue would look tracked to the agent: it is told on its todo result, not only the user.
-			if (!removed && (!members[0].task?.ref || members[0].reopen) && !(error instanceof UnresolvedItem)) pushNotice(ctx, { kind: "lead", line });
+			if (!removed && members.some(f => !f.task?.ref || f.reopen) && !(error instanceof UnresolvedItem)) pushNotice(ctx, { kind: "lead", line });
 		}
 	}
 
@@ -889,11 +889,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		await load(job, state.plan.workspace);
 		bindRecord();
 		// A new item with no phase goes beside the others that have none, under the placeholder. A list that names no phase at all puts it in the
-		// plan's last one where the plan has nothing under the placeholder: the phases are another host's.
-		const last = lastPhase(), named = items.some(item => !item.unnamed), inPlan = new Set(state.plan.tasks.map(t => t.phase));
+		// plan's last one where the plan has nothing open under the placeholder: the phases are another host's.
+		const last = lastPhase(), named = items.some(item => !item.unnamed), inPlan = new Set(state.plan.tasks.filter(t => OPEN.has(t.status)).map(t => t.phase));
 		if (!named && last !== undefined) for (const item of items) if (!inPlan.has(item.phase)) item.phase = last;
 		// Only a named phase, and the placeholder of items that are under it or new, has a place in the plan's order.
-		const placed = new Map(listedTasks().map(t => [t.content, t.phase]));
+		const placed = new Map(listedTasks().filter(t => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map(t => [t.content, t.phase]));
 		const listPhases = memory().listPhases = named ? [...new Set(items.filter(item => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map(item => item.phase))] : undefined;
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {

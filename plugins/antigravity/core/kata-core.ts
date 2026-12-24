@@ -2507,11 +2507,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// The order last submitted, saved or not.
 	const lastOrder = () => pendingOrder() ?? knownPhases();
 	// Saves the submitted phase order on the plan parent, once it differs from `knownPhases`. Answers the line of a save that failed.
-	async function keepShape(job: Job, cwd: string, order: string[]): Promise<string | undefined> {
+	// `renamed`: it holds a new name of a phase, whose place is kept though no task has it yet.
+	async function keepShape(job: Job, cwd: string, order: string[], renamed = false): Promise<string | undefined> {
 		// A local plan keeps the order in its tasks, which the replay makes its issues in.
 		if (state.plan.local) { state.plan.tasks = byPhase(state.plan.tasks, order); return; }
 		if (!state.plan.parent) return;
-		const current = knownPhases(), next = loadedPhases.length ? order : order.filter(phase => current.includes(phase));
+		const current = knownPhases(), next = loadedPhases.length || renamed ? order : order.filter(phase => current.includes(phase));
 		if (next.join("\0") === current.join("\0")) { unsavedOrder = undefined; return; }
 		try { await kata.run(job, ["meta", "set", state.plan.parent, META.phases, JSON.stringify(order)], cwd); }
 		catch (error) { debug(error); unsavedOrder = { parent: state.plan.parent, order }; return phaseOrderUnsavedLine(messageOf(error)); }
@@ -2546,7 +2547,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A new name takes its place behind the old one in the saved order before any item moves, and also when none can move yet: what followed
 		// the old name stays behind the new one after a pass cut short too. `followList` drops the old name once nothing uses it.
 		const order = lastOrder();
-		await keepShape(job, cwd, [...new Set(order.flatMap(phase => [phase, ...renames.flatMap(([from, to]) => from === phase && !order.includes(to) ? [to] : [])]))]);
+		await keepShape(job, cwd, [...new Set(order.flatMap(phase => [phase, ...renames.flatMap(([from, to]) => from === phase && !order.includes(to) ? [to] : [])]))], true);
 		let wrote = false;
 		for (const [task, to] of moves) {
 			const from = task.phase, key = `phase-stays:${task.ref}`;
