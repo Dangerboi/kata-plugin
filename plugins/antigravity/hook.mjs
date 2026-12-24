@@ -16923,7 +16923,7 @@ ${planText}` : planText;
       persist(NO_JOB);
   };
   function readClaimWords(calls, text, quoted, ctx) {
-    const readable = (ref) => isRefValue(ref) || SHORT_ID_ONLY.test(ref);
+    const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
     const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
     const unread = claims.filter((call) => !readable(qualify(call.target, call.project)));
     if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text))
@@ -17903,6 +17903,13 @@ ${planText}` : planText;
       batch,
       command,
       past: () => state.native.past,
+      ticketRefs: (ctx, contents) => serial(async (job) => {
+        await readItems(job, contents, ctx.cwd);
+        return new Map(contents.flatMap((content) => {
+          const ref = ticketRefOf(job, content);
+          return ref === undefined ? [] : [[content, ref]];
+        }));
+      }, { ctx }),
       once: (key) => mem.lead.once(key),
       mirror: nativeMirror.mirror,
       recovery: nativeMirror.recovery,

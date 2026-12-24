@@ -17034,7 +17034,7 @@ ${planText}` : planText;
       persist(NO_JOB);
   };
   function readClaimWords(calls, text, quoted, ctx) {
-    const readable = (ref) => isRefValue(ref) || SHORT_ID_ONLY.test(ref);
+    const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
     const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
     const unread = claims.filter((call) => !readable(qualify(call.target, call.project)));
     if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text))
@@ -18014,6 +18014,13 @@ ${planText}` : planText;
       batch,
       command,
       past: () => state.native.past,
+      ticketRefs: (ctx, contents) => serial(async (job) => {
+        await readItems(job, contents, ctx.cwd);
+        return new Map(contents.flatMap((content) => {
+          const ref = ticketRefOf(job, content);
+          return ref === undefined ? [] : [[content, ref]];
+        }));
+      }, { ctx }),
       once: (key) => mem.lead.once(key),
       mirror: nativeMirror.mirror,
       recovery: nativeMirror.recovery,
@@ -18839,23 +18846,23 @@ function phasesOf2(items, titles, headings = headingsOf(items)) {
 }
 var COMMON = new Set("the and for with from into onto that this then than when via per its are was not but all any".split(" "));
 var significant = (title) => new Set((title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((word) => !COMMON.has(word)));
-function sameItem(from, to, merge) {
-  const before = itemTicket(from), after = itemTicket(to);
+function sameItem(from, to, merge, tickets) {
+  const before = tickets.get(from), after = tickets.get(to);
   if (before || after)
-    return !!before && !!after && sameRef(before.ref, after.ref);
+    return !!before && !!after && sameRef(before, after);
   if (merge)
     return true;
   const a = significant(from), b = significant(to), shared = [...a].filter((word) => b.has(word)).length;
   return shared > 0 && shared * 4 >= a.size + b.size;
 }
-function renamesOf(previous, next, merge, retired = {}) {
+function renamesOf(previous, next, merge, tickets, retired = {}) {
   const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
-  return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) && (retired[to] === id || sameItem(previous[id], to, merge)) ? [{ id, from: previous[id], to }] : []);
+  return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) && (retired[to] === id || sameItem(previous[id], to, merge, tickets)) ? [{ id, from: previous[id], to }] : []);
 }
-function replacedBy(previous, next, renames) {
+function replacedBy(previous, next, renames, tickets) {
   const now = new Set(Object.values(next)), renamed = new Set(renames.map((rename) => rename.from));
   const left = Object.entries(previous).filter(([, title]) => !now.has(title) && !renamed.has(title));
-  return left.some(([id]) => id !== "?" && Object.hasOwn(next, id)) ? left.flatMap(([, title]) => itemTicket(title) ? [] : [title]) : [];
+  return left.some(([id]) => id !== "?" && Object.hasOwn(next, id)) ? left.flatMap(([, title]) => tickets.has(title) ? [] : [title]) : [];
 }
 
 // src/sidecar.ts
@@ -19321,8 +19328,9 @@ ${JSON.stringify(changed)}`);
     if (parsed && !unplanned(root) && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
       const titles = titlesOf(parsed.items, list.items, list.titles, list.retired);
       const headings = headingsOf(parsed.items, list.headings ?? headingsOf(list.items)), phases = phasesOf2(parsed.items, titles, headings);
-      const renames = renamesOf(list.titles, titles, mergeOf(isRecord(data.args) ? data.args : {}), list.retired);
-      const replaced = replacedBy(list.titles, titles, renames);
+      const tickets = await core.todo.ticketRefs(ctx, [...Object.values(list.titles), ...Object.values(titles)]);
+      const renames = renamesOf(list.titles, titles, mergeOf(isRecord(data.args) ? data.args : {}), tickets, list.retired);
+      const replaced = replacedBy(list.titles, titles, renames, tickets);
       root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, headings, retired: { ...list.retired, ...Object.fromEntries(renames.map((rename) => [rename.from, rename.id])) } };
       await core.todo.mirror(ctx, phases, { renames: [...renames, ...replaced.map((from) => ({ from }))] });
       const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
@@ -19399,7 +19407,8 @@ ${JSON.stringify(changed)}`);
     if (!next)
       return null;
     const titles = titlesOf(next, list.items, list.titles, list.retired);
-    const renames = renamesOf(list.titles, titles, mergeOf(args), list.retired);
+    const tickets = await core.todo.ticketRefs(ctx, [...Object.values(list.titles), ...Object.values(titles)]);
+    const renames = renamesOf(list.titles, titles, mergeOf(args), tickets, list.retired);
     const taken = Object.entries(titles).flatMap(([id, to]) => id !== "?" && Object.hasOwn(list.titles, id) && list.titles[id] !== to && !renames.some((rename) => rename.id === id) && !Object.values(titles).includes(list.titles[id]) ? [{ from: list.titles[id], to }] : []);
     for (const { from, to } of renames)
       for (const id of Object.keys(titles))
@@ -19413,7 +19422,7 @@ ${JSON.stringify(changed)}`);
     const refusal = await core.todo.listRefusal(ctx, previous, upcoming);
     if (!refusal)
       return null;
-    const how = taken.flatMap(({ from, to }) => itemTicket(from) || !refusal.includes(`"${from}"`) ? [] : itemTicket(to) ? [`"${from}" has its own issue, so its id cannot take a ticket. Keep it, or mark it cancelled (closes as wontfix) and add "${to}" under a new id.`] : [`To reword "${from}", write it under its id with merge: true.`]);
+    const how = taken.flatMap(({ from, to }) => tickets.has(from) || !refusal.includes(`"${from}"`) ? [] : tickets.has(to) ? [`"${from}" has its own issue, so its id cannot take a ticket. Keep it, or mark it cancelled (closes as wontfix) and add "${to}" under a new id.`] : [`To reword "${from}", write it under its id with merge: true.`]);
     return block([refusal, ...how].join(`
 `));
   }

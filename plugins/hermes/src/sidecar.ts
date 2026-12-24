@@ -9,7 +9,6 @@ import { findKataToml } from "../core/kata-toml";
 import type { GuardCall } from "../core/ref-guard";
 import { isRecord } from "../core/status";
 import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
-import { itemTicket } from "../core/refs";
 import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
 import { inboxSection, PLAN_CLEARED, type Unsent } from "../core/session-ledger";
 import { INBOX_EMPTY } from "../core/wording";
@@ -452,8 +451,9 @@ export function createSidecar(init: Init) {
 		if (parsed && !unplanned(root) && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
 			const titles = titlesOf(parsed.items, list.items, list.titles, list.retired);
 			const headings = headingsOf(parsed.items, list.headings ?? headingsOf(list.items)), phases = phasesOf(parsed.items, titles, headings);
-			const renames = renamesOf(list.titles, titles, mergeOf(isRecord(data.args) ? data.args : {}), list.retired);
-			const replaced = replacedBy(list.titles, titles, renames);
+			const tickets = await core.todo.ticketRefs(ctx, [...Object.values(list.titles), ...Object.values(titles)]);
+			const renames = renamesOf(list.titles, titles, mergeOf(isRecord(data.args) ? data.args : {}), tickets, list.retired);
+			const replaced = replacedBy(list.titles, titles, renames, tickets);
 			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, headings, retired: { ...list.retired, ...Object.fromEntries(renames.map(rename => [rename.from, rename.id])) } };
 			await core.todo.mirror(ctx, phases, { renames: [...renames, ...replaced.map(from => ({ from }))] });
 			// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
@@ -523,7 +523,8 @@ export function createSidecar(init: Init) {
 		const next = applyWrite(list.items, args);
 		if (!next) return null;
 		const titles = titlesOf(next, list.items, list.titles, list.retired);
-		const renames = renamesOf(list.titles, titles, mergeOf(args), list.retired);
+		const tickets = await core.todo.ticketRefs(ctx, [...Object.values(list.titles), ...Object.values(titles)]);
+		const renames = renamesOf(list.titles, titles, mergeOf(args), tickets, list.retired);
 		// Items that took another's id: a refusal that names the old title says how to do what was meant.
 		const taken = Object.entries(titles).flatMap(([id, to]) => id !== "?" && Object.hasOwn(list.titles, id) && list.titles[id] !== to && !renames.some(rename => rename.id === id) && !Object.values(titles).includes(list.titles[id]) ? [{ from: list.titles[id], to }] : []);
 		for (const { from, to } of renames) for (const id of Object.keys(titles)) if (titles[id] === to) titles[id] = from;
@@ -534,8 +535,8 @@ export function createSidecar(init: Init) {
 		if (headed) return block(`"${list.titles[headed.id] ?? headed.content}" is an open task: an item other items name as parent is a phase heading, and its issue would close. Put the subtasks under a new heading item, or complete or cancel it first.`);
 		const refusal = await core.todo.listRefusal(ctx, previous, upcoming);
 		if (!refusal) return null;
-		const how = taken.flatMap(({ from, to }) => itemTicket(from) || !refusal.includes(`"${from}"`) ? []
-			: itemTicket(to) ? [`"${from}" has its own issue, so its id cannot take a ticket. Keep it, or mark it cancelled (closes as wontfix) and add "${to}" under a new id.`]
+		const how = taken.flatMap(({ from, to }) => tickets.has(from) || !refusal.includes(`"${from}"`) ? []
+			: tickets.has(to) ? [`"${from}" has its own issue, so its id cannot take a ticket. Keep it, or mark it cancelled (closes as wontfix) and add "${to}" under a new id.`]
 			: [`To reword "${from}", write it under its id with merge: true.`]);
 		return block([refusal, ...how].join("\n"));
 	}

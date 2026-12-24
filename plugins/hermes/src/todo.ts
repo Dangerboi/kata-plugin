@@ -1,5 +1,5 @@
 import { isRecord } from "../core/status";
-import { itemTicket, sameRef } from "../core/refs";
+import { sameRef } from "../core/refs";
 import type { NativePhase, NativeRename, NativeStatus } from "../core/native-mirror";
 
 // Hermes's `todo_list` (tools/todo_tool.py) against the Kata plan: pure, no Kata and no I/O. An item is keyed by its id, Kata's mirror by
@@ -165,13 +165,15 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 	return phases;
 }
 
+// The ticket each title names, by title (`core.todo.ticketRefs`).
+type Tickets = ReadonlyMap<string, string>;
 const COMMON = new Set("the and for with from into onto that this then than when via per its are was not but all any".split(" "));
 const significant = (title: string) => new Set((title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(word => !COMMON.has(word)));
 // Whether a title that changed under its id still means the same item. A ticket ref is the item's identity; other items are the same
 // when the call merges by id, or when the two titles share at least half of their significant words (3 or more letters or digits).
-function sameItem(from: string, to: string, merge: boolean): boolean {
-	const before = itemTicket(from), after = itemTicket(to);
-	if (before || after) return !!before && !!after && sameRef(before.ref, after.ref);
+function sameItem(from: string, to: string, merge: boolean, tickets: Tickets): boolean {
+	const before = tickets.get(from), after = tickets.get(to);
+	if (before || after) return !!before && !!after && sameRef(before, after);
 	if (merge) return true;
 	const a = significant(from), b = significant(to), shared = [...a].filter(word => b.has(word)).length;
 	return shared > 0 && shared * 4 >= a.size + b.size;
@@ -180,15 +182,15 @@ function sameItem(from: string, to: string, merge: boolean): boolean {
 // The titles renamed under an id both lists hold (a missing id, `?`, names no item). A title that still names an item of the new
 // list, or that another item held before, is no rename: the list was renumbered, and each title keeps its issue. Neither is a title
 // that no longer means the same item: the old one counts as left out. A title the id had before (`retired`) is still that item.
-export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>, merge: boolean, retired: Readonly<Record<string, string>> = {}): (NativeRename & { id: string; to: string })[] {
+export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>, merge: boolean, tickets: Tickets, retired: Readonly<Record<string, string>> = {}): (NativeRename & { id: string; to: string })[] {
 	const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
-	return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) && (retired[to] === id || sameItem(previous[id], to, merge)) ? [{ id, from: previous[id], to }] : []);
+	return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) && (retired[to] === id || sameItem(previous[id], to, merge, tickets)) ? [{ id, from: previous[id], to }] : []);
 }
 
 // When a write gave some id to another item, every plain title it left out: the mirror closes none of their issues. Kata's check refuses
 // such a write while an issue is open, so what gets this far was already closed or somebody else's, or Kata could not be read.
-export function replacedBy(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>, renames: readonly NativeRename[]): string[] {
+export function replacedBy(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>, renames: readonly NativeRename[], tickets: Tickets): string[] {
 	const now = new Set(Object.values(next)), renamed = new Set(renames.map(rename => rename.from));
 	const left = Object.entries(previous).filter(([, title]) => !now.has(title) && !renamed.has(title));
-	return left.some(([id]) => id !== "?" && Object.hasOwn(next, id)) ? left.flatMap(([, title]) => itemTicket(title) ? [] : [title]) : [];
+	return left.some(([id]) => id !== "?" && Object.hasOwn(next, id)) ? left.flatMap(([, title]) => tickets.has(title) ? [] : [title]) : [];
 }

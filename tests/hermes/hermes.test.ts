@@ -539,6 +539,21 @@ test("a prompt whose wait for the reminder ran out reads the plan no second time
 	expect(await l.prompt()).toContain("Continue working");
 });
 
+test("a ticket of a project with a space in its name stays one item when reworded", async () => {
+	const dir = mkdtempSync(path.join(scratch, "spaced-"));
+	await kata(["init", "--project", "My App", "--json"], dir);
+	const created = await kata(["create", "Spaced ticket", "--json"], dir);
+	const ref = `My App#${created.issue.short_id}`;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Fix the login`]));
+	const comments = (await show(ref)).comments.length;
+	const { blocked } = await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Repair authentication`]));
+	expect(blocked).toBeUndefined();
+	expect((await show(ref)).comments.length).toBe(comments);
+	expect((await planOf(l.id)).map(t => t.title)).toEqual(["Plain step"]);
+});
+
 test("a ticket ref added to a plain item is refused with the way to do it", async () => {
 	const ref = `${PROJECT}#${await issue("Hermes late ticket")}`;
 	const s = sidecar(), l = lead(s);

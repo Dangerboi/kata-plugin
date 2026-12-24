@@ -4565,6 +4565,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			batch,
 			command,
 			past: () => state.native.past,
+			ticketRefs: (ctx, contents) => serial(async job => {
+				await readItems(job, contents, ctx.cwd);
+				return new Map(contents.flatMap(content => { const ref = ticketRefOf(job, content); return ref === undefined ? [] : [[content, ref] as const]; }));
+			}, { ctx }),
 			once: key => mem.lead.once(key),
 			mirror: nativeMirror.mirror,
 			recovery: nativeMirror.recovery,

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { applyWrite, headingsOf, phasesOf, renamesOf, titlesOf, type HermesItem, replacedBy } from "../../plugins/hermes/src/todo";
+import { itemTicket } from "../../plugins/hermes/core/refs";
 import { fixture, hermesTodo } from "./hermes-fixtures";
 
 // The todo_list calls Hermes 1.0.2 made in the capture, in order: each call's args and the list its result returned.
@@ -34,7 +35,7 @@ test("a heading is a phase, repeated content gets its id, cancelled is abandoned
 test("a title keeps to its id and a rename by id is one rename", () => {
 	const merged = listAt(1), renamed = listAt(2);
 	const before = titlesOf(merged), after = titlesOf(renamed, merged, before);
-	expect(renamesOf(before, after, true)).toEqual([{ id: "2", from: "Write the guide", to: "Write the user guide" }]);
+	expect(renamesOf(before, after, true, new Map())).toEqual([{ id: "2", from: "Write the guide", to: "Write the user guide" }]);
 	// The first of two items with one content keeps the bare title even when the second comes first later.
 	const swapped = [merged[3], merged[0], merged[1], merged[2]];
 	expect(titlesOf(swapped, merged, before)).toEqual(before);
@@ -53,7 +54,7 @@ test("a title already taken by another item gets the id, and a renumbered list r
 	const before: HermesItem[] = [{ id: "1", content: "First", status: "pending" }, { id: "2", content: "Second", status: "pending" }];
 	const after: HermesItem[] = [{ id: "1", content: "New", status: "pending" }, { id: "2", content: "First", status: "pending" }, { id: "3", content: "Second", status: "pending" }];
 	const old = titlesOf(before);
-	expect(renamesOf(old, titlesOf(after, before, old), false)).toEqual([]);
+	expect(renamesOf(old, titlesOf(after, before, old), false, new Map())).toEqual([]);
 	// A title a rename left behind is not taken by a new item: Kata would hand it the renamed issue.
 	expect(titlesOf([{ id: "9", content: "First", status: "pending" }], [], {}, { First: "1" })).toEqual({ 9: "First (9)" });
 	// The id that left it does not take it back either: a new create under it would replay the renamed issue.
@@ -65,7 +66,7 @@ test("a title already taken by another item gets the id, and a renumbered list r
 	// A merge with an element that is no object is an error in Hermes, which keeps what the elements before it changed.
 	expect(applyWrite([{ id: "1", content: "A", status: "pending" }], { todos: [{ id: "1", status: "completed" }, "x", { id: "2", content: "B" }], merge: true }))
 		.toEqual([{ id: "1", content: "A", status: "completed" }]);
-	expect(renamesOf({}, { constructor: "Item" }, false)).toEqual([]);
+	expect(renamesOf({}, { constructor: "Item" }, false, new Map())).toEqual([]);
 	// Any value Python counts as true merges.
 	expect(applyWrite([{ id: "1", content: "Kept", status: "pending" }], { todos: [{ id: "1", status: "completed" }], merge: 1 })).toEqual([{ id: "1", content: "Kept", status: "completed" }]);
 	// An object where Hermes wants a list is a one-item list, as Hermes's coercion makes it.
@@ -81,6 +82,8 @@ test("a heading that lost its last child is still a heading", () => {
 	expect(headingsOf([{ ...heading, content: "Ship" }], before)).toEqual({});
 });
 
+const ticketsOf = (...titles: string[]) => new Map(titles.flatMap(title => { const item = itemTicket(title); return item ? [[title, item.ref] as const] : []; }));
+
 test.each([
 	["a word added", "Write the guide", "Write the user guide", false, true],
 	["half the words kept, though the work may differ", "Write parser tests", "Write lexer tests", false, true],
@@ -95,11 +98,11 @@ test.each([
 	["a ticket added to a plain item", "Fix login", "demo#ab12: Fix login", true, false],
 	["a ticket taken off an item", "demo#ab12: Fix login", "Fix login", true, false],
 ])("a changed title under a kept id, %s: renamed or not", (_, from, to, merge, renamed) => {
-	expect(renamesOf({ 1: from }, { 1: to }, merge).length).toBe(renamed ? 1 : 0);
+	expect(renamesOf({ 1: from }, { 1: to }, merge, ticketsOf(from, to)).length).toBe(renamed ? 1 : 0);
 });
 
 test("a list numbered from 1 again leaves every plain title it dropped, a merge or a plain removal none", () => {
 	const old = { 1: "Draft the release notes", 2: "demo#ab12: Fix login", 3: "Tag the build" };
-	expect(replacedBy(old, { 1: "Investigate the flaky test" }, [])).toEqual(["Draft the release notes", "Tag the build"]);
-	expect(replacedBy(old, { 3: "Tag the build" }, [])).toEqual([]);
+	expect(replacedBy(old, { 1: "Investigate the flaky test" }, [], ticketsOf(...Object.values(old)))).toEqual(["Draft the release notes", "Tag the build"]);
+	expect(replacedBy(old, { 3: "Tag the build" }, [], ticketsOf(...Object.values(old)))).toEqual([]);
 });
