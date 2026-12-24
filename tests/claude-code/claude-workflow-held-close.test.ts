@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { KEYS, type ClaudeHost } from "./claude-fixture";
+import { KEYS, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { eventually, EVIDENCE, holdKata, MESSAGE } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 import { workflowKata, launch, spawnOf, ran, view, refOfPrompt, sharedItem, toldOver } from "./claude-workflow-host";
 
 // An agent's own close of a Workflow item whose child issues are open, against a real Kata: what is held, and how the plugin makes it.
-const { host, show, commentsOf, started, closeDone, shell, agentClose, labelsOf, handedBack, landed, finishAndHandBack } = workflowKata();
+const { host, show, issue, commentsOf, started, closeDone, shell, agentClose, labelsOf, handedBack, landed, finishAndHandBack } = workflowKata();
 
 test("the first agent's own done on an item whose children are open is held, raises no flag, and is made with its words once the children close", async () => {
 	const h = await started();
@@ -258,6 +258,74 @@ test("the run's end names the stalled child, after a cut-off child agent, instea
 	const told = JSON.stringify(await h.prompt("<task-notification><task-id>task_1</task-id><status>completed</status></task-notification>", "task-notification"));
 	expect(told).toContain(`close of ${item} is still held for ${child}`);
 	expect(told).not.toContain("mark each done");
+});
+
+// A Workflow agent that ran a tool and ended without closing its issue.
+const gaveUp = async (h: ClaudeHost, id: string) => {
+	await h.agentCall(id, "Read");
+	await h.agentTurn(id, "I could not finish: the API key is missing.");
+};
+
+test("with two stalled children, the one the lead closes is no longer named", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_two", 1, "Implement parser module", "wf_two-1");
+	const second = await spawnOf(h, "wf_two", 2, "Implement parser module", "wf_two-2");
+	const third = await spawnOf(h, "wf_two", 3, "Implement parser module", "wf_two-3");
+	const item = refOfPrompt(first.prompt), closed = refOfPrompt(second.prompt), open = refOfPrompt(third.prompt);
+	await h.agentCall("wf_two-1", "Read");
+	expect((await agentClose(h, "wf_two-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, "wf_two-1", item);
+	await gaveUp(h, "wf_two-2");
+	await gaveUp(h, "wf_two-3");
+	await h.idle();
+	await closeDone(closed);
+	for (const line of [await planLine(h, "Implement parser module"), await stopLine(h, "Implement parser module")]) {
+		expect(line).toContain(`close held for ${open}`);
+		expect(line).not.toContain(closed);
+	}
+});
+
+test("a ticket item's stalled hold gets the held line at the run's end, and no mark asked for", async () => {
+	const ref = `${PROJECT}#${await issue("Parser ticket")}`, row = `${ref}: build the parser`;
+	const h = await started([row]);
+	expect((await h.todo({ op: "start", task: row })).isError).toBeUndefined();
+	await launch(h, 'export const meta = { name: "research" }', "toolu_st_tk");
+	const first = await spawnOf(h, "wf_1", 1, row, "wf_tk-1");
+	const second = await spawnOf(h, "wf_1", 2, row, "wf_tk-2");
+	const child = refOfPrompt(second.prompt);
+	await gaveUp(h, "wf_tk-2");
+	await h.agentCall("wf_tk-1", "Read");
+	expect((await agentClose(h, "wf_tk-1", refOfPrompt(first.prompt), "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, "wf_tk-1", ref);
+	const told = JSON.stringify(await h.prompt("<task-notification><task-id>task_1</task-id><status>completed</status></task-notification>", "task-notification"));
+	expect(told).toContain(`is still held for ${child}`);
+	expect(told).not.toContain("mark each done");
+});
+
+test("a second Workflow that waits on the item neither hides its stalled hold nor ends asking for a mark", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_old");
+	await finishAndHandBack(h, holder, item);
+	await h.todo({ op: "start", task: "Implement parser module" });
+	expect(JSON.stringify(await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE }))).toContain("is held");
+	await launch(h, 'export const meta = { name: "research" }', "toolu_st_second");
+	expect(await planLine(h, "Implement parser module")).toContain(`close held for ${child}`);
+	const told = JSON.stringify(await h.prompt("<task-notification><task-id>task_1</task-id><status>completed</status></task-notification>", "task-notification"));
+	expect(told).toContain(`close of ${item} is still held for ${child}`);
+	expect(told).not.toContain("mark each done");
+	expect(await stopLine(h, "Implement parser module")).toContain(`close held for ${child}`);
+});
+
+test("while the todo tool is gone, the stalled hold's mark asks for no todo operation", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_gone");
+	await finishAndHandBack(h, holder, item);
+	expect(JSON.stringify(await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE }))).toContain("is held");
+	await view(h);
+	h.thread.push({ role: "user", text: "", toolUses: [], uuid: "row-gone", toolResults: [{ tool_use_id: "toolu_gone", isError: true, text: "<tool_use_error>Error: No such tool available: todo. todo is still listed for this conversation, but nothing in this session provides it right now.</tool_use_error>" }] });
+	const line = await stopLine(h, "Implement parser module");
+	expect(line).toContain(`close held for ${child}`);
+	expect(line).not.toContain("block this item");
 });
 
 test("the lead's held done on an item whose child's agent gave up names the child", async () => {

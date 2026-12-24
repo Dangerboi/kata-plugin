@@ -61,8 +61,6 @@ export interface ToolAdvice {
 	doneAgain: string;
 	// A ticket item the mirror could not track.
 	unresolved: string;
-	// Said after it only of a step that has an issue of its own, which is closed before the step is reworded; absent: `unresolved` says how.
-	closeFirst?: string;
 	// The stop-time reminder's two instruction lines.
 	reminderNext: string;
 	// The reminder's line about a ticket item: its action is finished, its ticket left for review.
@@ -267,8 +265,7 @@ export type TodoNotice =
 	| { kind: "failed"; ref: string; content: string; ticket: boolean; reason: string }
 	| { kind: "auto-parent"; ref: string; closed: boolean }
 	// A ticket item the mirror left out of Kata: `why` it was not tracked.
-	// `own`: the step has an open issue of its own in the plan.
-	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held" | "planned"; successor?: Successor; hint?: string; own?: true }
+	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held" | "planned"; successor?: Successor; hint?: string }
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
@@ -418,7 +415,7 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
-		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} ${n.why === "planned" ? "is already a task of this plan" : "is held by another actor, teammate or session"}${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}${n.own && advice.closeFirst ? ` ${advice.closeFirst}` : ""}`;
+		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} ${n.why === "planned" ? "is already a task of this plan" : "is held by another actor, teammate or session"}${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
 		case "finding": return n.report
 			? `Kata: ${n.name} ${n.outcome === "failed" ? "failed and " : n.outcome === "aborted" ? "was aborted and " : ""}reported on ${n.ref}; its finding is ${n.handle}`
 			: `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
@@ -649,7 +646,8 @@ export function reminderText(parent: string | undefined, count: number, open: Ta
 }
 
 // A held close whose open children no working agent will close: on the item's line of the plan and the reminder, and when the run ends.
-export const stalledHoldMark = (children: readonly string[]) => ` — close held for ${children.join(", ")}, left open by ${children.length === 1 ? "an ended agent" : "ended agents"}: close ${children.length === 1 ? "it" : "them"} and the close runs, or block this item to take it up`;
+// `block`: whether there is a `todo` tool to block the item with.
+export const stalledHoldMark = (children: readonly string[], block: boolean) => ` — close held for ${children.join(", ")}, left open by ${children.length === 1 ? "an ended agent" : "ended agents"}: close ${children.length === 1 ? "it" : "them"} and the close runs${block ? ", or block this item to take it up" : ""}`;
 export const stalledHoldLine = (label: string, ref: string, children: readonly string[]) => `Kata: Workflow ${label} ended, and the close of ${ref} is still held for ${children.join(", ")}, which no agent closed: close ${children.length === 1 ? "it" : "them"} and the plugin runs that close, or block ${ref} to take it up.`;
 
 // Why Kata work on an issue is refused before anything is written (see `OwnershipRefused`).
@@ -669,8 +667,8 @@ export const ownership = {
 	held: (ref: string, holder: string, retryTakeover: string): [why: string, advice: string] =>
 		[heldMessage(ref, holder), `If that session crashed or was killed, ${takeoverClause(retryTakeover, ref)}${retryTakeover.includes("<ref>") ? "" : "; the takeover is recorded on the issue"}.`],
 };
-// A host with no takeover names the command the user runs, with `<ref>` for the held item.
-export const takeoverClause = (clause: string, ref: string) => clause.replace("<ref>", () => shellRef(ref));
+// A host with no takeover names the command the user runs, with `<ref>` for the held item: one command for each of several.
+export const takeoverClause = (clause: string, ...refs: string[]) => clause.replace(/`([^`]*)<ref>([^`]*)`/, (_, before, after) => refs.map(ref => `\`${before}${shellRef(ref)}${after}\``).join(" and "));
 
 // The tag each section is wrapped in where a host's prompt has no structure of its own.
 export const PROMPT_TAGS = { contract: "kata_contract", inbox: "kata_inbox", assignment: "kata_binding", todo: "kata_todo" } as const satisfies Record<"contract" | "inbox" | "assignment" | "todo", string>;
@@ -716,7 +714,7 @@ export const explicitParentKeepsLine = (parent: string, project: string) => `The
 export const keptQualifiedParentLine = (parent: string, workspace: string) => `This session now runs outside ${workspace}, but KATA_REF is the short id ${shortIdOf(parent)}, which could name another project's issue there. The plan stays on ${parent}. Set KATA_REF=${parent} to keep it there.`;
 export const closeDroppedLine = (ref: string, reason: string) => `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`;
 export const initDelegatedLine = (refs: string[]) => `init refused: ${refs.length} ${refs.length === 1 ? "task is" : "tasks are"} delegated (${refs.join(", ")}). Wait for ${refs.length === 1 ? "it" : "them"}, or append instead.`;
-export const leavesOutHeldLine = (held: { status: Status; content: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nKeep them in the list. Only if that session crashed or was killed, then take them over (${wording.takeOverFirst}).`;
+export const leavesOutHeldLine = (held: { status: Status; content: string; ref: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nKeep them in the list. Only if that session crashed or was killed, then take them over (${takeoverClause(wording.takeOverFirst, ...held.map(t => t.ref))}).`;
 export const leavesOutOpenLine = (open: { status: Status; content: string }[], wording: ToolWording) => `The new list leaves out open tasks, so nothing changed:\n${open.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\n${wording.leftOut}`;
 export const BODY_NO_AUTO_PARENT = "body is for the automatic parent init creates, and this init creates none (the plan already has a parent, or every item is a ticket item), so nothing changed. Drop body.";
 export const BODY_WITH_REF = "body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.";

@@ -40,11 +40,13 @@ async function item(id: string, title: string): Promise<any> {
 type Work = (child: FakeSession, system: string) => Promise<string>;
 // `detached`: the call runs in the background as on OpenCode 2.4.2, which has no `background` input: it returns at once all the same.
 // `untitled`: the child session gets no title, so nothing on it says which call made it.
-interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string; failWith?: string; untitled?: boolean }
+// `answer`: a detached or background call's result waits for it once the child exists (`made`).
+interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string; failWith?: string; untitled?: boolean; answer?: Promise<void> }
 // What `work` throws fails the test: the host would turn it into an error result a caller may not look at.
-function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, untitled, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
+function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, untitled, answer, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
 	let child: FakeSession | undefined;
 	const entered = Promise.withResolvers<void>();
+	const made = Promise.withResolvers<FakeSession>();
 	const failures: unknown[] = [];
 	const done = (async () => {
 		const result = await host.callTool(leadID, "subagent", { agent: "general", description: "Work item", ...input }, {
@@ -55,6 +57,8 @@ function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, unt
 					child = host.sessions.get(given.sessionID)!;
 					host.addMessage(child.id, userMessage(given.prompt));
 				} else child = host.createSession({ parentID: leadID, ...(untitled ? {} : { title: given.description }), messages: [subagentMessage(given.prompt)] });
+				made.resolve(child);
+				await answer;
 				if (given.background || detached) return { output: { sessionID: child.id, status: "running", output: "The subagent is working in the background." }, content: "The subagent is working in the background.", metadata: { sessionID: child.id, status: "running" } };
 				if (failWith) { await host.context(child.id); throw new Error(failWith); }
 				let report: string;
@@ -67,7 +71,7 @@ function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, unt
 		if (failures.length) throw failures[0];
 		return { result, child: child! };
 	})();
-	return Object.assign(done, { entered: entered.promise });
+	return Object.assign(done, { entered: entered.promise, made: made.promise });
 }
 // A background child's run: its first context hook, its work, its last assistant text, then the end event.
 async function finish(host: OpenCodeInstance, child: FakeSession, work: Work, event = "session.execution.succeeded") {
@@ -245,6 +249,22 @@ test("two background spawns with one prompt are told apart by the child session 
 	const parser = (await host.context(first.child.id)).system.join("\n");
 	expect(assignmentOf(changelog).ref).toBe(qref(await item(id, "Write the changelog entry")));
 	expect(assignmentOf(parser).ref).toBe(qref(await item(id, "Implement parser module")));
+});
+
+// The second child takes the first call, the two being equal; the second call's result then names a child that runs already.
+test("of two background calls with the same words, the call a sibling's child did not take stays for the other child", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+	const call = (answer: Promise<void>) => spawn(host, id, { prompt: "Look at this and report.", detached: true, untitled: true, answer });
+	const first = call(answers[0].promise), second = call(answers[1].promise);
+	const [firstChild, secondChild] = await Promise.all([first.made, second.made]);
+	expect((await host.context(secondChild.id)).system.join("\n")).toContain("you have no Kata issue");
+	answers[0].resolve();
+	await first;
+	answers[1].resolve();
+	await second;
+	expect((await host.context(firstChild.id)).system.join("\n")).toContain("you have no Kata issue");
 });
 
 test("a second spawn naming an item that another spawn holds is refused, before and after the first child started", async () => {

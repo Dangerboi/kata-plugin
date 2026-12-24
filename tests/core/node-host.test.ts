@@ -1,14 +1,31 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ancestorNamed, spawnDetached, type ProcessInfo } from "../../core/node-host";
+import { ancestorNamed, processes, spawnDetached, statRow, type ProcessInfo } from "../../core/node-host";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
+
+test.skipIf(process.platform !== "linux")("the Linux process table reads this process's own row and pid namespace", () => {
+  const row = processes.table()(process.pid)!;
+  expect(row.ppid).toBe(process.ppid);
+  // `comm` is what the kernel names the main thread, cut to 15 bytes.
+  expect(row.command).toBe(readFileSync(`/proc/${process.pid}/comm`, "utf8").trim());
+  // Clock ticks since boot, so later than the start of the parent.
+  expect(Number(row.start)).toBeGreaterThanOrEqual(Number(processes.table()(process.ppid)!.start));
+  expect(row.ended).toBeUndefined();
+  expect(processes.namespace()).toMatch(/^pid:\[\d+\]$/);
+});
+
+test("a stat line gives a command holding parentheses, and a zombie or dead state as ended", () => {
+  const line = (state: string) => `57 (a) (b) ${state} 1 ${"0 ".repeat(17)}4242 0 0`;
+  expect(statRow(line("S"))).toEqual({ command: "a) (b", ppid: 1, start: "4242" });
+  expect([statRow(line("Z")).ended, statRow(line("X")).ended]).toEqual([true, true]);
+});
 
 /** Resolves once `file` exists: the watch is armed before the existence check, so a file created in between is not missed. */
 function appears(dir: string, file: string): { found: Promise<void>; stop: () => void } {

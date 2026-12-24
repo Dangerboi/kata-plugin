@@ -651,6 +651,16 @@ test("a lead's kata close carries the session for its transcript", async () => {
 	expect(routed).toContain(l.id);
 });
 
+test("a todo_list step on an item another session holds is blocked with the command that frees it", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Held elsewhere"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	await kata(["meta", "set", ref, "todo.session", "dead-session", "--json"]);
+	const { blocked } = await l.todo(plan(["1", "Held elsewhere", "in_progress"]));
+	expect(blocked).toContain(`kata meta unset ${ref} todo.session`);
+});
+
 test("delegate_task binds each task's child to the item it names; each closes its own issue as its own teammate", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();

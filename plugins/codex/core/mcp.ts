@@ -122,15 +122,19 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 		known,
 		version,
 		remember(value: string | undefined) { remembered = value; },
-		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source, now()),
-		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
-			// A subagent's flag set through Kata's MCP tools is learned here, as one set by a command is in the shell route.
-			if (caller.delegate && mcpVerb(tool) === "set_metadata" && isRecord(input) && typeof input.ref === "string" && isRecord(input.patch)) {
-				for (const [key, name] of [["attention", META.attention], ["message", META.attentionMsg]] as const) {
-					const value = input.patch[name];
-					if (typeof value === "string") delegates.noteFlagSet(ctx, caller.delegate, { ref: input.ref, key, value });
-				}
+		// A call's result. `flagger`: the subagent whose call it was. A flag it set is noted only from a successful result of Kata's shape,
+		// so a failed call and another server's look-alike are not.
+		learn(tool: string, source: McpSource, flagger?: { ctx: unknown; delegate: string }) {
+			mcpLearn(known, tool, source, now());
+			const { input } = source;
+			if (!flagger || mcpVerb(tool) !== "set_metadata" || !isRecord(input) || typeof input.ref !== "string" || !isRecord(input.patch) || failed(source) || !mcpOutcome("show", source)) return;
+			for (const [key, name] of [["attention", META.attention], ["message", META.attentionMsg]] as const) {
+				const value = input.patch[name];
+				// JSON null removes the key.
+				if (typeof value === "string" || value === null) delegates.noteFlagSet(flagger.ctx, flagger.delegate, { ref: input.ref, key, value: value ?? "" });
 			}
+		},
+		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
 			const evidence = { servers: known, since: since(), now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
 			if (caller.schema) {
@@ -189,7 +193,7 @@ function jsonBlocks(text: string): unknown[] {
 
 const textOfContent = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
 
-type McpSource = { structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
+type McpSource = { input?: unknown; structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
 function* candidates(source: McpSource): Generator<unknown> {
 	const holders = [source.structuredContent, source.result, source.details];
 	for (const holder of holders) {

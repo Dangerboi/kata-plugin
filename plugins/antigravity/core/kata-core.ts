@@ -2187,18 +2187,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (delayed) throw new ClosePending(delayed);
 	}
 
-	// Whether a step the list sends has an open issue of its own in the plan (a local plan's row has none).
-	function ownIssue(content: string): { own?: true } {
-		return state.plan.tasks.some(t => !t.ticket && t.content === content && OPEN.has(t.status) && !t.ref.startsWith("local-")) ? { own: true } : {};
-	}
-
 	// A ticket that is itself a task of this plan cannot also be a ticket item of it: finishing either row would finish both.
 	function refusePlanChildTickets(items: { phase: string; content: string }[], tickets: ReadonlyMap<string, string>, tasks: Task[]): void {
 		const unusable: Unresolved[] = [], lines: string[] = [];
 		for (const item of items) {
 			const ticket = tickets.get(itemKey(item));
 			const child = ticket && tasks.find(t => !t.ticket && sameRef(t.ref, ticket));
-			if (child) unusable.push({ content: item.content, ref: ticket, why: "planned", ...ownIssue(item.content) });
+			if (child) unusable.push({ content: item.content, ref: ticket, why: "planned" });
 			if (child) lines.push(planChildTicketLine(item.content, ticket, child.content));
 		}
 		if (unusable.length) throw new UnresolvedItem(lines.join("\n"), unusable);
@@ -2269,7 +2264,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const { reading } = found.get(item.content)!;
 			if (!reading || reading.unread) continue;
 			const { ref } = reading;
-			const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown, successor?: Successor, hint?: string) => { unresolved.push({ item: { content: item.content, ref: at, why, ...(successor && { successor }), ...(hint && { hint }), ...ownIssue(item.content) }, message: itemNotCreatedLine(item.content, message), cause }); };
+			const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown, successor?: Successor, hint?: string) => { unresolved.push({ item: { content: item.content, ref: at, why, ...(successor && { successor }), ...(hint && { hint }) }, message: itemNotCreatedLine(item.content, message), cause }); };
 			if (reading.refused) {
 				skip("missing", unresolvableRefLine(ref, noProjectLine(projectOf(ref))));
 				continue;
@@ -2450,12 +2445,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const delegation = (t: Task) => {
 		if (!OPEN.has(t.status)) return "";
 		if (delegatedTask(t)) return delegatedMark(liveHolderOf(t));
+		// A stalled hold is said even while another Workflow has the item waiting.
+		const stalled = stalledMark(t);
+		if (stalled) return stalled;
 		const label = options.workflow?.waitLabel(t.ref);
-		return label ? ` — waiting on Workflow ${label}` : stalledMark(t);
+		return label ? ` — waiting on Workflow ${label}` : "";
 	};
 	const stalledMark = (t: Task) => {
 		const children = options.workflow?.stalled(t.ticket ?? t.ref) ?? [];
-		return children.length ? stalledHoldMark(children) : "";
+		return children.length ? stalledHoldMark(children, !options.toolGone?.()) : "";
 	};
 
 	async function remove(job: Job, task: Task, change: Change, cwd: string, forget = false, call?: Call): Promise<void> {
@@ -4404,7 +4402,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const waited = options.workflow?.waited() ?? new Set<string>();
 		// A host's list order shows here as it does in the plan.
 		const ordered = state.native.order.length ? phasesOf(state.plan.tasks, state.native.order).flatMap(p => p.tasks) : state.plan.tasks;
-		const open = ordered.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && !waited.has(t.ref) && (!closing(t.ref) || !!stalledMark(t)));
+		const open = ordered.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && (!waited.has(t.ref) && !closing(t.ref) || !!stalledMark(t)));
 		if (open.length === 0 || ledger.reminders >= LIMITS.maxReminders || !ledger.progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");

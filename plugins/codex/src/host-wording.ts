@@ -30,7 +30,6 @@ export const wordingFor = (trackFree: () => boolean): ToolWording => ({
 		appendFirst: KEEP_OR_WONTFIX,
 		doneAgain: "Then call update_plan again.",
 		unresolved: "Keep or reword the step, or name an open ticket of yours in it.",
-		closeFirst: `This step has its own issue: close it with ${wontfixCommand("<ref>")} before rewording it.`,
 		reminderNext: `Continue working, keep the steps in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}.`,
 		reminderTicket: "Ticket action: finish it and send its step completed; the ticket stays open for its review, so do not close it.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining steps in the list and stop.",

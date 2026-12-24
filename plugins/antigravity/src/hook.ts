@@ -11,7 +11,7 @@ import { inboxSection, PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
-import { execKata, hostRunGone, loseHostRuns, recordRun, spawnDetached, type HostRun } from "../core/node-host";
+import { dropFinishedRuns, execKata, hostRunGone, loseHostRuns, recordRun, spawnDetached, type HostRun } from "../core/node-host";
 import { WORDING } from "./host-wording";
 import { supplierOf, unclearText, type Supplier } from "../core/agent-hook";
 
@@ -207,11 +207,13 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		if (plain && !child) plain = await root.session.restore(ctx).catch(error => { file.debug(error); return false; });
 		// A child's own events say which agy process runs it. A plain tool call looks nothing up.
 		if (child && !plain && !claim.startWait) recordRun(state, child, "agy");
-		// Before the lead's bind on a start, a prompt's invocation or a spawn: the runs of an agy process that is gone ended with it.
-		const lost = !child && !claim.startWait && (event.hookEventName === "SessionStart" || event.hookEventName === "PreInvocation" || (event.hookEventName === "PreToolUse" && event.toolCall?.name === "invoke_subagent"))
-			&& loseHostRuns(root.delegates, state, hostRunGone);
+		// On a start, a prompt's invocation or a spawn of the lead, the runs of an agy process that is gone ended with it.
+		const spawning = event.hookEventName === "PreToolUse" && event.toolCall?.name === "invoke_subagent";
+		const judges = !child && !claim.startWait && (spawning || event.hookEventName === "SessionStart" || event.hookEventName === "PreInvocation");
+		const handBackLost = async () => {
+			if (loseHostRuns(root.delegates, state, hostRunGone)) await core.session.settle(ctx, AbortSignal.timeout(Math.max(0, Math.min(LIMITS.lostSettleMs, deadline - claim.now() - 1_500)))).catch(file.debug);
+		};
 		if (wait !== null && !plain) await core.session.start(ctx, { wait, ...opening ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, deadline - claim.now() - 3_000) } : {} }).catch(file.debug);
-		if (lost) await core.session.settle(ctx, AbortSignal.timeout(Math.max(0, deadline - claim.now() - 1_500))).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later. A drain is no event of the lead's.
 		const now = claim.now();
 		const drain = !!claim.startWait;
@@ -223,7 +225,13 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE, status: "" }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
-		try { return await fn({ core, root, ctx, state, files: file, rootId, claim, child }); }
+		try {
+			// A spawn may ask for a lost run's item, so it is handed back first. Elsewhere the event's own work comes first: a hung hand back would hold the queue it waits in.
+			if (judges && spawning) await handBackLost();
+			const result = await fn({ core, root, ctx, state, files: file, rootId, claim, child });
+			if (judges && !spawning) await handBackLost();
+			return result;
+		}
 		finally {
 			// Claimed before any await: past the budget the answer is already agy's, and what this event did is not saved.
 			const lost = claim.who === "late";
@@ -232,6 +240,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 				// The process ends with the event, so the work the core queued for it finishes first, within the budget.
 				await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - claim.now())))).catch(() => undefined);
 				await file.log.flush();
+				dropFinishedRuns(root.delegates, state);
 				await lock.save(() => file.capture());
 			}
 			released = true;

@@ -27,7 +27,6 @@ export const WORDING: ToolWording = {
 		mergedConfirmed: (ref, urls) => `Close it in your shell with kata close ${shellRef(ref)} --done --message '<what changed and how it was verified>' ${urls.map(url => `--pr ${url}`).join(" ")} --confirmed c:<claim>, then send the list with todo_write again.`,
 		doneAgain: "Then send the list with todo_write again.",
 		unresolved: "Keep or reword the item, or name an open ticket of yours in it.",
-		closeFirst: `This item has its own issue: close it with ${wontfixCommand("<ref>")} before rewording it.`,
 		reminderNext: `Continue working, keep the items in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}; record a wait with kata comment <ref> --body-stdin.`,
 		reminderTicket: "Ticket action: finish that action and leave the ticket for its review: send its item completed only once the ticket is closed, and record the wait with kata comment <ref> --body-stdin.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining items in the list and stop.",

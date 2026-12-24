@@ -118,7 +118,7 @@
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
 - A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
 - A question a subagent asks again while its earlier one is being cleared stays.
-- A flag a subagent sets through Kata's MCP tools counts as its own, as one set in the shell does.
+- A flag a subagent sets through Kata's MCP tools counts as its own once Kata accepted it, as one set in the shell does.
 
 #### Inbox and attention
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { webUrl } from "../../core/model";
-import { closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
 import { WORDING as codex, wordingFor as codexWording } from "../../plugins/codex/src/host-wording";
 import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
@@ -23,17 +23,15 @@ test("a host with a list of its own is never told to call the todo tool's ops, i
   }
 });
 
-test("a refused ticket step with no issue of its own is not told to close anything, on any host", () => {
+test("a refused ticket step is not told to close anything, on any host", () => {
   for (const [name, wording] of [...HOSTS, ["pi", TODO_WORDING], ["omp", NATIVE_WORDING]] as [string, ToolWording][]) {
     for (const why of ["held", "missing", "closed"] as const) {
       const item = { kind: "unresolved", ref: "p#abcd", content: "p#abcd: step", why } as const;
       const line = todoNoticeLine(item, wording.advice);
       expect(line, `${name} ${why}`).toContain("p#abcd");
       expect(line, `${name} ${why}`).not.toMatch(/kata close|wontfix|mark (?:an item|it) cancelled/);
-      if (wording.advice.closeFirst) expect(todoNoticeLine({ ...item, own: true }, wording.advice), `${name} ${why}`).toContain(wording.advice.closeFirst);
     }
   }
-  expect(codex.advice.closeFirst).toContain(wontfixCommand("<ref>"));
 });
 
 test("an item titled with a todo word is listed as written in every host's reminder", () => {
@@ -47,12 +45,16 @@ test("an item titled with a todo word is listed as written in every host's remin
 
 test("a host with no takeover names the command that frees another session's item, with its ref", () => {
 	const ref = "my app#ab12", command = "kata meta unset 'my app#ab12' todo.session";
-	const task = { content: "Ship", ref, holder: "dead" };
+	const task = { content: "Ship", ref, holder: "dead", status: "pending" as const };
 	for (const [name, wording] of HOSTS.filter(([name]) => name !== "opencode")) {
-		for (const line of [ownership.held(ref, "dead", wording.retryTakeover)[1], heldRefusalLine(task, wording), heldLeftOutLine(task, wording)]) {
+		for (const line of [ownership.held(ref, "dead", wording.retryTakeover)[1], heldRefusalLine(task, wording), heldLeftOutLine(task, wording), leavesOutHeldLine([task], wording)]) {
 			expect(line, name).toContain(command);
 			expect(line, name).toContain("crashed or was killed");
 		}
+		const several = leavesOutHeldLine([task, { ...task, content: "Test", ref: "my app#cd34" }], wording);
+		expect(several, name).toContain(command);
+		expect(several, name).toContain("kata meta unset 'my app#cd34' todo.session");
+		expect(several, name).not.toContain("<ref>");
 	}
 	for (const line of [ownership.held(ref, "dead", opencode.retryTakeover)[1], heldRefusalLine(task, opencode)]) {
 		expect(line).toContain("takeover: true");
