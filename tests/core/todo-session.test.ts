@@ -451,6 +451,8 @@ test("a claim of a ticket in a project the session never listed binds the plan",
   await kata(["projects", "create", "Claim App", "--json"]);
   const ref = await ticketRef("Claimed work", { project: "Claim App" });
   await kata(["claim", ref, "--json"]);
+  // Kata's claim writes no teammate, and a lead that has one adopts only an issue that names it.
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   await a.core.tools.result(a.ctx, { shell: { command: `kata claim '${ref}'`, cwd: a.ctx.cwd }, content: `OK claim ${ref}`, details: { exitCode: 0 } });
   await a.core.tools.idle(5000);
   expect(await a.plan(["Sub step"])).toBe(ref);
@@ -467,12 +469,15 @@ test("an item whose project name cannot be checked is refused by name and create
 });
 
 test("a step taken as plain while Kata was down is its ticket at the replay", async () => {
-  await kata(["projects", "create", "Replay App", "--json"]);
-  const ref = await ticketRef("Fix while down", { project: "Replay App" });
+  // The project takes its name only after the local plan is made, so nothing in this process can have listed it.
+  await kata(["projects", "create", "Replay Source", "--json"]);
+  const made = await ticketRef("Fix while down", { project: "Replay Source" });
+  const ref = `Replay App#${made.split("#")[1]}`;
   const a = lead();
   fault.unreachable = () => true;
   await ok(a, "init", { items: [`${ref}: fix it`, "Plain step"] });
   fault.unreachable = undefined;
+  await kata(["projects", "rename", "Replay Source", "Replay App", "--json"]);
   const view = await a.view();
   expect((await show(view.view!.parent!)).children.map((c: any) => c.title)).toEqual(["Plain step"]);
   expect((view.view?.phases ?? []).flatMap(p => p.tasks).map(task => task.content)).toContain(`${ref}: fix it`);
