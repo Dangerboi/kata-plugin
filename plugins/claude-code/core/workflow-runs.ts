@@ -97,6 +97,9 @@ const autoCloseHeldLine = (name: string, ref: string, children: number) => `Kata
 const autoCloseStuckLine = (name: string, ref: string, open: readonly string[], flagged = true) => `Kata: ${name}'s item ${ref} stays open: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} no agent of its run closes, so the plugin did not close it.${flagged ? " It is flagged stuck." : ""} Close ${open.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 const waitEndedLine = (label: string, names: readonly string[], status?: string) =>
 	`Kata: Workflow ${label} ended${status ? ` (${status})` : ""}; ${names.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
+// A failed run's tasks with a held close: no mark is asked for, and the failure is still the lead's to review.
+const failedHeldCloseLine = (label: string, names: readonly string[], status: string) =>
+	`Kata: Workflow ${label} ended (${status}); ${names.join(", ")} waited on it and ${names.length === 1 ? "its close is" : "their closes are"} held: review the failure.`;
 // A failed run whose tasks another run still waits on: they are not the lead's to mark yet.
 const failedWhileHeldLine = (label: string, names: readonly string[], status: string, others: readonly string[]) =>
 	`Kata: Workflow ${label} ended (${status}); ${names.join(", ")} waited on it and still ${names.length === 1 ? "waits" : "wait"} on Workflow ${others.join(" and ")}: review the failure.`;
@@ -164,7 +167,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 	});
 	const lead = () => ports().sessionId();
 	const records = () => ports().store.records().filter(r => r.leadSessionId === lead());
-	// A held close waits for good once every agent of its children's runs has settled and a child is still open: every child the hold's last review read as open, the agents' and any other, and those runs.
+	// A held close waits for good once every agent of its children's runs has settled, a child is still open and no unfinished record of the session holds any open child: every child the hold's last review read as open, the agents' and any other, and those runs.
 	// A Workflow whose run id is unknown may be one of those runs.
 	const stall = (ref: string): { children: string[]; runs: Set<string | undefined> } | undefined => {
 		const open = ports().held.openAt(ref);
@@ -174,6 +177,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 		const runs = new Set(left.map(o => o.run));
 		if (!left.length || own(waits, lead()).some(w => w.run === undefined || runs.has(w.run))) return undefined;
 		if (all.some(o => runs.has(o.run) && !FINAL.has(o.state))) return undefined;
+		const holders = [...ports().holders().keys()];
+		if (open.some(child => holders.some(ref => sameRef(ref, child)))) return undefined;
 		return { children: [...open], runs };
 	};
 	// The lines for the held closes a run that just ended left stalled: those of its own children, and those of items that waited on it.
@@ -523,7 +528,9 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 			const free: string[] = [], busy: string[] = [], others = new Set<string>();
 			// A task whose close is held is not the lead's to mark: a stalled one gets its own line, and one whose agents have not all settled gets none yet.
 			const stalled = stalledLines(wait!);
-			for (const { ref, name } of stillLed(wait!.refs).filter(t => !ports().held.has(t.held))) {
+			const led = stillLed(wait!.refs);
+			const heldNames = failed ? led.filter(t => ports().held.has(t.held)).map(t => t.name) : [];
+			for (const { ref, name } of led.filter(t => !ports().held.has(t.held))) {
 				const holding = list.filter(w => w.refs.includes(ref));
 				if (!holding.length) free.push(name);
 				else if (failed) {
@@ -535,6 +542,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 			const lines = [
 				...(free.length ? [waitEndedLine(wait!.label, free, status)] : []),
 				...(busy.length ? [failedWhileHeldLine(wait!.label, busy, status!, [...others])] : []),
+				...(heldNames.length ? [failedHeldCloseLine(wait!.label, heldNames, status!)] : []),
 				...stalled.map(s => s.line),
 			];
 			return lines.join("\n") || undefined;

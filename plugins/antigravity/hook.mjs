@@ -2779,7 +2779,8 @@ var isKataCode = (error, code) => error instanceof KataError && error.code === c
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
 var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-var lastingRefusal = (error) => !!kataErrorOf(error) && !passingRefusal(error);
+var LASTING = new Set(["validation", "issue_not_found", "project_not_found"]);
+var lastingRefusal = (error) => LASTING.has(kataErrorOf(error)?.code ?? "");
 var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
 var reasonOf = (error, max = 200, text = messageOf(error)) => {
   const check = kataErrorOf(error)?.info.check ?? "";
@@ -7735,6 +7736,8 @@ function createDelegates(env) {
     for (const { to, from } of notices)
       await clearSlot(job, ref, cwd, to, from);
   }
+  const owedQuestion = ({ owedFlag, leftFlag }) => owedFlag && leftFlag && leftFlag.attention !== "ok" && leftFlag.attention !== "" ? leftFlag : undefined;
+  const writable = (asked, fallback) => asked && ATTENTION_VALUES.includes(asked) ? asked : fallback;
   async function giveBack(job, r) {
     const { owedFlag: owed, ref } = r, cwd = r.binding?.workspace;
     if (!owed || !ref || !cwd)
@@ -7742,11 +7745,14 @@ function createDelegates(env) {
     for (let tries = 3;; tries--) {
       try {
         let { issue } = await env.kata.show(job, ref, cwd);
-        const meta = issue.metadata ?? {}, asked = r.leftFlag;
-        if (issue.status === "open" && holding(r, issue) && asked && asked.attention !== "ok" && asked.attention !== "") {
-          const value = asked.attention && ATTENTION_VALUES.includes(asked.attention) ? asked.attention : owed.attention;
-          if (owed.attention && meta[META.attention] === "ok")
+        const meta = issue.metadata ?? {}, asked = owedQuestion(r);
+        if (issue.status === "open" && holding(r, issue) && asked) {
+          const value = writable(asked.attention, owed.attention);
+          if (owed.attention && meta[META.attention] === "ok") {
             issue = await env.guard.work(job, ref, META.attention, value, cwd, issue);
+            if (r.leftFlag === asked)
+              r.leftFlag = { ...asked, attention: value };
+          }
           if (owed.message && asked.message && meta[META.attentionMsg] === undefined)
             await env.guard.work(job, ref, META.attentionMsg, asked.message, cwd, issue);
         }
@@ -8107,7 +8113,7 @@ ${newer}` : cut(r.held);
     const quiet = !!r.leaveOpen && !failedExit || holds && r.exited !== "failed";
     if (!quiet)
       await exitNote(job, r, ref, cwd);
-    if (!quiet)
+    if (!quiet || owedQuestion(r))
       await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited));
     await handBack(job, r, ref, cwd, quiet, quiet && holds);
     r.state = "handed-back";
@@ -8124,10 +8130,19 @@ ${newer}` : cut(r.held);
     const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
     if (!decision)
       return false;
-    if (ownFlag(decision, r))
+    const asked = owedQuestion(r), stands = ownFlag(decision, r);
+    if (stands && !(asked?.message && decision.metadata?.[META.attentionMsg] === undefined))
       return true;
-    const written = await env.guard.work(job, ref, META.attentionMsg, clip(message, LIMITS.attentionMessage), cwd, decision);
-    await env.guard.work(job, ref, META.attention, value, cwd, written);
+    const said = asked ? asked.message : clip(message, LIMITS.attentionMessage);
+    const written = said ? await env.guard.work(job, ref, META.attentionMsg, said, cwd, decision) : decision;
+    const flag = asked ? writable(asked.attention, r.owedFlag.attention ?? value) : value;
+    if (!stands)
+      await env.guard.work(job, ref, META.attention, flag, cwd, written);
+    if (asked) {
+      if (!stands && r.leftFlag === asked)
+        r.leftFlag = { ...asked, attention: flag };
+      r.owedFlag = undefined;
+    }
     return true;
   }
   const assignedMark = (r) => ({ status: "in_progress", teammate: r.teammate, agent: env.held.identityMark(identityOf(r)) });

@@ -1130,6 +1130,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const { to, from } of notices) await clearSlot(job, ref, cwd, to, from);
 	}
 
+	// The question a write-back still owes: what the run has asked again, unless it has removed it since.
+	const owedQuestion = ({ owedFlag, leftFlag }: DelegateRecord) => owedFlag && leftFlag && leftFlag.attention !== "ok" && leftFlag.attention !== "" ? leftFlag : undefined;
+	// What the run asked for may be a value Kata refuses to write: `fallback` goes back then.
+	const writable = (asked: string | undefined, fallback: string | undefined) => asked && ATTENTION_VALUES.includes(asked) ? asked : fallback;
+
 	// What a clear took off a question the run had asked again goes back, on a fresh read: never over a value written since, nor one the run
 	// has cleared itself. Owed until it lands, so a later settle finishes it.
 	async function giveBack(job: Job, r: DelegateRecord) {
@@ -1138,11 +1143,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (let tries = 3; ; tries--) {
 			try {
 				let { issue } = await env.kata.show(job, ref, cwd);
-				const meta = issue.metadata ?? {}, asked = r.leftFlag;
-				if (issue.status === "open" && holding(r, issue) && asked && asked.attention !== "ok" && asked.attention !== "") {
-					// What the run asked for may be a value Kata refuses to write: the one it took off goes back then.
-					const value = asked.attention && ATTENTION_VALUES.includes(asked.attention) ? asked.attention : owed.attention;
-					if (owed.attention && meta[META.attention] === "ok") issue = await env.guard.work(job, ref, META.attention, value, cwd, issue);
+				const meta = issue.metadata ?? {}, asked = owedQuestion(r);
+				if (issue.status === "open" && holding(r, issue) && asked) {
+					const value = writable(asked.attention, owed.attention);
+					if (owed.attention && meta[META.attention] === "ok") {
+						issue = await env.guard.work(job, ref, META.attention, value, cwd, issue);
+						// What was written back is the run's own flag, which a later follow-up takes off. A newer ask stays as it is.
+						if (r.leftFlag === asked) r.leftFlag = { ...asked, attention: value };
+					}
 					if (owed.message && asked.message && meta[META.attentionMsg] === undefined) await env.guard.work(job, ref, META.attentionMsg, asked.message, cwd, issue);
 				}
 				break;
@@ -1496,7 +1504,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const quiet = (!!r.leaveOpen && !failedExit) || (holds && r.exited !== "failed");
 		// The note's key repeats for an exit of the same kind after a follow-up: Kata has that note, which answered the report before, so it stays the one.
 		if (!quiet) await exitNote(job, r, ref, cwd);
-		if (!quiet) await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited!));
+		// A question still owed goes up even where nothing else is raised.
+		if (!quiet || owedQuestion(r)) await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited!));
 		await handBack(job, r, ref, cwd, quiet, quiet && holds);
 		r.state = "handed-back"; save(job, r);
 	}
@@ -1508,13 +1517,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// Flags the issue a settle leaves behind: claimed first (see claimForSettle). A flag the delegate or a person set, with its message, stays.
+	// A question still owed to the run (see giveBack) is what is written, in place of the plugin's words.
 	async function flagForSettle(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue, value: string, message: string): Promise<boolean> {
 		const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		if (!decision) return false;
-		if (ownFlag(decision, r)) return true;
+		const asked = owedQuestion(r), stands = ownFlag(decision, r);
+		// A write-back cut short can leave the run's flag up with its message still owed.
+		if (stands && !(asked?.message && decision.metadata?.[META.attentionMsg] === undefined)) return true;
+		const said = asked ? asked.message : clip(message, LIMITS.attentionMessage);
 		// The message first: a flag without it, left by a write cut short, would read as the delegate's own.
-		const written = await env.guard.work(job, ref, META.attentionMsg, clip(message, LIMITS.attentionMessage), cwd, decision);
-		await env.guard.work(job, ref, META.attention, value, cwd, written);
+		const written = said ? await env.guard.work(job, ref, META.attentionMsg, said, cwd, decision) : decision;
+		const flag = asked ? writable(asked.attention, r.owedFlag!.attention ?? value) : value;
+		if (!stands) await env.guard.work(job, ref, META.attention, flag, cwd, written);
+		if (asked) {
+			if (!stands && r.leftFlag === asked) r.leftFlag = { ...asked, attention: flag };
+			r.owedFlag = undefined;
+		}
 		return true;
 	}
 
@@ -1542,7 +1560,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A Workflow agent of a session that was left settles when that session is resumed: its run's held closes are there.
 		for (const r of [...unfinished(), ...(env.store.left?.().filter(r => r.run === undefined && !FINAL.has(r.state)) ?? [])]) {
 			if (!r.exited && !r.owedFlag) continue;
-			// A write-back that fails never keeps the exit from settling.
+			// A write-back that fails here never stops the exit's settle: what is still owed is then the settle's own flag write.
 			try { await giveBack(job, r).catch(env.debug); while (r.exited && await settleOne(job, r)); }
 			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}

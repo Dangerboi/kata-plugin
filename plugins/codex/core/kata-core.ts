@@ -2596,7 +2596,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		mem.linkNotes = new Set(loaded.flatMap(row => doneEntries(row, mem.linkNotes)));
 	}
 
-
 	// Writes the phase links the loaded rows lack under the phase order, and nothing when they lack none: among the submitted plan's tasks that this session or its
 	// subagents work, so none it left out, somebody else's, a Workflow agent's item, or closing. A link with no record, and a task with none, are left alone.
 	// Each record is written before the link it speaks of (see `settledLinks`). A record write that finds its issue moved reads the plan and works it out once more.

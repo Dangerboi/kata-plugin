@@ -359,16 +359,35 @@ test("a stalled hold names every child still open, the one no agent made too", a
 	}
 });
 
-test("the run's end asks for no mark while a held item's last agent has not settled", async () => {
+for (const status of ["completed", "failed"]) test(`a ${status} run's end asks for no mark while a held item's last agent has not settled`, async () => {
 	const h = await started();
 	await launch(h, 'export const meta = { name: "research" }', "toolu_st_late");
-	const first = await spawnOf(h, "wf_1", 1, "Implement parser module", "wf_late-1");
-	await spawnOf(h, "wf_1", 2, "Implement parser module", "wf_late-2");
+	const first = await spawnOf(h, "wf_1", 1, "Implement parser module", `wf_late-${status}-1`);
+	await spawnOf(h, "wf_1", 2, "Implement parser module", `wf_late-${status}-2`);
 	const item = refOfPrompt(first.prompt);
-	await h.agentCall("wf_late-2", "Read");
-	await h.agentCall("wf_late-1", "Read");
-	expect((await agentClose(h, "wf_late-1", item, "Parser written by the first agent.")).deny).toContain("is held");
-	await finishAndHandBack(h, "wf_late-1", item);
-	const told = JSON.stringify(await h.prompt("<task-notification><task-id>task_1</task-id><status>completed</status></task-notification>", "task-notification"));
+	await h.agentCall(`wf_late-${status}-2`, "Read");
+	await h.agentCall(`wf_late-${status}-1`, "Read");
+	expect((await agentClose(h, `wf_late-${status}-1`, item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, `wf_late-${status}-1`, item);
+	const told = JSON.stringify(await h.prompt(`<task-notification><task-id>task_1</task-id><status>${status}</status></task-notification>`, "task-notification"));
 	expect(told).not.toContain("mark each done");
+	expect(told.includes("review the failure")).toBe(status === "failed");
+});
+
+test("a hold is not stalled while an agent still works one of its open children", async () => {
+	const h = await started();
+	const { holder, item } = await sharedItem(h, "wf_busy");
+	await finishAndHandBack(h, holder, item);
+	await h.todo({ op: "start", task: "Implement parser module" });
+	expect(JSON.stringify(await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE }))).toContain("is held");
+	await text(["create", "Sub-issue an agent works", "--parent", item]);
+	const extra = (await show(item)).children.find((c: { title: string }) => c.title === "Sub-issue an agent works").qualified_id;
+	await h.spawn({ prompt: `task: ${extra}`, description: "" }, "agent-extra");
+	await h.agentCall("agent-extra", "Read");
+	expect((await show(extra)).issue.metadata[KEYS.subagent]).toBeDefined();
+	await launch(h, 'export const meta = { name: "research" }', "toolu_st_busy");
+	const line = await planLine(h, "Implement parser module");
+	const told = JSON.stringify(await h.prompt("<task-notification><task-id>task_1</task-id><status>completed</status></task-notification>", "task-notification"));
+	expect(line).not.toContain("close held for");
+	expect(told).not.toContain("is still held for");
 });
