@@ -420,8 +420,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (exec.name === TOOLS.shell && role.kind === "lead") {
 			const { failed, exitCode } = shellOutcome(result);
 			const { command } = (exec.arguments ?? {}) as { command?: unknown };
-			// dsh's result names the folder the command ran in, which a move of the session meanwhile does not change; a call that failed has none. A run on another machine has no folder
-			// here to record: a test cited with one of that machine would not match it.
+			// dsh's result names the folder the command ran in, which a move of the session meanwhile does not change; a call that failed has none. A run on another machine is passed
+			// none, though its result names one: a bare claim would be looked up in the local folder of the same path.
 			const { here, named, remote } = placeOf(lead, exec);
 			const ranIn = remote ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
 			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn } } : {}, content: result.content, isError: failed, details: { exitCode } });

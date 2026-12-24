@@ -354,9 +354,11 @@ for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) 
 	const { issue } = await kata(["create", `Same path on another machine (${Object.keys(target)[0]})`, "--json"], other);
 	await kata(["claim", issue.short_id, "--json"], other);
 	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, workdir: other }, undefined, target);
+	// dsh's result names that machine's folder.
+	const ran = () => ({ value: { kind: "foreground", exitCode: 0, cwd: other }, text: "" });
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, workdir: other }, ran, target);
 	host.moveTo(id, other);
-	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` }, undefined, target);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` }, ran, target);
 	host.moveTo(id, cwd);
 	expect((await host.callTool(id, "todo_write", todos(["Local step", "pending"]))).text).not.toContain("dshremote#");
 });
@@ -365,7 +367,7 @@ test("a test run on another machine backs a close that cites it with that machin
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "todo_write", todos(["Tested elsewhere", "pending"], ["Stays open", "pending"]));
 	const ref = qref((await planOf(id)).children[0]);
-	await host.callTool(id, "bash", { command: "bun test ./a.test.ts", workdir: "/srv/app" }, undefined, { host: { id: "box" } });
+	await host.callTool(id, "bash", { command: "bun test ./a.test.ts", workdir: "/srv/app" }, () => ({ value: { kind: "foreground", exitCode: 0, cwd: "/srv/app" }, text: "1 pass" }), { host: { id: "box" } });
 	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote("cd /srv/app && bun test ./a.test.ts")} --json`;
 	await host.callTool(id, "bash", { command: closing }, async () => ({ value: { kind: "foreground", exitCode: 0, cwd }, text: (await sh(closing)).stdout }));
 	expect((await show(ref)).issue.status).toBe("closed");

@@ -11,7 +11,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A session whose preset offers no `todo_write`, such as dsh 0.3's Chat mode, no longer gets the plan or the reminder to go on with it.
 - A session that takes another's place after a rewind, and a fork made by an older dsh, get the contract, a plan of their own and the `todo_write` check like any other session, instead of being taken for a subagent.
 - The line about a plan parent nobody owns names the `kata claim` that makes it yours.
-- A `bash` call on this machine is judged in the folder it runs in: its `workdir`, or the folder dsh moved the session to. This holds for a commit, a `kata claim` and a subagent's Kata command. Under a parent the plugin made, a call whose `workdir` is in another Kata project's folder now brings the line that says so, once per project.
+- A `bash` call on this machine is judged in the folder it runs in: its `workdir`, or the folder dsh moved the session to. This holds for a commit, a `kata claim`, a subagent's Kata command, and a test run a close cites, which is told apart from one in another folder. Under a parent the plugin made, a call whose `workdir` is in another Kata project's folder now brings the line that says so, once per project.
 - The refusal of Kata refs in files and commit messages also covers the folder dsh moved the session to.
 
 ## [0.8.0] - 2026-12-24

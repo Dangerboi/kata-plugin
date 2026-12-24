@@ -183,7 +183,7 @@ export function createRefLearning(e: RefLearningEngine) {
 			const actor = actorOf(ctx);
 			if (actor !== undefined) {
 				try {
-					// The record keeps only a folder the call itself names: a host without one may have left the session's folder.
+					// The record keeps only a folder the host gives with the call: a host without one may have left the session's folder.
 					e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwd));
 					adviseCall(ctx, { shell: { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd } }, true);
 				} catch (error) { debug(error); }
