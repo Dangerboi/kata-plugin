@@ -36,6 +36,8 @@ test("each Codex hook makes only the Kata calls it needs", { timeout: 120000 }, 
   expect([s.calls(E.planPre(update("in_progress", "p2"))), s.calls(E.planPost(update("in_progress", "p2")))]).toEqual([3, 9]);
   const ls = { tool_input: { command: "ls" } };
   expect([s.calls(E.bashPre(ls)), s.calls(E.bashPost({ ...ls, tool_response: "a\n" }))]).toEqual([0, 0]);
+  const patch = { tool_input: { command: "*** Begin Patch\n*** Add File: notes.txt\n+note\n*** End Patch" } };
+  expect([s.calls(E.patchPre(patch)), s.calls(E.bashPost({ ...patch, tool_name: "apply_patch", tool_response: "Done" }))]).toEqual([0, 0]);
   expect(await s.bash(other, "show")).toEqual([4, 0]);
   const plan = JSON.parse((await real.run(["show", other, "--json"], s.root, undefined, s.env)).stdout);
   const item = plan.children.find((child: any) => child.title === "Write the docs");

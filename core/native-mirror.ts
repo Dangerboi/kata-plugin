@@ -1529,14 +1529,16 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			interrupted = finished = undefined;
 			return true;
 		},
-		async recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }> {
-			const none = { mark: () => undefined };
+		async recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void; hold(): void }> {
+			const none = { mark: () => undefined, hold: () => undefined };
 			// One deadline for the whole recovery: the plan's read and the replay share `wait`.
 			const deadline = now() + wait, left = () => Math.max(0, deadline - now());
 			const out = () => state.scope === "down" || state.plan.local;
 			if (!interrupted || !main(ctx) || out()) return none;
+			// A bind that nothing waited for (a session's end) may still be queued: the parent is its to set.
+			if (interrupted.parent && !state.plan.parent) await bounded(serial(async () => undefined), left()).catch(debug);
 			const parent = state.plan.parent;
-			if (interrupted.parent && !parent) return none;
+			if (!interrupted || out() || (interrupted.parent && !parent)) return none;
 			if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
 				// The plan's issue may not be read yet (its uid, or a move's new ref): read it before deciding the record is another plan's.
 				if (!state.plan.uid) await bounded(serial(job => load(job, state.plan.workspace)), left()).catch(debug);
@@ -1557,7 +1559,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (finished === record && !titles.some(refused)) return none;
 			if (!titles.length) return none;
 			const key = JSON.stringify(titles);
-			return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => { if (interrupted === record) record.told = key; } };
+			return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => { if (interrupted === record) record.told = key; }, hold: () => { if (finished === record) finished = undefined; } };
 		},
 	};
 

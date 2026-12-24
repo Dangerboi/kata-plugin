@@ -7335,7 +7335,7 @@ function createDelegates(env) {
       r.state = "untracked";
       return;
     }
-    const born = r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
+    const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
     const before = r.restore ?? (born ? { claimed: true, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
     if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId)
       r.archived = { ref, id: r.archiveId };
@@ -11916,13 +11916,19 @@ function createNativeMirror(e) {
     async recover(ctx, wait) {
       const none = { mark: () => {
         return;
+      }, hold: () => {
+        return;
       } };
       const deadline = now() + wait, left = () => Math.max(0, deadline - now());
       const out = () => state.scope === "down" || state.plan.local;
       if (!interrupted || !main(ctx) || out())
         return none;
+      if (interrupted.parent && !state.plan.parent)
+        await bounded(serial(async () => {
+          return;
+        }), left()).catch(debug);
       const parent = state.plan.parent;
-      if (interrupted.parent && !parent)
+      if (!interrupted || out() || interrupted.parent && !parent)
         return none;
       if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
         if (!state.plan.uid)
@@ -11952,6 +11958,9 @@ function createNativeMirror(e) {
       return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => {
         if (interrupted === record)
           record.told = key;
+      }, hold: () => {
+        if (finished === record)
+          finished = undefined;
       } };
     }
   };

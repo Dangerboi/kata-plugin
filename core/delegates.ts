@@ -820,7 +820,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		if (r.followUp && waits(issue, r)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
 		// An item made for this agent carried its assignment from the create: a rollback leaves it pending and nobody's.
-		const born = r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
+		// A later run reads the item: what an earlier one left there is not the create's to restore.
+		const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
 		const before: Restore = r.restore ?? (born ? { claimed: true, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
 		if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId) r.archived = { ref, id: r.archiveId };
 		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);

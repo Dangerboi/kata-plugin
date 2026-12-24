@@ -15,7 +15,6 @@ test("a hook of any kind after a cut update_plan leaves the record, even one a c
   const saved = JSON.parse(readFileSync(file, "utf8"));
   writeFileSync(file, JSON.stringify({ ...saved, interrupted: { ...saved.interrupted, done: true } }));
   s.run(E.bashPre({ tool_use_id: "exec-any", tool_input: { command: "kata list" } }));
-  s.run(E.stop({ last_assistant_message: "Done for now." }));
   expect(s.state().interrupted).toBeDefined();
   const closed = s.landed[1]!;
   expect((await real.run(["claim", closed.ref], s.root, undefined, real.env)).code).toBe(0);

@@ -19,8 +19,6 @@ export type CodexState = FileState & {
   plans: NativePhase[];
   // When the hook that recorded `plans` from an accepted update_plan started: the newest list wins, and one is taken in once.
   planAt?: number;
-  // `plans` came from a kept file and no pass has finished it in Kata: Stop and SessionEnd send it before they judge the plan.
-  planKept?: true;
   // The MCP servers (tool-name prefixes) whose `kata_create` and `kata_comment` answered like Kata's, and those that answered like another server's.
   mcp?: { kata: string[]; foreign: string[]; noExtended?: Record<string, number>; version?: string };
   notices?: { updatePlan?: boolean };
@@ -299,7 +297,6 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     if (newest && newest.at > planAt(state)) {
       state.plans = newest.list;
       state.planAt = newest.at;
-      state.planKept = true;
       root.todo.recovery.begin(newest.list);
     }
     // Before anything judges a subagent's run by whether it used a tool.
@@ -443,7 +440,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // The hook ends with this save: the Kata client starts no write from here (a plan step, a post, a status), so none lands in Kata without being in what is saved.
     let landed = await end();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.
-    if (!agent && root.todo.recovery.settle()) { delete state.planKept; landed = await persist(); }
+    if (!agent && root.todo.recovery.settle()) landed = await persist();
     // What was taken in from a file stays in that file until a save holds it.
     if (landed) for (const taken of [...spilled.filter(({ file }) => !retry.has(file)).map(({ file }) => file), ...plans.files, ...ran.map(({ file }) => file)]) await rm(taken, { force: true }).catch(() => undefined);
     await file.log.settled();

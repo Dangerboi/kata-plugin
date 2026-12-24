@@ -200,7 +200,8 @@ export interface TodoApi {
 		load(saved: InterruptedUpdate | undefined): void;
 		saved(): InterruptedUpdate | undefined;
 		settle(): boolean;
-		recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }>;
+		// `hold`: the host could not give the line to the model, so the record stays for a later hook to say it.
+		recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void; hold(): void }>;
 	};
 	mirrorFailed(ctx: HostContext, phases: NativePhase[]): void;
 	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string; deferTold?: boolean }): Promise<{ notice?: string; plan?: string; ack?: () => void }>;

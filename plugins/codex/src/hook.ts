@@ -296,7 +296,6 @@ async function run() {
       if (STARTED < planAt(state)) return;
       state.plans = next;
       state.planAt = STARTED;
-      delete state.planKept;
       root.todo.recovery.begin(next);
     });
     return;
@@ -405,24 +404,27 @@ async function run() {
   if (name === "Stop") {
     const signal = hookSignal(name);
     if (event.stop_hook_active === true) {
-      await withCore(event, async (core, ctx, state, _save, root) => {
-        if (!agentId && state.planKept) await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
+      await withCore(event, async (core, ctx, _state, _save, root) => {
+        if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
         await core.session.settle(ctx, signal);
       });
       return;
     }
-    await withCore(event, async (core, ctx, state, save, root) => {
-      // A kept list reaches Kata before the plan is judged; its gap line is left for the next prompt.
-      if (!agentId && state.planKept) await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
+    await withCore(event, async (core, ctx, _state, save, root) => {
+      // A list no pass has finished reaches Kata before the plan is judged.
+      const gap: { line?: string; mark(): void; hold(): void } = agentId ? { mark: () => undefined, hold: () => undefined } : await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
       const reminder = await core.session.stop(ctx, assistantMessage(String(event.last_assistant_message ?? "")), { signal });
       // Out of time before the turn could be judged: nothing is decided, and the next Stop tries again.
-      if (signal.aborted && !reminder) return;
+      if (signal.aborted && !reminder) { gap.hold(); return; }
+      // A Stop that does not block says nothing to the model: the gap is left for the next prompt.
+      if (!reminder) gap.hold();
       if (reminder) {
         const inbox = await core.session.inboxDue(ctx, recipient);
         const owed = await owedLines(core, ctx, save);
         inbox.mark();
         owed.done();
-        output = { decision: "block", reason: [reminder, owed.text, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
+        gap.mark();
+        output = { decision: "block", reason: [reminder, gap.line, owed.text, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
       }
       await save();
     });
@@ -440,9 +442,9 @@ async function run() {
     if (!agentId) {
       await markEnding(dataRoot(), rootId, hookLeft(name, 1_000));
     }
-    await withCore(event, async (core, ctx, state, _save, root) => {
+    await withCore(event, async (core, ctx, _state, _save, root) => {
       root.delegates.releaseAll();
-      if (!agentId && state.planKept) await root.todo.recovery.recover(ctx, hookLeft(name, 1_500));
+      if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 1_500));
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({
         ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(0, 800),

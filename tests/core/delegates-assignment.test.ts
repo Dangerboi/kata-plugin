@@ -970,6 +970,21 @@ const autoStart = (a: ReturnType<typeof lead>, id: string, extra: Record<string,
   a.delegates.apply(a.started(id, "Look around.", { run: "wf_auto", itemPhase: "Workflow: auto", name: `${id} label`, ...extra }));
 const itemOf = async (parent: string, title: string) => ((await show(parent)).children as any[]).find(c => c.title === title);
 
+test("a resumed agent that does nothing keeps the flag its failed run left on the item made from its label", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "again");
+  await a.delegates.used("again");
+  await a.delegates.apply({ type: "exited", id: "again", outcome: "failed", reason: "boom" });
+  const before = (await itemOf(parent, "again label")).metadata;
+  expect(before["work.attention"]).toBe("stuck");
+  await autoStart(a, "again");
+  await a.delegates.apply({ type: "exited", id: "again", outcome: "ended" });
+  const after = (await itemOf(parent, "again label")).metadata;
+  expect(after["work.attention"]).toBe("stuck");
+  expect(after["work.attention_msg"]).toBe(before["work.attention_msg"]);
+  expect(after["todo.status"]).toBe(before["todo.status"]);
+});
+
 test("an item made from a label whose create answer was lost is replayed and dropped when its agent exits", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
   fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };

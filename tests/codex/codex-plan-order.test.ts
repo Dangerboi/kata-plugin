@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { internalFailure } from "../support/kata-errors";
 import { codexReal, E, POLLED, hook, planFixture, contextOf, orderedLead } from "./codex-host";
 
 // The order of the plan, and steps waiting on a PR.
@@ -138,15 +139,56 @@ const keptList = (lead: ReturnType<typeof orderedLead>, session: string, ...step
 };
 const made = async (session: string) => (await real.run(["list", "--agent", "--all"], real.cwd, undefined, real.env)).stdout.includes(`Added later ${session}`);
 
-for (const [event, run] of [["Stop", () => E.stop()], ["SessionEnd", () => E.end()]] as const) {
-  test(`${event} sends Kata the kept list before it judges the plan`, { timeout: 60000 }, async () => {
-    const session = `kept-${event.toLowerCase()}`, lead = orderedLead(real, session);
-    lead.send("First step");
-    keptList(lead, session, "First step", "Added later");
-    lead.run(run());
-    expect(await made(session)).toBe(true);
+test("Stop sends Kata the kept list before it judges the plan", { timeout: 60000 }, async () => {
+  const session = "kept-stop", lead = orderedLead(real, session);
+  lead.send("First step");
+  keptList(lead, session, "First step", "Added later");
+  lead.run(E.stop());
+  expect(await made(session)).toBe(true);
+});
+
+test("a step Kata refused at Stop is still told to the model", { timeout: 60000 }, () => {
+  const session = "kept-refused", lead = orderedLead(real, session);
+  lead.send("First step");
+  keptList(lead, session, "First step", "Added later");
+  lead.kw.refuse("create *", internalFailure("refused for this test"));
+  const stopped = lead.run(E.stop()).stdout;
+  const next = lead.run(E.prompt({ prompt: "Continue" })).stdout;
+  expect(stopped + next).toContain("did not take");
+});
+
+// A fake Kata answers at once, well inside SessionEnd's short budget. `cut`: an earlier update the plan parent is already recorded for.
+for (const [form, cut] of [["a kept list", false], ["a kept list over an unfinished update", true]] as const) {
+  test(`SessionEnd sends Kata ${form} before it judges the plan`, { timeout: 60000 }, () => {
+    const session = cut ? "end-over-cut" : "end-kept", f = planFixture(session);
+    try {
+      f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } }));
+      const list = (...steps: string[]) => [{ name: "Tasks", tasks: steps.map(content => ({ content, status: "pending" })) }];
+      const state = f.state();
+      if (cut) writeFileSync(f.stateFile, JSON.stringify({ ...state, interrupted: { parent: "demo#par1", list: list("Count the files", "Write the docs"), landed: {}, tried: {} } }));
+      const dir = path.join(f.root, "session", `${session}.plan`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "1.json"), JSON.stringify({ at: Date.now(), list: list("Count the files", "Write the docs", "Added later") }));
+      f.run(E.end());
+      expect(f.log().some(call => call.startsWith("create ") && call.endsWith("Added later"))).toBe(true);
+    } finally { f.close(); }
   });
 }
+
+test("Stop sends Kata an update that ran out of time holding the lock", { timeout: 60000 }, () => {
+  const session = "cut-stop", f = planFixture(session);
+  try {
+    f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } }));
+    const at = Date.now(), list = [{ name: "Tasks", tasks: ["Count the files", "Added later"].map(content => ({ content, status: "pending" })) }];
+    // What that hook leaves: the list recorded and unfinished, and the same list kept beside the session under the same time.
+    writeFileSync(f.stateFile, JSON.stringify({ ...f.state(), plans: list, planAt: at, interrupted: { parent: "demo#par1", list, landed: {}, tried: {} } }));
+    const dir = path.join(f.root, "session", `${session}.plan`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "1.json"), JSON.stringify({ at, list }));
+    f.run(E.stop());
+    expect(f.log().some(call => call.startsWith("create ") && call.endsWith("Added later"))).toBe(true);
+  } finally { f.close(); }
+});
 
 test("a fork takes the list its source kept, and leaves the source its file", { timeout: 60000 }, () => {
   const source = "kept-source", lead = orderedLead(real, source);
