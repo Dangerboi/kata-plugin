@@ -1364,9 +1364,22 @@ test("a step added to a ticket whose close is owed leaves the done step done, an
   await init(a, [first]);
   await a.call({ ...done, task: first });
   const added = await a.call({ op: "append", items: [second] });
-  expect(added.text).toContain("closes with its last open item");
+  expect(added.text).toContain(`closes when "${second}" is done; a drop leaves it open`);
   expect(tasksOf(added).map(t => t.status)).toEqual(["completed", "pending"]);
   closes.release();
   expect((await a.call({ ...done, task: second })).failed).toBeUndefined();
   expect((await issueOf(ref)).status).toBe("closed");
+});
+
+test("an owed close of a ticket deleted meanwhile is given up, told and no longer owed", async () => {
+  const ticket = await issue("Deleted while owed");
+  const a = app({ before: throttled().before });
+  const item = `reliability-test#${ticket}: finish it`;
+  await init(a, [item]);
+  await a.call({ ...done, task: item });
+  await deleteIssue(`reliability-test#${ticket}`);
+  const texts: string[] = [];
+  for (let i = 0; i < 4; i++) texts.push((await a.call({ op: "view" })).text);
+  expect(texts.join("\n")).toContain("could not be posted");
+  expect(a.entries.filter(e => e.customType === snapshotEntry("omp")).at(-1).data.pendingCloses).toBeUndefined();
 });

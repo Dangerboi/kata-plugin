@@ -105,6 +105,8 @@ export type Memory = {
 	// Qualified refs the lead was told to claim (its Kata page assigned them to it): the claim is the lead's own work, never the plan parent, whatever the plan holds. Memory only, like `claimNotes`.
 	// Saved in the snapshot for a resumed lead, as `unqualified` is: a host that runs one process per hook needs it in the hook that claims.
 	hinted: Set<string>;
+	// What this session knows of phase link records that no write holds, saved in the snapshot: pending entries a read showed done (see `doneEntries`), and, led by `!`, the writes Kata refused.
+	linkNotes: Set<string>;
 	// Bare ids the plan keeps its parent against whose qualifying pin had not answered when the process that claimed them stopped waiting, by `folder\0id`. Saved in the snapshot: a later process pins them again and tells the claim.
 	unqualified: Map<string, SavedClaim>;
 	// The record of each key of `unqualified` whose claim step is queued or running in this process: the step finishes its own record, and a hook's keep leaves it alone. Never saved.
@@ -139,7 +141,7 @@ export type Memory = {
 };
 
 export const newMemory = (): Memory => ({
-	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), unqualified: new Map(), stepping: new Map(),
+	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), linkNotes: new Set(), unqualified: new Map(), stepping: new Map(),
 	planned: false, names: new Set(), lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	closes: 0, stopOps: 0, deferredDone: new Map(),
 });

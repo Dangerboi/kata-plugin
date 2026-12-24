@@ -367,3 +367,28 @@ test("the hand-back's mark goes with a new subagent's start on the item and with
 	await host.callTool(id, "todo_write", todos(["Count the files", "completed"]));
 	expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeUndefined();
 });
+
+test("a new subagent's start ends the earlier review: its question is kept and a run that leaves the item open holds no start", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	const run = async (name: string, prompt: string) => {
+		const { childId } = await host.spawnSubagent(id, { prompt, description: "Count the files", name });
+		await host.step(childId!);
+		await host.callTool(childId!, "bash", { command: "ls" });
+		return childId!;
+	};
+	const first = await run("first", "Plan item Count the files: run ls and report.");
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which folder do you mean?", "--json"]);
+	await host.endSubagent(id, first, "completed", "Asked.");
+	await host.turnStopping(id);
+	const second = await run("second", "Plan item Count the files: run ls and report, leave the Kata issue open.");
+	expect((await commentsOf(ref)).join("\n")).toContain("Which folder do you mean?");
+	expect((await show(ref)).labels?.map((l: any) => l.label) ?? []).not.toContain("needs-review");
+	await host.endSubagent(id, second, "completed", "Done, left open.");
+	await host.turnStopping(id);
+	const started = await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"]));
+	expect(started.text).not.toContain("hand-back");
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});

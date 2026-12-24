@@ -1,6 +1,6 @@
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
@@ -130,6 +130,7 @@ interface GuardPort {
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
+	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
 	// Runs a `kata close` argv through the settlement: a ref its throttle refused is probed with `--dry` first and backs off.
 	close(job: Job, args: string[], cwd: string): Promise<string>;
 }
@@ -603,9 +604,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 	}
 
-	function capture(issue: KataIssue): Restore {
+	function capture(issue: KataIssue, labels = issue.labels): Restore {
 		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, META.attentionMsg, META.handedBack, keyArchive, ...MARKS.map(([key]) => key), ...IDENTITY_KEYS].map(key => [key, issue.metadata?.[key]]));
-		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
+		return { claimed: !issue.owner, meta, ...(hasLabel({ labels }, NEEDS_REVIEW) && handedBackOf({ labels, metadata: issue.metadata }) ? { review: true as const } : {}), ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
 	}
 
 	async function stayUnassigned(job: Job, r: DelegateRecord, ref: string, workspace: string | undefined, scope: Scope) {
@@ -787,7 +788,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let issue: KataIssue = shown.issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		if (r.followUp && waits(issue, r)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
-		const before = r.restore ?? capture(issue);
+		const before = r.restore ?? capture(issue, shown.labels);
 		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.
 		// The check drops the lead's claim TTL and reports it through `renewed`, which keeps the deadline a rollback gives back in the
@@ -817,12 +818,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
 			else if (issue.metadata?.[key] !== undefined) await env.kata.run(job, ["meta", "unset", ref, key], cwd);
 		}
-		// A new subagent's run is not the one an earlier hand-back asked the lead to review.
-		if (!r.followUp && issue.metadata?.[META.handedBack] !== undefined) await env.kata.run(job, ["meta", "unset", ref, META.handedBack], cwd);
 		// Best effort: a sub-item somebody else wrote since the read stays as it is.
 		for (const { child, ref: sub } of inherited) await env.kata.run(job, ["meta", "set", sub, META.teammate, r.teammate, "--if-match", String(child.revision)], cwd).catch(env.debug);
 		issue = await env.guard.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		// A later run leaves the flag it finds: an unanswered question stays, and the hand back's own comes off at the first tool use (`unmark`).
+		// A new subagent's run is not the one an earlier hand-back asked the lead to review.
+		if (!r.followUp) issue = await env.guard.endReview(job, ref, issue, cwd);
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
@@ -909,6 +910,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			current = await env.guard.work(job, ref, META.attentionMsg, restore.meta[META.attentionMsg] as string | undefined, cwd, current);
 		}
 		if (mine && restore.meta[META.handedBack] !== undefined) await env.kata.run(job, set(META.handedBack), cwd);
+		if (mine && restore.review) await env.kata.run(job, reviewLabelArgs(ref), cwd);
 		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would refuse the lead.
 		current = (await env.kata.show(job, ref, cwd)).issue;
 		const { [META.teammate]: teammate, [META.status]: status } = restore.meta;
@@ -1043,11 +1045,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
 	}
 
-	const revisionOf = (out: string, fallback: number): number => {
-		try { const revision = JSON.parse(out)?.issue?.revision; if (typeof revision === "number") return revision; } catch { /* an output without the issue */ }
-		return fallback;
-	};
-
 	// The `kata notify` slots a hand back filled, with the sender each holds.
 	function handBackNotices(meta: Record<string, unknown>): { to: string; from: string }[] {
 		return Object.entries(meta).flatMap(([key, value]): { to: string; from: string }[] => {
@@ -1106,6 +1103,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// output shows. Nothing to clear: no Kata call.
 	async function clearMarks(job: Job, ref: string, cwd: string, issue: KataIssue, { revision = issue.revision, outcome, release = false }: { revision?: number; outcome?: DelegateOutcome; release?: boolean } = {}): Promise<number> {
 		if (issue.status !== "closed") return revision;
+		issue = await env.guard.endReview(job, ref, { ...issue, revision }, cwd);
+		revision = issue.revision;
 		const meta = issue.metadata ?? {};
 		const writes: string[][] = [], set = (key: string, value: string) => { if (meta[key] !== value) writes.push(["meta", "set", ref, key, value]); };
 		const unset = (key: string) => { if (meta[key] !== undefined) writes.push(["meta", "unset", ref, key]); };
@@ -1121,7 +1120,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			unset(META.attentionMsg);
 			set(META.attention, "ok");
 		}
-		unset(META.handedBack);
 		if (typeof meta[META.phase] === "string" || meta[META.status] !== undefined || heldBy(meta)) set(META.status, closedTaskStatus(issue.closed_reason));
 		if (statusKey) {
 			if (outcome) set(statusKey, outcome);

@@ -645,8 +645,8 @@ export const closeReport = (verb: "Done" | "Dropped" | "Removed", closed: string
 export const closeFailedLine = (content: string, ref: string, why: string) => `Failed "${content}" (${ref}): ${why}`;
 export const notTriedLine = (contents: string[]) => `Not tried: ${contents.map(c => `"${c}"`).join(", ")}.`;
 export const PLAN_NOT_MADE = "The new plan was not made.";
-// `item`: the todo item whose close was owed. It is open again unless the ticket is closed or `waits` on another of its items.
-export const ticketDroppedLine = (ticket: string, reason: string, closed: boolean, item?: string, waits?: boolean) => `Kata: the close owed for ${ticket} was dropped because ${reason}. Its done note is on the ticket${closed ? ", which is closed." : waits ? ", which closes with its last open item." : item ? `, and "${item}" is open again: mark it done again.` : "."}`;
+// `item`: the todo item whose close was owed. It is open again unless the ticket is closed or `waits` on other items of it.
+export const ticketDroppedLine = (ticket: string, reason: string, closed: boolean, item?: string, waits: string[] = [], unposted = false) => `Kata: the close owed for ${ticket} was dropped because ${reason}. Its done note ${unposted ? "could not be posted" : "is"} on the ticket${closed ? ", which is closed." : waits.length ? `, which closes when ${waits.map(w => `"${w}"`).join(" and ")} ${waits.length === 1 ? "is" : "are"} done; a drop leaves it open.` : item ? `, and "${item}" is open again: mark it done again.` : "."}`;
 export const closeRefusedLine = (content: string, ref: string, why: string) => `Refused "${content}" (${ref}): ${why}`;
 export const ticketDelayedLine = (content: string, ticket: string) => `Done for "${content}": Kata's sibling throttle delayed closing ${ticket}. It remains open, and the plugin retries until the throttle window clears.`;
 export const ticketStaysOpenLine = (content: string, ticket: string, open: string[]) => `Kata: "${content}" is done, but ${ticket} stays open: ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open and not in this todo plan. Close the ticket yourself once ${open.length === 1 ? "it is" : "they are"} done.`;
@@ -714,7 +714,8 @@ export const INIT_NEEDS_LIST = "init needs list (phases with items) or items.";
 export const APPEND_NEEDS_ITEMS = "append needs items.";
 export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
 export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
-export const phaseOrderUnsavedLine = (why: string) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links were not rebuilt; send the list again.`;
+export const phaseOrderUnsavedLine = (why: string) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links keep the old order; send the list again.`;
+export const linkRefusedLine = (ref: string, why: string) => `A phase link of ${ref} was refused (${why.replace(/\.+$/, "")}) and is not retried.`;
 export const blockedFirstLine = (content: string) => `"${content}" is blocked; unblock it first.`;
 export const sentBackLine = (names: string) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
 

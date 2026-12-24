@@ -50,7 +50,8 @@ interface SettlementDeps {
 	// A close the lead was promised was dropped because the issue moved on: the lead is told.
 	dropped(ref: string, reason: string): void;
 	// An owed ticket close will not be made: its done comment is posted now, its item opens again, and the lead is told why.
-	ticketDropped(job: Job, ticket: string, pending: PendingClose, reason: string): Promise<void>;
+	// It throws while the comment cannot be posted; on the `last` try only an outage does.
+	ticketDropped(job: Job, ticket: string, pending: PendingClose, reason: string, last?: boolean): Promise<void>;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
 	flag(job: Job, ref: string, cwd: string, error: unknown): Promise<void>;
 	debug(error: unknown): void;
@@ -257,7 +258,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			} catch (error) {
 				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
 				await failed(job, ticketKey(ticket), ticket, pending.cwd, error, async () => {
-					await deps.ticketDropped(job, ticket, pending, "Kata kept refusing it");
+					await deps.ticketDropped(job, ticket, pending, "Kata kept refusing it", true);
 					forgetTicket(ticket);
 				});
 			}

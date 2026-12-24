@@ -220,14 +220,14 @@ test("while the plan is local, a task done locally is not an open blocker once t
 
 const list = (...phases: [string, Record<string, "pending" | "in_progress" | "completed">][]): NativePhase[] =>
   phases.map(([name, tasks]) => ({ name, tasks: Object.entries(tasks).map(([content, status]) => ({ content, status })) }));
-function native() {
-  const entries: any[] = [], id = `phase-links-${unique()}`;
+// A core over omp's own list; `entries` and `id` start another process of the same session.
+function native(entries: any[] = [], id = `phase-links-${unique()}`) {
   const core = ompCore({ entries, executable: binary, exec: async (_file, args, opts) => {
     await fault.holding?.(args, opts);
     return fault.unreachable?.(args) ? daemonUnavailable() : run(args, opts.cwd, opts.timeout, undefined, opts.input);
   } });
   const sessionManager = { getSessionId: () => id, getBranch: () => entries };
-  return { core, ctx: { cwd, sessionManager } };
+	return { core, ctx: { cwd, sessionManager }, entries, id };
 }
 
 test("a reopened task keeps its link in Kata and the core writes none", async () => {
@@ -405,17 +405,89 @@ test("the record holds uids, and a crash between it and the link is told apart f
   const a = lead();
   await ok(a, "init", phases(["A", ["Crash a"]], ["B", ["Crash b"]], ["C", ["Crash c"]]));
   expect(await recordOf("Crash b")).toBe(await uidOf("Crash a"));
-  fault.failing = args => args[0] === "edit";
-  await ok(a, "init", phases(["B", ["Crash b"]], ["A", ["Crash a"]], ["C", ["Crash c"]]));
-  fault.failing = undefined;
+	fault.unreachable = args => args[0] === "edit";
+	await ok(a, "init", phases(["B", ["Crash b"]], ["A", ["Crash a"]], ["C", ["Crash c"]]));
+	fault.unreachable = undefined;
   const reordered = phases(["B", ["Crash b"]], ["A", ["Crash a"]], ["C", ["Crash c"]]);
   await ok(a, "init", reordered);
   expect(await blockers("Crash a")).toEqual(await refs("Crash b"));
   expect(await blockers("Crash b")).toEqual([]);
-  await ok(a, "init", reordered);
-  await kata(["edit", (await refs("Crash a"))[0]!, "--remove-blocked-by", (await refs("Crash b"))[0]!, "--json"]);
-  await ok(a, "init", reordered);
-  expect(await blockers("Crash a")).toEqual([]);
+	await kata(["edit", (await refs("Crash a"))[0]!, "--remove-blocked-by", (await refs("Crash b"))[0]!, "--json"]);
+	await ok(a, "init", reordered);
+	expect(await blockers("Crash a")).toEqual([]);
+});
+
+test("a link a person removes right after the rebuild that added it stays removed, also once the session resumes", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Undone a"]], ["B", ["Undone b"]]));
+	await ok(a, "append", { phase: "A", items: ["Undone a2"] });
+	const [added] = await refs("Undone a2");
+	await kata(["edit", (await refs("Undone b"))[0]!, "--remove-blocked-by", added!, "--json"]);
+	const b = await resume(a);
+	await ok(b, "append", { phase: "B", items: ["Undone b2"] });
+	expect(await blockers("Undone b")).toEqual(await refs("Undone a"));
+});
+
+test("a mirrored pass whose read fails after the create links the new item on the next pass", async () => {
+	const { core, ctx } = native();
+	const lists = (middle: Record<string, "pending">) => list(["A", { "Unread a": "pending" }], ["B", middle], ["C", { "Unread c": "pending" }]);
+	await core.todo.mirror(ctx, lists({ "Unread b": "pending" }));
+	let made = false;
+	fault.unreachable = args => (made ||= args[0] === "create") && args[0] === "show";
+	await core.todo.mirror(ctx, lists({ "Unread b": "pending", "Unread b2": "pending" }));
+	fault.unreachable = undefined;
+	await core.todo.mirror(ctx, lists({ "Unread b": "pending", "Unread b2": "pending" }));
+	expect(await blockers("Unread c")).toEqual(await refs("Unread b", "Unread b2"));
+});
+
+test("a mirrored pass cut off after its create is finished by the next process", async () => {
+	const first = native();
+	const lists = (items: Record<string, "pending">) => list(["A", items], ["B", { "Killed b": "pending" }]);
+	await first.core.todo.mirror(first.ctx, lists({ "Killed a": "pending" }));
+	const saved = first.entries.length;
+	let made = false;
+	fault.unreachable = args => { const cut = made; made ||= args[0] === "create"; return cut; };
+	await first.core.todo.mirror(first.ctx, lists({ "Killed a": "pending", "Killed a2": "pending" }));
+	fault.unreachable = undefined;
+	first.entries.length = saved;
+	const next = native(first.entries, first.id);
+	await next.core.todo.mirror(next.ctx, lists({ "Killed a": "pending", "Killed a2": "pending" }));
+	expect(await blockers("Killed b")).toEqual(await refs("Killed a", "Killed a2"));
+});
+
+test("another session's mirrored list on the same parent leaves this one's tasks in the plan", async () => {
+	process.env.KATA_REF = await ticketRef("Shared plan parent");
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Shared a"]], ["B", ["Shared b"]]));
+	const b = native();
+	await b.core.todo.mirror(b.ctx, list(["A", { "Shared other": "pending" }]));
+	await ok(a, "append", { phase: "A", items: ["Shared a2"] });
+	expect(await blockers("Shared b")).toEqual(await refs("Shared a", "Shared a2"));
+});
+
+test("a left-out mark that cannot be written is not reported as a failed phase order", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["Old", ["Unmarked x"]]));
+	await ok(a, "block", { task: "Unmarked x", evidence: ["pr:https://github.com/o/r/pull/3"] });
+	fault.failing = args => args[0] === "meta" && args.includes("todo.left_out");
+	const result = await ok(a, "init", phases(["New", ["Unmarked y"]]));
+	expect(result.text).not.toContain("phase order was not saved");
+});
+
+test("a link Kata refuses is told once and not retried, and does not stop the others", async () => {
+	const a = lead();
+	await ok(a, "init", phases(["A", ["Deny a"]], ["B", ["Deny b1", "Deny b2"]]));
+	const [denied] = await refs("Deny b1");
+	fault.failing = args => args[0] === "edit" && args.includes(denied!);
+	const calls = recordCalls();
+	const first = await ok(a, "append", { phase: "A", items: ["Deny a2"] });
+	expect(first.text).toContain("was refused");
+	expect(await blockers("Deny b2")).toEqual(await refs("Deny a", "Deny a2"));
+	expect(await blockers("Deny b1")).toEqual(await refs("Deny a"));
+	calls.length = 0;
+	const next = await ok(a, "start", { task: "Deny a2" });
+	expect(next.text).not.toContain("was refused");
+	expect(linkWrites(calls)).toEqual([]);
 });
 
 test("a removal still owed after a restart blocks nothing a rebuild links", async () => {
@@ -484,9 +556,9 @@ test("a rebuild cut off between two link edits is finished, though the first one
   await ok(a, "init", phases(["A", ["Cutoff a"]], ["B", ["Cutoff b"]], ["C", ["Cutoff c"]]));
   const reordered = phases(["B", ["Cutoff b"]], ["A", ["Cutoff a"]], ["C", ["Cutoff c"]]);
   let edits = 0;
-  fault.failing = args => args[0] === "edit" && ++edits === 2;
-  await ok(a, "init", reordered);
-  fault.failing = undefined;
+	fault.unreachable = args => args[0] === "edit" && ++edits === 2;
+	await ok(a, "init", reordered);
+	fault.unreachable = undefined;
   await ok(a, "init", reordered);
   expect(await blockers("Cutoff a")).toEqual(await refs("Cutoff b"));
   expect(await blockers("Cutoff b")).toEqual([]);

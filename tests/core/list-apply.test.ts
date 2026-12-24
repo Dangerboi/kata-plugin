@@ -73,7 +73,7 @@ test("the rest is said to be written only when something was and nothing failed"
 test("a handed-back ticket with two items is released by either title sent pending", async () => {
   const rows = [{ content: "A", status: "pending", ref: "demo#t", handedBack: true }, { content: "B", status: "completed", ref: "demo#t" }];
   const two = { ...result("plain"), view: { phases: [{ name: "Plan", tasks: rows }] } } as unknown as TodoResult;
-  const p = planner([]);
+  const p = planner([two, two]);
   const items = (a: string) => [{ content: "A", status: a }, { content: "B", status: "completed" }];
   await applyList(write({ planner: p, items: items("pending"), result: two, ops: [] }));
   await applyList(write({ planner: p, items: items("in_progress"), result: two, ops: start }));

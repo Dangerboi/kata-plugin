@@ -23,7 +23,7 @@ type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?
 
 // `expires` is the lead's claim deadline, which the assignment drops. Absent in a restore point saved by an earlier version.
 // `children`: the open sub-items an earlier agent on the item made, which the assignment moved to this one, with the teammate each had.
-export type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string; children?: { ref: string; teammate: string }[] };
+export type Restore = { claimed: boolean; /** The hand back's review label was on the issue. */ review?: true; meta: Record<string, unknown>; expires?: string; children?: { ref: string; teammate: string }[] };
 
 export interface DelegateRecord {
 	id: string;
