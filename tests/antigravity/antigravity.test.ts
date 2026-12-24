@@ -120,6 +120,29 @@ test("items above the first heading keep their phase, and a `# Tasks` heading be
   expect(phaseOf).toEqual({ "Mixed loose": "Design", "Mixed headed": "Tasks", "Mixed build": "Build", "Mixed more": "Tasks" });
 });
 
+// The phases of `next`'s items, and the plan's order, after a first list whose items were all closed in Kata.
+async function afterFinished(first: string, next: string) {
+  const c = await planned(first);
+  for (const item of await childrenOf(c.id)) await kata(["close", item.short_id, "--done", "--message", "Closed by the test so that the whole first list is finished work.", "--test", "true", "--json"]);
+  const done = first.replaceAll("[ ]", "[x]");
+  await written(c, writeTask(c, done), done, "Updated file.");
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const items = await childrenOf(c.id);
+  return { items, open: Object.fromEntries(items.filter(item => item.status === "open").map(item => [item.title, item.metadata["todo.phase"]])) };
+}
+
+test("a finished title listed again above the first heading stays ahead of what the list puts below it", async () => {
+  const { items, open } = await afterFinished("# Docs\n- [ ] Again guide\n", "- [ ] Again guide\n# Docs\n- [ ] Again index\n");
+  expect(open).toEqual({ "Again guide": "Tasks", "Again index": "Docs" });
+  const qualified = (title: string) => items.filter(item => item.status === "open" && item.title === title).map(item => item.qualified_id);
+  expect(items.filter(item => item.status === "open").map(item => [item.title, (item.blocked_by ?? []).map((by: { qualified_id: string }) => by.qualified_id)]).sort()).toEqual([["Again guide", []], ["Again index", qualified("Again guide")]]);
+});
+
+test("a new item without a heading goes beside a finished one the list still holds, not in another heading's phase", async () => {
+  const { open } = await afterFinished("- [ ] Beside done\n# Release\n- [ ] Beside release\n", "- [x] Beside done\n- [ ] Beside new\n");
+  expect(open).toEqual({ "Beside new": "Tasks" });
+});
+
 test("a list an earlier version saved, a lone unmarked `Tasks` phase, moves nothing when it is replayed", async () => {
   const c = await planned("# Design\n- [ ] Saved design\n# Build\n- [ ] Saved build\n");
   const file = path.join(data, `${c.id}.json`), state = JSON.parse(readFileSync(file, "utf8"));

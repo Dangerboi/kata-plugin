@@ -11413,14 +11413,13 @@ function createNativeMirror(e) {
         memory().toldUnresolved.delete(key);
     await load(job, state.plan.workspace);
     bindRecord();
-    const last = lastPhase(), named = items.some((item) => !item.unnamed), inPlan = new Set(state.plan.tasks.filter((t) => OPEN.has(t.status)).map((t) => t.phase));
+    const last = lastPhase(), named = items.some((item) => !item.unnamed), listTitles = new Set(items.map((item) => item.content));
+    const inPlan = new Set(state.plan.tasks.filter((t) => OPEN.has(t.status) || listTitles.has(t.content)).map((t) => t.phase));
     if (!named && last !== undefined) {
       for (const item of items)
         if (!inPlan.has(item.phase))
           item.phase = last;
     }
-    const placed = new Map(listedTasks().filter((t) => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map((t) => [t.content, t.phase]));
-    const listPhases = memory().listPhases = named ? [...new Set(items.filter((item) => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map((item) => item.phase))] : undefined;
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
       const open = items.filter((item) => nativeOpen(item.status) || item.status === "completed" && state.native.owed.has(item.content));
       const added = memory().endedParent ? new Set(diffNativeList(listedTasks(), state.native.prev, items, leads, undefined, undefined, state.native.fresh, state.native.owed, (content) => readingOf(job, content)).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
@@ -11492,6 +11491,8 @@ function createNativeMirror(e) {
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
       if (!state.native.owed.has(content))
         state.native.fresh.delete(content);
+    const placed = new Map(listedTasks().filter((t) => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map((t) => [t.content, t.phase]));
+    const listPhases = memory().listPhases = named ? [...new Set(items.filter((item) => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map((item) => item.phase))] : undefined;
     for (;renames.length; renames.shift()) {
       const { from, to } = renames[0];
       if (to === undefined || state.plan.local)
@@ -11525,8 +11526,7 @@ function createNativeMirror(e) {
     }
     bindRecord();
     const followed = await followRefs(job, [...items.map((item) => item.content), ...state.native.prev.keys()]);
-    const inList = new Set(items.map((item) => item.content));
-    const { adopted, twins } = takenUp(followed, inList);
+    const { adopted, twins } = takenUp(followed, listTitles);
     for (const [from, title] of adopted)
       rekey(from, title);
     for (const [from, title, ref] of twins) {
@@ -11739,7 +11739,7 @@ function createNativeMirror(e) {
       state.named = state.named.filter((t) => !gone.includes(t));
       state.plan.tasks = state.plan.tasks.filter((t) => !gone.includes(t));
     }
-    remember(items, new Set([...failed, ...unmade, ...followed.unread, ...[...unwritten].filter((content) => inList.has(content))]));
+    remember(items, new Set([...failed, ...unmade, ...followed.unread, ...[...unwritten].filter((content) => listTitles.has(content))]));
     finishRecord(phases, failed);
     return failures;
   }

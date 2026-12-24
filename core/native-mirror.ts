@@ -889,12 +889,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		await load(job, state.plan.workspace);
 		bindRecord();
 		// A new item with no phase goes beside the others that have none, under the placeholder. A list that names no phase at all puts it in the
-		// plan's last one where the plan has nothing open under the placeholder: the phases are another host's.
-		const last = lastPhase(), named = items.some(item => !item.unnamed), inPlan = new Set(state.plan.tasks.filter(t => OPEN.has(t.status)).map(t => t.phase));
+		// plan's last one where nothing open or listed stands under the placeholder: the phases are another host's.
+		const last = lastPhase(), named = items.some(item => !item.unnamed), listTitles = new Set(items.map(item => item.content));
+		const inPlan = new Set(state.plan.tasks.filter(t => OPEN.has(t.status) || listTitles.has(t.content)).map(t => t.phase));
 		if (!named && last !== undefined) for (const item of items) if (!inPlan.has(item.phase)) item.phase = last;
-		// Only a named phase, and the placeholder of items that are under it or new, has a place in the plan's order.
-		const placed = new Map(listedTasks().filter(t => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map(t => [t.content, t.phase]));
-		const listPhases = memory().listPhases = named ? [...new Set(items.filter(item => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map(item => item.phase))] : undefined;
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
 			const open = items.filter(item => nativeOpen(item.status) || (item.status === "completed" && state.native.owed.has(item.content)));
@@ -958,6 +956,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// saw its create fail. A create sent since (by a pass that was cut off, or one an outage answered) may have made its issue: with one there now, the debt is paid, though the saved entries still hold it.
 		for (const [content, before] of Object.entries(interrupted?.sent ?? {})) if (e.issuesTitled(content).some(uid => !before.includes(uid))) state.native.owed.delete(content);
 		for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})]) if (!state.native.owed.has(content)) state.native.fresh.delete(content);
+		// Only a named phase, and the placeholder of items that are under it or new, has a place in the plan's order.
+		const placed = new Map(listedTasks().filter(t => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map(t => [t.content, t.phase]));
+		const listPhases = memory().listPhases = named ? [...new Set(items.filter(item => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map(item => item.phase))] : undefined;
 		// An item the host renamed under its own id renames its issue, so the diff below sees one task, not a removal and an addition.
 		// Only an open plain task no other session or owner holds (a subagent's included), or a ticket item; a rename Kata refuses leaves the diff to drop and append.
 		// The issue is the one the title stands for. A title Kata already holds is no rename, and a ticket item keeps its ticket's title: nothing is written for either.
@@ -981,8 +982,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 		bindRecord();
 		const followed = await followRefs(job, [...items.map(item => item.content), ...state.native.prev.keys()]);
-		const inList = new Set(items.map(item => item.content));
-		const { adopted, twins } = takenUp(followed, inList);
+		const { adopted, twins } = takenUp(followed, listTitles);
 		for (const [from, title] of adopted) rekey(from, title);
 		for (const [from, title, ref] of twins) {
 			state.native.refs.set(title, ref);
@@ -1150,7 +1150,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			state.named = state.named.filter(t => !gone.includes(t));
 			state.plan.tasks = state.plan.tasks.filter(t => !gone.includes(t));
 		}
-		remember(items, new Set([...failed, ...unmade, ...followed.unread, ...[...unwritten].filter(content => inList.has(content))]));
+		remember(items, new Set([...failed, ...unmade, ...followed.unread, ...[...unwritten].filter(content => listTitles.has(content))]));
 		finishRecord(phases, failed);
 		return failures;
 	}
