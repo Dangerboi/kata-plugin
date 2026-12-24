@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { endsInQuestion, type Task } from "../../core/model";
-import { isRefValue, learnProjects, needsProjectNames, shellRef, itemTicket } from "../../core/refs";
+import { asksList, isRefValue, itemPrefix, learnProjects, projectOf, shellRef, ticketAction, itemTicket } from "../../core/refs";
 import { type Status } from "../../core/status";
 import { markerClosedLine, TODO_WORDING } from "../../core/wording";
 import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
@@ -488,7 +488,7 @@ test("the refusal of a held item offers a Kata task line only where a delegate's
 });
 
 test("an item of a listed project the ref grammar cannot read is a ticket item, and a tracker's number is plain text", () => {
-  learnProjects(["My App", "日本 アプリ", "issue"]);
+  learnProjects("match", ["My App", "日本 アプリ", "issue", "C# App"]);
   const rows: [string, string | undefined][] = [
     ["My App#bc7q: fix it", "My App#bc7q"],
     ["日本 アプリ#bc7q: fix it", "日本 アプリ#bc7q"],
@@ -501,9 +501,12 @@ test("an item of a listed project the ref grammar cannot read is a ticket item, 
     ["pull#1234: review", undefined],
     ["MR#1234: review", undefined],
     ["prod#1234: review", "prod#1234"],
+    ["C# App#bc7q: fix it", "C# App#bc7q"],
   ];
   for (const [text, ref] of rows) expect(itemTicket(text)?.ref, text).toBe(ref);
-  expect(rows.filter(([text]) => needsProjectNames(text)).map(([text]) => text.split("#")[0])).toEqual(["Other App", "Fix the parser in PR", "See issue ", "PR", "GH", "pull", "MR"]);
+  const asked = rows.flatMap(([text]) => { const ref = itemPrefix(text); return ref && asksList(projectOf(ref)) ? [projectOf(ref)] : []; });
+  expect(asked).toEqual(["My App", "日本 アプリ", "issue", "Other App", "Fix the parser in PR", "See issue ", "PR", "GH", "pull", "MR", "C# App"]);
+  expect(ticketAction("Renamed App#bc7q: fix it")).toBe("fix it");
   expect(qualifiedRefs("read My App#bc7q, then w#aa11", new Set(["My App", "w"]))).toEqual(["My App#bc7q", "w#aa11"]);
   expect(["My App#bc7q", "w#aa11", "Other App#bc7q", "My App#bc7q and more"].map(isRefValue)).toEqual([true, true, false, false]);
 });
@@ -517,4 +520,11 @@ test("a turn ends in a question whatever the script or the marks that close it",
   for (const text of ["Continue?", "继续吗？", "هل أتابع؟", "**Should I continue?**", "`Run it?`", "(Which one?)", "「続けますか？」", "Fertig?“", "Να συνεχίσω;", "Συνεχίζω\u037e  "])
     expect(endsInQuestion(text), text).toBe(true);
   for (const text of ["Done.", "Why? Because.", "const x = 1;", "See `a?.b`", "", "**Done**"]) expect(endsInQuestion(text), text).toBe(false);
+});
+
+test("a source's next project names replace its last ones", () => {
+  learnProjects("replaced", ["pull"]);
+  expect(itemTicket("pull#4567: review")?.ref).toBe("pull#4567");
+  learnProjects("replaced", []);
+  expect(itemTicket("pull#4567: review")).toBeUndefined();
 });

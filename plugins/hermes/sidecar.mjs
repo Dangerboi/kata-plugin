@@ -903,20 +903,21 @@ var SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 var FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 var readable = (name) => QUALIFIED_REF_ONLY.test(`${name}#0000`);
 var unreadable = (names) => [...names].filter((name) => !readable(name)).sort((a, b) => b.length - a.length);
-var listed = new Set;
-var learnProjects = (names) => {
-  for (const name of names)
-    if (name)
-      listed.add(name);
+var sources = new Map;
+var odd = [];
+var learnProjects = (source, names) => {
+  sources.set(source, new Set(names));
+  odd = unreadable(new Set([...sources.values()].flatMap((set) => [...set])));
 };
+var isListed = (name) => [...sources.values()].some((set) => set.has(name));
 var AFTER_NAME = new RegExp(`^#${ID_CHAR}{4,26}$`, "iu");
-var isRefValue = (value) => QUALIFIED_REF_ONLY.test(value) || unreadable(listed).some((name) => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
+var isRefValue = (value) => QUALIFIED_REF_ONLY.test(value) || odd.some((name) => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
 var ITEM = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u");
 var ITEM_AFTER_NAME = new RegExp(`^(#${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
 var TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
 function itemTicket(content) {
   const text = content.trim();
-  for (const name of unreadable(listed)) {
+  for (const name of odd) {
     const rest = text.startsWith(`${name}#`) ? ITEM_AFTER_NAME.exec(text.slice(name.length)) : null;
     if (rest)
       return { ref: `${name}${rest[1]}`, action: rest[2] };
@@ -925,15 +926,16 @@ function itemTicket(content) {
   if (!match)
     return;
   const project = match[1].slice(0, match[1].lastIndexOf("#"));
-  return TRACKER_PREFIX.test(project) && !listed.has(project) ? undefined : { ref: match[1], action: match[2] };
+  return TRACKER_PREFIX.test(project) && !isListed(project) ? undefined : { ref: match[1], action: match[2] };
 }
-var PREFIXED = new RegExp(`^([^\\n]*?)#${ID_CHAR}{4,26}:\\s`, "u");
-function needsProjectNames(content) {
-  const name = PREFIXED.exec(content.trim())?.[1];
-  return !!name && !listed.has(name) && (!readable(name) || TRACKER_PREFIX.test(name));
-}
+var PREFIXED = new RegExp(`^([^\\n]*?#${ID_CHAR}{4,26}):\\s`, "u");
+var itemPrefix = (content) => PREFIXED.exec(content.trim())?.[1];
+var asksList = (name) => !readable(name) || TRACKER_PREFIX.test(name);
+var ticketAction = (content) => content.trim().replace(new RegExp(`^[^\\n]*?#${ID_CHAR}{4,26}:\\s+`, "u"), "");
+var STRUCTURED = new RegExp(`^[^\\n]+#${ID_CHAR}{4,26}$`, "iu");
+var isStructuredRef = (value) => STRUCTURED.test(value);
 var shellRef = (ref) => quoteIfNeeded(ref, /^(?:<[\w-]+>|(?![#~-])[\p{L}\p{M}\p{N}_.#:-]+)$/u);
-var projectOf = (ref) => ref.split("#")[0];
+var projectOf = (ref) => ref.includes("#") ? ref.slice(0, ref.lastIndexOf("#")) : ref;
 var shortIdOf = (ref) => ref.slice(ref.lastIndexOf("#") + 1);
 var isQualifiedRef = (ref) => ref.includes("#");
 var qualify = (ref, project) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
@@ -2447,7 +2449,11 @@ var isUnusable = (error) => error instanceof KataError && error.unusable;
 var isKataCode = (error, code) => error instanceof KataError && error.code === code;
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
-var reasonOf = (error, max = 200) => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
+var reasonOf = (error, max = 200, text = messageOf(error)) => {
+  const check = kataErrorOf(error)?.info.check ?? "";
+  const words = check && text.endsWith(check) ? text.slice(0, -check.length) : text;
+  return Array.from(words.replace(/\s+/g, " ").trim()).slice(0, max).join("") + check;
+};
 var outageKindOf = (error) => {
   const found = kataErrorOf(error);
   return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
@@ -2481,6 +2487,7 @@ async function locateDaemon(run, job, cwd, httpTimeout) {
 }
 function createKata(env) {
   let registered;
+  const lacked = new WeakMap;
   let frozen = false, refused = 0, started = 0;
   async function operation(from, fn) {
     if (from.reads?.open)
@@ -2550,7 +2557,8 @@ function createKata(env) {
       if (envelope?.code === "project_not_initialized")
         registered = undefined;
       const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
-      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : ""}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined });
+      const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
+      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
     }
     return result.stdout;
   }
@@ -2586,13 +2594,13 @@ function createKata(env) {
     return invoke(job, args, cwd, options);
   }
   const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
-  function projects(job, cwd, fresh = false) {
+  function projects(job, cwd, fresh = false, timeout) {
     if (fresh || registered?.id !== env.session())
       registered = undefined;
     const entry = registered ??= {
       id: env.session(),
-      list: run(job, ["projects", "list"], cwd).then((out) => JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }))).then((list) => {
-        learnProjects(list.map((p) => p.name));
+      list: run(job, ["projects", "list"], cwd, { timeout }).then((out) => JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }))).then((list) => {
+        learnProjects(`list:${env.store?.() ?? ""}`, list.map((p) => p.name));
         return list;
       }).catch((error) => {
         if (registered === entry)
@@ -2635,9 +2643,24 @@ function createKata(env) {
       env.debug(error);
       return new Set;
     }),
-    async learnNames(job, contents, cwd) {
-      if (contents.some(needsProjectNames))
-        await projects(job, cwd).catch(env.debug);
+    async learnNames(job, names, cwd) {
+      const wanted = names.filter((name) => name !== undefined && asksList(name));
+      if (!wanted.length)
+        return;
+      const held = registered?.id === env.session() ? registered?.list : undefined;
+      let entry = projects(job, cwd, false, LIMITS.parentReadMs);
+      const missing = async () => {
+        const list = await entry;
+        return wanted.filter((name) => !list.some((p) => p.name === name));
+      };
+      let absent = await missing();
+      if (!absent.length)
+        return;
+      if (held === entry && !absent.every((name) => lacked.get(held)?.has(name))) {
+        entry = projects(job, cwd, true, LIMITS.parentReadMs);
+        absent = await missing();
+      }
+      lacked.set(entry, new Set([...lacked.get(entry) ?? [], ...absent]));
     },
     pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
     async initName(job, cwd, identity) {
@@ -2811,7 +2834,7 @@ function createMcpRoute(delegates, options = {}) {
     }
   };
 }
-var issueRef = (value) => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && isRefValue(value.qualified_ref) && (value.ref === value.qualified_ref || value.qualified_ref.endsWith(`#${value.ref}`)) ? value.qualified_ref : undefined;
+var issueRef = (value) => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && isStructuredRef(value.qualified_ref) && (value.ref === value.qualified_ref || value.qualified_ref.endsWith(`#${value.ref}`)) ? value.qualified_ref : undefined;
 var projectName = (value) => isRecord(value) && typeof value.name === "string" && value.name ? value.name : undefined;
 function mcpShape(verb, value) {
   if (!isRecord(value))
@@ -3088,7 +3111,7 @@ function writtenPlaces(call) {
 function refsIn(body, projects, shortIds) {
   const found = qualifiedRefs(body, projects);
   for (const id of shortIds)
-    if (wholeRef(id).test(body) || hashRef(id).test(body))
+    if (wholeRef(id).test(body) || !/^\d+$/.test(id) && hashRef(id).test(body))
       found.push(id);
   return found;
 }
@@ -4290,7 +4313,6 @@ function createRefLearning(e) {
 }
 
 // core/agent-hook.ts
-var reasonOf2 = (text) => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 200).join("") || "unknown error";
 var failureOf = (error) => {
   const info = kataErrorOf(error)?.info;
   return info && !info.killed && !info.notRun && info.detail ? info.detail : messageOf(error);
@@ -4366,7 +4388,7 @@ async function readStatus(read, harness, extra = []) {
   try {
     json = JSON.parse(await read(["agent-hook", "status", harness, ...extra, "--json"]));
   } catch (error) {
-    return { unknown: { kind: "unknown", reason: reasonOf2(error instanceof SyntaxError ? "unreadable output from kata agent-hook status" : failureOf(error)) } };
+    return { unknown: { kind: "unknown", reason: reasonOf(error, 200, error instanceof SyntaxError ? "unreadable output from kata agent-hook status" : failureOf(error)) || "unknown error" } };
   }
   return { json: { ...json, harnesses: Array.isArray(json?.harnesses) ? json.harnesses : [] } };
 }
@@ -4743,7 +4765,7 @@ function replyFactsLines(facts, escape) {
   const verb = REPLY_VERBS[facts.kind] ?? REPLY_VERBS.reply;
   const replier = field(facts.replier, INBOX_LIMITS.from + INBOX_LIMITS.teammate + 1) + (facts.attributed && facts.attributed !== facts.teammate ? ` (as ${field(facts.attributed, INBOX_LIMITS.teammate)})` : "");
   const owner = facts.of ? `${field(facts.of, INBOX_LIMITS.teammate)}'s` : "your";
-  return [`${replier} ${verb} ${owner} comment ${target} on ${targetIssue} (reply ${field(facts.replyHandle, INBOX_LIMITS.ref)} on ${field(facts.replyIssue, INBOX_LIMITS.ref)}).`, `Read it: kata show ${targetIssue} --thread ${target}`];
+  return [`${replier} ${verb} ${owner} comment ${target} on ${targetIssue} (reply ${field(facts.replyHandle, INBOX_LIMITS.ref)} on ${field(facts.replyIssue, INBOX_LIMITS.ref)}).`, `Read it: kata show ${escape(shellRef(capText(facts.targetIssue, INBOX_LIMITS.ref).text))} --thread ${target}`];
 }
 function verdictText(facts, body) {
   const [said, read] = replyFactsLines(facts, escapeMarkup);
@@ -4751,7 +4773,7 @@ function verdictText(facts, body) {
 ${escapeMarkup(capText(body, INBOX_MESSAGE_LIMIT).text)}`].join(`
 `);
 }
-var replyReadLine = (ref, re, escape) => `Read it: kata show ${escape(capText(ref, INBOX_LIMITS.ref).text)} --thread ${escape(re)}`;
+var replyReadLine = (ref, re, escape) => `Read it: kata show ${escape(shellRef(capText(ref, INBOX_LIMITS.ref).text))} --thread ${escape(re)}`;
 async function lookupReply(show, ref, re) {
   const comments = asRecord(JSON.parse(await show(ref)))?.comments;
   const comment = Array.isArray(comments) ? asRecord(comments.find((c) => asRecord(c)?.uid === re)) : undefined;
@@ -4858,7 +4880,7 @@ function parseStreamLine(line, key) {
   const to = toSlot(change.to);
   return to ? { type: "slot", ref, eventId: parsed.event_id, to } : undefined;
 }
-var clearRef = (ref) => /^[\w.][\w.-]*#[A-Za-z0-9]+$/.test(ref) ? ref : quoteIfNeeded(shortIdOf(ref), /^[A-Za-z0-9]+$/);
+var clearRef = (ref) => /^-|[<>&`\p{Cc}]/u.test(ref) ? quoteIfNeeded(shortIdOf(ref), /^[A-Za-z0-9]+$/) : shellRef(ref);
 function deliveryText(ref, address, slot, target) {
   const sender = slot.teammate ? `${slot.from}/${slot.teammate}` : slot.from;
   const from = escapeMarkup(sender), re = slot.re && escapeMarkup(slot.re), kind = slot.kind && escapeMarkup(slot.kind);
@@ -5797,7 +5819,7 @@ function createSessionInbox(e) {
   const contractReason = (error, custom = false) => {
     const failed = kataErrorOf(error);
     const text = custom && failed && !failed.info.killed && !failed.info.notRun && failed.info.detail ? failed.info.detail : messageOf(error);
-    return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
+    return reasonOf(error, 80, text) || "unknown error";
   };
   let derived;
   let starting;
@@ -6295,7 +6317,7 @@ function untrackedDelegateContext(name, options = {}) {
 }
 
 // core/spawn-match.ts
-var itemTitle = (t) => itemTicket(t.content)?.action ?? t.content;
+var itemTitle = (t) => t.ticket ? ticketAction(t.content) : t.content;
 var OPENING = "[\"'`“‘„‚«‹»›「『《〈＂]";
 var CLOSING = "[\"'`”’“‘»›«‹」』》〉＂]";
 var quotesTitle = (text, title) => new RegExp(`${OPENING}\\s*${escapeRegExp(title.trim())}\\s*${CLOSING}`, "i").test(text);
@@ -6466,7 +6488,7 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
   }
   const item = named.find((t) => text.toLowerCase().includes(t.content.toLowerCase())) ?? (named.length === 1 ? named[0] : undefined);
   if (taken.has(ticket) && !others[0] && item && shares?.(ticket))
-    return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTicket(item.content)?.action ?? item.content, ...contextOf(ticket) };
+    return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTitle(item), ...contextOf(ticket) };
   if (taken.has(ticket))
     throw new Refusal(ALREADY("Ticket", ticket, wording));
   const siblings = plan.tasks.filter((t) => t !== item && t.ticket === ticket && OPEN.has(t.status));
@@ -6474,7 +6496,7 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
     throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map((t) => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
   if (item?.status === "blocked")
     return { blocked: { ref: ticket } };
-  return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content), ...contextOf(ticket) };
+  return { ref: ticket, ticket: true, title: item && itemTitle(item), ...contextOf(ticket) };
 }
 var wordsOf = (text) => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
 function resemblingItem(tasks, text, { skip, local } = {}) {
@@ -9339,7 +9361,7 @@ function createIssueGuard(deps) {
 
 // core/plan-ops.ts
 var itemKey = (item) => `${item.phase}\x00${item.content}`;
-var needsParent = (contents) => contents.some((content) => !itemTicket(content));
+var needsParent = (contents, ticketOf = itemTicket) => contents.some((content) => !ticketOf(content));
 var givenBody = (body) => typeof body === "string" && body.trim() ? body.trim() : undefined;
 var TICKET = { ticket: true };
 function firstTaskTitle(request) {
@@ -10066,6 +10088,15 @@ function createNativeMirror(e) {
     if (sid(ctx) === currentId() && !state.plan.local)
       memory().todoNotices.push(notice);
   }
+  async function learnItems(job, ctx, phases) {
+    if (state.plan.local)
+      return;
+    const names = nativeItems(phases).map((item) => {
+      const ref = itemPrefix(item.content);
+      return ref && projectOf(ref);
+    });
+    await kata.learnNames(job, names, ctx.cwd).catch(debug);
+  }
   function tellUnresolved(ctx, error) {
     for (const item of error.items) {
       const key = `${item.ref}\x00${item.content}`;
@@ -10295,6 +10326,7 @@ function createNativeMirror(e) {
     if (state.plan.local)
       await replayLocal(job, ctx).catch(debug);
     const items = nativeItems(phases).filter((item) => item.content.trim());
+    await learnItems(job, ctx, phases);
     for (const key of memory().toldUnresolved)
       if (!items.some((item) => item.content === key.split("\x00")[1]))
         memory().toldUnresolved.delete(key);
@@ -10316,7 +10348,10 @@ function createNativeMirror(e) {
           phase.items.push(item.content);
         }
         try {
-          const creates = needsParent(wanted.map((item) => item.content));
+          const creates = needsParent(wanted.map((item) => item.content), (content) => {
+            const held = state.plan.tasks.find((t) => t.content === content);
+            return held ? held.ticket : itemTicket(content);
+          });
           if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
             await ensureParent(job, { list }, ctx);
             if (state.plan.local)
@@ -10683,7 +10718,6 @@ function createNativeMirror(e) {
         lists.skipped(session, digest);
         return false;
       }
-      await kata.learnNames(job, nativeItems(phases).map((item) => item.content), ctx.cwd);
       const { clean, shows } = await mirrorPass(job, ctx, phases);
       if (mirrorStamps.get(session) === mine)
         mirrorStamps.delete(session);
@@ -10830,7 +10864,7 @@ function createNativeMirror(e) {
           return;
         return serial(async (job) => {
           await enterPlan(job, ctx, { replay: false });
-          await kata.learnNames(job, nativeItems(next).map((item) => item.content), ctx.cwd);
+          await learnItems(job, ctx, next);
           const refusal = await loadFresh(job) ? await refusalOf(job, ops, previous, next, delegates.assignment(ctx)?.ref) : undefined;
           if (op === "init" && !refusal)
             startPlan(nativeItems(next));
@@ -10842,7 +10876,7 @@ function createNativeMirror(e) {
     let answered = false;
     return bounded(serial(async (job) => {
       await enterPlan(job, ctx, { replay: false });
-      await kata.learnNames(job, nativeItems(next).map((item) => item.content), ctx.cwd);
+      await learnItems(job, ctx, next);
       if (e.native) {
         const theirs = new Set(state.plan.tasks.filter((t) => t.owner).map((t) => t.content));
         const made = (content) => !refused(content) && !theirs.has(content);
@@ -11804,6 +11838,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
   };
   const kata = createKata({
+    store: () => platform.env.get("KATA_HOME") ?? "",
     path,
     exec,
     executable: options.executable,
@@ -12516,19 +12551,47 @@ ${task.content}` : task.ref || task.content;
       markPlanRead();
       return;
     }
+    await kata.learnNames(job, local.map((t) => {
+      const ref = itemPrefix(t.content);
+      return ref && projectOf(ref);
+    }), ctx.cwd);
+    const fromText = (content) => itemTicket(content)?.ref;
+    let judged = local.filter((t) => fromText(t.content));
+    const read = () => resolveNamed(job, judged, state.plan.workspace, () => true, fromText);
+    const tickets = await read().catch((error) => {
+      if (!(error instanceof UnresolvedItem))
+        throw error;
+      tellLead(`replay-ticket:${digest(error.message)}`, error.message, ctx, { keep: true });
+      judged = judged.filter((t) => !error.items.some((u) => u.content === t.content));
+      return read();
+    });
+    const plain = local.filter((t) => !fromText(t.content));
+    const added = [];
     restartPlan();
     try {
-      const phases = [...new Set(local.map((t) => t.phase))].map((phase) => ({ phase, items: local.filter((t) => t.phase === phase).map((t) => t.content) }));
-      await ensureParent(job, { list: phases }, ctx);
-      if (state.plan.local) {
-        restartPlan(withNamed(local), true);
-        return;
+      if (plain.length) {
+        const phases = [...new Set(plain.map((t) => t.phase))].map((phase) => ({ phase, items: plain.filter((t) => t.phase === phase).map((t) => t.content) }));
+        await ensureParent(job, { list: phases }, ctx);
+        if (state.plan.local) {
+          restartPlan(withNamed(local), true);
+          return;
+        }
       }
       const cwd = state.plan.workspace;
       const pool = [];
       const refs = new Map;
-      for (const t of local)
+      for (const t of plain)
         await create(job, { phase: t.phase, content: t.content, cwd, pool, status: t.status, since: t.at, made: (ref) => refs.set(t, ref) });
+      for (const t of judged) {
+        const ticket = tickets.get(itemKey(t));
+        if (!ticket)
+          continue;
+        if (!state.named.some((n) => itemKey(n) === itemKey(t))) {
+          addNamed(t.phase, t.content, ticket);
+          added.push(state.named.at(-1));
+        }
+        refs.set(t, state.named.find((n) => itemKey(n) === itemKey(t)).ref);
+      }
       await load(job, cwd);
       const replayed = (t) => {
         const ref = refs.get(t);
@@ -12561,6 +12624,7 @@ ${task.content}` : task.ref || task.content;
           touched.seen.carry(windowKey(t), windowKey(task));
       }
     } catch (error) {
+      state.named = state.named.filter((t) => !added.includes(t));
       restartPlan(withNamed(local), true);
       settlement.schedule();
       throw error;
@@ -12749,7 +12813,7 @@ ${task.content}` : task.ref || task.content;
     if (!source && saved.localPlan && !requested)
       state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
     state.named = saved.named;
-    learnProjects(state.named.flatMap((t) => t.ticket ? [projectOf(t.ticket)] : []));
+    learnProjects(`plan:${id ?? ""}`, state.named.flatMap((t) => t.ticket ? [projectOf(t.ticket)] : []));
     state.stamp = Math.max(0, ...state.named.map((t) => t.at || 0));
     state.plan.tasks = withNamed(state.plan.tasks);
     state.deletedParent = saved.deletedParent;
@@ -13474,11 +13538,28 @@ ${task.content}` : task.ref || task.content;
     state.named.push({ ref: `item:${digest(phase, content)}`, content, phase, status: "pending", ticket, at: nextStamp() });
     state.tidied.delete(ticket);
   }
-  async function resolveNamed(job, items, cwd, isNew) {
+  const heldItem = (content) => {
+    const same = [...state.named, ...state.plan.tasks].filter((t) => t.content === content);
+    return same.find((t) => OPEN.has(t.status)) ?? same[0];
+  };
+  const ticketRefOf = (content) => {
+    const held = heldItem(content);
+    return held ? held.ticket : itemTicket(content)?.ref;
+  };
+  const needsOwnIssue = (contents) => needsParent(contents, ticketRefOf);
+  async function resolveNamed(job, items, cwd, isNew, refOf = ticketRefOf) {
     const tickets = new Map, checked = new Map, unresolved = [];
-    await kata.learnNames(job, items.map((item) => item.content), cwd);
+    const unread = state.plan.local ? [] : items.filter((item) => isNew(item) && !heldItem(item.content)).flatMap((item) => {
+      const ref = itemPrefix(item.content);
+      return ref && asksList(projectOf(ref)) ? [{ item, ref }] : [];
+    });
+    try {
+      await kata.learnNames(job, unread.map(({ ref }) => projectOf(ref)), cwd);
+    } catch (error) {
+      throw new Error(itemNotCreatedLine(unread[0].item.content, unresolvableRefLine(unread[0].ref, messageOf(error))), { cause: error });
+    }
     for (const item of items) {
-      const ref = itemTicket(item.content)?.ref;
+      const ref = refOf(item.content);
       if (!ref || !isNew(item))
         continue;
       let ticket = checked.get(ref);
@@ -13493,6 +13574,11 @@ ${task.content}` : task.ref || task.content;
           const message = unresolvableRefLine(ref, messageOf(error));
           if (!isKataCode(error, "issue_not_found") && !isKataCode(error, "project_not_initialized"))
             throw new Error(itemNotCreatedLine(item.content, message), { cause: error });
+          if (isKataCode(error, "project_not_initialized") && asksList(projectOf(ref))) {
+            await kata.learnNames(job, [projectOf(ref)], cwd).catch(debug);
+            if (!refOf(item.content))
+              continue;
+          }
           skip("missing", message, ref, error);
           continue;
         }
@@ -13799,21 +13885,23 @@ ${task.content}` : task.ref || task.content;
     const exact = tasks.filter((t) => byRef(t, name) || titled(t));
     if (exact.length)
       return exact;
-    const text = tasks.filter((t) => t.ticket !== undefined && spaced(itemTicket(t.content)?.action ?? "") === spaced(name));
+    const text = tasks.filter((t) => t.ticket !== undefined && spaced(ticketAction(t.content)) === spaced(name));
     if (text.length)
       return text;
     const pinned = async (ref) => isRefValue(ref) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => {
       return;
     }) : undefined;
-    const led = /^(\S+?):?\s+(\S[\s\S]*)$/.exec(name), tailed = /^([\s\S]*\S)\s+\((\S+)\)$/.exec(name), quoted = /^"([\s\S]+)"$/.exec(tailed?.[1] ?? name);
+    const led = /^(\S+?):?\s+(\S[\s\S]*)$/.exec(name), tailed = /^([\s\S]*\S)\s+\(([^()\n]*#[^()\s]+|\S+)\)$/.exec(name), quoted = /^"([\s\S]+)"$/.exec(tailed?.[1] ?? name);
+    const spacedLed = /^([^\n]*?#[0-9a-z]{4,26}):?\s+(\S[\s\S]*)$/i.exec(name);
     const forms = [
       ...led ? [{ ref: led[1], title: led[2] }] : [],
+      ...spacedLed && spacedLed[1] !== led?.[1] ? [{ ref: spacedLed[1], title: spacedLed[2] }] : [],
       ...tailed ? [{ ref: tailed[2], title: quoted?.[1] ?? tailed[1] }] : [],
       ...quoted && !tailed ? [{ title: quoted[1] }] : []
     ];
     for (const { ref, title } of forms) {
       const moved = ref ? await pinned(ref) : undefined;
-      const found = tasks.filter((t) => (!ref || byRef(t, ref) || moved !== undefined && (t.ref === moved || t.ticket === moved)) && [t.content, withRef(t), itemTicket(t.content)?.action].some((form) => form !== undefined && spaced(form) === spaced(title)));
+      const found = tasks.filter((t) => (!ref || byRef(t, ref) || moved !== undefined && (t.ref === moved || t.ticket === moved)) && [t.content, withRef(t), itemTitle(t)].some((form) => spaced(form) === spaced(title)));
       if (found.length)
         return found;
     }
@@ -14192,9 +14280,12 @@ ${task.content}` : task.ref || task.content;
         throw new Error(BODY_WITH_REF);
       if (params.op === "append" && items.length !== 1)
         throw new Error(BODY_SEVERAL_ITEMS);
-      if (params.op === "append")
-        await kata.learnNames(job, items, state.plan.workspace);
-      if (params.op === "append" && itemTicket(items[0]))
+      if (params.op === "append" && !state.plan.local)
+        await kata.learnNames(job, items.map((content) => {
+          const ref = itemPrefix(content);
+          return ref && projectOf(ref);
+        }), state.plan.workspace).catch(debug);
+      if (params.op === "append" && ticketRefOf(items[0]))
         throw new Error(BODY_TICKET_ITEM);
       if (params.op !== "init" && params.op !== "append")
         throw new Error(bodyNotForOpLine(params.op));
@@ -14248,7 +14339,7 @@ ${task.content}` : task.ref || task.content;
       const from = state.plan.parent, waited = state.plan.tasks.filter((t) => !t.ticket && waitsOnPr(t));
       const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
       if (moving?.moves) {
-        if (!needsParent(desired.map((d) => d.content)))
+        if (!needsOwnIssue(desired.map((d) => d.content)))
           throw new Error(WORKSPACE_TICKETS_ONLY);
         const left = state.plan.tasks.filter((t) => !t.ticket && !t.owner && !runMade(t) && OPEN.has(t.status) && !waitsOnPr(t));
         if (left.length && params.replace !== true)
@@ -14259,7 +14350,7 @@ ${task.content}` : task.ref || task.content;
       }
       const choice = await decidePlanParent(parentSources(ctx, params.ref));
       const target = choice.parent;
-      if (givenBody(params.body) !== undefined && (target || !needsParent(desired.map((d) => d.content))))
+      if (givenBody(params.body) !== undefined && (target || !needsOwnIssue(desired.map((d) => d.content))))
         throw new Error(BODY_NO_AUTO_PARENT);
       if (target) {
         const workspace = choice.workspace;
@@ -14269,7 +14360,7 @@ ${task.content}` : task.ref || task.content;
           throw new Error(refConflictLine(params.ref, target));
         const shownParent = await showParent(job, parent, workspace);
         await learnActor(job, workspace, parent, shownParent.children ?? []);
-        if (shownParent.issue.status === "closed" && needsParent(desired.map((d) => d.content)) && !(state.plan.auto && parent === state.plan.parent))
+        if (shownParent.issue.status === "closed" && needsOwnIssue(desired.map((d) => d.content)) && !(state.plan.auto && parent === state.plan.parent))
           throw new Error(closedParentLine(parent, wording, !!configuredRef()));
         const tasks = planTasks(shownParent.children ?? [], parent);
         refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
@@ -14284,7 +14375,7 @@ ${task.content}` : task.ref || task.content;
       }
       if (!target)
         refuseDropped(params.replace === true, state.plan.tasks, wanted);
-      const creates = needsParent(desired.map((d) => d.content));
+      const creates = needsOwnIssue(desired.map((d) => d.content));
       if (target || creates) {
         const prior = state.plan.parent;
         await ensureParent(job, params, ctx);
@@ -14380,7 +14471,7 @@ ${task.content}` : task.ref || task.content;
         call.tickets = [...resolved.values()];
         const added = items.map((content) => ({ phase, content }));
         refusePlanChildTickets(added, resolved, state.plan.tasks);
-        const creates = needsParent(items);
+        const creates = needsOwnIssue(items);
         if (creates && !state.plan.parent && !state.plan.local) {
           await ensureParent(job, { list: [{ phase }], items, message: params.message }, ctx);
           cwd = state.plan.workspace;
@@ -14402,7 +14493,7 @@ ${task.content}` : task.ref || task.content;
         let reread = false;
         for (const content of items) {
           const key = itemKey({ phase, content }), ticket = resolved.get(key);
-          if (!ticket && itemTicket(content))
+          if (!ticket && ticketRefOf(content))
             continue;
           if (ticket) {
             reread = true;
@@ -14883,6 +14974,11 @@ ${planText}` : planText;
         await hintedVerdict(job, ref, workspace, memory, refused);
     }).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
   }
+  async function learnRefs(refs, cwd, deadline) {
+    if (!cwd || state.plan.local || state.scope === "down")
+      return;
+    await bounded(kata.learnNames(NO_JOB, refs.map((ref) => ref.includes("#") ? projectOf(ref) : undefined), cwd).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
+  }
   async function observeToolResult(event, ctx) {
     if (leadCore)
       ledger.progress();
@@ -14893,6 +14989,7 @@ ${planText}` : planText;
       const shellClaims = invocation ? shell.call(invocation.command, invocation.cwd).calls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []) : [];
       const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
       const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false }] : [];
+      await learnRefs([...shellClaims, ...mcpClaims].map((claim) => claim.ref), ctx.cwd, event.deadline);
       for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
         if (hintedRef(ref)) {
           await hintedClaimVerdict(ref, folder, event.deadline, refused);
@@ -14905,6 +15002,10 @@ ${planText}` : planText;
     }
     const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
+    await learnRefs(calls.flatMap((call) => {
+      const target = call.kind === "close" ? call.closes : call.target;
+      return target ? [qualify(target, call.project)] : [];
+    }), ctx.cwd, event.deadline);
     const pendingPins = [];
     const within = (cap) => untilDeadline(cap, event.deadline);
     for (const found of calls) {
@@ -15545,9 +15646,13 @@ ${planText}` : planText;
         return lead();
       },
       async idle(ms) {
-        await bounded(Promise.all([serial(async () => {
-          return;
-        }), labels.idle(), verdicts.idle(), box.idle(), Promise.all(sweeping)]), ms);
+        const settled = async () => {
+          await serial(async () => {
+            return;
+          });
+          await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]);
+        };
+        await bounded(settled(), ms);
       },
       learn: learnResult,
       unboundClaim(ctx) {
@@ -16969,7 +17074,7 @@ ${JSON.stringify(changed)}`);
       await core.session.settle(ctx);
       return;
     }
-    const reminder = await core.session.stop(ctx, []);
+    const reminder = await core.session.stop(ctx, [{ role: "assistant", content: str2(data.assistant_response) }]);
     if (reminder)
       root.files.owed.owe(reminder, undefined, true);
   }

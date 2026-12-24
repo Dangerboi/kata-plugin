@@ -38,7 +38,7 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 		// What the shim sends for a tool whose result the sidecar does not read: who ran it, nothing else.
 		read: () => s.send("transform_tool_result", { ...ids, tool_name: "read_file" }) as Promise<string | null>,
 		finalize: () => s.send("on_session_finalize", fixture("write", "on_session_finalize", 0, { session_id: id })),
-		end: () => s.send("on_session_end", fixture("todo", "on_session_end", 0, ids)),
+		end: (reply?: string) => s.send("on_session_end", fixture("todo", "on_session_end", 0, { ...ids, ...(reply && { assistant_response: reply }) })),
 		command: (args: string) => s.send("command", { session_id: id, args }) as Promise<string>,
 		child: async (index: number) => {
 			const child = `child-${unique()}`, sub = `sa-${index}-${crypto.randomUUID().slice(0, 8)}`;
@@ -564,6 +564,15 @@ test("a turn's reminder of open items reaches the next prompt, once per turn tha
 	}
 	// Each prompt is the person's: it starts the reminder count again, so the cap never ends the reminders of a session whose turns each did work.
 	expect(reminders).toBe(LIMITS.maxReminders + 2);
+});
+
+test("a turn that ends asking the user something leaves no reminder", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Open step"]));
+	await l.read();
+	await l.end("Which one?");
+	expect(await l.prompt()).not.toContain("reminder 1/");
 });
 
 test("a sidecar started again rehydrates the plan with no second parent", async () => {

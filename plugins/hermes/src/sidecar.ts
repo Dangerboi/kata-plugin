@@ -442,7 +442,7 @@ export function createSidecar(init: Init) {
 		// A cron run is one turn of a session Hermes never finalizes: its end is the session's.
 		if (root.saved.surface === "cron") return shutdown(root, extra.cwd);
 		if (!data.completed || data.interrupted) { await core.session.settle(ctx); return; }
-		const reminder = await core.session.stop(ctx, []);
+		const reminder = await core.session.stop(ctx, [{ role: "assistant", content: str(data.assistant_response) }]);
 		if (reminder) root.files.owed.owe(reminder, undefined, true);
 	}
 

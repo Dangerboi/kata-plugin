@@ -248,3 +248,10 @@ test("an unknown hook gives Kata's own reason, not the plugin's words around it"
 	const read = async () => { throw new KataError(`kata agent-hook failed: ${detail}`, { exit: 1, detail }); };
 	expect(await readAgentHook(read, "claude")).toEqual({ kind: "unknown", reason: detail });
 });
+
+test("a long reason from Kata keeps the variable to check", async () => {
+	const check = ' (check KATA_TEAMMATE="a b")', detail = "teammate must be a name ".repeat(20);
+	const read = async () => { throw new KataError(`kata agent-hook failed: ${detail}${check}`, { exit: 3, detail, check }); };
+	const hook = await readAgentHook(read, "claude");
+	expect(hook.kind === "unknown" && hook.reason).toEndWith(check);
+});

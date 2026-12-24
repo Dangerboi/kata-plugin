@@ -75,6 +75,11 @@ test("a short id counts only when the session knows it, on its own", async () =>
   expect(await check("write", { path: "src/a.ts", content: "const xab3d = 1; ab3d-more; ./ab3d" })).toEqual([]);
 });
 
+test("an all-digit #id is left to GitHub", async () => {
+  const input = { path: "src/a.md", content: "Fixes #1234" };
+  expect(await ask({ tool: "write", input, known: async () => new Set(["demo#1234"]), locate, read, message: read })).toEqual([]);
+});
+
 test("look-alikes of unknown projects and unknown ids pass", async () => {
   expect(await check("write", { path: "src/a.md", content: "see other#ab3d, #zz9z and https://x.test/#ab3d" })).toEqual([]);
   expect(await check("write", { path: "src/a.md", content: "see (#ab3d)" })).toEqual(["ab3d"]);

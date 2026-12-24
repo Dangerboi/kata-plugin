@@ -12,7 +12,7 @@ import { messageOf, type Timers } from "./platform";
 import { OPEN, WORKING } from "./status";
 import { groupsOf, representative } from "./plan-copies";
 import { decidePlanParent, namesPlanParent } from "./plan-parent";
-import { hasRef, isRefValue, projectOf, qualify, sameRef, itemTicket } from "./refs";
+import { hasRef, isRefValue, projectOf, qualify, sameRef, itemTicket, itemPrefix } from "./refs";
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
@@ -434,6 +434,13 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if (sid(ctx) === currentId() && !state.plan.local) memory().todoNotices.push(notice);
 	}
 	// Each ticket item the mirror left out is told once: a list the mirror refuses is tried again at the next change, and would tell it again.
+	// Before the list's items are read. A read that fails here fails again where an item would be created, which refuses it.
+	async function learnItems(job: Job, ctx: HostContext, phases: NativePhase[]): Promise<void> {
+		if (state.plan.local) return;
+		const names = nativeItems(phases).map(item => { const ref = itemPrefix(item.content); return ref && projectOf(ref); });
+		await kata.learnNames(job, names, ctx.cwd).catch(debug);
+	}
+
 	function tellUnresolved(ctx: HostContext, error: UnresolvedItem): void {
 		for (const item of error.items) {
 			const key = `${item.ref}\0${item.content}`;
@@ -645,6 +652,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		passing = true;
 		if (state.plan.local) await replayLocal(job, ctx).catch(debug);
 		const items = nativeItems(phases).filter(item => item.content.trim());
+		await learnItems(job, ctx, phases);
 		// An item that left the list is forgotten, so adding it again is told again.
 		for (const key of memory().toldUnresolved) if (!items.some(item => item.content === key.split("\0")[1])) memory().toldUnresolved.delete(key);
 		await load(job, state.plan.workspace);
@@ -667,7 +675,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 					phase.items.push(item.content);
 				}
 				try {
-					const creates = needsParent(wanted.map(item => item.content));
+					const creates = needsParent(wanted.map(item => item.content), content => { const held = state.plan.tasks.find(t => t.content === content); return held ? held.ticket : itemTicket(content); });
 					if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
 						await ensureParent(job, { list }, ctx);
 						// Kata is unreachable: the plan is local, so it takes omp's open items itself, as init does, for the replay to create later. A ticket item
@@ -999,7 +1007,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if (renames.length) pendingRenames.set(session, [...pendingRenames.get(session) ?? [], ...renames]);
 		return serial(async job => {
 			if (mine !== mirrorStamps.get(session)) { lists.skipped(session, digest); return false; }
-			await kata.learnNames(job, nativeItems(phases).map(item => item.content), ctx.cwd);
 			const { clean, shows } = await mirrorPass(job, ctx, phases);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
 			listApplied(ctx, phases, shows, seq);
@@ -1147,7 +1154,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (unassigned(ctx)) return undefined;
 				return serial(async job => {
 					await enterPlan(job, ctx, { replay: false });
-					await kata.learnNames(job, nativeItems(next).map(item => item.content), ctx.cwd);
+					await learnItems(job, ctx, next);
 					const refusal = await loadFresh(job) ? await refusalOf(job, ops, previous, next, delegates.assignment(ctx)?.ref) : undefined;
 					if (op === "init" && !refusal) startPlan(nativeItems(next));
 					return refusal;
@@ -1160,7 +1167,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// Every op, append too, enters the plan here, while the host still waits: otherwise a fork's handoff runs in the `replace` the host does not
 			// wait for, and Kata lags the call's result. The memory compared below is the bound branch's only after this.
 			await enterPlan(job, ctx, { replay: false });
-			await kata.learnNames(job, nativeItems(next).map(item => item.content), ctx.cwd);
+			await learnItems(job, ctx, next);
 			if (e.native) {
 				// A create Kata refused is left out of the comparison: the pass for the new list retries it, and a catch-up here would ask twice for one call.
 				// What somebody else holds is left out too: its completion or drop is not remembered (see `remember`), and would differ at every call.

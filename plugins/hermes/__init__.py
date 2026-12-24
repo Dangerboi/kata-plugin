@@ -106,6 +106,7 @@ class Plugin:
         self.problem = None
         self.told_problem = False
         self._tracking = None
+        self._replies = {}
         self._lock = threading.Lock()
 
     def tracking(self):
@@ -223,8 +224,13 @@ class Plugin:
             return None
         return _with_added(result, added)
 
+    def post_llm_call(self, **kw):
+        # Only this hook carries the turn's reply; `on_session_end` follows it and takes its tail, all the question check reads.
+        self._replies[str(kw.get("session_id"))] = str(kw.get("assistant_response") or "").rstrip()[-200:]
+
     def on_session_end(self, **kw):
-        self.forward("on_session_end", kw, None)
+        reply = self._replies.pop(str(kw.get("session_id")), "")
+        self.forward("on_session_end", {**kw, "assistant_response": reply}, None)
 
     def on_session_finalize(self, **kw):
         self.forward("on_session_finalize", kw, 8)
@@ -261,6 +267,7 @@ def register(ctx, **collaborators):
     ctx.register_hook("pre_llm_call", plugin.pre_llm_call)
     ctx.register_hook("pre_tool_call", plugin.pre_tool_call)
     ctx.register_hook("transform_tool_result", plugin.transform_tool_result)
+    ctx.register_hook("post_llm_call", plugin.post_llm_call)
     ctx.register_hook("on_session_end", plugin.on_session_end)
     ctx.register_hook("on_session_finalize", plugin.on_session_finalize)
     ctx.register_hook("on_session_reset", plugin.on_session_reset)

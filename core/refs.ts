@@ -27,13 +27,18 @@ export const FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 const readable = (name: string) => QUALIFIED_REF_ONLY.test(`${name}#0000`);
 // Longest first, so a name that starts with another's wins.
 const unreadable = (names: Iterable<string>) => [...names].filter(name => !readable(name)).sort((a, b) => b.length - a.length);
-// Every project name Kata has listed to this process.
-const listed = new Set<string>();
-export const learnProjects = (names: Iterable<string>): void => { for (const name of names) if (name) listed.add(name); };
+// The names each source gave last (a Kata store's project list, a restored plan's refs); its next ones replace them.
+const sources = new Map<string, ReadonlySet<string>>();
+let odd: string[] = [];
+export const learnProjects = (source: string, names: Iterable<string>): void => {
+	sources.set(source, new Set(names));
+	odd = unreadable(new Set([...sources.values()].flatMap(set => [...set])));
+};
+const isListed = (name: string) => [...sources.values()].some(set => set.has(name));
 
 // Whether the whole of `value` is a qualified ref: the grammar's, or one of a listed project.
 const AFTER_NAME = new RegExp(`^#${ID_CHAR}{4,26}$`, "iu");
-export const isRefValue = (value: string): boolean => QUALIFIED_REF_ONLY.test(value) || unreadable(listed).some(name => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
+export const isRefValue = (value: string): boolean => QUALIFIED_REF_ONLY.test(value) || odd.some(name => value.startsWith(`${name}#`) && AFTER_NAME.test(value.slice(name.length)));
 
 // A plan item's text that starts `<project>#<short_id>: <action>` names that ticket; a bare short id, a ref inside the text or a
 // prefix with no action is no name. A prefix such as `PR#1234` is GitHub's or a tracker's way
@@ -43,27 +48,32 @@ const ITEM_AFTER_NAME = new RegExp(`^(#${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "
 const TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
 export function itemTicket(content: string): { ref: string; action: string } | undefined {
 	const text = content.trim();
-	for (const name of unreadable(listed)) {
+	for (const name of odd) {
 		const rest = text.startsWith(`${name}#`) ? ITEM_AFTER_NAME.exec(text.slice(name.length)) : null;
 		if (rest) return { ref: `${name}${rest[1]}`, action: rest[2]! };
 	}
 	const match = ITEM.exec(text);
 	if (!match) return undefined;
 	const project = match[1]!.slice(0, match[1]!.lastIndexOf("#"));
-	return TRACKER_PREFIX.test(project) && !listed.has(project) ? undefined : { ref: match[1]!, action: match[2]! };
+	return TRACKER_PREFIX.test(project) && !isListed(project) ? undefined : { ref: match[1]!, action: match[2]! };
 }
 
-// Whether only Kata's project list can tell if `content` names a ticket.
-const PREFIXED = new RegExp(`^([^\\n]*?)#${ID_CHAR}{4,26}:\\s`, "u");
-export function needsProjectNames(content: string): boolean {
-	const name = PREFIXED.exec(content.trim())?.[1];
-	return !!name && !listed.has(name) && (!readable(name) || TRACKER_PREFIX.test(name));
-}
+// The `<project>#<short_id>` an item's text starts with in the form of a ticket item, whatever its name.
+const PREFIXED = new RegExp(`^([^\\n]*?#${ID_CHAR}{4,26}):\\s`, "u");
+export const itemPrefix = (content: string): string | undefined => PREFIXED.exec(content.trim())?.[1];
+// Whether only Kata's project list can tell that `name` is a project.
+export const asksList = (name: string): boolean => !readable(name) || TRACKER_PREFIX.test(name);
+// What a ticket item says after its ref, whatever its project is called now.
+export const ticketAction = (content: string): string => content.trim().replace(new RegExp(`^[^\\n]*?#${ID_CHAR}{4,26}:\\s+`, "u"), "");
+// The shape of a qualified ref in Kata's own structured output, where no prose can look like one.
+const STRUCTURED = new RegExp(`^[^\\n]+#${ID_CHAR}{4,26}$`, "iu");
+export const isStructuredRef = (value: string): boolean => STRUCTURED.test(value);
 
 // A ref or project name as one shell word; a `<placeholder>` stays as written.
 export const shellRef = (ref: string) => quoteIfNeeded(ref, /^(?:<[\w-]+>|(?![#~-])[\p{L}\p{M}\p{N}_.#:-]+)$/u);
 
-export const projectOf = (ref: string) => ref.split("#")[0];
+// A project name may hold `#`; a short id never does.
+export const projectOf = (ref: string) => ref.includes("#") ? ref.slice(0, ref.lastIndexOf("#")) : ref;
 export const shortIdOf = (ref: string) => ref.slice(ref.lastIndexOf("#") + 1);
 export const isQualifiedRef = (ref: string) => ref.includes("#");
 export const qualify = (ref: string, project?: string) => ref.includes("#") || !project ? ref : `${project}#${ref}`;

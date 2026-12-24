@@ -155,8 +155,12 @@ test.concurrent("a child whose start ran out of time before its item was assigne
   try {
     f.spawn("call-a", "demo_ab12");
     const transcript = f.rollout("child-a", "/root/demo_ab12");
-    const cut = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.subStart({ transcript_path: transcript, agent_id: "child-a", turn_id: "turn-1", agent_type: "default" }), session_id: "retry-assign-lead", cwd: f.root }).done;
-    expect(cut.stderr).toContain(OUT_OF_TIME);
+    // The hook's deadline counts from its process start, and it takes the start only after its wait for the session's bind: on a loaded machine the deadline can come first.
+    // Such a hook saved no record, which is not the case under test, so the same start is sent again.
+    for (let tries = 0; tries < 3 && !record(f, "child-a"); tries++) {
+      const cut = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.subStart({ transcript_path: transcript, agent_id: "child-a", turn_id: "turn-1", agent_type: "default" }), session_id: "retry-assign-lead", cwd: f.root }).done;
+      expect(cut.stderr).toContain(OUT_OF_TIME);
+    }
     expect(record(f, "child-a")).toMatchObject({ state: "started" });
     kata.releaseCalls();
     f.run(childPre("child-a", transcript, "turn-1"));

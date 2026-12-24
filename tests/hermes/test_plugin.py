@@ -113,6 +113,13 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(terminal["args"], {"command": "ls"})
         self.assertEqual(mcp["args"], {"ref": "p#1"})
 
+    def test_the_turns_reply_reaches_the_sidecar_with_the_session_end(self):
+        ctx, _ = self.started("echo")
+        ctx.hooks["post_llm_call"](session_id="s1", assistant_response="Which one?  ")
+        ctx.hooks["on_session_end"](session_id="s1")
+        ctx.hooks["pre_llm_call"](session_id="s1", task_id="s1", parent_session_id="")
+        self.assertEqual(self.sent("on_session_end")[0]["data"]["assistant_response"], "Which one?")
+
     def test_added_text_follows_the_tools_own_result(self):
         ctx, _ = self.started("added")
         transform = ctx.hooks["transform_tool_result"]

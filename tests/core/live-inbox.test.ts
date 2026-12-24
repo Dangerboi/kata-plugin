@@ -675,6 +675,9 @@ test("request text cannot close the inbox section or open a tag, in the section 
 	expect(renamed).toContain("`kata notify abcd --to 'my lead/w' --clear`");
 	// A ref that starts with a dash would be read as a flag by `kata notify`.
 	expect(deliveryText("-x#abcd", ADDRESS, slot("m"))).toContain("`kata notify abcd --to lead/worker --clear`");
+	// Another project's short id would resolve in the workspace's: the project stays, as one word.
+	expect(deliveryText("My App#abcd", ADDRESS, slot("m"))).toContain("`kata notify 'My App#abcd' --to lead/worker --clear`");
+	expect(replyFactsLines({ replier: "a", kind: "refute", ...TARGET, targetIssue: "My App#xvfk" }, s => s)[1]).toBe("Read it: kata show 'My App#xvfk' --thread c:qnb1mp");
 });
 
 test("teammate, comment, notice kind and a broadcast row are escaped in the section", () => {

@@ -28,9 +28,10 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
+import { itemTitle } from "./spawn-match";
 import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
-import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, learnProjects, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, itemTicket } from "./refs";
+import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, learnProjects, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, itemTicket, asksList, itemPrefix, ticketAction } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
@@ -298,7 +299,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
-	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata,
+	const kata = createKata({ store: () => platform.env.get("KATA_HOME") ?? "", path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata,
 		configured: () => {
 			const { sources = {} } = options.settingsReport?.() ?? {};
 			const set = (option: string, variable: CoreEnvName) => { const value = setting(variable); return value?.trim() ? { name: sources[option] === "option" ? `the ${option} option` : variable, value } : undefined; };
@@ -807,17 +808,39 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!state.plan.local || !await probe(job, ctx.cwd)) return;
 		const local = state.plan.tasks.filter(t => !t.ticket);
 		if (!local.length) { delete state.plan.local; markPlanRead(); return; }
+		// A step taken as plain while Kata was down is read again, before anything is created for it.
+		await kata.learnNames(job, local.map(t => { const ref = itemPrefix(t.content); return ref && projectOf(ref); }), ctx.cwd);
+		const fromText = (content: string) => itemTicket(content)?.ref;
+		let judged = local.filter(t => fromText(t.content));
+		const read = () => resolveNamed(job, judged, state.plan.workspace, () => true, fromText);
+		const tickets = await read().catch(error => {
+			if (!(error instanceof UnresolvedItem)) throw error;
+			// A step whose ticket cannot be worked leaves the plan and the lead is told: kept, it would fail every replay.
+			tellLead(`replay-ticket:${digest(error.message)}`, error.message, ctx, { keep: true });
+			judged = judged.filter(t => !error.items.some(u => u.content === t.content));
+			return read();
+		});
+		const plain = local.filter(t => !fromText(t.content));
+		const added: Task[] = [];
 		restartPlan();
 		try {
-			const phases = [...new Set(local.map(t => t.phase))].map(phase => ({ phase, items: local.filter(t => t.phase === phase).map(t => t.content) }));
-			await ensureParent(job, { list: phases }, ctx);
-			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
+			if (plain.length) {
+				const phases = [...new Set(plain.map(t => t.phase))].map(phase => ({ phase, items: plain.filter(t => t.phase === phase).map(t => t.content) }));
+				await ensureParent(job, { list: phases }, ctx);
+				if (state.plan.local) { restartPlan(withNamed(local), true); return; }
+			}
 			const cwd = state.plan.workspace;
 			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
 			const pool: Task[] = [];
 			// The issue made or found for each step: a finished one of the same title may sit beside it.
 			const refs = new Map<Task, string>();
-			for (const t of local) await create(job, { phase: t.phase, content: t.content, cwd, pool, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
+			for (const t of plain) await create(job, { phase: t.phase, content: t.content, cwd, pool, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
+			for (const t of judged) {
+				const ticket = tickets.get(itemKey(t));
+				if (!ticket) continue;
+				if (!state.named.some(n => itemKey(n) === itemKey(t))) { addNamed(t.phase, t.content, ticket); added.push(state.named.at(-1)!); }
+				refs.set(t, state.named.find(n => itemKey(n) === itemKey(t))!.ref);
+			}
 			await load(job, cwd);
 			const replayed = (t: Task) => { const ref = refs.get(t); return ref === undefined ? undefined : state.plan.tasks.find(x => sameRef(x.ref, ref)); };
 			for (const t of local) {
@@ -844,6 +867,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 		} catch (error) {
 			// Whatever Kata took stays; the unreplayed plan is retried (creates are idempotent).
+			state.named = state.named.filter(t => !added.includes(t));
 			restartPlan(withNamed(local), true);
 			settlement.schedule();
 			throw error;
@@ -998,7 +1022,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (isNew && !source && id && main(ctx)) { const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch)); delegates.restore(restored, job, live); if (restored.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
-		learnProjects(state.named.flatMap(t => t.ticket ? [projectOf(t.ticket)] : []));
+		learnProjects(`plan:${id ?? ""}`, state.named.flatMap(t => t.ticket ? [projectOf(t.ticket)] : []));
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
 		state.plan.tasks = withNamed(state.plan.tasks);
 		// A deletion noticed without a todo result (shutdown, a drain, a pi launch) is still reported after a resume.
@@ -1642,12 +1666,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.tidied.delete(ticket);
 	}
 
+	// The plan task of that text, an open one first: it keeps the reading it was saved with, a ticket item or a plain task.
+	const heldItem = (content: string) => { const same = [...state.named, ...state.plan.tasks].filter(t => t.content === content); return same.find(t => OPEN.has(t.status)) ?? same[0]; };
+	const ticketRefOf = (content: string): string | undefined => { const held = heldItem(content); return held ? held.ticket : itemTicket(content)?.ref; };
+	const needsOwnIssue = (contents: string[]) => needsParent(contents, ticketRefOf);
+
 	// Every failing item is named (UnresolvedItem) and fails the whole call; a Kata error that says nothing of the ticket (an outage, a refused read) fails at once.
-	async function resolveNamed(job: Job, items: { phase: string; content: string }[], cwd: string, isNew: (item: { phase: string; content: string }) => boolean): Promise<Map<string, string>> {
+	async function resolveNamed(job: Job, items: { phase: string; content: string }[], cwd: string, isNew: (item: { phase: string; content: string }) => boolean, refOf: (content: string) => string | undefined = ticketRefOf): Promise<Map<string, string>> {
 		const tickets = new Map<string, string>(), checked = new Map<string, string>(), unresolved: { item: Unresolved; message: string; cause?: unknown }[] = [];
-		await kata.learnNames(job, items.map(item => item.content), cwd);
+		// A local plan takes an unknown name as plain: the replay reads its text again.
+		const unread = state.plan.local ? [] : items.filter(item => isNew(item) && !heldItem(item.content)).flatMap(item => { const ref = itemPrefix(item.content); return ref && asksList(projectOf(ref)) ? [{ item, ref }] : []; });
+		try { await kata.learnNames(job, unread.map(({ ref }) => projectOf(ref)), cwd); }
+		catch (error) { throw new Error(itemNotCreatedLine(unread[0]!.item.content, unresolvableRefLine(unread[0]!.ref, messageOf(error))), { cause: error }); }
 		for (const item of items) {
-			const ref = itemTicket(item.content)?.ref;
+			const ref = refOf(item.content);
 			if (!ref || !isNew(item)) continue;
 			let ticket = checked.get(ref);
 			if (!ticket) {
@@ -1657,6 +1689,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				catch (error) {
 					const message = unresolvableRefLine(ref, messageOf(error));
 					if (!isKataCode(error, "issue_not_found") && !isKataCode(error, "project_not_initialized")) throw new Error(itemNotCreatedLine(item.content, message), { cause: error });
+					// The name came from a list that no longer holds: a text only the list made a ticket item is read again.
+					if (isKataCode(error, "project_not_initialized") && asksList(projectOf(ref))) {
+						await kata.learnNames(job, [projectOf(ref)], cwd).catch(debug);
+						if (!refOf(item.content)) continue;
+					}
 					skip("missing", message, ref, error);
 					continue;
 				}
@@ -1941,21 +1978,24 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const exact = tasks.filter(t => byRef(t, name) || titled(t));
 		if (exact.length) return exact;
 		// A ticket item is also named by its text alone, without the ref it is written with.
-		const text = tasks.filter(t => t.ticket !== undefined && spaced(itemTicket(t.content)?.action ?? "") === spaced(name));
+		const text = tasks.filter(t => t.ticket !== undefined && spaced(ticketAction(t.content)) === spaced(name));
 		if (text.length) return text;
 		// A short id is only unique per project: compare what a ref names now, never its short id alone.
 		const pinned = async (ref: string) => isRefValue(ref) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => undefined) : undefined;
 		// `<ref>: <text>` as a ticket item is written, `<ref> <text>` as a reminder row, `<title> (<ref>)` and `"<title>" (<ref>)` as a refusal lists it.
-		const led = /^(\S+?):?\s+(\S[\s\S]*)$/.exec(name), tailed = /^([\s\S]*\S)\s+\((\S+)\)$/.exec(name), quoted = /^"([\s\S]+)"$/.exec(tailed?.[1] ?? name);
+		const led = /^(\S+?):?\s+(\S[\s\S]*)$/.exec(name), tailed = /^([\s\S]*\S)\s+\(([^()\n]*#[^()\s]+|\S+)\)$/.exec(name), quoted = /^"([\s\S]+)"$/.exec(tailed?.[1] ?? name);
+		// The first two forms with a project name that holds a space.
+		const spacedLed = /^([^\n]*?#[0-9a-z]{4,26}):?\s+(\S[\s\S]*)$/i.exec(name);
 		const forms: { ref?: string; title: string }[] = [
 			...(led ? [{ ref: led[1]!, title: led[2]! }] : []),
+			...(spacedLed && spacedLed[1] !== led?.[1] ? [{ ref: spacedLed[1]!, title: spacedLed[2]! }] : []),
 			...(tailed ? [{ ref: tailed[2]!, title: quoted?.[1] ?? tailed[1]! }] : []),
 			...(quoted && !tailed ? [{ title: quoted[1]! }] : []),
 		];
 		for (const { ref, title } of forms) {
 			const moved = ref ? await pinned(ref) : undefined;
 			const found = tasks.filter(t => (!ref || byRef(t, ref) || (moved !== undefined && (t.ref === moved || t.ticket === moved)))
-				&& [t.content, withRef(t), itemTicket(t.content)?.action].some(form => form !== undefined && spaced(form) === spaced(title)));
+				&& [t.content, withRef(t), itemTitle(t)].some(form => spaced(form) === spaced(title)));
 			if (found.length) return found;
 		}
 		const moved = await pinned(name);
@@ -2271,8 +2311,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
 			if (params.op === "init" && params.ref) throw new Error(BODY_WITH_REF);
 			if (params.op === "append" && items.length !== 1) throw new Error(BODY_SEVERAL_ITEMS);
-			if (params.op === "append") await kata.learnNames(job, items, state.plan.workspace);
-			if (params.op === "append" && itemTicket(items[0])) throw new Error(BODY_TICKET_ITEM);
+			if (params.op === "append" && !state.plan.local) await kata.learnNames(job, items.map(content => { const ref = itemPrefix(content); return ref && projectOf(ref); }), state.plan.workspace).catch(debug);
+			if (params.op === "append" && ticketRefOf(items[0])) throw new Error(BODY_TICKET_ITEM);
 			if (params.op !== "init" && params.op !== "append") throw new Error(bodyNotForOpLine(params.op));
 		}
 		// An op on a task that names one in another argument, or in a blank `task`, meant to name something: it never falls back to the task in progress.
@@ -2320,7 +2360,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
-				if (!needsParent(desired.map(d => d.content))) throw new Error(WORKSPACE_TICKETS_ONLY);
+				if (!needsOwnIssue(desired.map(d => d.content))) throw new Error(WORKSPACE_TICKETS_ONLY);
 				const left = state.plan.tasks.filter(t => !t.ticket && !t.owner && !runMade(t) && OPEN.has(t.status) && !waitsOnPr(t));
 				if (left.length && params.replace !== true) throw new Error(workspaceLeavesOpenLine(moving.project, state.plan.parent!, left));
 				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
@@ -2330,7 +2370,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			const choice = await decidePlanParent(parentSources(ctx, params.ref));
 			const target = choice.parent;
-			if (givenBody(params.body) !== undefined && (target || !needsParent(desired.map(d => d.content)))) throw new Error(BODY_NO_AUTO_PARENT);
+			if (givenBody(params.body) !== undefined && (target || !needsOwnIssue(desired.map(d => d.content)))) throw new Error(BODY_NO_AUTO_PARENT);
 			if (target) {
 				const workspace = choice.workspace;
 				const keepsParent = choice.provenance === "init" ? target === state.plan.parent || state.aliases.has(target) : namesPlanParent(state.plan.parent, state.aliases, target);
@@ -2339,7 +2379,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const shownParent = await showParent(job, parent, workspace);
 				await learnActor(job, workspace, parent, shownParent.children ?? []);
 				// Refused before ensureParent moves the plan to it or clears the claim notes.
-				if (shownParent.issue.status === "closed" && needsParent(desired.map(d => d.content)) && !(state.plan.auto && parent === state.plan.parent)) throw new Error(closedParentLine(parent, wording, !!configuredRef()));
+				if (shownParent.issue.status === "closed" && needsOwnIssue(desired.map(d => d.content)) && !(state.plan.auto && parent === state.plan.parent)) throw new Error(closedParentLine(parent, wording, !!configuredRef()));
 				const tasks = planTasks(shownParent.children ?? [], parent);
 				refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
 				refusePlanChildTickets(desired, resolved, tasks);
@@ -2351,7 +2391,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				for (const task of affected) await owned(job, task.ref, workspace, { mayClaim: "check", allowClosed: true, revision: task.revision, known: loadedRow(task) });
 			}
 			if (!target) refuseDropped(params.replace === true, state.plan.tasks, wanted);
-			const creates = needsParent(desired.map(d => d.content));
+			const creates = needsOwnIssue(desired.map(d => d.content));
 			if (target || creates) {
 				const prior = state.plan.parent;
 				await ensureParent(job, params, ctx);
@@ -2432,7 +2472,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				call.tickets = [...resolved.values()];
 				const added = items.map(content => ({ phase, content }));
 				refusePlanChildTickets(added, resolved, state.plan.tasks);
-				const creates = needsParent(items);
+				const creates = needsOwnIssue(items);
 				if (creates && !state.plan.parent && !state.plan.local) {
 					await ensureParent(job, { list: [{ phase }], items, message: params.message }, ctx);
 					cwd = state.plan.workspace;
@@ -2455,7 +2495,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let reread = false;
 				for (const content of items) {
 					const key = itemKey({ phase, content }), ticket = resolved.get(key);
-					if (!ticket && itemTicket(content)) continue;
+					if (!ticket && ticketRefOf(content)) continue;
 					if (ticket) {
 						reread = true;
 						state.named = state.named.filter(t => itemKey(t) !== key || OPEN.has(t.status));
@@ -2904,6 +2944,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await bounded(serial(async job => { if (queuedFor === currentId) await hintedVerdict(job, ref, workspace, memory, refused); }).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
 	}
 
+	// A command or MCP call that names a spaced project is read only once the list has given its name. Claims and closes create nothing, so a failed read leaves the ref unread.
+	async function learnRefs(refs: readonly string[], cwd: string | undefined, deadline: number | undefined): Promise<void> {
+		if (!cwd || state.plan.local || state.scope === "down") return;
+		await bounded(kata.learnNames(NO_JOB, refs.map(ref => ref.includes("#") ? projectOf(ref) : undefined), cwd).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
+	}
+
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
 		// The ledger is the lead's: a delegate's tool calls are not its progress.
 		if (leadCore) ledger.progress();
@@ -2917,6 +2963,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A failed MCP claim shows no shape of its own: the ref comes from the call's input, in the session's folder.
 			const input = event.input && typeof event.input === "object" ? (event.input as { ref?: unknown }).ref : undefined;
 			const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd as string | undefined, shell: false }] : [];
+			await learnRefs([...shellClaims, ...mcpClaims].map(claim => claim.ref), ctx.cwd, event.deadline);
 			for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
 				if (hintedRef(ref)) { await hintedClaimVerdict(ref, folder, event.deadline, refused); continue; }
 				if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (isRefValue(ref) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref)) mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
@@ -2925,6 +2972,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
+		await learnRefs(calls.flatMap(call => { const target = call.kind === "close" ? call.closes : call.target; return target ? [qualify(target, call.project)] : []; }), ctx.cwd, event.deadline);
 		const pendingPins: Promise<unknown>[] = [];
 		// Each wait of this result ends by the host's deadline, whatever its own bound says.
 		const within = (cap: number) => untilDeadline(cap, event.deadline);
@@ -3391,7 +3439,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await learnResult(ctx, event);
 				return lead();
 			},
-			async idle(ms) { await bounded(Promise.all([serial(async () => undefined), labels.idle(), verdicts.idle(), box.idle(), Promise.all(sweeping)]), ms); },
+			async idle(ms) {
+				// A bind still in the queue starts its sweep at its end: what runs beside the queue is read once the queue is through.
+				const settled = async () => { await serial(async () => undefined); await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]); };
+				await bounded(settled(), ms);
+			},
 			learn: learnResult,
 			unboundClaim(ctx) {
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return undefined;

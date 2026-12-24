@@ -211,7 +211,8 @@ export interface RefGuardCall {
 // or a known short id on its own (the `namedTasks` boundary), bare or as `#<id>`.
 function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly string[]): string[] {
 	const found = qualifiedRefs(body, projects);
-	for (const id of shortIds) if (wholeRef(id).test(body) || hashRef(id).test(body)) found.push(id);
+	// An all-digit `#1234` is GitHub's.
+	for (const id of shortIds) if (wholeRef(id).test(body) || !/^\d+$/.test(id) && hashRef(id).test(body)) found.push(id);
 	return found;
 }
 

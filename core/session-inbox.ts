@@ -4,7 +4,7 @@ import type { AgentView } from "./delegates";
 import type { Asked, SessionState } from "./engine-state";
 import { sessionIdOf as sid, type HostContext } from "./host-types";
 import { countInbox, createInboxFollower, createReplyStore, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxCounts, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
-import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata, reasonOf } from "./kata-cli";
 import { findKataToml } from "./kata-toml";
 import { LIMITS } from "./limits";
 import { digest, isSessionAddress } from "./model";
@@ -145,7 +145,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const failed = kataErrorOf(error);
 		// A custom source's reason is Kata's own text; the default fetch keeps the command that failed in front of it.
 		const text = custom && failed && !failed.info.killed && !failed.info.notRun && failed.info.detail ? failed.info.detail : messageOf(error);
-		return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
+		return reasonOf(error, 80, text) || "unknown error";
 	};
 
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).

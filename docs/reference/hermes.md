@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-23T23:41:03Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-24T00:09:05Z" }
 ---
 
 # Hermes Agent
@@ -88,7 +88,7 @@ A lead is a session no other session started. The plugin tells a lead's surface 
 
 - **Prompts.** Each lead turn's `pre_llm_call` context carries the notices owed to the lead, the contract (unless Kata's hook supplies it), the `todo_list` rules, the inbox and the plan, each only when it changed since it was last given (a plan that becomes empty sends one line saying so). The context holds at most 9,000 characters, under the 10,000 at which Hermes moves a context to a file; a part that does not fit goes with a later prompt. After a context compression everything is given again, the contract included even when Kata's hook supplies it.
 - **Inbox.** A request that arrives mid-turn is added to the next tool result that is text. A result that is a JSON object keeps its shape: the line goes under a `kata` key.
-- **Turn end.** Each `on_session_end` settles the session's Kata work. When the turn completed and plan items are still open, a reminder of them waits for the next prompt. A reminder waits for the session to do some work (a tool call) before the next one, and each prompt starts the count of three again.
+- **Turn end.** Each `on_session_end` settles the session's Kata work. When the turn completed and plan items are still open, a reminder of them waits for the next prompt, unless the reply (read at `post_llm_call`) ends in a question. A reminder waits for the session to do some work (a tool call) before the next one, and each prompt starts the count of three again.
 - **Session end.** CLI exit, `/new`, a gateway reset, the exit of the gateway process that ran a `hermes -z` session and the end of a cron run's turn settle the session's work and close its automatic plan parent. A later prompt in the same session takes it up again.
 
 ## The plan

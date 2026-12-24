@@ -7,7 +7,7 @@ import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE } from "../suppor
 import { delegatesFixture } from "./delegates-fixture";
 
 // The lead's `todo` tool at the core: Docbank evidence, the reads an op costs and the revision guard against another writer, the shell record a refused done names, and the stop reminder.
-const { lead, show, kata, fault, childRef, closesOf } = delegatesFixture();
+const { lead, resume, show, kata, fault, childRef, closesOf, ticketRef } = delegatesFixture();
 
 type Lead = ReturnType<typeof lead>;
 const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params);
@@ -428,4 +428,52 @@ test("a block's message is the reason when no reason is given", async () => {
   const parent = await a.plan(["Wait for the vendor"]);
   await ok(a, "block", { task: "Wait for the vendor", message: "Waiting on the vendor's reply." });
   expect((await show(await childRef(parent, "Wait for the vendor"))).issue.metadata["work.attention_msg"]).toBe("Waiting on the vendor's reply.");
+});
+
+test("a ticket in a project registered mid-session is worked, not copied, and keeps that reading after a rename", async () => {
+  const a = lead();
+  await a.plan(["Before the project"]);
+  await kata(["projects", "create", "Late App", "--json"]);
+  const ref = await ticketRef("Fix the late bug", { project: "Late App" });
+  await ok(a, "append", { items: [`${ref}: fix it`] });
+  await ok(a, "start", { task: `${ref} fix it` });
+  expect((await show(ref)).issue.status).toBe("open");
+  expect((await show(ref)).issue.metadata["todo.status"]).toBeDefined();
+  await kata(["projects", "rename", "Late App", "Renamed App", "--json"]);
+  const b = await resume(a);
+  const view = await ok(b, "append", { items: [`${ref}: fix it`] });
+  expect((view.view?.phases ?? []).flatMap(p => p.tasks).filter(task => task.content.endsWith("fix it"))).toHaveLength(1);
+});
+
+test("a claim of a ticket in a project the session never listed binds the plan", async () => {
+  const a = lead();
+  await a.core.session.start(a.ctx);
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Claimed work", { project: "Claim App" });
+  await kata(["claim", ref, "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim '${ref}'`, cwd: a.ctx.cwd }, content: `OK claim ${ref}`, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(await a.plan(["Sub step"])).toBe(ref);
+});
+
+test("an item whose project name cannot be checked is refused by name and creates nothing", async () => {
+  const a = lead();
+  const parent = await a.plan(["Listed first"]);
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
+  const result = await call(a, "append", { items: ["Unchecked App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("Unchecked App#ab12");
+  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Listed first"]);
+});
+
+test("a step taken as plain while Kata was down is its ticket at the replay", async () => {
+  await kata(["projects", "create", "Replay App", "--json"]);
+  const ref = await ticketRef("Fix while down", { project: "Replay App" });
+  const a = lead();
+  fault.unreachable = () => true;
+  await ok(a, "init", { items: [`${ref}: fix it`, "Plain step"] });
+  fault.unreachable = undefined;
+  const view = await a.view();
+  expect((await show(view.view!.parent!)).children.map((c: any) => c.title)).toEqual(["Plain step"]);
+  expect((view.view?.phases ?? []).flatMap(p => p.tasks).map(task => task.content)).toContain(`${ref}: fix it`);
 });

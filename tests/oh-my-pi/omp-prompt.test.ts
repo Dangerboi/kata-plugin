@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
+import { deliveryText } from "../../core/inbox";
 import { promptReplay } from "../../plugins/oh-my-pi/src/prompt-replay";
 import { eventually, holdKata } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
@@ -299,4 +300,28 @@ test("once the last request delivered as a separate message clears, the model is
   expect(cleared).toContain("separate message");
   expect(cleared).not.toContain("still stand");
   expect(turn({ inbox: "" })).toBeUndefined();
+});
+
+test("a request delivered as a message of its own is told withdrawn although no earlier prompt said it stands", () => {
+  const delivered = { type: "message", message: { role: "user", content: [{ type: "text", text: deliveryText("kp#ab12", "alice/lead", { from: "alice", message: "stop" } as never) }] } };
+  for (const seenStanding of [true, false]) {
+    const branch: any[] = [];
+    const replay = promptReplay({ delivered: () => {} });
+    const turn = (sections: { inbox: string; inboxTold?: true }) => {
+      const message = replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, sections, false)?.message;
+      if (message) branch.push({ type: "custom_message", ...message });
+      return message?.content;
+    };
+    expect(turn({ inbox: "" })).toBeUndefined();
+    branch.push(delivered);
+    if (seenStanding) expect(turn({ inbox: "", inboxTold: true })).toBeUndefined();
+    expect(turn({ inbox: "" }), `seen standing: ${seenStanding}`).toContain("separate message");
+    expect(turn({ inbox: "" })).toBeUndefined();
+  }
+});
+
+test("a contract already in the prompt is not added again when only its surrounding whitespace differs", () => {
+  const replay = promptReplay({ delivered: () => {} });
+  const built = replay.build({ systemPrompt: ["<other>\nthe whole contract\n</other>"] }, { sessionManager: { getBranch: () => [] } }, { contract: "the whole contract\n\n" }, false);
+  expect(built?.systemPrompt).toBeUndefined();
 });

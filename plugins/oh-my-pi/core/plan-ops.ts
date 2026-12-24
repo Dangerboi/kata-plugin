@@ -35,7 +35,7 @@ export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?
 
 export const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 // Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue).
-export const needsParent = (contents: string[]) => contents.some(content => !itemTicket(content));
+export const needsParent = (contents: string[], ticketOf: (content: string) => unknown = itemTicket) => contents.some(content => !ticketOf(content));
 export const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 // A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 export const TICKET: Who = { ticket: true };

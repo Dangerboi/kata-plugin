@@ -261,3 +261,25 @@ test("status says Kata is not on PATH, with the variable that names it, instead 
     expect(out).not.toContain("status null");
   } finally { f.close(); }
 });
+
+test("status prints the setting warnings and, with the contract on, the contract source", () => {
+  const f = statusFixture();
+  try {
+    const out = f.status([], { KATA_INBOX_POLL_SECONDS: "soon", KATA_CODEX_CONTRACT: "on", KATA_CONTRACT_SOURCE: "~/absent.md", HOME: f.root });
+    expect(out).toMatch(/^settings +.*KATA_INBOX_POLL_SECONDS="soon" is not a number/m);
+    expect(out).toContain(`${path.join(f.root, "absent.md")} (KATA_CONTRACT_SOURCE) — not found, built-in used`);
+    writeFileSync(path.join(f.root, "mine.md"), "x");
+    expect(f.status([], { KATA_CODEX_CONTRACT: "on", KATA_CONTRACT_SOURCE: "~/mine.md", HOME: f.root })).not.toContain("not found");
+  } finally { f.close(); }
+});
+
+test("the lead's rules say what an unmatched spawn name makes, as KATA_CODEX_DELEGATES has it", () => {
+  const f = planFixture("wording-lead");
+  try {
+    const rules = (session_id: string, env: Record<string, string>) => contextOf(hook(f.root, { ...f.env, ...env }, { ...E.start(), session_id, cwd: f.root }).stdout);
+    expect(rules("wording-on", {})).toContain("becomes a new plan item");
+    const off = rules("wording-off", { KATA_CODEX_DELEGATES: "off" });
+    expect(off).toContain("task_name");
+    expect(off).not.toContain("new plan item");
+  } finally { f.close(); }
+});

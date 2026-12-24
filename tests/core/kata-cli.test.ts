@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createKata, MINIMUM_VERSION, NO_JOB, type ConfiguredValues } from "../../core/kata-cli";
+import { createKata, MINIMUM_VERSION, NO_JOB, reasonOf, type ConfiguredValues } from "../../core/kata-cli";
 import { closeEnv, type Exec } from "../../core/platform";
 import { nodePlatform } from "../../core/node-host";
 
@@ -98,4 +98,36 @@ test("a call Kata refuses over a configured ref, project or teammate names the v
     .toContain('(check the defaultProject option="takeinit")');
   expect(await failure(3, { message: "teammate must be 1-64 ASCII letters" }, { teammate }, ["list"])).toContain('(check KATA_TEAMMATE="a b")');
   expect(await failure(4, missing, { ref, project, teammate: { name: "KATA_TEAMMATE", value: "ok" } }, ["show", "other"])).not.toContain("check");
+});
+
+test("a reason cut short keeps the variable to check after Kata's words", async () => {
+  const exec: Exec = async (_file, args) => args[0] === "version"
+    ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) }
+    : { code: 4, stdout: "", stderr: JSON.stringify({ error: { code: "issue_not_found", message: "not found ".repeat(40) } }) };
+  const error = await createKata({ path: nodePlatform.path, exec, executable: "kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {}, configured: () => ({ ref: { name: "KATA_REF", value: "zzzz" } }) })
+    .run(NO_JOB, ["show", "zzzz"], "/w").then(() => undefined, (thrown: unknown) => thrown);
+  const reason = reasonOf(error, 40);
+  expect(reason).toEndWith(' (check KATA_REF="zzzz")');
+  expect(reason.length).toBe(40 + ' (check KATA_REF="zzzz")'.length);
+});
+
+test("an unknown project name reads the list once more, once per list, and a failed read is told", async () => {
+  let names = ["w"], reads = 0, broken = false;
+  const exec: Exec = async (_file, args) => {
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
+    reads++;
+    return broken ? { code: 1, stdout: "", stderr: "list refused" } : { code: 0, stdout: JSON.stringify({ projects: names.map((name, id) => ({ id, name })) }) };
+  };
+  const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => undefined, session: () => "session", debug() {} });
+  await kata.learnNames(NO_JOB, ["plain", undefined], "/w");
+  expect(reads).toBe(0);
+  await kata.projects(NO_JOB, "/w");
+  await kata.learnNames(NO_JOB, ["See issue "], "/w");
+  await kata.learnNames(NO_JOB, ["See issue "], "/w");
+  expect(reads).toBe(2);
+  names = ["w", "Late App"];
+  await kata.learnNames(NO_JOB, ["Late App"], "/w");
+  expect(reads).toBe(3);
+  broken = true;
+  await expect(kata.learnNames(NO_JOB, ["Other App"], "/w")).rejects.toThrow("list refused");
 });

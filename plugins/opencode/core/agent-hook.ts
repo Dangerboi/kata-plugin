@@ -1,5 +1,5 @@
 // Generated from core/agent-hook.ts; edit there.
-import { kataErrorOf } from "./kata-cli";
+import { kataErrorOf, reasonOf } from "./kata-cli";
 import { messageOf } from "./platform";
 import { factsOf, settingByName, type HostId } from "./settings";
 
@@ -19,7 +19,6 @@ export type AgentHook =
 
 export type AttentionDirection = "start" | "end";
 
-const reasonOf = (text: string): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 200).join("") || "unknown error";
 // Kata's own words where it said any, so the plugin's prefix takes none of the room.
 const failureOf = (error: unknown): string => { const info = kataErrorOf(error)?.info; return info && !info.killed && !info.notRun && info.detail ? info.detail : messageOf(error); };
 
@@ -115,7 +114,7 @@ export const readAgentHook = async (read: (args: string[]) => Promise<string>, h
 async function readStatus(read: (args: string[]) => Promise<string>, harness: string, extra: string[] = []): Promise<{ json: { harnesses: any[]; workspace?: any } } | { unknown: AgentHook }> {
 	let json: any;
 	try { json = JSON.parse(await read(["agent-hook", "status", harness, ...extra, "--json"])); }
-	catch (error) { return { unknown: { kind: "unknown", reason: reasonOf(error instanceof SyntaxError ? "unreadable output from kata agent-hook status" : failureOf(error)) } }; }
+	catch (error) { return { unknown: { kind: "unknown", reason: reasonOf(error, 200, error instanceof SyntaxError ? "unreadable output from kata agent-hook status" : failureOf(error)) || "unknown error" } }; }
 	return { json: { ...json, harnesses: Array.isArray(json?.harnesses) ? json.harnesses : [] } };
 }
 

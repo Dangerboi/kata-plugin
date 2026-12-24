@@ -4,8 +4,15 @@ import type { KataCore, PromptSections } from "../core/core-api";
 import { PROMPT_TAGS, tagged } from "../core/wording";
 
 const PROMPT_MESSAGE = "kata-prompt";
-// `apart`: the model was last told that requests delivered to it as separate messages still stand.
+// `apart`: requests delivered to the model as separate messages still stand, as far as it knows.
 type Details = { inbox: string; plan: string; apart?: boolean };
+
+// The first line of a request the live inbox delivers as a message of its own (`deliveryText` in core/inbox.ts).
+const DELIVERED = /^Message from [^\n]*, sent to you through kata:/;
+function delivery(entry: any): boolean {
+	const content = entry.type === "custom_message" ? entry.content : entry.type === "message" && entry.message?.role === "user" ? entry.message.content : undefined;
+	return DELIVERED.test(typeof content === "string" ? content : Array.isArray(content) ? content.map((part: any) => part?.text ?? "").join("") : "");
+}
 
 // The hidden message that brings the model's plan up to date.
 export const planMessage = (plan: string) => tagged("todo", `Current plan; it replaces earlier plan messages.\n${plan}`);
@@ -21,17 +28,20 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 	// Only committed messages count: omp can retry or discard a hook result. Compaction and /clear can change context, so
 	// replay after crossing either boundary. /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
 	function told(ctx: any): { previous: Details; crossed: boolean } {
-		let previous: Details = { inbox: "", plan: "" }, crossed = false, at = -1;
+		let previous: Details = { inbox: "", plan: "" }, crossed = false, at = -1, delivered = false;
 		const branch = ctx.sessionManager?.getBranch?.() ?? [];
 		const carried = planShown.get(ctx.agent?.id), results = new Set<string>();
 		for (let i = branch.length - 1; i >= 0; i--) {
 			const entry = branch[i];
 			if (carried && entry.type === "message" && entry.message?.role === "toolResult" && typeof entry.message.toolCallId === "string") results.add(entry.message.toolCallId);
 			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
+			delivered ||= delivery(entry);
 			if (entry.type === "custom_message" && entry.customType === PROMPT_MESSAGE && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
 				previous = entry.details; at = i; break;
 			}
 		}
+		// A request delivered since the last snapshot stands, whether or not a prompt has said so: its withdrawal is still to be told.
+		if (delivered) previous = { ...previous, apart: true };
 		const shown = toolShown.get(ctx.agent?.id);
 		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
 		const read = carried?.filter(r => results.has(r.toolCallId)).pop();
@@ -63,7 +73,7 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			// Something else (an earlier injection, another installer) may already carry the contract.
 			// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
 			const stub = sections.contractStub && base.some((s: string) => s.includes(`<${PROMPT_TAGS.contract}>`));
-			if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!))) out.push(tagged("contract", sections.contract));
+			if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.trim()))) out.push(tagged("contract", sections.contract));
 			if (sections.assignment) out.push(tagged("assignment", sections.assignment));
 			if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
 
