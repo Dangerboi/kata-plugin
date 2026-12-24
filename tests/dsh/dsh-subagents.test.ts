@@ -110,13 +110,16 @@ test("a subagent's Kata command with a workdir in another project's folder is ro
 	await host.callTool(id, "todo_write", todos(["Look elsewhere", "pending"]));
 	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Look elsewhere".', description: "Look elsewhere", name: "looker" });
 	await host.step(childId!);
-	const wanted = async (args: object) => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create", ...args })).denied?.split("\n").at(-1);
-	expect(await wanted({})).toContain("--project 'dshtest'");
+	const wanted = async (args: object, target = {}) => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create", ...args }, undefined, target)).denied?.split("\n").at(-1);
+	const home = await wanted({});
+	expect(home).toContain("--project 'dshtest'");
 	const elsewhere = await wanted({ workdir: other });
 	expect(elsewhere).toContain("--teammate");
 	expect(elsewhere).not.toContain("--project");
 	host.moveTo(childId!, other);
 	expect(await wanted({})).toBe(elsewhere);
+	// On another machine neither the moved folder nor the workdir says anything here.
+	expect(await wanted({ workdir: other }, { host: { id: "box" } })).toBe(home);
 });
 
 test("a spawn the plan refuses is denied before dsh starts a child", async () => {

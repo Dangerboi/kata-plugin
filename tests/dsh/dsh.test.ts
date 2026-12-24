@@ -8,6 +8,7 @@ import { dshHost } from "./dsh-host";
 import * as dsh from "../../plugins/dsh/src/kata";
 import { createKataExec, shellOutcome } from "../../plugins/dsh/src/host";
 import { settingsOf } from "../../core/settings";
+import { quote } from "../../core/shell-lex";
 import { settingsOver } from "../support/core-settings";
 import { listOfCall } from "../../plugins/dsh/src/todo";
 import { dshFixture, PROJECT, AUTHOR, todos } from "./dsh-fixture";
@@ -319,7 +320,8 @@ test("a commit message with a Kata ref is refused in the session's folder and pa
 	host.moveTo(id, outside);
 	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
 	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
-	expect((await host.callTool(id, "write", { path: "a.txt", content: text })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command, workdir: outside })).denied).toBeTruthy();
+	expect((await host.callTool(id, "write", { path: path.join(outside, "a.txt"), content: text })).denied).toBeTruthy();
 });
 
 test("the first folder stays guarded after a claim in the folder dsh moved the session to takes the plan there", async () => {
@@ -353,7 +355,21 @@ for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) 
 	await kata(["claim", issue.short_id, "--json"], other);
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, workdir: other }, undefined, target);
+	host.moveTo(id, other);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` }, undefined, target);
+	host.moveTo(id, cwd);
 	expect((await host.callTool(id, "todo_write", todos(["Local step", "pending"]))).text).not.toContain("dshremote#");
+});
+
+test("a test run on another machine backs a close that cites it with that machine's folder", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Tested elsewhere", "pending"], ["Stays open", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	await host.callTool(id, "bash", { command: "bun test ./a.test.ts", workdir: "/srv/app" }, undefined, { host: { id: "box" } });
+	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote("cd /srv/app && bun test ./a.test.ts")} --json`;
+	await host.callTool(id, "bash", { command: closing }, async () => ({ value: { kind: "foreground", exitCode: 0, cwd }, text: (await sh(closing)).stdout }));
+	expect((await show(ref)).issue.status).toBe("closed");
+	expect((await host.callTool(id, "todo_write", todos(["Tested elsewhere", "completed"], ["Stays open", "pending"]))).text).not.toContain("saw no such");
 });
 
 test("a claim is read in the folder its result names, though dsh moved the session while it ran", async () => {
