@@ -691,7 +691,7 @@ test("a plain item a subagent handed back stays unstarted after a resent in_prog
 	expect(statusOf(await item(id, "Implement parser module"))).toBe("in_progress");
 });
 
-test("a block on a handed-back item keeps the subagent's question in a comment before writing its reason", async () => {
+test("a block on a handed-back item leaves the subagent's question standing and writes its reason once it is gone", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));
 	const running = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
@@ -703,8 +703,12 @@ test("a block on a handed-back item keeps the subagent's question in a comment b
 	await finish(host, running.child, async () => "Asked.");
 	await eventually(async () => (await item(id, "Implement parser module")).metadata["opencode.subagent_id"], undefined);
 	await write(host, id, todos({ content: "Implement parser module", status: "in_progress", blocker: "waiting on the spec" }));
+	expect((await item(id, "Implement parser module")).metadata["work.attention_msg"]).toBe("Which grammar do you mean?");
+	expect((await commentsOf(ref)).join("\n")).toContain("waiting on the spec");
+	await kata(["meta", "set", ref, "work.attention", "ok", "--json"]);
+	await kata(["meta", "unset", ref, "work.attention_msg", "--json"]);
+	await write(host, id, todos({ content: "Implement parser module", status: "in_progress", blocker: "waiting on the spec" }));
 	expect((await item(id, "Implement parser module")).metadata["work.attention_msg"]).toBe("waiting on the spec");
-	expect((await commentsOf(ref)).join("\n")).toContain("Which grammar do you mean?");
 });
 
 test("completing a handed-back item removes its review label once", async () => {

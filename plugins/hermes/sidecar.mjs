@@ -9810,7 +9810,6 @@ function createIssueGuard(deps) {
     work,
     markReview,
     flagForReview,
-    keepQuestion,
     endReview,
     owned,
     dropExpiry,
@@ -12551,7 +12550,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         }
     }
   });
-  const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, keepQuestion, endReview } = issues;
+  const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, endReview } = issues;
   const names = () => {
     const { listed, earlier } = kata.names();
     const planned = [state.plan.parent, ...state.named.map((t) => t.ticket)].flatMap((ref) => ref ? [projectOf(ref)] : []);
@@ -14158,8 +14157,6 @@ ${task.content}` : task.ref || task.content;
         decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
         task.prUrl = undefined;
       }
-      if (from !== "blocked")
-        await keepQuestion(job, ref, decision, cwd);
       const reason = prs ? waitingOnReviewReason(prs.join(", "), change.reason) : change.reason || blockedInPlanReason(wording.tool);
       if (prs && waited !== prs[0])
         decision = await work(job, ref, META.prState, undefined, cwd, decision);

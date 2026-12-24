@@ -63,8 +63,6 @@ export interface IssueGuard {
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	markReview(job: Job, task: Reviewed, on: boolean, cwd: string, revision?: number): Promise<void>;
 	flagForReview(job: Job, task: Reviewed, key: string, body: string, cwd: string, labelFailure?: (error: unknown) => never): Promise<void>;
-	// Keeps in a comment the question on a handed-back item, before a write that replaces or clears its flag.
-	keepQuestion(job: Job, ref: string, issue: KataIssue, cwd: string): Promise<void>;
 	// Ends the review a hand-back asked for: the question kept, then the label, the hand back's own flag and sentence, and its mark gone.
 	// An issue with no hand-back is returned as it was. `ask`: false when the message is the lead's own block.
 	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
@@ -270,6 +268,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		await (labelFailure ? labelled.catch(labelFailure) : labelled);
 	}
 
+	// Keeps in a comment the question on a handed-back item, whose review ends.
 	async function keepQuestion(job: Job, ref: string, issue: KataIssue, cwd: string): Promise<void> {
 		const asked = issue.metadata?.[META.attentionMsg];
 		if (issue.metadata?.[META.handedBack] === undefined || typeof asked !== "string" || !asked || isPluginAttention(asked)) return;
@@ -295,7 +294,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	return {
-		actor, whoami, work, markReview, flagForReview, keepQuestion, endReview, owned, dropExpiry, recoverClaim, clearExpiryFlag, localActor,
+		actor, whoami, work, markReview, flagForReview, endReview, owned, dropExpiry, recoverClaim, clearExpiryFlag, localActor,
 		confirmed: id => confirmed.get(id), elsewhere,
 	};
 }

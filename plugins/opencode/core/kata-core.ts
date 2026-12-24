@@ -331,7 +331,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: isDefaultName }),
 		isLead: isLeadCall, delegates: () => delegates, hinted: ref => noteHint(ref),
 		dropped: ref => { for (const claimed of mem.ttlClaims) if (sameRef(claimed, ref)) { mem.ttlClaims.delete(claimed); mem.unexpired.add(ref); } } });
-	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, keepQuestion, endReview } = issues;
+	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, endReview } = issues;
 	// The project names this core knows: what its own reads of Kata listed, and the projects its plan holds.
 	const names = (): Names => {
 		const { listed, earlier } = kata.names();
@@ -1630,8 +1630,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
 				task.prUrl = undefined;
 			}
-			// A blocked item's message is an earlier block's own.
-			if (from !== "blocked") await keepQuestion(job, ref, decision, cwd);
 			// A block that cites PRs parks the task on their review: they are recorded and attention asks for it, until a session start finds them all merged (see `sweepParked`).
 			const reason = prs ? waitingOnReviewReason(prs.join(", "), change.reason) : change.reason || blockedInPlanReason(wording.tool);
 			if (prs && waited !== prs[0]) decision = await work(job, ref, META.prState, undefined, cwd, decision);
