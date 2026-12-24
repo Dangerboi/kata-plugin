@@ -181,9 +181,11 @@ export function spawnTargets(text: string, plan: Pick<Plan, "tasks" | "parent"> 
 	return decided(markedKeys(context, open, plan.tasks, projects, skip));
 }
 
+const TWICE = (what: string, ref: string) => `Two tasks of this call name ${what} ${ref}. Give an item to one task only: drop the other, or name another open item.`;
+
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), shares?: (ref: string) => boolean): Resolved {
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), shares?: (ref: string) => boolean, sameCall?: ReadonlySet<string>): Resolved {
 	const { tasks: named, tickets: others } = spawnTargets(text, plan, projects, ignore);
 	const targets = [...new Set([...named.map(keyOf), ...others])];
 	if (targets.length > 1) throw AMBIGUOUS(spawn, targets);
@@ -200,6 +202,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 		// An agent of the holder's own group works an issue of the item instead.
 		// A blocked item takes no one: its agent runs untracked and reports on it.
 		if (!task.holder && shares?.(task.ref)) return task.status === "blocked" ? (plan.local ? {} : { blocked: { ref: task.ref } }) : { shares: task.ref, title: task.content, ...contextOf(task.ref) };
+		if (sameCall?.has(task.ref)) throw new Refusal(TWICE("plan task", task.ref));
 		if (taken.has(task.ref) || task.delegated) throw new Refusal(ALREADY("Plan task", task.ref, wording), undefined, undefined, task.ref);
 		if (task.holder) throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`, undefined, undefined, task.ref);
 		if (task.status === "blocked") return plan.local ? {} : { blocked: { ref: task.ref } };
@@ -210,6 +213,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	const item = named.find(t => text.toLowerCase().includes(t.content.toLowerCase())) ?? (named.length === 1 ? named[0] : undefined);
 	// A ticket item's second agent of the holder's own group works an issue of the ticket, which closes only itself; a ticket outside the plan is not shared.
 	if (taken.has(ticket) && !others[0] && item && shares?.(ticket)) return item.status === "blocked" ? { blocked: { ref: ticket } } : { shares: ticket, title: itemTitle(item), ...contextOf(ticket) };
+	if (sameCall?.has(ticket)) throw new Refusal(TWICE("ticket", ticket));
 	if (taken.has(ticket)) throw new Refusal(ALREADY("Ticket", ticket, wording), undefined, undefined, ticket);
 	// The delegate closes the whole ticket, which would strand the lead's other open items on it.
 	const siblings = plan.tasks.filter(t => t !== item && t.ticket === ticket && OPEN.has(t.status));

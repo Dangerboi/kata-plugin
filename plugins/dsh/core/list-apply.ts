@@ -7,9 +7,9 @@ import type { ListOp } from "./list-diff";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 import { OPEN } from "./status";
 import type { Planner } from "./plan-lead";
-import { earlierChangesLine, nothingChangedLine, stayedOpenLine } from "./wording";
+import { earlierChangesLine, listItemGone, nothingChangedLine, stayedOpenLine } from "./wording";
 
-export const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated }) => ({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated })));
+export const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated, delegate }) => ({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated, delegate })));
 // The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
 const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.view?.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
@@ -20,6 +20,8 @@ export interface ListWrite<I> {
 	items: readonly { content: string; status: string }[];
 	result: TodoResult;
 	ops: readonly ListOp[];
+	// The diff's items whose issue left the plan.
+	gone?: readonly string[];
 	// The contents Kata took from this session's last list, plus any this call appends; stored on a failure and at the end.
 	accepted: Set<string>;
 	// What the first op, when the plan has none yet, starts it with (a host's own value: `coreOp` reads it); undefined: the plan exists.
@@ -90,6 +92,13 @@ export async function applyList<I>(write: ListWrite<I>): Promise<ListWritten> {
 		// A call of several core ops shows only the last result, so the told lines of the earlier ones are carried along.
 		told.push(...result.told.filter(line => !seen.has(line)));
 		for (const line of told) seen.add(line);
+		// Not taken until the append succeeds: one that fails part way makes the rest again with the next list, instead of reading them as gone.
+		if (op.op === "append") {
+			let taken = false;
+			for (const item of op.items) taken = accepted.delete(item) || taken;
+			// Stored before the writes, for a process killed during them.
+			if (taken) await write.accept([...accepted]);
+		}
 		result = await planner.todo(name, params, job);
 		// An item whose ticket cannot be worked is left out and named; the rest of the append runs again.
 		if (op.op === "append" && result.failed && result.unresolved) {
@@ -121,8 +130,10 @@ export async function applyList<I>(write: ListWrite<I>): Promise<ListWritten> {
 		}
 	}
 	if (skipped.size) stayed.push(write.stay.skipped(ran));
-	await write.accept(items.map(item => item.content));
+	// An item left out for its ticket was not taken: sent again, it is tried again.
+	await write.accept(items.map(item => item.content).filter(content => !skipped.has(content)));
 	const listed = new Set(items.map(item => item.content));
+	for (const content of write.gone ?? []) if (planner.once(`gone:${content}`)) stayed.push(listItemGone(content));
 	// Each waiting task is told once, whether or not an earlier list held it.
 	const waiting = planOf(write.result).filter(t => t.waits && !t.owner && !listed.has(t.content) && planner.once(`left-waiting:${t.ref}`));
 	if (waiting.length) stayed.push(stayedOpenLine(waiting.map(t => `${t.ref} ("${t.content}")`)));

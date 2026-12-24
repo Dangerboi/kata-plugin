@@ -323,7 +323,6 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	}
 
 	async function auditAutoParents(job: Job, ending: boolean) {
-		const keys = sessionParentKeys(namespace);
 		parentDone.clear();
 		for (const binding of autoParents.values()) {
 			const { parent, workspace } = binding;

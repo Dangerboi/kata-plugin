@@ -3659,7 +3659,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
 	function claimNotice(note: ClaimNote, why: ClaimWhy): Extract<TodoNotice, { kind: "claim" }> {
 		// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
-		const itemRef = isRefValue(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
+		const itemRef = isRefValue(note.ref, names().earlier) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
 		return { kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason };
 	}
 	// The claim lines a todo result owes. A proven claim the plan keeps its parent against is `keptClaim`'s.
@@ -3825,7 +3825,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A claim whose ref the command does not spell (a shell variable, a substitution) takes it from Kata's answer, when one claim of the command is unread and
 	// one issue is left for it. Otherwise the lead is told that the plan did not move. A refusal in the output is read first: then nothing is taken.
 	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
-		const readable = (ref: string) => isRefValue(ref) || SHORT_ID_ONLY.test(ref);
+		const readable = (ref: string) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
 		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as);
 		const unread = claims.filter(call => !readable(qualify(call.target!, call.project)));
 		if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text)) return calls;
@@ -4318,7 +4318,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
 		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, followList, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly, probe,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon,
-		readingOf, ticketOf: ticketRefOf, readItems, projectNames: () => names().earlier,
+		readingOf, ticketOf: ticketRefOf, readItems,
 	});
 
 	const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
