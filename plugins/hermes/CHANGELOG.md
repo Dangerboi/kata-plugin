@@ -4,6 +4,10 @@
 
 ### Added
 
+#### Plans
+
+- A new item that Kata finds alike an open issue is linked to it as related, and the agent is told which. This also holds for items made for a subagent. Thanks to @salmonumbrella ([#329](https://github.com/Dangerboi/kata-plugin/issues/329), [#330](https://github.com/Dangerboi/kata-plugin/issues/330)).
+
 #### Status
 
 - The status warns about a teammate name Kata refuses and an inbox poll interval that is not a number. Thanks to @salmonumbrella ([#725](https://github.com/Dangerboi/kata-plugin/issues/725)).
@@ -22,6 +26,7 @@
 - An item that somebody else owns stays in the plan with its owner's name, out of the reminders and automatic starts. The agent can start others, may leave it out of its list, and is not told to close it. The plan's parent stays open until it is closed, and such an item does not keep the plan from moving on. Thanks to @salmonumbrella ([#743](https://github.com/Dangerboi/kata-plugin/issues/743), [#812](https://github.com/Dangerboi/kata-plugin/issues/812)).
 - Inserting, reordering or removing phases rebuilds the blockers the plugin put between them, in the order the plan was submitted. Blockers you add stay, and one you remove during the session is not put back. Thanks to @salmonumbrella ([#610](https://github.com/Dangerboi/kata-plugin/issues/610)).
 - The reminder tells ticket steps apart and says to leave their ticket open for its review. Thanks to @salmonumbrella ([#533](https://github.com/Dangerboi/kata-plugin/issues/533)).
+- A session that is resumed after its plan was finished goes on under the same parent: the automatic parent the plugin closed is opened again for new work. One a person closed stays closed. Thanks to @salmonumbrella ([#756](https://github.com/Dangerboi/kata-plugin/issues/756), [#761](https://github.com/Dangerboi/kata-plugin/issues/761), [#762](https://github.com/Dangerboi/kata-plugin/issues/762), [#802](https://github.com/Dangerboi/kata-plugin/issues/802), [#814](https://github.com/Dangerboi/kata-plugin/issues/814)).
 
 ### Fixed
 
@@ -29,6 +34,10 @@
 
 - A path setting that starts with `~/` (the Kata executable, the debug file, the Node path) is read as a path in the home folder. Thanks to @salmonumbrella ([#724](https://github.com/Dangerboi/kata-plugin/issues/724)).
 - An error Kata gives over a configured ref, default project or teammate names the variable or option to check. Thanks to @salmonumbrella ([#725](https://github.com/Dangerboi/kata-plugin/issues/725)).
+
+#### Contract
+
+- After a compaction the contract is sent again, also when Kata could not give it the first time. Thanks to @salmonumbrella ([#613](https://github.com/Dangerboi/kata-plugin/issues/613)).
 
 #### Plans
 
@@ -65,6 +74,17 @@
 - While Kata is unreachable, the result of a changed list says that not all of it is recorded; an unchanged, recorded list stays quiet. Thanks to @salmonumbrella ([#511](https://github.com/Dangerboi/kata-plugin/issues/511)).
 - An item finished while Kata was away is named once when Kata is back, with what is left to do. Thanks to @salmonumbrella ([#739](https://github.com/Dangerboi/kata-plugin/issues/739)).
 - A first plan made after Kata went away is kept in the session and written once Kata answers. Thanks to @salmonumbrella ([#797](https://github.com/Dangerboi/kata-plugin/issues/797)).
+- A folder linked to a Kata project during the session is noticed. Thanks to @salmonumbrella ([#579](https://github.com/Dangerboi/kata-plugin/issues/579)).
+- A claim Kata refused is no longer taken as made when the same command prints the issue afterwards. Thanks to @salmonumbrella ([#639](https://github.com/Dangerboi/kata-plugin/issues/639)).
+- A new todo list numbered from 1 no longer renames open items into other work, and an item that keeps its ticket stays the same item when it is reworded. Thanks to @salmonumbrella ([#711](https://github.com/Dangerboi/kata-plugin/issues/711), [#731](https://github.com/Dangerboi/kata-plugin/issues/731)).
+- The reminder of open items comes only after a turn that used a tool, and shows the plan as Kata has it at that moment. Thanks to @salmonumbrella ([#732](https://github.com/Dangerboi/kata-plugin/issues/732), [#733](https://github.com/Dangerboi/kata-plugin/issues/733)).
+- A finished item sent again with a changed or annotated title is not to be added again as new work. Thanks to @salmonumbrella ([#734](https://github.com/Dangerboi/kata-plugin/issues/734)).
+- A `kata claim` whose ref is in a shell variable, or that is piped, becomes the plan parent when its output shows the claim; otherwise the agent is told how to claim it. Thanks to @salmonumbrella ([#738](https://github.com/Dangerboi/kata-plugin/issues/738), [#783](https://github.com/Dangerboi/kata-plugin/issues/783)).
+- A step whose issue was renamed or moved in Kata stays that step: it can be finished, dropped and reworded, and it is not ticked while its issue is open. Thanks to @salmonumbrella ([#741](https://github.com/Dangerboi/kata-plugin/issues/741), [#742](https://github.com/Dangerboi/kata-plugin/issues/742)).
+- Cancelling, removing or renaming an item a subagent works on is refused with the reason, instead of being ignored. Thanks to @salmonumbrella ([#749](https://github.com/Dangerboi/kata-plugin/issues/749)).
+- Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
+- An item whose issue was deleted in Kata leaves the plan with one line. Thanks to @salmonumbrella ([#770](https://github.com/Dangerboi/kata-plugin/issues/770)).
+- A plan goes on working after its Kata project was renamed. Thanks to @salmonumbrella ([#771](https://github.com/Dangerboi/kata-plugin/issues/771)).
 
 #### Delegates
 
@@ -85,6 +105,7 @@
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 - After a restart of Hermes, an item whose subagent went away with it is free again. Thanks to @salmonumbrella ([#775](https://github.com/Dangerboi/kata-plugin/issues/775)).
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
+- Two tasks of one call for the same item are refused as that, not with "wait for the agent that holds it". Thanks to @salmonumbrella ([#735](https://github.com/Dangerboi/kata-plugin/issues/735)).
 
 #### Inbox and attention
 
@@ -93,6 +114,7 @@
 - A withdrawn request is announced once. Thanks to @salmonumbrella ([#644](https://github.com/Dangerboi/kata-plugin/issues/644)).
 - A `needs-human` or `stuck` mark that a person or another tool set or edited stays through start, block, done, drop, resume and the session's end. The agent is told that the question stands. Thanks to @salmonumbrella ([#529](https://github.com/Dangerboi/kata-plugin/issues/529), [#564](https://github.com/Dangerboi/kata-plugin/issues/564)).
 - The first new verdict is delivered also when the first lookup of the event log failed. Thanks to @salmonumbrella ([#627](https://github.com/Dangerboi/kata-plugin/issues/627)).
+- A one-time notice that did not fit into a prompt waits for the next one. Thanks to @salmonumbrella ([#688](https://github.com/Dangerboi/kata-plugin/issues/688)).
 
 #### Repository content
 

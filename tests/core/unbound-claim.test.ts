@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
+import { unique } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
@@ -389,4 +390,79 @@ test("a new plan that leaves out a closed item whose delegate still runs is refu
   const before = await childTitles(parent);
   expect((await a.core.todo.apply(a.ctx, "init", { items: ["Next step"], replace: true })).failed).toBeDefined();
   expect(await childTitles(parent)).toEqual(before);
+});
+
+test("a claim whose ref is a shell variable takes it from Kata's success line", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Claimed by variable");
+  await claim(ref);
+  await claimResult(a, `kata claim "$ref"`, 0, `${ref.split("#")[1]} already assigned to lead-actor (no-op)\n`);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("a claim whose ref cannot be read at all is said once on the next todo result, with how to name the ticket", async () => {
+  const a = lead(); await a.view();
+  await claimResult(a, `kata claim "$ref" >/dev/null`);
+  const { text } = await a.view();
+  expect(text).toContain("could not read which ticket `kata claim $ref` claimed");
+  expect(text).toContain("<project>#<id>: <action>");
+  expect((await a.view()).text).not.toContain("kata claim $ref");
+});
+
+test("a piped claim the plan did not take is told once on the next todo result", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Piped, told by todo");
+  await claim(ref);
+  await claimResult(a, `kata claim ${ref} | tail -1`);
+  const made = await a.core.todo.apply(a.ctx, "init", { items: ["Some step"] });
+  expect(made.text).toContain(`${ref} is not the plan parent`);
+  expect((await a.view()).text).not.toContain("is not the plan parent");
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+});
+
+test("a claim Kata rejected stays rejected whatever JSON a later command of the call prints", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Rejected, then shown");
+  await claim(ref);
+  await claimResult(a, `kata claim ${ref} --agent; kata show ${ref} --json`, 0, `ERR claim conflict: issue is already assigned\n{"issue":{"qualified_id":"${ref}"}}\n`);
+  await a.scout("shown-scout", "Nothing.");
+  expect(await reportsOf(ref)).toEqual([]);
+});
+
+test("a success line quoted in what another command printed moves nothing, and a refusal is not overridden by one", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Quoted in a comment");
+  await claim(ref);
+  const short = ref.split("#")[1];
+  await claimResult(a, `kata claim "$ref" >/dev/null && kata show ${ref}`, 0, `${short} assigned to lead-actor\n`);
+  expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
+  await claimResult(a, `kata claim "$other"`, 0, `ERR claim conflict: issue is already assigned\n${short} assigned to lead-actor\n`);
+  expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
+});
+
+test("a shell-variable claim whose bare answer names no ticket of the lead's in this folder tells it to claim by the full ref", async () => {
+  const a = lead(); await a.view();
+  await claimResult(a, `kata claim "$ref"`, 0, "zzzz assigned to lead-actor\n");
+  expect((await a.view()).text).toContain("kata claim <project>#<id>");
+});
+
+test("a shell-variable claim answered in JSON is found by the issue's uid", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Claimed in JSON");
+  await claim(ref);
+  const { uid } = (await show(ref)).issue;
+  await claimResult(a, `kata claim "$ref" --json`, 0, `${JSON.stringify({ issue: { uid, short_id: "zzzz" }, changed: true })}\n`);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("a claim spelled with a spaced project name, seen before the list was read, becomes the plan parent", async () => {
+  const project = `My App ${unique()}`;
+  await kata(["projects", "create", project, "--json"]);
+  const ref = `${project}#${(await kata(["create", "Spaced claim", "--project", project, "--force-new", "--json"])).issue.short_id}`;
+  await claim(ref);
+  const a = lead();
+  await claimResult(a, `kata claim "${ref}"`, 0, `${ref.split("#")[1]} assigned to lead-actor\n`);
+  const { text } = await a.view();
+  expect(text).toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read");
 });

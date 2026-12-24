@@ -209,10 +209,12 @@ test("a fork binds from the value at whichever hook runs first", async () => {
 	expect(await viewOf(guarded)).toContain("Shared at the first hook");
 });
 
-test("a fork of a session whose automatic parent is closed leaves it closed and starts a new automatic parent", async () => {
+test("a fork of a session whose automatic parent a person closed leaves it closed and starts a new automatic parent", async () => {
 	const source = await sourceWithPlan("Finished before the fork");
 	const parent = await parentOf(source.state.session);
 	await source.todo({ op: "done", task: "Finished before the fork", message: MESSAGE, evidence: EVIDENCE });
+	// The done closed the parent for the plugin: reopened and closed by hand, it is one a person closed.
+	await text(["reopen", `${PROJECT}#${parent.short_id}`]);
 	await text(["close", `${PROJECT}#${parent.short_id}`, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0]]);
 	const fork = processOver(source);
 	await fork.start();
@@ -223,10 +225,12 @@ test("a fork of a session whose automatic parent is closed leaves it closed and 
 	expect((await show(parent.short_id)).issue.status).toBe("closed");
 });
 
-test("a --fork-session process on a closed automatic parent is a full new start: a ticket it then claims becomes its plan's parent", async () => {
+test("a --fork-session process on an automatic parent a person closed is a full new start: a ticket it then claims becomes its plan's parent", async () => {
 	const source = await sourceWithPlan("Finished before the claim");
 	const parent = await parentOf(source.state.session);
 	await source.todo({ op: "done", task: "Finished before the claim", message: MESSAGE, evidence: EVIDENCE });
+	// The done closed the parent for the plugin: reopened and closed by hand, it is one a person closed.
+	await text(["reopen", `${PROJECT}#${parent.short_id}`]);
 	await text(["close", `${PROJECT}#${parent.short_id}`, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0]]);
 	const fork = processOver(source);
 	await fork.start();
@@ -419,4 +423,35 @@ test("after a /clear a call that finds no plan leaves no error behind for the ne
 	const view = (await h.todo({ op: "view" })).result;
 	expect(view).toContain("No todo plan.");
 	expect(view).not.toContain("unavailable");
+});
+
+test("a session resumed after everything was done reopens its parent, and a fork of a fork of it keeps the plan", async () => {
+	const source = await sourceWithPlan("Done before the exit");
+	const parent = await parentOf(source.state.session);
+	await source.todo({ op: "done", task: "Done before the exit", message: MESSAGE, evidence: EVIDENCE });
+	await source.end("prompt_input_exit");
+	expect((await show(parent.short_id)).issue.status).toBe("closed");
+	const resumed = processOver(source, { session: source.state.session });
+	await resumed.start();
+	expect((await resumed.todo({ op: "append", items: ["Follow-up after the exit"] })).isError).toBeUndefined();
+	expect((await show(parent.short_id)).issue.status).toBe("open");
+	const first = processOver(resumed);
+	await first.start();
+	const second = processOver(first);
+	await second.start();
+	expect(await viewOf(second)).toContain("Follow-up after the exit");
+	expect(await viewOf(second)).toContain("Done before the exit");
+});
+
+test("a resumed session whose items were all done keeps the issue it was told to plan under", async () => {
+	const source = host();
+	await source.start();
+	const ref = await issue("Epic for a resume");
+	await source.todo({ op: "init", ref, items: ["Done under the epic"] });
+	await source.todo({ op: "done", task: "Done under the epic", message: MESSAGE, evidence: EVIDENCE });
+	await source.end("prompt_input_exit");
+	const resumed = processOver(source, { session: source.state.session });
+	await resumed.start();
+	expect((await resumed.todo({ op: "append", items: ["Follow-up under the epic"] })).isError).toBeUndefined();
+	expect((await show(ref)).children?.map((child: any) => child.title)).toContain("Follow-up under the epic");
 });

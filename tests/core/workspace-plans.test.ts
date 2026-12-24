@@ -178,3 +178,90 @@ test("a plan under a parent named with ref gets no line about another project's 
   await write(a, path.join(other.folder, "a.ts"));
   expect((await call(a, "view")).text).not.toContain("this work is in");
 });
+
+test("init with a ref is refused while the plan has open items, and closes them as replaced with replace: true", async () => {
+  const a = lead();
+  const old = await a.plan(["Left behind"]);
+  const ticket = await ticketRef("The other parent");
+  const refused = await call(a, "init", { ref: ticket, items: ["Under the ticket"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("Left behind");
+  expect((await children(old)).map((c: { status: string }) => c.status)).toEqual(["open"]);
+  expect((await children(ticket))).toEqual([]);
+
+  const moved = await call(a, "init", { ref: ticket, replace: true, items: ["Under the ticket"] });
+  expect(moved.failed, moved.text).toBeFalsy();
+  const [task] = await children(old);
+  expect([task.status, task.closed_reason]).toEqual(["closed", "wontfix"]);
+  expect((await show(old)).issue.status).toBe("closed");
+  expect((await children(ticket)).map((c: { title: string }) => c.title)).toEqual(["Under the ticket"]);
+});
+
+test("a quoted workspace folder names the folder inside the quotes, and a missing one is refused by name", async () => {
+  const other = await otherRepo();
+  const a = lead();
+  const missing = `${other.folder}-typo`;
+  const refused = await call(a, "init", { workspace: missing, items: ["Nowhere"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain(`${missing} does not exist`);
+  const made = await call(a, "init", { workspace: `"${other.folder}"`, items: ["Quoted"] });
+  expect(made.failed, made.text).toBeFalsy();
+  expect(planIn(made.text, other.project)).toBeTruthy();
+});
+
+test("a folder linked after the session found it unlinked gets its plan in the linked project, not a new one", async () => {
+  const folder = path.join(scratch, `late-${unique()}`), project = `wslate${unique()}`;
+  mkdirSync(folder);
+  expect(Bun.spawnSync(["git", "init", "-q"], { cwd: folder }).exitCode).toBe(0);
+  const a = lead();
+  a.ctx.cwd = folder;
+  await a.view();
+  await kata(["init", "--project", project, "--json"], folder);
+  const made = await call(a, "init", { items: ["After the link"] });
+  expect(made.failed, made.text).toBeFalsy();
+  expect(planIn(made.text, project)).toBeTruthy();
+});
+
+test("init with a ref whose new parent cannot be adopted closes nothing", async () => {
+  const a = lead();
+  const old = await a.plan(["Still mine"]);
+  const ticket = await ticketRef("Unadoptable parent");
+  await kata(["claim", ticket, "--ttl", "1h", "--json"]);
+  fault.refuse = args => args[0] === "assign" ? { code: 1, stdout: "", stderr: "expiry drop refused" } : undefined;
+  try { expect((await call(a, "init", { ref: ticket, replace: true, items: ["Never there"] })).failed).toBeTruthy(); }
+  finally { fault.refuse = undefined; }
+  expect((await children(old)).map((c: { status: string }) => c.status)).toEqual(["open"]);
+});
+
+test("a deleted explicit parent does not block an init with a ref naming another", async () => {
+  const a = lead();
+  const first = await ticketRef("Deleted parent"), next = await ticketRef("Next parent");
+  expect((await call(a, "init", { ref: first, items: ["Under the first"] })).failed).toBeFalsy();
+  await kata(["delete", first, "--force", "--confirm", `DELETE ${first}`, "--json"]);
+  const moved = await call(a, "init", { ref: next, replace: true, items: ["Under the next"] });
+  expect(moved.failed, moved.text).toBeFalsy();
+  expect((await children(next)).map((c: { title: string }) => c.title)).toEqual(["Under the next"]);
+});
+
+test("a workspace that names a file is refused", async () => {
+  const other = await otherRepo();
+  const a = lead();
+  const file = path.join(other.folder, ".kata.toml");
+  const refused = await call(a, "init", { workspace: file, items: ["In a file"] });
+  expect(refused.text).toContain(`${file} is a file`);
+});
+
+test("a folder linked mid-session gets the plan although a default project is set", async () => {
+  const folder = path.join(scratch, `default-${unique()}`), project = `wsdefault${unique()}`;
+  mkdirSync(folder);
+  expect(Bun.spawnSync(["git", "init", "-q"], { cwd: folder }).exitCode).toBe(0);
+  process.env.KATA_DEFAULT_PROJECT = PROJECT;
+  try {
+    const a = lead();
+    a.ctx.cwd = folder;
+    await a.view();
+    await kata(["init", "--project", project, "--json"], folder);
+    const made = await call(a, "init", { items: ["After the link"] });
+    expect(planIn(made.text, project)).toBeTruthy();
+  } finally { delete process.env.KATA_DEFAULT_PROJECT; }
+});

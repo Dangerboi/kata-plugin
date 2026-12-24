@@ -1,6 +1,6 @@
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
@@ -335,6 +335,8 @@ export interface Delegates {
 	teammateOf(id: string, lead?: string): string;
 	// Every reservation is free again: the lead's turn is over.
 	releaseAll(): void;
+	// A project was renamed in Kata: the records follow their refs.
+	renamePlan(moved: (ref: string) => string): void;
 	// The calls whose reservations stand, for a host that saves them (each of its processes starts with none): what `restorePending` takes back.
 	pending(): PendingSpawn[];
 	// The calls a past process left, no older than `keepMs`. They hold nothing until `replay` puts them back in force.
@@ -542,12 +544,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const missing = new Set<string>();
 	// A ref Kata has no issue for, that the text does not mark as its task, is read as text and added to `unresolved` for the caller to tell the lead once the spawn is accepted.
 	// Context refs are not read: a delegate told to read one Kata lacks hears so from Kata, and reading each would cost every spawn a Kata call per ref.
-	async function resolveChecked(job: Job, text: string, src: Source, held: Held, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, leadImplicit: boolean | undefined, leadSession: string | undefined, unresolved: Set<string>, run?: string): Promise<Resolved> {
+	async function resolveChecked(job: Job, text: string, src: Source, held: Held, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, leadImplicit: boolean | undefined, leadSession: string | undefined, unresolved: Set<string>, run?: string, sameCall?: ReadonlySet<string>): Promise<Resolved> {
 		const ignore = new Set<string>(), present = new Set<string>();
 		for (;;) {
 			let found: Resolved;
 			try {
-				found = resolveSpawn(text, src, held, projects, which, env.wording, ignore, env.workflow && run !== undefined ? ref => held.get(ref) === run : undefined);
+				found = resolveSpawn(text, src, held, projects, which, env.wording, ignore, env.workflow && run !== undefined ? ref => held.get(ref) === run : undefined, sameCall);
 				if (found.ticket && found.ref) await reserve(job, found, which, src.workspace, leadTeammate, leadImplicit, leadSession, text);
 			} catch (error) {
 				if (!(error instanceof Refusal)) throw error;
@@ -594,14 +596,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const held = taken(undefined, call);
 				const projects = await env.kata.projectNames(job, src.workspace);
 				const reserved: Reservation[] = [];
+				const sameCall = new Set<string>();
 				const unresolved = new Set<string>();
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
 					// A local plan's own tasks have no issue to reserve: a spawn naming one is decided when its delegate starts.
-					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, scope.leadImplicit, scope.leadSession, unresolved, scope.run);
+					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, scope.leadImplicit, scope.leadSession, unresolved, scope.run, sameCall);
 					if (wait) { reserved.push({ wait: true }); continue; }
 					if (found.blocked) found.blocked.workspace = src.workspace;
-					if (found.ref) { held.set(found.ref, scope.run); if (scope.run !== undefined) found.run = scope.run; }
+					if (found.ref) { held.set(found.ref, scope.run); sameCall.add(found.ref); if (scope.run !== undefined) found.run = scope.run; }
 					reserved.push(found);
 				}
 				// Told only once every text passed: a refused call ran nothing to tell about.
@@ -1748,6 +1751,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		agent: delegate => { const r = resolve(delegate); return r && viewOf(r); },
 		agentOf: ctx => { const r = env.store.of(ctx); return r && viewOf(r); },
 		teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
+		renamePlan(moved) { for (const r of env.store.records()) env.store.put(renameRefs(r, moved)); },
 		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); answered.clear(); },
 		async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end }, within = NO_JOB) {
 			const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };

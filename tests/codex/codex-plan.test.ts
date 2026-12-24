@@ -3,6 +3,7 @@ import { rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { EVIDENCE, MESSAGE } from "../support/kata-fixture";
 import { codexReal, E, hook, planFixture, statusFixture, contextOf } from "./codex-host";
 
 // The plan mirrored into real Kata, the output schemas, warnings, and what each hook sends of the rules and plan.
@@ -204,4 +205,56 @@ test("Codex carries the rendered plan after an accepted update_plan, and again a
   run(E.bashPost({ tool_use_id: "exec-2", tool_input: { command }, tool_response: closed.stdout }));
   expect(contextOf(run(E.prompt({ prompt: "Continue" })).stdout)).toContain(`[x] Count the files (${ref})`);
   expect(run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+});
+
+test("a forked Codex session, and a fork of that fork, work on the source's plan: a finished step sent again is not refused or made again", { timeout: 90000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-fork");
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const run = (session: string, event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  const issues = async () => (await real.run(["list", "--status", "all", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter((line: string) => line.includes("before the fork") && !line.includes("Todo plan:"));
+  const post = (session: string, plan: { step: string; status: string }[]) => {
+    const call = { tool_input: { plan }, tool_use_id: `exec-${session}-${plan.length}` };
+    expect(run(session, E.planPre(call)).stdout).toBe("");
+    return contextOf(run(session, E.planPost(call)).stdout);
+  };
+  const step = "Count the files before the fork";
+  const ref = /\((codextest#[a-z0-9]+)\)/.exec(post("fork-source", [{ step, status: "in_progress" }]))![1]!;
+  expect((await real.run(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e])], root, undefined, env)).code).toBe(0);
+  post("fork-source", [{ step, status: "completed" }]);
+  const recorded = readFileSync(path.join(import.meta.dir, "fixtures/0.179.0/fork-rollout.jsonl"), "utf8").split("\n")[0]!;
+  let source = "fork-source";
+  const plan = [{ step, status: "completed" }];
+  for (const fork of ["fork-one", "fork-two"]) {
+    const first = JSON.parse(recorded);
+    first.payload.id = first.payload.session_id = fork;
+    first.payload.forked_from_id = source;
+    const transcript = path.join(root, `${fork}.jsonl`);
+    writeFileSync(transcript, `${JSON.stringify(first)}\n`);
+    run(fork, E.start({ source: "fork", transcript_path: transcript }));
+    plan.push({ step: `Added by ${fork} before the fork`, status: "pending" });
+    post(fork, plan);
+    source = fork;
+  }
+  expect((await issues()).filter(line => line.includes(step))).toHaveLength(1);
+});
+
+test("a Codex session resumed after its finished plan closed puts the next step under the same parent", { timeout: 90000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-resume-parent");
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "resume-parent", cwd: root });
+  const post = (plan: { step: string; status: string }[]) => {
+    const call = { tool_input: { plan }, tool_use_id: `exec-resume-${plan.length}` };
+    run(E.planPre(call));
+    return contextOf(run(E.planPost(call)).stdout);
+  };
+  const step = "Count the files before the resume";
+  run(E.start());
+  const ref = /\((codextest#[a-z0-9]+)\)/.exec(post([{ step, status: "in_progress" }]))![1]!;
+  expect((await real.run(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e])], root, undefined, env)).code).toBe(0);
+  post([{ step, status: "completed" }]);
+  run(E.end());
+  run(E.resume());
+  post([{ step, status: "completed" }, { step: "Added after the resume", status: "pending" }]);
+  const parents = (await real.run(["list", "--status", "all", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter((line: string) => line.includes(`Todo plan: ${step}`));
+  expect(parents).toHaveLength(1);
 });

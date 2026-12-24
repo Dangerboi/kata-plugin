@@ -229,7 +229,7 @@ for (const type of ["session.execution.succeeded", "session.execution.failed", "
 }
 
 for (const type of ["session.deleted", "session.archived"]) {
-	test(`${type} closes the automatic parent from its children's evidence and forgets the session`, async () => {
+	test(`${type} closes the automatic parent from its children's evidence, and only an archived session stays saved`, async () => {
 		process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
 		const { host, id } = await startLead();
 		await write(host, id, todos(["Only item", "in_progress"]));
@@ -243,6 +243,7 @@ for (const type of ["session.deleted", "session.archived"]) {
 		expect(parent.closed_reason).toBe("done");
 		const close = (await closeEvents()).find(e => e.issue_uid === parent.uid);
 		expect(close.payload.transcript).toMatchObject({ agent: "opencode", session_id: id });
+		// Neither a forgotten session nor one kept only for a resume is asked about at setup.
 		expect(await resumes(host, id)).toBe(false);
 	});
 }
@@ -1119,4 +1120,70 @@ test("a claim moves a finished plan: the whole list resent keeps its finished it
 	const again = await write(host, id, todos(["New step", "pending"]));
 	expect(again.status, again.text).toBe("completed");
 	expect((await childrenOf(parent)).map(c => c.title)).toEqual(["Old step"]);
+});
+
+test("a ref or workspace on a later todowrite is said to be ignored, naming the parent the plan keeps", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Build it", "pending"]));
+	const parent = qref(await parentOf(id));
+	const ref = await ticketRef("Asked for late");
+	const later = await write(host, id, { ...todos(["Build it", "pending"]), ref, workspace: cwd });
+	expect(later.status, later.text).toBe("completed");
+	expect(later.text).toContain("ref and workspace ignored");
+	expect(later.text).toContain(`The plan stays under ${parent}`);
+	expect((await write(host, id, { ...todos(["Build it", "pending"]), ref: parent })).text).not.toContain("ignored");
+});
+
+test("an unarchived session whose items were all done, and a fork of a fork of it, keep its parent and finished items", async () => {
+	const { host, id, session } = await startLead();
+	await write(host, id, todos(["Done before the archive", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	await write(host, id, todos({ content: "Done before the archive", status: "completed", message, evidence }));
+	session.archived = Date.now();
+	await host.emit("session.archived", { sessionID: id });
+	expect((await show(ref)).issue.status).toBe("closed");
+	const again = await restart(host);
+	session.archived = undefined;
+	const first = again.createSession({ id: `${id}-fork`, fork: { sessionID: id } }).id;
+	const second = again.createSession({ id: `${id}-fork-fork`, fork: { sessionID: first } }).id;
+	const forked = await write(again, second, todos(["Done before the archive", "completed"], ["Added by the second fork", "pending"]));
+	expect(forked.status, forked.text).toBe("completed");
+	const resumed = await write(again, id, todos(["Done before the archive", "completed"], ["Added by the second fork", "pending"], ["Added after the resume", "pending"]));
+	expect(resumed.status, resumed.text).toBe("completed");
+	expect((await show(ref)).issue.status).toBe("open");
+	expect((await childrenOf(ref)).map((c: any) => c.title)).toContain("Added after the resume");
+});
+
+test("a setup removes a finished archived session past its keep time, and keeps a recent one", async () => {
+	const { host, id, session } = await startLead();
+	const other = newSession(host);
+	const now = Date.now;
+	for (const [at, held, title] of [[now() - 40 * 86_400_000, session, "Finished long ago"], [now(), other, "Finished just now"]] as const) {
+		await write(host, held.id, todos([title, "in_progress"]));
+		await write(host, held.id, todos({ content: title, status: "completed", message, evidence }));
+		held.archived = now();
+		Date.now = () => at;
+		try { await host.emit("session.archived", { sessionID: held.id }); }
+		finally { Date.now = now; }
+	}
+	const again = await restart(host);
+	await again.shutdown();
+	const third = await restart(again);
+	session.archived = other.archived = undefined;
+	expect((await third.context(id)).system.join()).not.toContain("Finished long ago");
+	expect((await third.context(other.id)).system.join()).toContain("Finished just now");
+});
+
+test("a resumed session whose items were all done keeps the issue it was told to plan under", async () => {
+	const { host, id, session } = await startLead();
+	const ref = await ticketRef("Epic for a resume");
+	await write(host, id, { ...todos(["Done under the epic", "in_progress"]), ref });
+	await write(host, id, todos({ content: "Done under the epic", status: "completed", message, evidence }));
+	session.archived = Date.now();
+	await host.emit("session.archived", { sessionID: id });
+	const again = await restart(host);
+	session.archived = undefined;
+	const more = await write(again, id, todos(["Done under the epic", "completed"], ["Follow-up under the epic", "pending"]));
+	expect(more.status, more.text).toBe("completed");
+	expect((await childrenOf(ref)).map((c: any) => c.title)).toContain("Follow-up under the epic");
 });

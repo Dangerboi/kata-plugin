@@ -1,0 +1,9 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000020",
+  "transcript_path": "/work/codex/sessions/2026/12/24/rollout-2026-12-24T01-14-18-00000000-0000-4000-8000-000000000020.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "SessionStart",
+  "model": "gpt-6-luna",
+  "permission_mode": "default",
+  "source": "fork"
+}

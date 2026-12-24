@@ -385,3 +385,20 @@ test("an item completed while Kata was down is replayed once, stays open for its
     expect((await childrenOf(c.id)).map(child => [child.title, child.status])).toEqual([["Count files", "open"]]);
   });
 });
+
+test("after everything was done, another item goes under the same parent, and a finished one sent reworded is answered with its title", async () => {
+  const c = await planned("- [ ] Count files\n");
+  const ref = await planRef(c.id, "Count files");
+  await close(ref);
+  await written(c, writeTask(c, "- [x] Count files\n"), "- [x] Count files\n", "Updated file.");
+  await c.event("Stop", stop());
+  const [parent] = await sessionParents("antigravity", c.id, true);
+  const annotated = await writeTask(c, "- [x] Count files (7 entries)\n").pre() as { decision: string; reason: string };
+  expect(annotated.decision).toBe("deny");
+  expect(annotated.reason).toContain('send "Count files"');
+  const next = "- [x] Count files\n- [ ] Write summary\n";
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const after = await sessionParents("antigravity", c.id, true);
+  expect(after.map((p: any) => p.short_id)).toEqual([parent.short_id]);
+  expect(after[0].status).toBe("open");
+});

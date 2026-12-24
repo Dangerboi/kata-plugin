@@ -122,7 +122,7 @@ export const storedButNotApplied = (stopped: Refusal): string => stopped.stage =
 
 type GateResult = Refusal | { text: string };
 
-type Checked = Refusal | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[] };
+type Checked = Refusal | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[]; gone?: string[] };
 
 async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
 	const result = await planner.todo("view", {}, job, true);
@@ -136,14 +136,18 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 		const task = item.status === "completed" ? groups.get(item.content)?.find(t => OPEN.has(t.status) && t.reopened && !t.owner) : undefined;
 		return task ? [[item.content, listItemReopenedClose(item.content, task.ref ?? "<ref>")] as const] : [];
 	}));
+	const tracked = !!result.view?.parent && !result.view.local;
+	// An item whose issue left the plan is no new item to the checks: the diff writes nothing for it.
+	const gone = (content: string) => tracked && accepted.has(content) && !groups.has(content) && !planner.past().has(content);
 	const checked = items.map(item => reopened.has(item.content) ? { ...item, status: "pending" as const } : item);
-	const { previous, next } = phasesOf(plan, checked);
+	const held = checked.filter(item => !gone(item.content));
+	const { previous, next } = phasesOf(plan, held);
 	const refused = await planner.refusal(previous, next, job);
-	const problems = [...reopened.values(), ...dshProblems(plan, accepted, checked, !!result.view?.local, !!refused), ...refused ? [refused] : []];
+	const problems = [...reopened.values(), ...dshProblems(plan, accepted, held, !!result.view?.local, !!refused), ...refused ? [refused] : []];
 	if (problems.length) return { refusal: listRefusal(problems, planTail(plan)), stage: "check" };
-	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING, undefined, planner.past());
+	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING, undefined, planner.past(), tracked);
 	if ("refusal" in diff) return { refusal: listRefusal(diff.problems, planTail(plan)), stage: "check" };
-	return { result, accepted, hasPlan, ops: diff.ops };
+	return { result, accepted, hasPlan, ops: diff.ops, gone: diff.gone };
 }
 
 export function checkList(planner: Planner, items: Item[]): Promise<Refusal | undefined> {
@@ -159,7 +163,7 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 		const checked = await check(planner, job, items);
 		if ("refusal" in checked) return checked;
 		const written = await applyList({
-			planner, job, items, result: checked.result, ops: checked.ops, accepted: checked.accepted, init: checked.hasPlan ? undefined : true as const,
+			planner, job, items, result: checked.result, ops: checked.ops, gone: checked.gone, accepted: checked.accepted, init: checked.hasPlan ? undefined : true as const,
 			coreOp: (op, init) => coreOp(op, !!init),
 			stay: listStays("subagent"),
 			tail: planTail,

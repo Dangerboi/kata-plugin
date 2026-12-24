@@ -32,7 +32,7 @@ export type ChildLead = { sessionId: string; workspace: string; teammate: string
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; prs?: string[]; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string; delegated?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; prs?: string[]; reopened?: true; held?: string; delegate?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string; delegated?: true }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did
@@ -179,6 +179,8 @@ export interface TodoApi {
 	park(ctx: HostContext, task: string, options: { within: Job }): Promise<TodoResult>;
 	// What the plan held before it moved to another parent, by content; `true`: left open there. A whole-list host's diff leaves these out (see `diffTodoList`).
 	past(): ReadonlyMap<string, boolean>;
+	// The ticket each of `contents` names, by content, those that name none left out. Only the core knows every project's name.
+	ticketRefs(ctx: HostContext, contents: readonly string[]): Promise<ReadonlyMap<string, string>>;
 	// Runs `fn` as one job of this session: the todo calls and delegate checks `fn` makes run in it one after another, share its Kata reads until a write, and no delegate event,
 	// timer or other call runs between them. For a host whose one tool call is several todo calls (OpenCode's todowrite).
 	batch<T>(ctx: HostContext, fn: (job: Job) => Promise<T>): Promise<T>;

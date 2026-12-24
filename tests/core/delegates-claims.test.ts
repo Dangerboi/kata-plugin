@@ -558,7 +558,7 @@ test("a qualified success line proves a bare claim whose twin is qualified for a
   const a = lead(); const { ref } = await leadClaim(a, "Build the qualified twin widget");
   await kata(["claim", ref, "--ttl", "3h", "--json"]);
   const short = shortOf(ref);
-  await textOnly(a, `kata claim other#${short} --json; kata claim ${short} --ttl 3h --json`, `ERR claim not_found: no such issue\n${JSON.stringify({ kata_api_version: 1, issue: { short_id: short, qualified_id: ref, status: "open" } })}\n`);
+  await textOnly(a, `kata claim other#${short} --json; kata claim ${short} --ttl 3h --json`, `ERR claim not_found: no such issue\n${JSON.stringify({ kata_api_version: 1, issue: { short_id: short, qualified_id: ref, status: "open" }, changed: true })}\n`);
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
 });
 

@@ -314,7 +314,7 @@ export function createOwed(saved: readonly Owed[] | undefined, now: () => number
 }
 
 // What every file-backed host saves for a session; the host adds fields of its own.
-export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[]; interrupted?: InterruptedUpdate };
+export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[]; interrupted?: InterruptedUpdate; forkOf?: string };
 
 type CoreArgs = Parameters<typeof createKataCore>;
 type FileCoreInit = {
@@ -363,7 +363,7 @@ export function fileCore(init: FileCoreInit): FileCore {
 	return {
 		root, log, records, owed, debug,
 		contextOf(at) {
-			return hostContext({ cwd: at.cwd, id: at.id, entries: () => log.entries, ...(at.delegate ? { delegate: at.delegate } : { ui: { notify: (message: string, level?: string) => owed.owe(message, level) } }) });
+			return hostContext({ cwd: at.cwd, id: at.id, entries: () => log.entries, header: () => state.forkOf && !at.delegate ? { parentSession: state.forkOf } : undefined, ...(at.delegate ? { delegate: at.delegate } : { ui: { notify: (message: string, level?: string) => owed.owe(message, level) } }) });
 		},
 		capture(entries) {
 			state.entries = entries ?? log.entries;

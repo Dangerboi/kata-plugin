@@ -1,4 +1,4 @@
-import { LIMITS } from "../core/limits";
+import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
 import { debugTo, waitAtMost } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 import { createLead, type Fate, type Lead } from "./lead";
@@ -69,6 +69,8 @@ interface SessionEvent {
 interface SessionInfo {
 	id: string;
 	parentID?: string;
+	// The session this one was forked from.
+	forkOf?: string;
 }
 
 interface SeamRegistry {
@@ -96,6 +98,8 @@ interface SeamRegistry {
 // OpenCode's host id: the name its settings and saved entries are read under.
 export const NAMESPACE: HostId = "opencode";
 const MAX_DEPTH = 8;
+// Old saved sessions one setup removes.
+const SWEEP_LIMIT = 5;
 const OTHER: Role = { kind: "other" };
 
 export function createSeam(ctx: HostContext, settings: HostSettings): SeamRegistry {
@@ -116,18 +120,18 @@ export function createSeam(ctx: HostContext, settings: HostSettings): SeamRegist
 		let known = sessions.get(sessionID);
 		if (!known) {
 			known = Promise.resolve(ctx.session.get({ sessionID })).then(
-				session => ({ id: sessionID, ...(typeof session?.parentID === "string" ? { parentID: session.parentID } : {}) }),
+				session => ({ id: sessionID, ...(typeof session?.parentID === "string" ? { parentID: session.parentID } : {}), ...(typeof session?.fork?.sessionID === "string" ? { forkOf: session.fork.sessionID } : {}) }),
 				error => { debug(error); sessions.delete(sessionID); return undefined; });
 			sessions.set(sessionID, known);
 		}
 		return known;
 	}
 
-	function leadFor(id: string, entries?: SavedEntry[]): Lead {
+	function leadFor(id: string, entries?: SavedEntry[], forkOf?: string): Lead {
 		const held = leads.get(id);
 		if (held) return held;
 		const lead: Lead = createLead({
-			id, directory, settings, exec, storage, entries, debug, abandoned: () => abandoned,
+			id, directory, settings, exec, storage, entries, forkOf, debug, abandoned: () => abandoned,
 			fate: () => openCodeSays(id),
 			forget: () => { if (leads.get(id) === lead) leads.delete(id); },
 		});
@@ -140,8 +144,19 @@ export function createSeam(ctx: HostContext, settings: HostSettings): SeamRegist
 		let root = session;
 		for (let depth = 0; root?.parentID !== undefined && depth < MAX_DEPTH; depth++) root = await sessionOf(root.parentID);
 		if (!session || !root || root.parentID !== undefined) return OTHER;
-		const lead = leads.get(root.id) ?? leadFor(root.id, await storage.entries(root.id));
+		const lead = leads.get(root.id) ?? await openLead(root);
 		return roleIn(lead, sessionID);
+	}
+
+	// A fork with nothing saved starts from what its source saved, or the nearest ancestor that saved something.
+	async function openLead(session: SessionInfo): Promise<Lead> {
+		let entries = await storage.entries(session.id);
+		for (let depth = 0, source = session.forkOf; !entries && source && depth < MAX_DEPTH; depth++) {
+			entries = await storage.entries(source);
+			if (entries) await storage.accept(session.id, await storage.accepted(source));
+			else source = (await sessionOf(source))?.forkOf;
+		}
+		return leadFor(session.id, entries, session.forkOf);
 	}
 
 	const roleIn = (lead: Lead, sessionID: string): Role =>
@@ -238,7 +253,14 @@ export function createSeam(ctx: HostContext, settings: HostSettings): SeamRegist
 		},
 		resumeSaved() {
 			resuming = (async () => {
-				await Promise.all((await storage.leads()).map(({ id, entries }) => resumeOne(id, entries).catch(debug)));
+				const expired = Date.now() - SESSION_KEEP_DAYS * 86_400_000, old: string[] = [];
+				await Promise.all((await storage.leads()).map(async ({ id, entries }) => {
+					// A record kept only for a resume owes nothing: OpenCode is not asked about it, and it goes once it is old.
+					const at = await storage.endedAt(id);
+					if (at === undefined || await storage.ended(id)) await resumeOne(id, entries);
+					else if (at < expired) old.push(id);
+				}).map(one => one.catch(debug)));
+				for (const id of old.slice(0, SWEEP_LIMIT)) if (!leads.has(id)) await storage.clear(id).catch(debug);
 			})().catch(debug);
 		},
 		abandon() { abandoned = true; },

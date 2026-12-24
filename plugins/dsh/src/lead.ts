@@ -1,12 +1,13 @@
 import { nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import type { SavedEntry } from "../core/host-types";
+import { resumesWork, savedSnapshot } from "../core/saved-state";
 import { PLUGIN_VERSION } from "../core/version";
 import { entryLog } from "../core/host-session";
 import { digest } from "../core/model";
 import { createPlanLead, type KataExec, type PlanLead, type Planner as BasePlanner } from "../core/plan-lead";
 import { describe, unsavedRun, type RawEnd, type StoredDelegate } from "../core/delegate-record";
 import type { HostSettings } from "../core/settings";
-import type { LeadStore, SavedLead } from "./host";
+import { NAMESPACE, type LeadStore, type SavedLead } from "./host";
 import { WORDING } from "./host-wording";
 import type { Reporter } from "./report";
 
@@ -19,7 +20,7 @@ export type Planner = BasePlanner & Accepting;
 // dsh runs a lead and its subagents in one process, so each lead has its own core and saved record (see host.ts SavedLead).
 export interface Lead extends PlanLead<Accepting>, Accepting {
 	readonly directory: string;
-	// The session went away (`agent/disposed`): it ends as a session that may be resumed; what the core must keep stays saved, flagged as ended, else its record is removed.
+	// The session went away (`agent/disposed`): it ends as a session that may be resumed; what the core must keep stays saved, flagged as ended, else it is removed unless a resume needs it (see `resumesWork`).
 	// It is marked as ending first, so a process that dies meanwhile leaves a record the next start finishes. A subagent's end not recorded yet keeps the record.
 	end(): Promise<void>;
 	// The plugin is going away while dsh keeps the session running (a config edit or reload): the session is not ended, so its delegates and plan carry on in the next instance, which takes it up as a resume.
@@ -130,7 +131,8 @@ export function createLead(deps: LeadDeps): Lead {
 				const keep = await core.session.end(ctx, { resumable: true });
 				await log.settled();
 				// Only a record that no work keeps gets a date to be removed by: open tasks, an owed close, an unrecorded end and a local plan stay.
-				if (keep || standing() || saved.ends) { saved.ended = true; saved.endedAt = keep || saved.ends ? undefined : Date.now(); delete saved.ending; await persist(); }
+				// One a resume needs stays until that date; with nothing owed, no start ends it again.
+				if (keep || standing() || saved.ends || resumesWork(savedSnapshot(saved.entries, NAMESPACE))) { saved.ended = true; saved.endedAt = keep || saved.ends ? undefined : Date.now(); delete saved.ending; await persist(); }
 				else await store.delete(id);
 			} finally {
 				// Kept or not, this lead is done, even when a save failed: a resume, like the next start's sweep, builds a fresh one that starts its session.

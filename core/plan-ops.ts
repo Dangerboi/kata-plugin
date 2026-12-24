@@ -13,7 +13,7 @@ import { messageOf, type PathOps, type Platform } from "./platform";
 import { hasRef, projectOf, type Reading } from "./refs";
 import { WORKING, type Status } from "./status";
 import type { TODO_OPS } from "./todo-tool";
-import { BODY_NO_AUTO_PARENT, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, parentQuestionLine, planParentBody, replacedByPlanMessage, blockNoteBody, questionStandsLine, replacedNoteBody, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine } from "./wording";
+import { BODY_NO_AUTO_PARENT, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, parentQuestionLine, planParentBody, replacedByPlanMessage, blockNoteBody, questionStandsLine, replacedNoteBody, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine, workspaceMissingLine, workspaceNotFolderLine, type Lookalike } from "./wording";
 
 // What one `todo` op takes: the tool's input (`TODO_SCHEMA`), checked before it gets here.
 export type PlanParams = {
@@ -25,13 +25,16 @@ export type PlanParams = {
 // What establishing the plan parent reads of a call: the init's or append's own fields, or, with `list` naming only phases, a caller that makes the parent for items it has yet to add.
 // `delegated`: a delegate is about to need a parent. `claimed`: an issue the lead's shell claimed may become it.
 // `list`, `items`, `task`: the first plan task titles a parent that gets no message.
-export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace" | "items" | "task"> & { list?: { phase: string; items?: string[] }[]; delegated?: boolean; claimed?: boolean; replayed?: boolean };
+export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace" | "items" | "task"> & { list?: { phase: string; items?: string[] }[]; delegated?: boolean; claimed?: boolean; replayed?: boolean; /** Runs once an explicit parent is checked, before the plan takes it. */ beforeBind?: () => Promise<void> };
 export type PlanFolder = { folder: string; project: string };
-export type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
+// The fields after `uid` come with Kata 0.28.0.
+export type Candidate = { short_id: string; qualified_id: string; title: string; uid: string; exact_title?: boolean; status?: "open" | "closed"; labels?: KataIssue["labels"]; metadata?: Record<string, unknown> };
+// Picks, of the issues Kata found alike, those the lead is to hear of.
+export type LookalikeFilter = (candidates: Candidate[]) => Promise<Lookalike[]>;
 // `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
-// `candidates`: the issues Kata found alike when the create was made (a plan task's; a replay answers by key before Kata looks for look-alikes).
+// `alike`: the look-alikes picked when the create was made (a replay answers by key before Kata looks for any).
 // `replayed`: Kata answered with the key's first create (`original_event`), so this call wrote nothing.
-export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; candidates?: Candidate[] };
+export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; alike?: Lookalike[] };
 
 export const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 // Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue, and a refused one gets none).
@@ -82,6 +85,8 @@ export interface OwnPlanOps {
 	newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined>;
 	planFolder(params: Pick<PlanParams, "workspace" | "ref">, ctx: HostContext): Promise<PlanFolder & { moves: boolean }>;
 	movePlan(job: Job, ctx: HostContext, request: ParentRequest, to: PlanFolder, left?: Task[]): Promise<string | undefined>;
+	// Closes the automatic parent the plan left, when it holds no work.
+	retireLeft(job: Job, old: string, workspace: string, by: string): Promise<void>;
 }
 
 // The primitives the engine defines itself, as it hands them to the mirror.
@@ -122,13 +127,15 @@ export interface PlanOpsDeps {
 	workspaceProject(cwd: string): Promise<string | undefined>;
 	dropAutoParent(ref: string): void;
 	probedSession(job: Job, ctx: HostContext, local?: boolean, first?: boolean): Promise<Binding | "down" | undefined>;
-	adopt(job: Job, ref: string, ctx: HostContext): Promise<void>;
+	adopt(job: Job, ref: string, ctx: HostContext, workspace?: string, beforeBind?: () => Promise<void>): Promise<void>;
 	adoptClaimed(job: Job, ctx: HostContext): Promise<boolean>;
 	goLocal(ctx: HostContext, body?: string): void;
 	setParent(binding: Binding): void;
 	orForgotten(error: unknown, ref: string): void;
 	destination(job: Job, cwd: string): Promise<{ project?: string; label?: string; register?: boolean }>;
-	keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes?: boolean, bare?: boolean): Promise<Created | { deleted: string; error: unknown }>;
+	keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes?: LookalikeFilter, bare?: boolean): Promise<Created | { deleted: string; error: unknown }>;
+	outsideLookalikes(job: Job, content: string, candidates: Candidate[], cwd: string, pool: Task[]): Promise<Lookalike[]>;
+	tellLookalikes(made: { ref: string; content: string }, alike: Lookalike[], kind?: string): void;
 	remove(job: Job, task: Task, change: Change, cwd: string): Promise<void>;
 	load(job: Job, cwd: string): Promise<KataIssue[]>;
 }
@@ -267,13 +274,13 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
 	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
-	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string): Promise<Created> {
+	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string, lookalikes?: LookalikeFilter): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
 			// A plan parent is made without a teammate: the plan's own items carry the session's.
-			const created = await d.keyedCreate(job, key, args, workspace, false, true);
+			const created = await d.keyedCreate(job, key, args, workspace, lookalikes, true);
 			// A key that replays a closed parent, or a deleted one, hands over to the key derived from that parent, one hop at a time.
 			const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
 			if (past === undefined) return created as Created;
@@ -331,7 +338,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		if (choice.provenance !== "down") d.refuseUnread(job, requested(request));
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
 			state.requestedRef = choice.parent;
-			try { await d.adopt(job, choice.parent, ctx); }
+			try { await d.adopt(job, choice.parent, ctx, undefined, request.beforeBind); }
 			catch (error) { state.bound = false; throw error; }
 		}
 		if (choice.provenance === "down") { d.goLocal(ctx, givenBody(request.body)); return; }
@@ -363,7 +370,9 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		try {
 			// A moved plan's folder names its project in its `.kata.toml`, so Kata reads the project from it.
 			where = moved ? {} : await d.destination(job, cwd);
-			created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`);
+			// Only a title the lead wrote can repeat an issue worth naming; a session's name or a generated one is made whatever it is like.
+			const lookalikes: LookalikeFilter | undefined = !request.delegated && request.message?.trim() ? candidates => d.outsideLookalikes(job, title, candidates, cwd, []) : undefined;
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`, lookalikes);
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (moved || !isUnusable(error)) throw error;
@@ -374,6 +383,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true } }));
 		await beforeBind?.(ref);
 		d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
+		if (created.alike) d.tellLookalikes({ ref, content: title }, created.alike, "new plan parent");
 		return ref;
 	}
 
@@ -382,7 +392,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// a parent the plan must keep fixes it (KATA_REF, a delegate's assignment, an init `ref`, a parent named explicitly), when Kata is unreachable, or when no
 	// `.kata.toml` names a project.
 	async function planFolder(params: Pick<PlanParams, "workspace" | "ref">, ctx: HostContext): Promise<PlanFolder & { moves: boolean }> {
-		const given = typeof params.workspace === "string" ? params.workspace.trim() : "";
+		// A path pasted with its quotes names the folder inside them.
+		const given = typeof params.workspace === "string" ? params.workspace.trim().replace(/^(["'])(.*)\1$/s, "$2") : "";
 		if (!given) throw new Error(WORKSPACE_NEEDS_FOLDER);
 		if (params.ref) throw new Error(INIT_REF_AND_WORKSPACE);
 		const configured = d.configuredRef();
@@ -390,6 +401,10 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		if (fixed) throw new Error(workspaceFixedLine(fixed));
 		if (state.plan.local) throw new Error(WORKSPACE_NEEDS_KATA);
 		const folder = path.resolve(ctx.cwd, d.home(given));
+		// The walk up for a `.kata.toml` would pass a folder that is not there and find the current project's.
+		await d.platform.realpath(folder).catch(() => { throw new Error(workspaceMissingLine(folder)); });
+		// Only a file can be read; from one the walk would reach the current project's `.kata.toml` too.
+		if (await d.platform.readFile(folder).then(() => true, () => false)) throw new Error(workspaceNotFolderLine(folder));
 		const found = await findKataToml(d.platform, folder);
 		const project = found && projectOfToml(found.text);
 		if (!project) throw new Error(noKataTomlLine(folder));
@@ -432,7 +447,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		d.dropAutoParent(old);
 	}
 
-	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, endWait, writeWait, sayStands, settleTicket, reopenTicketStatus, releaseToClose, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
+	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, endWait, writeWait, sayStands, settleTicket, reopenTicketStatus, releaseToClose, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan, retireLeft };
 }
 
 // Everything the mirror and the engine call a plan primitive through.

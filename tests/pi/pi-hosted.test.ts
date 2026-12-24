@@ -124,7 +124,7 @@ test("a later init can replace a parameter-bound parent", async () => {
   const first = await hostedIssue(), next = await hostedIssue();
   const app = await host();
   await app.call({ op: "init", ref: first, items: ["First plan"] });
-  const result = await app.call({ op: "init", ref: next, items: ["Next plan"] });
+  const result = await app.call({ op: "init", ref: next, items: ["Next plan"], replace: true });
   expect(result.details.kata.parent).toBe(next);
   expect((await show(next)).children[0].title).toBe("Next plan");
 });

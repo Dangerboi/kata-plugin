@@ -14,11 +14,13 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `released`: started in Kata but marked by no session (its session released it).
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession). `owner`: who else holds the open item, another actor or a teammate this session may not take over from (see IssueGuard.elsewhere); it has no `holder` then, as no takeover gets past them.
+// `uid`: a ticket item's issue, which a renamed project keeps.
 export type Task = { /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; /** The issue asks for a person (see `asksPerson`). */ asks?: true; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** Every PR it waits on, set only when there are several; the first is `pr` (or `prUrl`). */ prs?: string[]; /** A ticket item's: the PR URLs and wait messages the plugin has written on its ticket for any of its items. */ wrote?: string[]; /** The issue's `work.pr_state` while the task waits on a PR: what some tool recorded, read for notices only. */ prState?: "merged" | "closed"; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 // `body`: an init's, kept by a local plan for the parent its replay makes.
-export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string; body?: string };
+// `uid`: the parent issue's, as last read: a ref names an issue only within its project, the uid names it everywhere.
+export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string; body?: string; uid?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
 export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; prs?: string[] };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
@@ -376,6 +378,12 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the sessions it was taken over from, which may still close it, the workspace it was made from, the parent a plan moved to from it) and its label.
 export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, shared: `${namespace}.shared_sessions`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, moved: `${namespace}.moved_to`, label: `${namespace}-session`, ended: `${namespace}.ended_by`, endedMarks: `${namespace}.ended_marks` });
+// Rewrites, in place, each string of `value` that is a ref `moved` renames. `moved` leaves any other string as it is.
+export function renameRefs<T>(value: T, moved: (ref: string) => string): T {
+	if (typeof value === "string") return moved(value) as T;
+	if (value && typeof value === "object") for (const key of Object.keys(value)) (value as Record<string, unknown>)[key] = renameRefs((value as Record<string, unknown>)[key], moved);
+	return value;
+}
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,

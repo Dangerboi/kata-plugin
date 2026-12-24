@@ -3,6 +3,7 @@ import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type List
 import { applyList, planOf } from "../core/list-apply";
 import { listStays, RULES } from "../core/wording";
 import { PROOF_MIN } from "../core/model";
+import { namesPlanParent } from "../core/plan-parent";
 import { schemaProblem, type Shape } from "../core/todo-tool";
 import type { Planner } from "../core/plan-lead";
 import type { Seam } from "./seam";
@@ -74,18 +75,22 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		if (result.failed) throw new Error(result.text);
 		const hasPlan = !!result.view?.parent || !!result.view?.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
-		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content), planner.past());
+		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content), planner.past(), !!result.view?.parent && !result.view.local);
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
 		const written = await applyList({
-			planner, job, items: todos, result, ops: diff.ops, accepted, init: hasPlan ? undefined : { ref, workspace },
+			planner, job, items: todos, result, ops: diff.ops, gone: diff.gone, accepted, init: hasPlan ? undefined : { ref, workspace },
 			coreOp: (op, init) => coreOp(op, init, takeover),
 			stay: listStays("delegate"),
 			tail: planTail,
 			accept: contents => seam.storage.accept(planner.id, contents),
 		});
 		if (!written.ok) throw new Error(written.message);
-		return { content: written.text, metadata: { todos: listOf(planOf(written.result)), ...(written.result.view?.parent ? { parent: written.result.view?.parent } : {}) } };
+		// Only a plan's first call places it: a later `ref` or `workspace` is said to be ignored, unless the ref names the parent the plan has.
+		const parent = written.result.view?.parent;
+		const ignored = hasPlan ? [...ref && !namesPlanParent(parent, new Set(), ref) ? ["ref"] : [], ...workspace ? ["workspace"] : []] : [];
+		const note = ignored.length ? `\nKata: ${ignored.join(" and ")} ignored: only a session's first todowrite takes it. The plan stays ${parent ? `under ${parent}` : "as it is"}; a new session can start elsewhere.` : "";
+		return { content: written.text + note, metadata: { todos: listOf(planOf(written.result)), ...(written.result.view?.parent ? { parent: written.result.view?.parent } : {}) } };
 	});
 }
 

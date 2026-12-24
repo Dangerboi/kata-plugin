@@ -576,10 +576,23 @@ test("an automatic parent follows a rehomed ref and can be dropped", async () =>
   await closeDone(await create("Only task", { parent }));
   const s = build();
   s.settlement.addAutoParent({ parent: "old#aaaa", workspace: cwd, sessionId: SESSION, auto: true });
-  s.settlement.renamePlan("old#aaaa", parent);
+  s.settlement.renamePlan(ref => ref === "old#aaaa" ? parent : ref);
   expect(s.settlement.snapshot().autoParents.map(b => b.parent)).toEqual([parent]);
   await s.settlement.drain(NO_JOB);
   expect((await show(parent)).issue.status).toBe("closed");
   s.settlement.dropAutoParent(parent);
   expect(s.settlement.snapshot().autoParents).toEqual([]);
+});
+
+test("closes owed and held under a renamed project's old refs follow the new ones", () => {
+  const s = build();
+  const task = { ref: "old#aaaa", content: "A task", phase: "Phase", status: "in_progress" as const, revision: 1 };
+  s.settlement.pendTaskClose(task, "completed", change, cwd, "old#pppp");
+  s.settlement.pendTicketClose("old#tttt", request, cwd);
+  s.held.hold("old#hhhh", cwd, { args: ["close", "old#hhhh", "--done"], holder: "lead", mark: { status: "", teammate: "", agent: "" } });
+  s.settlement.renamePlan(ref => ref.replace(/^old#/, "new#"));
+  const saved = s.settlement.snapshot();
+  expect(saved.retries.map(([ref, pending]) => [ref, pending.task.ref, pending.parent])).toEqual([["new#aaaa", "new#aaaa", "new#pppp"]]);
+  expect(saved.pendingCloses?.map(([ref]) => ref)).toEqual(["new#tttt"]);
+  expect(s.held.entries().map(([ref, held]) => [ref, held.args[1]])).toEqual([["new#hhhh", "new#hhhh"]]);
 });

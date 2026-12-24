@@ -183,7 +183,7 @@ test("an untracked marker of the plan parent is told as nothing once the plan mo
 	const spawned = await h.spawn({ prompt: `task: ${(await sessionParents("claude", h.state.session, true))[0].qualified_id}\nSurvey.`, description: "Stale mark" }, "agent-stale-mark");
 	expect(tagged(spawned.prompt)).toContain("plan parent");
 	const adopted = `${PROJECT}#${await issue("Adopted plan")}`;
-	expect((await h.todo({ op: "init", items: ["Under the adopted parent"], ref: adopted })).isError).toBeUndefined();
+	expect((await h.todo({ op: "init", items: ["Under the adopted parent"], ref: adopted, replace: true })).isError).toBeUndefined();
 	await h.agentCall("agent-stale-mark", "Read", { file_path: "Makefile" });
 	await h.agentTurn("agent-stale-mark", "Done reading.");
 	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("plan parent");
