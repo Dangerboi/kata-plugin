@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
-import { KEYS, PROJECT, pausedClock } from "./claude-fixture";
+import { LIMITS } from "../../plugins/claude-code/core/limits";
+import { KEYS, PROJECT, pausedClock, savedSessions } from "./claude-fixture";
 import { eventually, holdKata, notifyHas } from "../support/kata-fixture";
 import { workflowKata, launch, ran, tagged, view, labelled } from "./claude-workflow-host";
 
 // Workflow agents tracked by default, against a real Kata: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
 const store = workflowKata();
 const { host, show, sh, commentsOf, closesOf, sessionParents, issue, binary, started, itemsOf, itemOfLabel } = store;
+
+const REFUSED = { exitCode: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}\n', isStdoutTruncated: false, isStderrTruncated: false };
+const spawnOfRun = (run: string, index: number, description: string, prompt = "Look around.") => ({ tool_use_id: `toolu_${run}`, workflow: { runId: run, agentIndex: index }, prompt, description });
 
 test("an agent's long label cut inside an emoji drops the whole emoji from its item's title", async () => {
 	const h = await started(), name = "n".repeat(119);
@@ -274,4 +278,172 @@ test("a claim made after some agents spawned adopts the issue: their items move 
 	const retired = (await show(old.short_id)).issue;
 	expect(retired.status).toBe("closed");
 	expect(retired.closed_reason).toBe("superseded");
+});
+
+test("an agent spawned while the items of others are being made waits for no more than the create under way", async () => {
+	const held: (() => void)[] = [], reached = Promise.withResolvers<void>();
+	let holding = false;
+	const h = host({ before: async (argv: string[]) => {
+		if (holding && argv.includes("create")) await new Promise<void>(go => { held.push(go); reached.resolve(); });
+		return undefined;
+	} });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	pausedClock(h.$);
+	holding = true;
+	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_late", i + 1, `read:${i + 1}`), `wf-l${i + 1}`)));
+	await reached.promise;
+	const late = h.spawn(spawnOfRun("wf_late", 13, "read:13"), "wf-l13");
+	// One create answers; the eleven after it stay held.
+	held.shift()!();
+	await late;
+	holding = false;
+	for (const go of held.splice(0)) go();
+	await h.idle();
+	expect((await itemsOf(h)).filter(c => c.title.startsWith("read:"))).toHaveLength(13);
+});
+
+test("a spawn another hook denies after its item's create was sent leaves that item closed as wontfix", async () => {
+	let holding = false;
+	const gate = holdKata(args => holding && args.includes("create"));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	pausedClock(h.$);
+	holding = true;
+	const denied = h.spawn(spawnOfRun("wf_sent", 1, "read:sent"), "wf-sent1", async () => {
+		await gate.entered;
+		return { deny: "refused by another hook" };
+	});
+	await gate.entered;
+	gate.release();
+	await denied;
+	await eventually(async () => (await itemOfLabel(h, "read:sent"))?.closed_reason, "wontfix");
+});
+
+for (const worked of [true, false]) {
+	test(`a process killed while an item is still to be made ${worked ? "makes it at the resume, with the report of the agent" : "leaves none open for an agent that did nothing"}`, async () => {
+		let holding = false;
+		const gate = holdKata(args => holding && args.includes("create"));
+		const h = host({ before: gate.before });
+		await h.start();
+		await h.todo({ op: "init", items: ["Implement parser module"] });
+		pausedClock(h.$);
+		holding = true;
+		await h.spawn(spawnOfRun("wf_kill", 1, "read:kill"), "wf-kill1");
+		await gate.entered;
+		if (worked) {
+			await h.agentCall("wf-kill1", "Read");
+			// The turn's end waits for the item, which the killed process never gets.
+			void h.agentTurn("wf-kill1", "Done before the kill.");
+		}
+		const saved = () => JSON.stringify(savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []);
+		await eventually(async () => saved().includes(worked ? "Done before the kill." : "itemDue"), true);
+		h.cancelTimers();
+		const resumed = host({ store: h.store, held: h.kept(), session: h.state.session });
+		await resumed.start();
+		await resumed.idle();
+		// Whether the create that was cut off landed is not known, so its item is looked up under its key and closed.
+		if (!worked) return void await eventually(async () => (await itemOfLabel(resumed, "read:kill"))?.status, "closed");
+		await eventually(async () => {
+			const item = await itemOfLabel(resumed, "read:kill");
+			return !!item && (await commentsOf(item.qualified_id ?? item.short_id)).some(body => body.includes("Done before the kill."));
+		}, true);
+	});
+}
+
+test("a create Kata refuses when the agent ends leaves its record owed, and the next drain makes the item", async () => {
+	let down = false;
+	const h = host({ before: async (argv: string[]) => down && argv.includes("create") ? REFUSED : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	down = true;
+	await labelled(h, "wf_owe", 1, "read:owed", "wf-owe1");
+	await h.agentCall("wf-owe1", "Read");
+	await h.agentTurn("wf-owe1", "");
+	await h.idle();
+	expect(await itemOfLabel(h, "read:owed")).toBeUndefined();
+	down = false;
+	await h.stop();
+	await eventually(async () => (await itemOfLabel(h, "read:owed"))?.closed_reason, "done");
+});
+
+test("an item Kata answers it cannot make is given up, and the agent's report goes to the plan parent", async () => {
+	const invalid = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","code":"validation","message":"title is not allowed here","exit_code":3}}\n' };
+	let creates = 0;
+	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:never") ? (creates++, invalid) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	await labelled(h, "wf_never", 1, "read:never", "wf-never1");
+	await h.agentCall("wf-never1", "Read");
+	await h.agentTurn("wf-never1", "The parser reads one line at a time.");
+	await h.idle();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	await eventually(async () => (await commentsOf(parent.short_id)).some(body => body.includes("one line at a time")), true);
+	const tried = creates;
+	await h.stop();
+	await h.idle();
+	expect(creates).toBe(tried);
+});
+
+test("a tool call does not wait for the item of an agent whose first create failed", async () => {
+	let failing = false, holding = false;
+	const gate = holdKata(args => holding && args.includes("create"));
+	const h = host({ before: async (argv: string[], init: any) => failing && argv.includes("create") ? REFUSED : gate.before(argv, init) });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	failing = true;
+	await labelled(h, "wf_nw", 1, "read:nowait", "wf-nw1");
+	failing = false;
+	holding = true;
+	pausedClock(h.$);
+	await h.agentCall("wf-nw1", "Read");
+	gate.release();
+	await eventually(async () => (await itemOfLabel(h, "read:nowait"))?.title, "read:nowait");
+});
+
+test("under a closed explicit plan parent no item is made or taken, and the lead is told why", async () => {
+	const h = host();
+	await h.start();
+	const parent = await issue("Closed plan");
+	const command = `kata claim ${parent}`;
+	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
+	await h.todo({ op: "view" });
+	expect((await sh(`kata close ${parent} --wontfix --message "The test abandoned this plan before any agent of the Workflow run was started."`)).code).toBe(0);
+	await labelled(h, "wf_shut", 1, "read:shut", "wf-shut1");
+	await ran(h, "wf-shut1");
+	await h.idle();
+	expect((await sh("kata list --status all --all --json")).stdout).not.toContain("read:shut");
+	expect((await show(parent)).issue.metadata?.[KEYS.subagent]).toBeUndefined();
+	const told = (await view(h)).split("\n").find(line => line.includes(`${parent} is closed`));
+	expect(told).toContain("read:shut");
+});
+
+test("an agent past the run's cap of items is briefed as untracked before it starts", async () => {
+	const limits = LIMITS as { workflowItemsPerRun: number }, cap = limits.workflowItemsPerRun;
+	limits.workflowItemsPerRun = 1;
+	try {
+		const h = await started();
+		await labelled(h, "wf_cap", 1, "read:in", "wf-cap1");
+		const past = await labelled(h, "wf_cap", 2, "read:past", "wf-cap2");
+		expect(tagged(past.prompt)).toContain("no Kata issue");
+	} finally {
+		limits.workflowItemsPerRun = cap;
+	}
+});
+
+test("when the spawn check did not answer, a prompt naming a ticket outside the plan still waits for that assignment", async () => {
+	let failing = false, short = "";
+	const h = host({ before: async (argv: string[]) => {
+		if (!failing || !argv.includes("show") || !argv.some(arg => arg.endsWith(short))) return undefined;
+		failing = false;
+		return REFUSED;
+	} });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	short = await issue("A ticket outside the plan");
+	failing = true;
+	const spawned = await labelled(h, "wf_un", 1, "ticket work", "wf-un1", `Work on ${PROJECT}#${short}.`);
+	expect(failing).toBe(false);
+	expect(tagged(spawned.prompt)).toContain(short);
 });

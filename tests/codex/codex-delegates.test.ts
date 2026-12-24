@@ -339,7 +339,8 @@ test("Codex judges a subagent by the process its latest event ran under", { time
   const h = hooked("moved-lead");
   try {
     h.startUnder(FIRST);
-    h.under({ pid: 600 }, E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata comment demo#ab12 --body x" } }));
+    // A read, judged without the lock: the process it ran under is noted for the prompt's hook to take in.
+    h.under({ pid: 600 }, E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
     h.under({ pid: 600 }, E.prompt({ prompt: "Go on" }));
     expect(h.reviewed()).toBe(false);
   } finally { h.f.close(); }

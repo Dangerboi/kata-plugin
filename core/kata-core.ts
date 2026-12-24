@@ -301,7 +301,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const uiOf = (ctx: HostContext | undefined) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
 	const state = newState(path.resolve(platform.cwd()));
 	let mem = newMemory(), touched = newShell();
-	let queue: Promise<unknown> = Promise.resolve();
+	let queue: Promise<unknown> = Promise.resolve(), queuedJobs = 0;
+	const waitingBackground: { ctx: HostContext | undefined; run: (job: Job) => Promise<void> }[] = [];
 	let warnedFor: string | undefined;
 	let startupChecked = false;
 	let currentId: string | undefined;
@@ -528,12 +529,29 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// Serializes every plan mutation: tool calls, /todo, session reloads and delegate events. `within`: the job of the code that queues this one;
 	// when it is a still-open batch's job, this one joins the batch, and one queued after the batch ended (a timer, a callback) queues as usual.
-	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB): Promise<T> {
+	// `background`: the job starts only when no other job of the queue waits, one at a time, unless `runBackground` runs it first.
+	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB, background = false): Promise<T> {
 		const joined = within.batch?.open ? within.batch : undefined;
+		if (background && !joined) return new Promise<T>((resolve, reject) => {
+			waitingBackground.push({ ctx: within.ctx, run: job => fn(job).then(resolve, reject) });
+			startBackground();
+		});
 		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
 		const settled = run.catch(() => undefined);
-		if (joined) joined.tail = settled; else queue = settled;
+		if (joined) joined.tail = settled;
+		else {
+			queuedJobs++;
+			queue = settled.then(() => { queuedJobs--; startBackground(); });
+		}
 		return run;
+	}
+	function startBackground(): void {
+		const next = queuedJobs ? undefined : waitingBackground.shift();
+		if (next) void serial(next.run, { ...NO_JOB, ctx: next.ctx });
+	}
+	// Run by what must not overtake the background jobs (a session switch, the session's end, `idle`), inside its own job.
+	async function runBackground(job: Job): Promise<void> {
+		for (let next; (next = waitingBackground.shift());) await next.run(job);
 	}
 	// One job that keeps its place in the queue while `fn` queues further jobs (see todo.batch); it ends only when they all have, even one nothing waited for.
 	function batch<T>(ctx: HostContext, fn: (job: QueuedJob) => Promise<T>): Promise<T> {
@@ -3136,6 +3154,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// starts. `session.start` runs it, and so does every other entry of a native host that finds a new main session first (a mirrored list, a guarded call,
 	// `/todo ref`, a prompt: omp may deliver any of them before `session_start`), so the switch is handled once, whichever comes first.
 	async function enterSession(job: Job, ctx: HostContext, begin: Pick<StartOptions, "forked" | "source" | "attention" | "live" | "resumed" | "parkedPrMs"> = {}, opts: BindOptions = {}): Promise<void> {
+		// The items still to be made are of the session being left.
+		await runBackground(job);
 		const id = sid(ctx), explicit = configuredRef();
 		// A switch away from a bound lead ends it; a switch to its own fork hands its tasks on (settleFork).
 		const forkOf = forkSource(ctx);
@@ -4466,6 +4486,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (reason.kind === "reload" && reason.quiet) return;
 		await bounded((async () => {
 			await serial(async job => {
+				await runBackground(job);
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
 				if (main(ctx)) await parentReady(job, ctx);
@@ -4589,6 +4610,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await serial(async job => {
 					if (abandon?.aborted) return;
 					started?.();
+					await runBackground(job);
 					if (!state.bound || state.plan.local || !currentId || sid(ctx) !== currentId) return;
 					await endLead(job).catch(debug);
 				});
@@ -4711,7 +4733,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async idle(ms) {
 				// A bind still in the queue starts its sweep at its end: what runs beside the queue is read once the queue is through.
-				const settled = async () => { await serial(async () => undefined); await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]); };
+				const settled = async () => { await serial(runBackground); await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]); };
 				await bounded(settled(), ms);
 			},
 			async prsChecked(ms) { await bounded(serial(async () => undefined).then(() => Promise.all(sweeping)), ms); },

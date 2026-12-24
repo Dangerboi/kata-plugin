@@ -1,4 +1,4 @@
-import { noteTurn, notesFlag, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
+import { noteTurn, notesFlag, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, noteRan, mcpSource, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -317,8 +317,8 @@ async function run() {
       try {
         const rewritten = await core.shell.route(ctx, command, { cwd: event.cwd || process.cwd(), ...(agentId ? { delegate: agentId, lead: rootId } : {}) });
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
-        // A subagent's flag the route noted is lost unless it is saved: that call stays refused until it is.
-        judged = !agentId || !notesFlag(command, event.cwd || process.cwd());
+        unsavedFlag = !!agentId && notesFlag(command, event.cwd || process.cwd());
+        judged = !unsavedFlag;
       } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
     });
     return;
@@ -339,11 +339,7 @@ async function run() {
 
   if (name === "PostToolUse" && mcpVerb(tool)) {
     await withCore(event, async (core, ctx, _state, _save, root) => {
-      // A reply that is not an object is an error as plain text: it carries no structure, so it never shows a server's shape, but a refusal that names `teammate` still teaches.
-      const reply = event.tool_response, response = asObject(reply);
-      const source = typeof reply === "string"
-        ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: true }
-        : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
+      const source = mcpSource(event.tool_response);
       // Any caller's result shows what its server answers with.
       root.mcp.learn(tool, source);
       // One deadline for the result's waits, the idle wait and the kept claim's pin wait: what the hook has left when it starts, short of what saving and ending need.
@@ -486,9 +482,12 @@ const refusal = (why: string) => `${reservesSpawn() && !progress.reserved ? "Kat
 const failSafe = () => name === "PreToolUse" && guarded()
   ? specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: `${refusal("Kata hook ran out of time or failed")} ${stopped()}; ${RETRY()}` })
   : undefined;
-// `judged`: the command passed its checks and only the save is left, so a deadline there does not refuse it.
-let decided = false, finished = false, judged = false;
-const standing = () => output ?? (decided || judged ? undefined : failSafe());
+// `judged`: the command passed its checks and only the save is left, so neither a deadline there nor a save that fails refuses it.
+// `unsavedFlag`: a subagent's flag the route noted is lost unless it is saved, so until the hook has run through, its call is refused, rewritten or not.
+let decided = false, finished = false, judged = false, unsavedFlag = false;
+const standing = () => decided ? output : unsavedFlag ? failSafe() : output ?? (judged ? undefined : failSafe());
+// The save that would have recorded a subagent's tool use may be lost: it is noted for the session's next hook, as a use judged without the lock is.
+const keepUse = async (): Promise<void> => { if (judged && agentId) await noteRan(rootId, agentId).catch(() => undefined); };
 
 // Prints the standing answer and ends the process once it has been written: an empty write does not wait for earlier output, so the exit waits on the answer's own write.
 async function finish(late: boolean, failure?: string): Promise<void> {
@@ -506,6 +505,7 @@ async function finish(late: boolean, failure?: string): Promise<void> {
     // A stop cut off before its report was applied leaves it for the session's next hook, lock-free.
     if (await keepStop()) notes.push(`kata-codex: the ${name} hook's report is kept for the session's next hook.\n`);
     await keepAccepted();
+    await keepUse();
     notes.push(failure !== undefined
       ? `kata-codex: the ${name} hook failed: ${failure}; it tried to save what it had changed.\n`
       : `kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);
@@ -530,7 +530,10 @@ try {
 }
 catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  if (name === "PreToolUse" && guarded()) {
+  if (judged) {
+    await keepUse();
+    notes.push(`kata-codex: the ${name} hook for ${tool} failed after its checks: ${message}\n`);
+  } else if (name === "PreToolUse" && guarded()) {
     // The lock wait and the failures after it are told apart in the answer; the error's own text goes to stderr only.
     if (error instanceof LockTimeout) deny(`${refusal("Kata hook could not run")}: another Kata hook held this session's lock for ${Math.round(Date.now() - progress.lockFrom)} ms; ${RETRY()}`);
     else deny(`${refusal("Kata hook ran out of time or failed")} ${stopped()}; ${RETRY()}`);

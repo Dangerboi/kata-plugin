@@ -105,12 +105,40 @@ export function movesActor(command: string): boolean {
 // The value an assignment word gives `name` with a plain `=`, or undefined (another name, or an append `+=`, which keeps what is set).
 const plainValue = (word: ShellWord, name: string) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
 
-// The Kata verbs that only read.
-export const READ_VERBS: ReadonlySet<string> = new Set(["show", "list", "search", "next"]);
-// What runs its operands, or text the lexer does not read, so a Kata call there is not seen.
-const RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "xargs", "sudo", "doas", "su", "ssh", "parallel", "watch", "nice", "ionice", "setsid", "stdbuf", "flock", "chronic", "script", "trap", "alias", "coproc", "builtin"]);
-const INTERPRETERS = /^(?:python[\d.]*|node|bun|deno|perl|ruby|php)$/;
-const FINDERS = new Set(["find", "fd", "fdfind"]);
+// The Kata verbs Kata documents as pure reads.
+export const READ_VERBS: ReadonlySet<string> = new Set(["show", "list", "search", "next", "ready", "brief", "status", "whoami", "labels", "inbox", "digest", "events", "audit", "wait", "health", "version", "help", "quickstart", "cli"]);
+// The only other programs a command that names Kata may run and still surely write nothing to it: readers and builtins, by their bare names, and the words that only close or head a shell construct.
+const READERS = new Set(["cd", "pwd", "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "sed", "jq", "echo", "printf", "test", "[", "[[", "true", "false", "which", "git", "for", "fi", "done", "}", "esac"]);
+const GIT_READS = new Set(["status", "log", "diff", "show"]);
+// Variables that change what a reader runs.
+const EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
+// A `sed` command that only prints, deletes, quits or substitutes (no `e` or `w`, as a command or a flag), behind at most an address or a range.
+const SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
+const SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
+function sedReads(args: ShellWord[]): boolean {
+	const scripts: string[] = [];
+	let script: string | undefined, explicit = false;
+	for (let n = 0; n < args.length; n++) {
+		const { value } = args[n];
+		if (/^-[nErsuz]*e$/.test(value)) { explicit = true; scripts.push(args[++n]?.value ?? ""); }
+		else if (/^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended)$/.test(value)) continue;
+		else if (value.startsWith("-") && value !== "-") return false;
+		else script ??= value;
+	}
+	if (!explicit && script !== undefined) scripts.push(script);
+	return scripts.every(text => text.split(/[;\n]/).every(part => SED_READS.test(part)));
+}
+// Whether one of the allowed programs, run with `args`, only reads.
+function readerRuns(program: string, args: ShellWord[]): boolean {
+	if (!READERS.has(program)) return false;
+	if (program === "sed") return sedReads(args);
+	if (program === "rg") return !args.some(arg => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg.value));
+	if (program === "sort") return !args.some(arg => arg.value.startsWith("--compress"));
+	if (program !== "git") return true;
+	let at = 0;
+	while (args[at]?.value === "-C" || args[at]?.value === "--no-pager") at += args[at].value === "-C" ? 2 : 1;
+	return GIT_READS.has(args[at]?.value);
+}
 
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 const MAX_NESTING = 32;
@@ -188,26 +216,26 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		return { calls, lone: loneCommand(command) };
 	}
 
-	// Whether a command surely runs no Kata write: the lexer reads it whole, and every Kata call it shows is a read. An unclosed quote, `eval`, a
-	// variable or a substitution as the command, and, in a command that names Kata (`named`), a program that runs its operands or its input may hide one.
-	function readsOnly(command: string, cwd: string, named: boolean): boolean {
+	// Whether a command that names Kata surely writes nothing to it: the lexer reads it whole, every Kata call in it is a read, and every other
+	// program is a plain reader (`readerRuns`). Anything else (an interpreter, a runner, a function, an unreadable command word) may hide a write.
+	function readsOnly(command: string): boolean {
 		const segments = commandSegments(command);
 		if (segments[0].unclosed) return false;
-		for (const { words, bodies, end } of segments) {
-			if (end === "<<" || (named && bodies.some(body => body.includes("$(") || body.includes("`")))) return false;
+		return segments.every(({ words, bodies, end }) => {
+			// A substitution in a heredoc or here-string runs, and the lexer lists no command for it.
+			if (end === "<<" || bodies.some(body => body.includes("$(") || body.includes("`"))) return false;
 			const context = commandContext(words);
-			// `env -S` and `exec -c` leave no command to read.
-			if (!context) { if (named && words.some(word => word.value.startsWith("-"))) return false; continue; }
-			const word = words[context.index].value, program = basename(word);
-			if (word.startsWith("$(") || word.startsWith("`") || (program.includes("$") && !isKata(word))) return false;
-			if (program === "eval" || program === "source" || program === ".") return false;
-			if (!named) continue;
-			const rest = words.slice(context.index + 1);
-			if (RUNNERS.has(program)
-				|| (FINDERS.has(program) && rest.some(arg => /^(?:-exec|-execdir|-ok|-okdir|-x|-X|--exec|--exec-batch)$/.test(arg.value)))
-				|| (INTERPRETERS.test(program) && (bodies.length > 0 || rest.some(arg => /^(?:-[ce]|--eval|-)$/.test(arg.value))))) return false;
-		}
-		return call(command, cwd).calls.every(found => found.kind !== undefined && READ_VERBS.has(found.kind));
+			if (words.slice(0, context?.index ?? words.length).some(word => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value)))) return false;
+			if (!context) {
+				// `command -v` only looks a name up; `env -S` and `exec -c` leave no command to read.
+				const plain = words.filter(word => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+				return (plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "")) || !plain.some(word => word.value.startsWith("-"));
+			}
+			const word = words[context.index].value, args = words.slice(context.index + 1);
+			if (!isKata(word)) return readerRuns(word, args);
+			const verb = shellOptions(args).args[0];
+			return verb === undefined || READ_VERBS.has(verb);
+		});
 	}
 
 	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`, `"${K[@]}"`, `${K:-kata}`) after the command itself set it to a Kata

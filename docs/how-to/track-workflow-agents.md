@@ -2,7 +2,7 @@
 type: Guide
 title: Track Claude Code Workflow agents
 description: How Claude Code Workflow agents are tracked in a plan, the item each gets from its label by default, how to name one yourself, how to leave an agent out, and what the plugin tells the lead about refused agents while the lead's own tasks wait on a run.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:05:35Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:53:10Z" }
 ---
 
 # Track Workflow agents in a plan
@@ -39,7 +39,7 @@ await agent(`Work on "Implement parser module": fix what review.md lists.\n${CON
 
 ## Agents that name nothing
 
-An agent whose prompt names no plan item, ticket or `Kata task:` line gets a plan item of its own when it spawns (it does not wait for it: the item is made while it runs), unless the `workflowItems` option (or `KATA_CLAUDE_WORKFLOW_ITEMS`) is off. Naming the plan parent only gives context, so it does not count as naming an item.
+An agent whose prompt names no plan item, ticket or `Kata task:` line gets a plan item of its own when it spawns (it does not wait for it: the item is made while it runs; an agent whose prompt marks the plan parent as its task, or names a ticket or an item, still waits for its assignment), unless the `workflowItems` option (or `KATA_CLAUDE_WORKFLOW_ITEMS`) is off. Naming the plan parent only gives context, so it does not count as naming an item.
 
 - The title is the agent's label (`label` in the script), else its description, else `Workflow agent <n>`. The phase is `Workflow: <meta.name>`. The item goes under the plan parent, or under the automatic parent made at the first agent when the plan has none.
 - The item is the agent's own, whatever its label says: two agents with one label, or the run launched again, make an item each. A title that matches an item already in the plan binds nothing.

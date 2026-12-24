@@ -15,7 +15,7 @@ import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
 import { kataShell, READ_VERBS } from "../core/shell";
-import { hostRunGone, loseHostRuns, recordRun, type HostRun } from "../core/node-host";
+import { hostRun, hostRunGone, loseHostRuns, recordRun, sameRun, type HostRun } from "../core/node-host";
 
 export type CodexState = FileState & {
   plans: NativePhase[];
@@ -80,11 +80,27 @@ export function bindsOrCloses(event: CodexEvent): boolean {
   return tool === "Bash" && typeof command === "string" && parser().call(command, event.cwd || process.cwd()).calls.some(call => call.kind === "claim" || call.kind === "close");
 }
 
-// Whether a tool call can neither write to Kata nor change what the session knows of it: a patch, a command that surely runs no Kata write, a Kata MCP read.
+// Whether a tool call can write nothing to Kata: a patch, a command that does not name Kata or surely only reads it, a Kata MCP read.
 function readOnlyUse(event: CodexEvent): boolean {
   const tool = String(event.tool_name || ""), verb = mcpVerb(tool), command = event.tool_input?.command;
   if (tool === "apply_patch" || (verb && READ_VERBS.has(verb))) return true;
-  return tool === "Bash" && typeof command === "string" && parser().readsOnly(command, event.cwd || process.cwd(), namesKata(command, settings.executable));
+  return tool === "Bash" && typeof command === "string" && (!namesKata(command, settings.executable) || parser().readsOnly(command));
+}
+
+// An MCP result as the core reads it. A reply that is not an object is an error as plain text: it carries no structure, so it never shows a server's shape, but a refusal that names `teammate` still teaches.
+export function mcpSource(reply: unknown): { content: unknown; structuredContent: unknown; isError: boolean } {
+  const response: Record<string, unknown> = reply && typeof reply === "object" ? reply as Record<string, unknown> : {};
+  return typeof reply === "string"
+    ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: true }
+    : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
+}
+
+// The servers the session has learned are the state's (each hook is a process of its own), and the Kata version the probe last reported goes with them: a hook that never ran Kata still knows whether the release takes a teammate on every write.
+function restoreMcp(root: KataCore, state: CodexState): void {
+  for (const prefix of state.mcp?.kata ?? []) root.mcp.known.kata.add(prefix);
+  for (const prefix of state.mcp?.foreign ?? []) root.mcp.known.foreign.add(prefix);
+  for (const [prefix, at] of Object.entries(state.mcp?.noExtended ?? {})) root.mcp.known.noExtended.set(prefix, at);
+  root.mcp.remember(state.mcp?.version);
 }
 
 // Whether a command sets a flag the shell route notes on a subagent's record.
@@ -182,14 +198,18 @@ async function keptPlans(session: string): Promise<{ files: string[]; newest?: {
 // When the recorded list was accepted; a time later than now comes from a clock that has since been set back, and counts for nothing.
 export const planAt = (state: CodexState): number => state.planAt !== undefined && state.planAt <= Date.now() ? state.planAt : 0;
 
-// A subagent's first tool use judged without the lock is noted beside the session, `<session>.ran/`, for the next hook that holds the lock to record.
+// What a subagent's tool use judged without the lock (or whose save was lost) leaves for the next hook that holds it, beside the session in `<session>.ran/`: that the child ran a tool, and, in a file of
+// its own, the Codex process it now runs in (`null`: none was found).
 const ranDir = (session: string) => `${safeId(session)}.ran`;
-async function ranChildren(session: string): Promise<{ file: string; agent: string }[]> {
-  const dir = path.join(sessionStore().dir, ranDir(session)), found: { file: string; agent: string }[] = [];
+export async function noteRan(session: string, agent: string, run?: HostRun | null): Promise<void> {
+  await sessionStore().write(path.join(ranDir(session), `${safeId(agent)}${run === undefined ? "" : ".run"}.json`), JSON.stringify({ agent, run }));
+}
+async function ranChildren(session: string): Promise<{ file: string; agent: string; run?: HostRun | null }[]> {
+  const dir = path.join(sessionStore().dir, ranDir(session)), found: { file: string; agent: string; run?: HostRun | null }[] = [];
   for (const name of await readdir(dir).catch(() => [] as string[])) {
     if (!name.endsWith(".json")) continue;
     const file = path.join(dir, name);
-    try { const agent = JSON.parse(await readFile(file, "utf8"))?.agent; if (typeof agent === "string") found.push({ file, agent }); } catch { /* read by a later hook */ }
+    try { const { agent, run } = JSON.parse(await readFile(file, "utf8")) ?? {}; if (typeof agent === "string") found.push({ file, agent, run }); } catch { /* read by a later hook */ }
   }
   return found;
 }
@@ -252,36 +272,49 @@ export type StopResult = "applied" | "waiting" | "failed";
 export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<StopResult>;
 
 // A read-only tool call judged from the saved state without the session's lock (saves replace the file whole): nothing is saved, and nothing owed is consumed.
-// Undefined: take the lock, as there is no saved state or what it holds needs the full hook. A running subagent's first use is noted beside the state; one that is owed
-// something (an assignment, a wake, a follow-up's marks, its inbox) needs the lock, and so does a lead whose saved state needs Kata (a claim to qualify, a moved plan).
+// Undefined: take the lock, as there is no saved state or what it holds needs the full hook. A running subagent's first use, and a Kata read under another Codex process than the recorded one, are noted
+// beside the state; a subagent that is owed something (an assignment, a wake, a follow-up's marks, its inbox) needs the lock, as does an MCP result that shows something new of its server, and a lead whose
+// saved state needs Kata (a claim to qualify, a moved plan).
 type SavedUse = { root: KataCore; core: KataCore; state: CodexState; ctx: HostContext };
 async function savedUse(event: CodexEvent, store: FileStore, id: string, agent: string | undefined): Promise<SavedUse | undefined> {
+  inStage("load");
   const { value } = await store.load<CodexState>(id, { aside: false });
   if (!value) return undefined;
-  inStage("load");
   const state: CodexState = { ...fresh(), ...value };
-  const file = fileCore({ state, save: async () => undefined, settings, options: coreOptions(), pendingKeepMs: CALL_KEEP_MS });
+  const file = fileCore({ state, save: async () => undefined, settings, options: coreOptions(), pendingKeepMs: CALL_KEEP_MS, host: { versions: versionCache(fileStore(dataRoot())) } });
   const { root } = file, cwd = event.cwd || process.cwd();
+  restoreMcp(root, state);
   if (!agent) {
     const ctx = file.contextOf({ cwd, id });
     return await root.session.restore(ctx).catch(error => { file.debug(error); return false; }) ? { root, state, core: root, ctx } : undefined;
   }
   const view = root.delegates.agent(agent);
   if (!view || view.ended || view.finished || view.unassigned || (!view.ran && view.followUp) || (event.hook_event_name === "PostToolUse" && root.session.inboxOwed(agent))) return undefined;
-  if (!view.ran) await sessionStore().write(path.join(ranDir(id), `${safeId(agent)}.json`), JSON.stringify({ agent }));
+  const tool = String(event.tool_name || ""), verb = mcpVerb(tool), command = event.tool_input?.command;
+  if (verb && event.hook_event_name === "PostToolUse") {
+    const known = () => JSON.stringify([[...root.mcp.known.kata], [...root.mcp.known.foreign]]), before = known();
+    root.mcp.learn(tool, mcpSource(event.tool_response));
+    if (known() !== before) return undefined;
+  }
+  if (!view.ran) await noteRan(id, agent);
+  // As with the lock, only a call that names Kata says which process the child runs in.
+  if (verb || (tool === "Bash" && typeof command === "string" && namesKata(command, settings.executable))) {
+    const run = hostRun("codex"), recorded = state.runs?.[agent];
+    if (run ? !sameRun(recorded, run) : recorded) await noteRan(id, agent, run ?? null);
+  }
   return { root, state, core: root.delegate(agent), ctx: file.contextOf({ cwd, id: agent, delegate: agent }) };
 }
 
 const coreOptions = () => ({ closeParent: "shutdown" as const, perEventProcess: true as const, mirror: true as const, wholeList: true as const, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true as const } });
 
-export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<unknown>, root: KataCore, stopped: ApplyStop, end: (entries?: SavedEntry[]) => Promise<unknown>) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
+export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<unknown>, root: KataCore, stopped: ApplyStop, end: (entries?: SavedEntry[]) => Promise<unknown>) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T | undefined> {
   const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
   const store = sessionStore();
   const unlocked = (use: SavedUse) => fn(use.core, use.ctx, use.state, async () => undefined, use.root, async () => "failed", async () => undefined);
   const caller = typeof event.agent_id === "string" && event.agent_id ? event.agent_id : undefined;
-  // A lead's PostToolUse records what its call did, so only its PreToolUse does without the lock.
-  const readOnly = (name === "PreToolUse" || (!!caller && name === "PostToolUse")) && readOnlyUse(event);
+  // A lead's Kata MCP result shows what its server answers with, which is worth the whole wait.
+  const readOnly = (name === "PreToolUse" || (name === "PostToolUse" && (!!caller || !mcpVerb(String(event.tool_name || ""))))) && readOnlyUse(event);
   // A fan-out's read-only tool calls must not queue behind the hook that holds the session's lock.
   if (readOnly && caller) {
     const free = await savedUse(event, store, id, caller);
@@ -295,6 +328,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
   if (readOnly && !caller) {
     held = await store.acquire(id, Math.min(LEAD_TRY_MS, waitFor())).catch(error => { if (error instanceof LockTimeout) return undefined; throw error; });
     if (!held) {
+      // What a lead's PostToolUse would record of a read-only call is not worth a longer wait (see docs/reference/codex.md), and nothing is said.
+      if (name === "PostToolUse") return undefined;
       progress.waited = Date.now() - progress.lockFrom;
       const free = await savedUse(event, store, id, undefined);
       if (free) return unlocked(free);
@@ -325,12 +360,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     });
     const { root } = file;
     atDeadline.stop = () => root.todo.recovery.freeze();
-    // The servers the session has learned are the state's (each hook is a process of its own): the core takes them back here and they are saved with the rest.
-    for (const prefix of state.mcp?.kata ?? []) root.mcp.known.kata.add(prefix);
-    for (const prefix of state.mcp?.foreign ?? []) root.mcp.known.foreign.add(prefix);
-    for (const [prefix, at] of Object.entries(state.mcp?.noExtended ?? {})) root.mcp.known.noExtended.set(prefix, at);
-    // The Kata version the probe last reported goes with them: a hook that never ran Kata still knows whether the release takes a teammate on every write.
-    root.mcp.remember(state.mcp?.version);
+    // What the core learns of them is saved with the rest.
+    restoreMcp(root, state);
     const captured = (entries?: SavedEntry[]) => { const version = root.mcp.version(); state.mcp = { kata: [...root.mcp.known.kata], foreign: [...root.mcp.known.foreign], noExtended: Object.fromEntries(root.mcp.known.noExtended), ...(version === undefined ? {} : { version }) }; return file.capture(entries); };
     // A list an earlier hook could not record is the one Codex holds: it is taken in before anything compares against the older one.
     const plans = await keptPlans(id);
@@ -344,7 +375,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     }
     // Before anything judges a subagent's run by whether it used a tool.
     const ran = await ranChildren(id);
-    for (const child of ran) await root.delegates.used(child.agent).catch(file.debug);
+    for (const { agent: child, run } of ran) {
+      if (run === undefined) await root.delegates.used(child).catch(file.debug);
+      else if (run) (state.runs ??= {})[child] = run;
+      else delete state.runs?.[child];
+    }
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
     before?.(state, root.session.ledger, root);
     const ctx = file.contextOf({ cwd, id: agent ?? id, ...(agent ? { delegate: agent } : {}) });

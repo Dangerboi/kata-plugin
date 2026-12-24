@@ -4037,10 +4037,47 @@ function movesActor(command) {
   });
 }
 var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
-var READ_VERBS = new Set(["show", "list", "search", "next"]);
-var RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "xargs", "sudo", "doas", "su", "ssh", "parallel", "watch", "nice", "ionice", "setsid", "stdbuf", "flock", "chronic", "script", "trap", "alias", "coproc", "builtin"]);
-var INTERPRETERS = /^(?:python[\d.]*|node|bun|deno|perl|ruby|php)$/;
-var FINDERS = new Set(["find", "fd", "fdfind"]);
+var READ_VERBS = new Set(["show", "list", "search", "next", "ready", "brief", "status", "whoami", "labels", "inbox", "digest", "events", "audit", "wait", "health", "version", "help", "quickstart", "cli"]);
+var READERS = new Set(["cd", "pwd", "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "sed", "jq", "echo", "printf", "test", "[", "[[", "true", "false", "which", "git", "for", "fi", "done", "}", "esac"]);
+var GIT_READS = new Set(["status", "log", "diff", "show"]);
+var EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
+var SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
+var SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
+function sedReads(args) {
+  const scripts = [];
+  let script, explicit = false;
+  for (let n = 0;n < args.length; n++) {
+    const { value } = args[n];
+    if (/^-[nErsuz]*e$/.test(value)) {
+      explicit = true;
+      scripts.push(args[++n]?.value ?? "");
+    } else if (/^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended)$/.test(value))
+      continue;
+    else if (value.startsWith("-") && value !== "-")
+      return false;
+    else
+      script ??= value;
+  }
+  if (!explicit && script !== undefined)
+    scripts.push(script);
+  return scripts.every((text) => text.split(/[;\n]/).every((part) => SED_READS.test(part)));
+}
+function readerRuns(program, args) {
+  if (!READERS.has(program))
+    return false;
+  if (program === "sed")
+    return sedReads(args);
+  if (program === "rg")
+    return !args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg.value));
+  if (program === "sort")
+    return !args.some((arg) => arg.value.startsWith("--compress"));
+  if (program !== "git")
+    return true;
+  let at = 0;
+  while (args[at]?.value === "-C" || args[at]?.value === "--no-pager")
+    at += args[at].value === "-C" ? 2 : 1;
+  return GIT_READS.has(args[at]?.value);
+}
 var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 var MAX_NESTING = 32;
 var MAX_PROGRAM = 256;
@@ -4145,31 +4182,26 @@ function kataShell({ basename, executable, vars, names }) {
     });
     return { calls, lone: loneCommand(command) };
   }
-  function readsOnly(command, cwd, named) {
+  function readsOnly(command) {
     const segments = commandSegments(command);
     if (segments[0].unclosed)
       return false;
-    for (const { words, bodies, end } of segments) {
-      if (end === "<<" || named && bodies.some((body) => body.includes("$(") || body.includes("`")))
+    return segments.every(({ words, bodies, end }) => {
+      if (end === "<<" || bodies.some((body) => body.includes("$(") || body.includes("`")))
         return false;
       const context = commandContext(words);
+      if (words.slice(0, context?.index ?? words.length).some((word) => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value))))
+        return false;
       if (!context) {
-        if (named && words.some((word) => word.value.startsWith("-")))
-          return false;
-        continue;
+        const plain = words.filter((word) => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+        return plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "") || !plain.some((word) => word.value.startsWith("-"));
       }
-      const word = words[context.index].value, program = basename(word);
-      if (word.startsWith("$(") || word.startsWith("`") || program.includes("$") && !isKata(word))
-        return false;
-      if (program === "eval" || program === "source" || program === ".")
-        return false;
-      if (!named)
-        continue;
-      const rest = words.slice(context.index + 1);
-      if (RUNNERS.has(program) || FINDERS.has(program) && rest.some((arg) => /^(?:-exec|-execdir|-ok|-okdir|-x|-X|--exec|--exec-batch)$/.test(arg.value)) || INTERPRETERS.test(program) && (bodies.length > 0 || rest.some((arg) => /^(?:-[ce]|--eval|-)$/.test(arg.value))))
-        return false;
-    }
-    return call(command, cwd).calls.every((found) => found.kind !== undefined && READ_VERBS.has(found.kind));
+      const word = words[context.index].value, args = words.slice(context.index + 1);
+      if (!isKata(word))
+        return readerRuns(word, args);
+      const verb = shellOptions(args).args[0];
+      return verb === undefined || READ_VERBS.has(verb);
+    });
   }
   function variableCommand(command) {
     const set = new Map, segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
@@ -7665,6 +7697,8 @@ function createDelegates(env) {
       r.state = "failed";
       r.error = messageOf(error);
       env.debug(error);
+      if (!outageOf(error))
+        r.itemDue = undefined;
     }
     save(job, r);
     await tellFolder(r);
@@ -8103,8 +8137,14 @@ ${r.report}`;
   }
   const endedSince = new WeakSet;
   async function settleOne(job, r) {
-    if (r.itemDue && !(r.lostExit && !r.ranTool && !r.report && !r.held))
-      await assign(job, r);
+    if (r.itemDue) {
+      if (!(r.lostExit && !r.ranTool && !r.report && !r.held)) {
+        await assign(job, r);
+        if (r.itemDue && !r.binding)
+          throw new Error(`Subagent ${nameOf(r)}'s item is still to be made.`);
+      }
+      r.itemDue = undefined;
+    }
     await env.workflow?.replay(job, r);
     const ref = refOf(r);
     let earlier, own;
@@ -8320,19 +8360,19 @@ ${newer}` : cut(r.held);
       r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan.current().workspace };
     if (call !== undefined)
       spawnOf.set(r, { call, index: index ?? 0 });
-    if (getsItem(r, reserved !== undefined))
+    if (getsItem(r, reserved))
       r.itemDue = true;
     return r;
   }
-  function getsItem(r, checked) {
-    if (r.state !== "started" || r.planRef || r.pluginIssue || env.workflow?.claims(r) !== "make" || taskMarker(r.text) !== undefined)
+  function getsItem(r, reserved) {
+    if (r.state !== "started" || r.planRef || r.pluginIssue || taskMarker(r.text) !== undefined || !env.workflow?.makes(r))
       return false;
-    const parent = env.plan.current().parent;
-    if (parent && marksParent(r.text, parent))
+    const plan = env.plan.current();
+    if (plan.parent && marksParent(r.text, plan.parent))
       return false;
-    if (checked)
-      return true;
-    const named = spawnTargets(r.text, env.plan.current(), new Set);
+    if (reserved)
+      return !reserved.wait;
+    const named = spawnTargets(r.text, plan, new Set(qualifiedRefs(r.text).map(projectOf)));
     return !named.tasks.length && !named.tickets.length;
   }
   function keepLines(r) {
@@ -8450,14 +8490,19 @@ ${newer}` : cut(r.held);
         save(job, known);
         labelSession(known);
       }
-      return track(waking, known, env.serial((queued) => wake(queued, event, known), job).catch(env.debug));
+      if (known.itemDue && !known.exited)
+        return assigning.get(known) ?? makeDue(known, job);
+      return track(waking, known, env.serial((queued) => wake(queued, event, known), job, !!known.itemDue && assigning.has(known)).catch(env.debug));
     }
     const r = fresh(event, known);
     save(job, r);
+    return makeDue(r, job);
+  }
+  function makeDue(r, job) {
     return track(assigning, r, env.serial(async (queued) => {
       if (undecided(r) || r.itemDue)
         await assign(queued, r);
-    }, job).catch(env.debug));
+    }, job, !!r.itemDue).catch(env.debug));
   }
   function note(job, event, r) {
     switch (event.type) {
@@ -8507,6 +8552,8 @@ ${newer}` : cut(r.held);
           r.posted = undefined;
           r.reportSynthetic = event.synthetic || undefined;
           r.keep = event.turn || undefined;
+          if (r.itemDue)
+            save(job, r);
         }
         return r;
       }
@@ -8530,6 +8577,7 @@ ${newer}` : cut(r.held);
       return open(job, start, held);
     }
     const firstTool = event.type === "ranTool" && !known?.ranTool;
+    const behind = !!known?.itemDue && assigning.has(known);
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
       return env.serial((queued) => unmark(queued, r), job).catch(env.debug);
@@ -8549,7 +8597,7 @@ ${newer}` : cut(r.held);
         await env.plan.drain(queued);
       else if (undecided(r))
         await assign(queued, r);
-    }, job).catch(env.debug);
+    }, job, event.type === "exited" ? behind : !!r.itemDue).catch(env.debug);
     return event.type === "exited" ? work : track(assigning, r, work);
   }
   function wakeSettled(r, within) {
@@ -8865,8 +8913,11 @@ ${newer}` : cut(r.held);
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
-      if (wake && r?.itemDue && !r.exited && (assigning.has(r) || waking.has(r))) {
+      const pending = !!r && (assigning.has(r) || waking.has(r));
+      if (wake && r?.itemDue && (!r.exited || pending)) {
         used(delegate, within);
+        if (!pending)
+          apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
         return;
       }
       if (wake) {
@@ -13254,7 +13305,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const uiOf = (ctx) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
   const state = newState(path.resolve(platform.cwd()));
   let mem = newMemory(), touched = newShell();
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), queuedJobs = 0;
+  const waitingBackground = [];
   let warnedFor;
   let startupChecked = false;
   let currentId;
@@ -13618,17 +13670,36 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     state.lastSnapshot = encoded;
     return true;
   }
-  function serial(fn, within = NO_JOB) {
+  function serial(fn, within = NO_JOB, background = false) {
     const joined = within.batch?.open ? within.batch : undefined;
+    if (background && !joined)
+      return new Promise((resolve, reject) => {
+        waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject) });
+        startBackground();
+      });
     const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
     const settled = run.catch(() => {
       return;
     });
     if (joined)
       joined.tail = settled;
-    else
-      queue = settled;
+    else {
+      queuedJobs++;
+      queue = settled.then(() => {
+        queuedJobs--;
+        startBackground();
+      });
+    }
     return run;
+  }
+  function startBackground() {
+    const next = queuedJobs ? undefined : waitingBackground.shift();
+    if (next)
+      serial(next.run, { ...NO_JOB, ctx: next.ctx });
+  }
+  async function runBackground(job) {
+    for (let next;next = waitingBackground.shift(); )
+      await next.run(job);
   }
   function batch(ctx, fn) {
     return serial(async (job) => {
@@ -16587,6 +16658,7 @@ ${task.content}` : task.ref || task.content;
     return leaving();
   }
   async function enterSession(job, ctx, begin = {}, opts = {}) {
+    await runBackground(job);
     const id = sessionIdOf(ctx), explicit = configuredRef();
     const forkOf = forkSource(ctx);
     const switchedToFork = !!currentId && forkOf === currentId && state.bound;
@@ -18102,6 +18174,7 @@ ${planText}` : planText;
       return;
     await bounded((async () => {
       await serial(async (job) => {
+        await runBackground(job);
         await attention.release()(job);
         if (main(ctx))
           await parentReady(job, ctx);
@@ -18329,6 +18402,7 @@ ${planText}` : planText;
           if (abandon?.aborted)
             return;
           started?.();
+          await runBackground(job);
           if (!state.bound || state.plan.local || !currentId || sessionIdOf(ctx) !== currentId)
             return;
           await endLead(job).catch(debug);
@@ -18464,9 +18538,7 @@ ${planText}` : planText;
       },
       async idle(ms) {
         const settled = async () => {
-          await serial(async () => {
-            return;
-          });
+          await serial(runBackground);
           await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]);
         };
         await bounded(settled(), ms);

@@ -7,6 +7,7 @@ import path, { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "../support/isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, movesActor, shellOptions } from "../../core/shell";
+import { namesKata } from "../../core/file-session";
 import { delegateCommand } from "../../core/delegate-context";
 import { commandSegments, loneCommand } from "../../core/shell-lex";
 import { createSeen, passingRuns } from "../../core/seen";
@@ -19,6 +20,41 @@ assertIsolated();
 const bind = (vars: string[] = []) => kataShell({ basename: file => nodePlatform.path.basename(file), executable: "kata", vars });
 const shell = bind(), withBin = bind(["KATA_BIN"]), omp = bind(["KATA_OMP_EXECUTABLE"]), piShell = bind(["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"]);
 const dirs = (command: string, base = "/base") => shell.commands(command, base).map(c => c.dir);
+
+// What a host takes its lock for: a command that names Kata and may write to it.
+test("a command needs no lock only when it does not name Kata or surely only reads it", () => {
+  const codex = bind(["KATA_CODEX_EXECUTABLE"]);
+  const needsNone = (command: string) => !namesKata(command, "kata") || codex.readsOnly(command);
+  const free = [
+    "source venv/bin/activate && pytest", ". ./env.sh && ls", "\"$PYTHON\" -m pytest", "eval \"$STEP\"", "$TOOL show demo#ab12", "npm test",
+    "kata show demo#ab12", "kata list --status all", "kata --agent ready --unowned", "kata next", "kata search kata", "kata brief ab12", "kata status ab12", "kata whoami", "kata labels", "kata --help", "kata --version",
+    "$KATA_CODEX_EXECUTABLE show ab12", "/usr/local/bin/kata show ab12", "env kata list", "timeout 5 kata show ab12", "kata show ab12 > out.txt", "kata show ab12 2>&1 | head -5",
+    "cd /x/kata-plugin && ls", "cd kata && git log --oneline | head -5", "git -C ../kata-plugin status", "git diff -- core/kata.ts", "rg kata src | wc -l", "grep -r kata . | sort | tail -3",
+    "sed -n '1,40p' core/kata.ts", "sed 's/kata/x/g' a.txt", "sed -n -e '/kata/,/end/p' f", "jq .name kata.json", "printf '%s' kata", "echo \"$(kata show demo#ab12)\"",
+    "command -v kata && kata show demo#ab12", "which kata", "test -f .kata.toml && cat .kata.toml", "[ -f .kata.toml ] || echo no", "for r in a b; do kata show $r; done", "if kata show ab12; then true; else false; fi",
+  ];
+  const held = [
+    "kata claim demo#ab12", "kata close ab12 --done", "kata comment ab12 --body x", "kata --as other close ab12", "kata meta set ab12 work.attention stuck", "kata $VERB ab12", "kata show ab12 && kata close ab12",
+    "K=kata; $K close ab12", "$(which kata) close ab12", "`which kata` close ab12", "mcp__kata_close ab12",
+    "kata show \"ab12", "echo \"$(kata claim ab12)\"", "cat <<EOF\n$(kata close ab12)\nEOF", "cat <<< \"$(kata close ab12)\"", "cat <<EOF\nkata", "diff <(kata claim ab12) x",
+    "eval \"kata close ab12\"", "source ./kata.sh", ". ./kata.sh", "./close-kata.sh", "python3 scripts/kata_close.py", "make kata-close", "cd kata && bun test",
+    "bash -c 'kata close ab12'", "busybox sh -c 'kata close ab12'", "awk 'BEGIN{system(\"kata close ab12\")}'", "git rebase --exec 'kata close ab12' main", "git -c alias.st='!kata close ab12' st", "git push kata main",
+    "tmux new -d 'kata close ab12'", "systemd-run kata close ab12", "taskset -c 0 kata close ab12", "strace kata show ab12", "npx kata close ab12", "mise exec -- kata close ab12", "docker exec c kata close ab12", "xargs kata close < kata.txt",
+    "find . -exec kata close ab12 ';'", "sudo kata close ab12", "/usr/bin/time kata close ab12", "/usr/bin/timeout 30 kata close ab12", "/usr/bin/nohup kata close ab12", "/bin/env kata close ab12", "env -S 'kata close ab12'", "exec -c kata close ab12",
+    "node -p \"require('child_process').execSync('kata close ab12')\"", "node -pe 'kata'", "node --eval='kata close ab12'", "perl -we 'system(\"kata close ab12\")'", "perl -ne 'kata'", "python3 -uc 'kata'", "php -r 'kata'", "deno eval 'kata'",
+    "echo \"import os; os.system('kata close ab12')\" | python3", "python3 - <<'EOF'\nos.system('kata close ab12')\nEOF",
+    "function f { kata close ab12; }; f", "f() { kata close ab12; }; f", "ls() { python3 x.py; }; kata list; ls", "alias ls='kata close ab12'; ls",
+    "sed -i s/a/b/ kata.ts", "sed -n '1e kata close ab12' f", "sed 's/x/kata close ab12/e' f", "sed -f kata.sed f", "rg --pre ./kata.sh x", "sort --compress-program=./kata-x f", "PATH=/tmp:$PATH ls kata", "GIT_EXTERNAL_DIFF='kata close ab12' git diff",
+  ];
+  for (const command of free) expect(needsNone(command), command).toBe(true);
+  for (const command of held) expect(needsNone(command), command).toBe(false);
+});
+
+test("the configured Kata under another spelling is not taken for a read", () => {
+  const configured = kataShell({ basename: file => nodePlatform.path.basename(file), executable: "/opt/bin/kt", vars: [] });
+  expect(configured.readsOnly("/opt/bin/kt show ab12")).toBe(true);
+  for (const command of ["kt show ab12", "kt close ab12", "/usr/bin/kt close ab12"]) expect(configured.readsOnly(command), command).toBe(false);
+});
 
 test("only command positions are Kata invocations", () => {
   const command = `echo 'kata --as actor-b'; KATA_HOME=/tmp/store kata claim abc && command '/opt/homebrew/bin/kata' list`;
