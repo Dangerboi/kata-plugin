@@ -255,7 +255,7 @@ test("a delegate whose issue another delegate took over before it exited still l
   await a.delegates.apply({ type: "exited", id: "fc3", outcome: "completed" });
   const [report] = await commentsBy(ref, "mate-fc3");
   expect(report.body).toContain("Tried.");
-  expectFinding(findingLines(await todoText(a, "Lead step")), "fc3", "finished", ref, report);
+  expectFinding(findingLines(await todoText(a, "Lead step")), "fc3", "reported on", ref, report);
   expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("someone-else");
 });
 
