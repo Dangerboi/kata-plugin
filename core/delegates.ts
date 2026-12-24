@@ -1186,11 +1186,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A follow-up takes the marks off once it has done new work (run a tool): one that runs nothing leaves them as they are.
-	async function unmark(job: Job, r: DelegateRecord) {
+	async function unmark(job: Job, r: DelegateRecord, run = r.toolRun ?? r.runNo ?? 0) {
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
 			// Only a flag left before the run that used the tool is taken off: one set since that run began stays.
-			const left = (r.leftFlag?.runNo ?? -1) >= (r.toolRun ?? r.runNo ?? 0) ? undefined : r.leftFlag;
+			const left = (r.leftFlag?.runNo ?? -1) >= run ? undefined : r.leftFlag;
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
 			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
 		} catch (error) { env.debug(error); }
@@ -1673,7 +1673,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return;
 		}
 		keepReport(r);
-		clearExit(r); save(job, r);
+		clearExit(r); r.followRun = run; save(job, r);
 	}
 
 	// A run began for a delegate whose record goes on. It runs in the serial queue, after the settle of the earlier exit, so a
@@ -1686,7 +1686,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (FINAL.has(r.state)) {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+			Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
 					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
 					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
 					: { state: "started", restore: undefined, error: undefined });
@@ -1736,8 +1736,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const exitIsOf = (r: DelegateRecord, run: number) => !!r.exited && (exitRun.get(r) ?? -1) >= run;
 	// An exit the plugin judges by itself, not one the host reported.
 	function judgeExit(r: DelegateRecord, outcome: DelegateOutcome) { r.exited = outcome; exitRun.set(r, endRun(r)); }
-	// An agent that went idle goes on with the same work: its next turns take no marks off.
-	const isFirstTool = (r: DelegateRecord, run: number) => !r.ranTool || (!r.idled && (r.toolRun ?? run) < run);
+	const isFirstTool = (r: DelegateRecord, run: number) => !r.ranTool || (r.toolRun ?? run) < (r.followRun ?? 0);
 	function open(job: Job, event: Numbered<Started>, held?: DelegateRecord): Promise<void> {
 		env.began();
 		const known = held ?? env.store.get(event.id);
@@ -1803,7 +1802,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			case "nextUse":
 				// An idle teammate's exit stays for the settle queued behind it, which posts that turn's report.
-				if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) { keepReport(r); clearExit(r); save(job, r); }
+				if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) { keepReport(r); clearExit(r); r.followRun = event.runNo; save(job, r); }
 				return r;
 		}
 	}
@@ -1823,7 +1822,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Read before the event is noted, which can clear `itemDue`.
 		const behind = !!known?.itemDue && assigning.has(known);
 		const r = note(job, event, known);
-		if (r && firstTool && r.followUp) return env.serial(queued => unmark(queued, r), job).catch(env.debug);
+		if (r && firstTool && r.followUp) return env.serial(queued => unmark(queued, r, event.runNo), job).catch(env.debug);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
 		if (event.type === "archived") return env.serial(queued => writeArchive(queued, r), job).catch(env.debug);
 		if (event.type === "nextUse") {

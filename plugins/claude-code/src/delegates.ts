@@ -333,8 +333,10 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		if (outcome !== "completed" || rt.core.delegates.agent(record)?.isTeammate) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
 		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, waiting: true }), EVENT_MS);
 		else {
-			if (report) await waitFor($, rt, reported(rt, record, report), EVENT_MS);
+			const told = report ? reported(rt, record, report) : undefined;
+			// Before the report's wait, during which the agent's next turn can start and cancel it.
 			decideLater($, rt, e.agentId, record.id);
+			if (told) await waitFor($, rt, told, EVENT_MS);
 		}
 	} catch (error) {
 		runtime()?.debug(error);

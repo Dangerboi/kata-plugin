@@ -977,6 +977,21 @@ test("a question an idle agent asked stays when its next turn works, since a wak
   expect(metadata["work.attention_msg"]).toBe("Which API do I keep?");
 });
 
+test("a question a follow-up asked again before it went idle stays when its next turn works, though the idle settle failed", async () => {
+  const { a, name, ask, metadata } = await askedAndResumed("idle");
+  await a.delegates.apply({ type: "ranTool", id: name });
+  expect((await metadata())["work.attention"]).toBe("ok");
+  await ask("work.attention", "needs-human");
+  await ask("work.attention_msg", "Which API do I keep?");
+  fault.unreachable = () => true;
+  await a.delegates.exit(name, { outcome: "completed", waiting: true, report: "Still waiting." });
+  await a.delegates.woken(name);
+  fault.unreachable = undefined;
+  await a.delegates.used(name);
+  await a.core.session.settle(a.ctx);
+  expect(await metadata()).toMatchObject(asked);
+});
+
 test("a follow-up takes up an item reopened after its PR merged, though a person flagged it in words of their own", async () => {
   const text = "Build the reopened widget";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);

@@ -7910,11 +7910,11 @@ function createDelegates(env) {
     r.owedFlag = undefined;
     save(job, r);
   }
-  async function unmark(job, r) {
+  async function unmark(job, r, run = r.toolRun ?? r.runNo ?? 0) {
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
-      const left = (r.leftFlag?.runNo ?? -1) >= (r.toolRun ?? r.runNo ?? 0) ? undefined : r.leftFlag;
+      const left = (r.leftFlag?.runNo ?? -1) >= run ? undefined : r.leftFlag;
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
@@ -8428,6 +8428,7 @@ ${newer}` : cut(r.held);
     }
     keepReport(r);
     clearExit(r);
+    r.followRun = run;
     save(job, r);
   }
   async function wake(job, event, r, run = event.runNo ?? r.runNo ?? 0) {
@@ -8436,7 +8437,7 @@ ${newer}` : cut(r.held);
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -8485,7 +8486,7 @@ ${newer}` : cut(r.held);
     r.exited = outcome;
     exitRun.set(r, endRun(r));
   }
-  const isFirstTool = (r, run) => !r.ranTool || !r.idled && (r.toolRun ?? run) < run;
+  const isFirstTool = (r, run) => !r.ranTool || (r.toolRun ?? run) < (r.followRun ?? 0);
   function open(job, event, held) {
     env.began();
     const known = held ?? env.store.get(event.id);
@@ -8581,6 +8582,7 @@ ${newer}` : cut(r.held);
         if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) {
           keepReport(r);
           clearExit(r);
+          r.followRun = event.runNo;
           save(job, r);
         }
         return r;
@@ -8604,7 +8606,7 @@ ${newer}` : cut(r.held);
     const behind = !!known?.itemDue && assigning.has(known);
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
-      return env.serial((queued) => unmark(queued, r), job).catch(env.debug);
+      return env.serial((queued) => unmark(queued, r, event.runNo), job).catch(env.debug);
     if (!r || event.type === "ranTool" || event.type === "reported")
       return Promise.resolve();
     if (event.type === "archived")
