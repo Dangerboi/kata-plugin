@@ -17,15 +17,17 @@ export type Snapshot = SettlementSnapshot & { version: number; sessionId: string
 // How many project names a session saves: the latest ones.
 const SAVED_NAMES = 100;
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number; hinted?: true }[]; hinted?: readonly string[]; native?: Snapshot["native"]; teammate?: string; moved?: string; names?: readonly string[] };
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number; hinted?: true }[]; hinted?: readonly string[]; native?: Snapshot["native"]; teammate?: string; moved?: string; names?: readonly string[]; listed?: ReadonlySet<string> };
 // A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it.
 const withoutUrl = ({ url: _url, ...task }: Task): Task => task;
-export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, native, teammate, moved, names }: SnapshotParts): Snapshot {
+export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, native, teammate, moved, names, listed }: SnapshotParts): Snapshot {
+	// The cap cuts from the start: the names Kata no longer lists, which only the saved list can tell, go last.
+	const kept = names && [...names].sort((a, b) => Number(!listed?.has(a)) - Number(!listed?.has(b))).slice(-SAVED_NAMES);
 	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
 		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket).map(withoutUrl) }), ...settlement,
 		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
 		...(named.length ? { named: structuredClone(named.map(withoutUrl)) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
-		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(unqualified?.length ? { unqualified: structuredClone([...unqualified]) } : {}), ...(hinted?.length ? { hinted: [...hinted] } : {}), ...(native ? { native } : {}), ...(teammate ? { teammate } : {}), ...(moved ? { moved } : {}), ...(names?.length ? { names: names.slice(-SAVED_NAMES) } : {}) };
+		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(unqualified?.length ? { unqualified: structuredClone([...unqualified]) } : {}), ...(hinted?.length ? { hinted: [...hinted] } : {}), ...(native ? { native } : {}), ...(teammate ? { teammate } : {}), ...(moved ? { moved } : {}), ...(kept?.length ? { names: kept } : {}) };
 }
 export function decodeSnapshot(snapshot: Snapshot | undefined) {
 	return {

@@ -87,7 +87,7 @@ export interface EnginePlanOps {
 export interface PlanOpsDeps {
 	// The plan item's reading: the one it was saved with, else what the operation read.
 	readingOf(job: Job, content: string): Reading | undefined;
-	// Throws when the operation, or `contents`, holds a new item it could not read, which no issue may be made for.
+	// Throws for an item the list was not read for, which no issue may be made for.
 	refuseUnread(job: Job, contents: readonly string[]): void;
 	namespace: string;
 	state: SessionState;
@@ -229,14 +229,14 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			session: () => d.probedSession(job, ctx),
 		});
 		if (choice.parent && givenBody(request.body) !== undefined) throw new Error(BODY_NO_AUTO_PARENT);
+		// Refused before the plan takes another parent and its own items are removed; a local plan takes the items as they are.
+		if (choice.provenance !== "down") d.refuseUnread(job, requested(request));
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
 			state.requestedRef = choice.parent;
 			try { await d.adopt(job, choice.parent, ctx); }
 			catch (error) { state.bound = false; throw error; }
 		}
 		if (choice.provenance === "down") { d.goLocal(ctx); return; }
-		// Refused here too, before the plan takes another parent and its own items are removed.
-		d.refuseUnread(job, requested(request));
 		if (!state.plan.parent && choice.provenance === "session") { d.setParent({ ...choice.saved!, parent: choice.parent!, workspace: choice.workspace }); await d.load(job, choice.workspace); }
 		if (state.plan.parent) {
 			const ref = state.plan.parent;

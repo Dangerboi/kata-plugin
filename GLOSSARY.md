@@ -2,7 +2,7 @@
 type: Reference
 title: kata-plugin glossary
 description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-24T01:00:00Z" }
 ---
 
 # kata-plugin
@@ -104,7 +104,7 @@ A plan item that is a child issue of the plan parent.
 _Avoid_: todo issue, child task
 
 **Ticket item**:
-A plan item that works an existing issue named at its start (`<project>#<short_id>: <action>`; `PR#1234:`, `issue#…`, `GH#…` count only when a project has that name). Kata calls it an issue; "ticket" only distinguishes an issue the plan names from one the plugin creates.
+A plan item that works an existing issue named at its start (`<project>#<short_id>: <action>`; `PR#1234:`, `issue#…`, `GH#…` count only when a project has that name). A step naming a project that Kata listed earlier and no longer lists is refused. Kata calls it an issue; "ticket" only distinguishes an issue the plan names from one the plugin creates.
 _Avoid_: named ticket, named item
 
 **Local plan**:

@@ -558,7 +558,7 @@ export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROM
 export const noSessionIdLine = () => "Kata needs a real session id before creating an automatic parent.";
 export const parentDeletedLine = (parent: string) => `Kata parent ${parent} was deleted, and this session's plan with it. Its tasks stay in Kata as they were.`;
 export const changedBeforeRestartLine = (ref: string) => `Kata task ${ref} changed before restart.`;
-export const EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/absolute/path>; this one is empty, so nothing changed.";
+export const EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/path/inside/Docbank>; this one is empty, so nothing changed.";
 export const DOCBANK_PATH_HINT = "A docbank: path is a path inside Docbank, not a file on this machine: add the file to Docbank first, then cite its node id or its Docbank path.";
 export const docbankRaceLine = (issue: string | number) => `Kata issue ${issue} changed while its Docbank files were linked; nothing was closed.`;
 export const closedAs = (successor: Successor) => `${successor.reason === "duplicate" ? "duplicate of" : "superseded by"} ${successor.ref}`;
@@ -568,6 +568,7 @@ export const ticketClosedLine = (ticket: string, content: string, successor?: Su
 export const itemNotCreatedLine = (content: string, why: string) => `Todo item "${content}" ${why} Nothing was created.`;
 export const unresolvableRefLine = (ref: string, why: string) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 export const noProjectLine = (project: string) => `Kata lists no project "${project}"`;
+export const spawnTicketLine = (ref: string) => `names ${ref}, which is a ticket: a "Kata task:" line makes only a plan task.`;
 export const ticketBlockedByChildrenLine = (ticket: string, open: number) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
 export const confirmationRequiredLine = (ref: string) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
 // What a retry or a sweep shows, which neither the model nor the user asked for just now: no instruction aimed at one surface's tool.

@@ -323,7 +323,8 @@ export function createKata(env: {
 		freeze() { frozen = true; },
 		refused: () => refused,
 		started: () => started,
-		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
+		// The read the operation made for a plan item serves it: a failed one is not asked again.
+		projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
 		names: () => heard.id === env.session() ? heard : NO_NAMES,
 		forgetProjects,
 		async learnNames(job, names, cwd) {
@@ -333,7 +334,7 @@ export function createKata(env: {
 			if (held && wanted.every(name => held.some(p => p.name === name))) return;
 			let reading = job.reads && nameReads.get(job.reads);
 			if (!reading) {
-				reading = readProjects(job, cwd, LIMITS.parentReadMs - LIMITS.nameProbeMs);
+				reading = readProjects(job, cwd, LIMITS.parentReadMs);
 				if (job.reads) nameReads.set(job.reads, reading);
 			}
 			await reading;

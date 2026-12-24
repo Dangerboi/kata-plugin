@@ -32,13 +32,13 @@ import { quote, quoteIfNeeded } from "./shell-lex";
 import { itemTitle } from "./spawn-match";
 import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
-import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type ListCheck, type Names, type Reading } from "./refs";
+import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type Names, type Reading } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
+import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
 import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -392,6 +392,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// No blockers: the agent works the item now, not after an earlier phase.
 				// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
 				// so the spawn counts it as made, and the next plan read shows it.
+				// A title is read as a list item is, and makes a plan task or nothing.
+				const read = (await readItems(job, [item.title], cwd)).get(item.title)!;
+				refuseUnread([[item.title, read]]);
+				const { reading } = read;
+				if (reading) throw new Error(itemNotCreatedLine(item.title, reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref))) : spawnTicketLine(reading.ref)));
 				try {
 					await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined }; } });
 					await load(job, cwd);
@@ -430,8 +435,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], native: savedNative(state.native), moved: mem.moved,
-		// The saved list is cut from its start: the names Kata no longer lists, which only it can tell, go last.
-		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList).sort((a, b) => Number(!kata.names().listed.has(a)) - Number(!kata.names().listed.has(b))) });
+		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList), listed: kata.names().listed });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -734,8 +738,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// An unregistered cwd is not an outage: Kata resolves it to the default or inferred project. Only an unusable Kata (missing executable, unreachable daemon) is down, and it is probed again next time.
 	let probing: { cwd: string; aliases: Set<string>; done: Promise<boolean> } | undefined;
-	async function askKata(job: Job, cwd: string, timeout: number = LIMITS.probeMs): Promise<Asked> {
-		try { await kata.run(job, ["list", "--limit", "1"], cwd, { timeout }); return { kind: "ok" }; }
+	async function askKata(job: Job, cwd: string): Promise<Asked> {
+		try { await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs }); return { kind: "ok" }; }
 		catch (error) {
 			if (isKataCode(error, "project_not_initialized")) return { kind: "unbound", refusal: (error as KataError).info.data ?? {} };
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
@@ -1676,58 +1680,41 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The plan task of that text, an open one first: it keeps the reading it was saved with, a ticket item or a plain task.
 	const heldItem = (content: string) => { const same = [...state.named, ...state.plan.tasks].filter(t => t.content === content); return same.find(t => OPEN.has(t.status)) ?? same[0]; };
-	// What an operation read of an item the plan does not hold, and why the list could not tell more: every later step of the operation takes it.
+	// What an operation read of an item, and why the list could not tell more: every later step of the operation takes it.
 	type ItemRead = { reading?: Reading; failure?: unknown };
 	const itemReads = new WeakMap<object, Map<string, ItemRead>>();
-	// What a failed read of the project list says of Kata, asked once however many steps share the read.
-	const listChecks = new WeakMap<object, Promise<ListCheck>>();
-	function listCheckOf(job: Job, error: object, cwd: string): Promise<ListCheck> {
-		let check = listChecks.get(error);
-		if (!check) listChecks.set(error, check = (async (): Promise<ListCheck> => {
-			// The list's own wait is short: a timeout alone does not say Kata is down.
-			if (!outageOf(error) || (await askKata(job, cwd, LIMITS.nameProbeMs)).kind !== "down") return "failed";
-			wentDown(error);
-			return "down";
-		})());
-		return check;
+	function heldRead(content: string): ItemRead | undefined {
+		const held = heldItem(content);
+		return held && (held.ticket ? { reading: { ref: held.ticket, action: ticketAction(held.content) } } : {});
 	}
-	// Reads the items the plan does not hold, once per operation. `replaying`: the items of a local plan, held as plain and none read yet.
+	// Reads `contents`, asking Kata's list only for the names of items the plan does not hold, at most once per operation.
+	// `replaying`: the items of a local plan, held as plain and none read yet.
 	async function readItems(job: Job, contents: readonly string[], cwd: string, replaying = false): Promise<Map<string, ItemRead>> {
 		const found = (job.reads && itemReads.get(job.reads)) ?? new Map<string, ItemRead>();
 		if (job.reads) itemReads.set(job.reads, found);
-		const unread = contents.filter(content => replaying || (!heldItem(content) && !found.has(content)));
+		const saved = (content: string) => replaying ? undefined : heldRead(content);
 		// A local plan does not ask for names: its replay does.
 		const local = !replaying && !!state.plan.local;
-		let check: ListCheck = local ? "down" : "read", failure: unknown;
-		if (!local) try { await kata.learnNames(job, unread.map(content => { const ref = itemPrefix(content); return ref && projectOf(ref); }), cwd); }
-		catch (error) {
-			failure = error;
-			check = await listCheckOf(job, error as Error, cwd);
-		}
-		// Nothing is kept of a local plan's items: its replay may end the local plan within the same operation.
-		if (!local) for (const content of unread) found.set(content, { reading: readItem(content, names(), check), failure });
+		let failure: unknown;
+		if (!local) await kata.learnNames(job, contents.map(content => { const ref = saved(content) ? undefined : itemPrefix(content); return ref && projectOf(ref); }), cwd)
+			.catch(error => { failure = error; });
+		for (const content of contents) found.set(content, saved(content) ?? { reading: readItem(content, names(), !local && !failure), failure });
 		return found;
 	}
-	// How an item reads: as saved when the plan holds it, else as this operation read it.
-	function itemRead(job: Job, content: string): ItemRead {
-		const held = heldItem(content);
-		if (held) return held.ticket ? { reading: { ref: held.ticket, action: ticketAction(held.content) } } : {};
-		return (job.reads && itemReads.get(job.reads)?.get(content)) || { reading: readItem(content, names(), state.plan.local || state.scope === "down" ? "down" : "read") };
-	}
-	const readingOf = (job: Job, content: string) => itemRead(job, content).reading;
+	// The item's saved reading when the plan holds it, else what this operation read of it.
+	const itemRead = (job: Job, content: string): ItemRead | undefined => heldRead(content) ?? (job.reads && itemReads.get(job.reads)?.get(content));
+	const readingOf = (job: Job, content: string) => itemRead(job, content)?.reading;
+	// A line about a list no operation read (a notice, a wait) may take a new text at the names at hand; nothing is created from that.
 	function ticketRefOf(job: Job, content: string): string | undefined {
-		const reading = readingOf(job, content);
+		const read = itemRead(job, content), reading = read ? read.reading : readItem(content, names());
 		return reading?.refused || reading?.unread ? undefined : reading?.ref;
 	}
 	const needsOwnIssue = (job: Job, contents: string[]) => needsParent(contents, content => readingOf(job, content));
-	// The operation's new items and `contents`, as `refuseUnread` takes them.
-	const newReads = (job: Job, contents: readonly string[]): [string, ItemRead][] => [
-		...[...(job.reads && itemReads.get(job.reads)) || []].filter(([content]) => !heldItem(content)),
-		...contents.map((content): [string, ItemRead] => [content, itemRead(job, content)]),
-	];
-	// An item not read goes into no issue: with Kata answering again, or a parent already set, the outage is the call's.
-	function refuseUnread(items: Iterable<[string, ItemRead]>): void {
-		for (const [content, { reading, failure }] of items) {
+	// No issue is made for an item the list was not read for: the read's error is the call's.
+	function refuseUnread(items: Iterable<[string, ItemRead | undefined]>): void {
+		for (const [content, read] of items) {
+			if (!read) throw new Error(`No reading of "${content}": read it before creating from it.`);
+			const { reading, failure } = read;
 			if (reading?.unread) throw new Error(itemNotCreatedLine(content, unresolvableRefLine(reading.ref, messageOf(failure ?? state.outage))), { cause: failure });
 		}
 	}
@@ -1736,19 +1723,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// `replaying`: the items of a local plan, none read yet.
 	async function resolveNamed(job: Job, items: { phase: string; content: string }[], cwd: string, isNew: (item: { phase: string; content: string }) => boolean, replaying = false): Promise<Map<string, string>> {
 		const tickets = new Map<string, string>(), checked = new Map<string, string>(), unresolved: { item: Unresolved; message: string; cause?: unknown }[] = [];
-		const found = await readItems(job, items.filter(isNew).map(item => item.content), cwd, replaying);
-		// A local plan's replay reads again what an outage left unread; under a parent no local plan can take it.
-		if (replaying) refuseUnread(found);
-		else if (state.plan.parent && !state.plan.local) refuseUnread(items.filter(isNew).map(item => [item.content, itemRead(job, item.content)]));
+		const found = await readItems(job, items.map(item => item.content), cwd, replaying);
+		// A replay keeps the local plan over an item still unread; under a parent no local plan can take it, and nothing is removed first.
+		if (replaying || (state.plan.parent && !state.plan.local)) refuseUnread(items.filter(isNew).map(item => [item.content, found.get(item.content)]));
 		for (const item of items) {
 			if (!isNew(item)) continue;
-			const { reading, failure } = replaying ? found.get(item.content)! : itemRead(job, item.content);
+			const { reading } = found.get(item.content)!;
 			if (!reading || reading.unread) continue;
 			const { ref } = reading;
 			const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown, successor?: Successor, hint?: string) => { unresolved.push({ item: { content: item.content, ref: at, why, ...(successor && { successor }), ...(hint && { hint }) }, message: itemNotCreatedLine(item.content, message), cause }); };
 			if (reading.refused) {
-				// An unread list fails the whole call, which may be sent again; a name the list no longer holds is this item's own refusal.
-				if (failure) throw new Error(itemNotCreatedLine(item.content, unresolvableRefLine(ref, messageOf(failure))), { cause: failure });
 				skip("missing", unresolvableRefLine(ref, noProjectLine(projectOf(ref))));
 				continue;
 			}
@@ -2085,7 +2069,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const ownPlanOps = createPlanOps({
 		namespace, state, memory: () => mem, kata, debug, path, platform, home, nextStamp, configuredRef, currentId: () => currentId, sessionName: () => host.getSessionName?.(), firstRequest: () => ledger.opening, issues, tellLead,
-		wentDown, workspaceProject, dropAutoParent: ref => settlement.dropAutoParent(ref), probedSession, adopt, adoptClaimed, goLocal, setParent, orForgotten, destination, keyedCreate, remove, load, readingOf, refuseUnread: (job, contents) => refuseUnread(newReads(job, contents)),
+		wentDown, workspaceProject, dropAutoParent: ref => settlement.dropAutoParent(ref), probedSession, adopt, adoptClaimed, goLocal, setParent, orForgotten, destination, keyedCreate, remove, load, readingOf, refuseUnread: (job, contents) => refuseUnread(contents.map(content => [content, itemRead(job, content)])),
 	});
 	const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
 	// The ref a Kata call from the session's folder names for KATA_REF: the qualified parent a short one was kept on (see `explicitParent`), else KATA_REF itself.
@@ -2418,6 +2402,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (desired.length === 0) throw new Error(INIT_NEEDS_LIST);
 			if (desired.some(d => !d.content.trim() || !d.phase.trim())) throw new Error(BLANK_NAMES);
 			const wanted = new Set(desired.map(itemKey));
+			// A parent made or adopted for this list is made for the items as they are read.
+			params = { ...params, list: undefined, items: desired.map(d => d.content) };
 			const resolved = await resolveNamed(job, desired, state.plan.workspace, d => !state.named.some(t => itemKey(t) === itemKey(d)));
 			call.tickets = [...resolved.values()];
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);

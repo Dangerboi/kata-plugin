@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: omp/claude-sonnet-5-5, at: "2026-12-23T23:41:03Z" }
+generated: { by: omp/claude-sonnet-5-5, at: "2026-12-24T01:00:00Z" }
 ---
 
 # Antigravity CLI
@@ -70,7 +70,7 @@ The plugin has no settings file. Its variables must be in the environment agy st
 |  | host | none | `KATA_ANTIGRAVITY_DEBUG` | — | A file the hook appends the errors it survives to, one line each; `off`, `0`, `false` or `no` is no file. Without it those errors are dropped. |
 |  | host | off | `KATA_ANTIGRAVITY_CONTRACT` | — | `1`, `true`, `on` or `yes`: the plugin supplies the contract and starts the session attention of `KATA_REF` where Kata's hook does not ([Attention and resume](#attention-and-resume)). Off, both are left to Kata's hook. |
 
-A leading `~/` in a path setting (the executable, the debug file, the contract source) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value.
+A leading `~/` in a path setting (the executable, the debug file, the contract source) that a variable sets is the home folder. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value.
 
 ## Limits
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { endsInQuestion, type Task } from "../../core/model";
-import { asksList, isRefValue, itemPrefix, projectOf, readItem, shellRef, ticketAction, itemTicket, type ListCheck, type Names } from "../../core/refs";
+import { asksList, isRefValue, itemPrefix, projectOf, readItem, shellRef, ticketAction, itemTicket, type Names } from "../../core/refs";
+import { encodeSnapshot } from "../../core/saved-state";
 import { type Status } from "../../core/status";
 import { markerClosedLine, TODO_WORDING } from "../../core/wording";
 import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
@@ -490,53 +491,43 @@ test("the refusal of a held item offers a Kata task line only where a delegate's
 // What a core knows: the list as read, and the names it listed earlier or its plan holds.
 const known = (listed: string[], earlier: string[] = []): Names => ({ listed: new Set(listed), earlier: new Set([...listed, ...earlier]) });
 // The ticket's ref, `refused <ref>`, `unread <ref>`, or nothing for a plain step.
-const read = (text: string, names: Names, check?: ListCheck) => { const found = readItem(text, names, check); return found && `${found.refused ? "refused " : found.unread ? "unread " : ""}${found.ref}`; };
+const read = (text: string, names: Names, listRead: boolean) => { const found = readItem(text, names, listRead); return found && `${found.refused ? "refused " : found.unread ? "unread " : ""}${found.ref}`; };
 
-test("an item reads as its ticket, as plain text or as refused, by what the list said and whether it could be read", () => {
+test("an item reads as its ticket, as plain text, as refused or as unread, by what the list said and whether it was read", () => {
   const listed = known(["My App", "日本 アプリ", "issue", "C# App"]);
   const gone = known(["w"], ["My App", "PR"]);
-  const rows: [string, Names, ListCheck, string | undefined][] = [
-    ["My App#bc7q: fix it", listed, "read", "My App#bc7q"],
-    ["日本 アプリ#bc7q: fix it", listed, "read", "日本 アプリ#bc7q"],
-    ["C# App#bc7q: fix it", listed, "read", "C# App#bc7q"],
-    ["issue#4567: fix it", listed, "read", "issue#4567"],
-    ["prod#1234: review", known([]), "read", "prod#1234"],
+  const rows: [string, Names, boolean, string | undefined][] = [
+    ["My App#bc7q: fix it", listed, true, "My App#bc7q"],
+    ["日本 アプリ#bc7q: fix it", listed, true, "日本 アプリ#bc7q"],
+    ["C# App#bc7q: fix it", listed, true, "C# App#bc7q"],
+    ["issue#4567: fix it", listed, true, "issue#4567"],
+    ["prod#1234: review", known([]), true, "prod#1234"],
     // Not listed, and never was: prose.
-    ["Other App#bc7q: fix it", listed, "read", undefined],
-    ["PR#1234: review", listed, "read", undefined],
-    ["GH#1234: review", listed, "read", undefined],
-    ["MR#1234: review", listed, "read", undefined],
+    ["Other App#bc7q: fix it", listed, true, undefined],
+    ["PR#1234: review", listed, true, undefined],
+    ["GH#1234: review", listed, true, undefined],
+    ["MR#1234: review", listed, true, undefined],
     // Renamed or deleted since it was listed, or held by the plan.
-    ["My App#bc7q: fix it", gone, "read", "refused My App#bc7q"],
-    ["PR#1234: review", gone, "read", undefined],
+    ["My App#bc7q: fix it", gone, true, "refused My App#bc7q"],
+    ["PR#1234: review", gone, true, "refused PR#1234"],
+    ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), true, "refused Acme (EU)#bc7q"],
     // Listed late: the next read of the list makes it a ticket.
-    ["Late App#bc7q: fix it", known([]), "read", undefined],
-    ["Late App#bc7q: fix it", known(["Late App"]), "read", "Late App#bc7q"],
-    // The list could not be read while Kata answers.
-    ["Other App#bc7q: fix it", known([]), "failed", "refused Other App#bc7q"],
-    ["My App#bc7q: fix it", gone, "failed", "refused My App#bc7q"],
-    ["PR#1234: review", known([]), "failed", undefined],
-    ["PR#1234: review", gone, "failed", "refused PR#1234"],
-    // A name that was listed is refused however it looks.
-    ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), "read", "refused Acme (EU)#bc7q"],
-    ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), "failed", "refused Acme (EU)#bc7q"],
-    ["Acme (EU)#bc7q: fix it", known([]), "failed", undefined],
-    // Never listed, an all-digit id is prose when the list cannot be read; another id is not.
-    ["Fix PR#1234: tests", known([]), "failed", undefined],
-    ["Follow up on PR#1234: x", known([]), "failed", undefined],
-    ["Fix bug#1234: tests", known([]), "failed", undefined],
-    ["Support PR#ab12: fix it", known([]), "failed", "refused Support PR#ab12"],
-    ["Fix PR#1234: tests", known([], ["Fix PR"]), "failed", "refused Fix PR#1234"],
-    // Kata down: nothing unchecked is refused, and only a local plan may take it.
-    ["Other App#bc7q: fix it", known([]), "down", "unread Other App#bc7q"],
-    ["My App#bc7q: fix it", gone, "down", "unread My App#bc7q"],
-    ["Acme (EU)#bc7q: fix it", known([]), "down", "unread Acme (EU)#bc7q"],
-    ["See issue #4567: tests", known([]), "down", "unread See issue #4567"],
-    // Prose with refs in it is refused while Kata answers.
-    ...(["read", "failed"] as const).flatMap(check => ["See issue #4567: tests", "Fix the parser in PR#1234: tests", "Follow up (My App#bc7q: the fix)", "Read notes. Then My App#bc7q: fix", "Check w, then My App#bc7q: fix"]
-      .map((text): [string, Names, ListCheck, undefined] => [text, gone, check, undefined])),
+    ["Late App#bc7q: fix it", known([]), true, undefined],
+    ["Late App#bc7q: fix it", known(["Late App"]), true, "Late App#bc7q"],
+    // The list was not read: only a local plan may take what it cannot tell.
+    ["Other App#bc7q: fix it", known([]), false, "unread Other App#bc7q"],
+    ["Acme (EU)#bc7q: fix it", known([]), false, "unread Acme (EU)#bc7q"],
+    ["Support PR#ab12: fix it", known([]), false, "unread Support PR#ab12"],
+    ["My App#1234: fix it", gone, false, "unread My App#1234"],
+    // Never listed, an all-digit id is a tracker's number.
+    ["PR#1234: review", known([]), false, undefined],
+    ["Fix bug#1234: tests", known([]), false, undefined],
+    ["See issue #4567: tests", known([]), false, undefined],
+    // Prose with refs in it stays plain once the list is read.
+    ...["See issue #4567: tests", "Fix the parser in PR#1234: tests", "Follow up (My App#bc7q: the fix)", "Read notes. Then My App#bc7q: fix", "Check w, then My App#bc7q: fix"]
+      .map((text): [string, Names, boolean, undefined] => [text, gone, true, undefined]),
   ];
-  for (const [text, names, check, expected] of rows) expect(read(text, names, check), `${check}: ${text}`).toBe(expected);
+  for (const [text, names, listRead, expected] of rows) expect(read(text, names, listRead), `${listRead}: ${text}`).toBe(expected);
   expect(itemTicket("My App#bc7q: fix it")).toBeUndefined();
   expect(itemTicket("My App#bc7q: fix it", gone)).toBeUndefined();
   const asked = ["My App#bc7q: a", "See issue #4567: b", "PR#1234: c", "prod#1234: d"].flatMap(text => { const ref = itemPrefix(text); return ref && asksList(projectOf(ref)) ? [projectOf(ref)] : []; });
@@ -545,6 +536,13 @@ test("an item reads as its ticket, as plain text or as refused, by what the list
   expect(qualifiedRefs("read My App#bc7q, then w#aa11", new Set(["My App", "w"]))).toEqual(["My App#bc7q", "w#aa11"]);
   expect(["My App#bc7q", "w#aa11", "Other App#bc7q", "My App#bc7q and more"].map(value => isRefValue(value, ["My App"]))).toEqual([true, true, false, false]);
   expect(isRefValue("My App#bc7q")).toBe(false);
+});
+
+test("the capped list of saved names keeps those Kata no longer lists", () => {
+  const listed = Array.from({ length: 100 }, (_, at) => `Claim App ${at}`);
+  const { names } = encodeSnapshot({ sessionId: "s", ownSessions: [], plan: { workspace: "/w", tasks: [] }, named: [], settlement: { autoParents: [], retries: [] }, delegates: [], lead: {}, names: ["Late App", ...listed], listed: new Set(listed) });
+  expect(names).toHaveLength(100);
+  expect(names!.at(-1)).toBe("Late App");
 });
 
 test("a ref in a printed command is one shell word", () => {

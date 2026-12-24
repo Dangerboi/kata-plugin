@@ -57,7 +57,6 @@ var LIMITS = {
   workerAnswerMs: 30000,
   messageFileBytes: 1 << 20,
   parentReadMs: 3000,
-  nameProbeMs: 1000,
   probeMs: 15000,
   gitUserMs: 1000,
   agentHookMs: 3000,
@@ -909,21 +908,17 @@ var isRefValue = (value, names = []) => QUALIFIED_REF_ONLY.test(value) || [...na
 var NO_NAMES = { listed: new Set, earlier: new Set };
 var ITEM = new RegExp(`^([^\\n]*?)#(${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
 var TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
-var certain = (name) => !!name && name === name.trim() && name.split(/\s+/).length <= 4 && !/[,;:!?()[\]{}<>"`*]|\.(?:\s|$)/.test(name);
-function readItem(content, names = NO_NAMES, check = "read") {
+function readItem(content, names = NO_NAMES, read = true) {
   const match = ITEM.exec(content.trim());
   if (!match)
     return;
   const name = match[1], found = { ref: `${name}#${match[2]}`, action: match[3] };
   if (names.listed.has(name) || !TRACKER_PREFIX.test(name) && readable(name))
     return found;
-  if (check === "down")
-    return { ...found, unread: true };
   const had = names.earlier.has(name);
-  if (!had && !certain(name))
-    return;
-  const refused = had ? check === "failed" || !TRACKER_PREFIX.test(name) : check === "failed" && !/^\d+$/.test(match[2]);
-  return refused ? { ...found, refused: true } : undefined;
+  if (read)
+    return had ? { ...found, refused: true } : undefined;
+  return had || !/^\d+$/.test(match[2]) ? { ...found, unread: true } : undefined;
 }
 function itemTicket(content, names) {
   const reading = readItem(content, names);
@@ -1771,7 +1766,7 @@ ${text}
 var noSessionIdLine = () => "Kata needs a real session id before creating an automatic parent.";
 var parentDeletedLine = (parent) => `Kata parent ${parent} was deleted, and this session's plan with it. Its tasks stay in Kata as they were.`;
 var changedBeforeRestartLine = (ref) => `Kata task ${ref} changed before restart.`;
-var EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/absolute/path>; this one is empty, so nothing changed.";
+var EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/path/inside/Docbank>; this one is empty, so nothing changed.";
 var DOCBANK_PATH_HINT = "A docbank: path is a path inside Docbank, not a file on this machine: add the file to Docbank first, then cite its node id or its Docbank path.";
 var docbankRaceLine = (issue) => `Kata issue ${issue} changed while its Docbank files were linked; nothing was closed.`;
 var closedAs = (successor) => `${successor.reason === "duplicate" ? "duplicate of" : "superseded by"} ${successor.ref}`;
@@ -1779,6 +1774,7 @@ var ticketClosedLine = (ticket, content, successor) => successor?.open ? `Kata t
 var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothing was created.`;
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 var noProjectLine = (project) => `Kata lists no project "${project}"`;
+var spawnTicketLine = (ref) => `names ${ref}, which is a ticket: a "Kata task:" line makes only a plan task.`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
 var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
 var confirmationRequiredNeutralLine = (ref) => `Kata will not close ${ref} without confirmation: it needs a claim comment on it that another teammate or author has confirmed, cited as confirmed:c:<claim> evidence on the close.`;
@@ -2660,7 +2656,7 @@ function createKata(env) {
     },
     refused: () => refused,
     started: () => started,
-    projectNames: (job, cwd) => projects(job, cwd).then((list) => new Set(list.map((p) => p.name)), (error) => {
+    projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then((list) => new Set(list.map((p) => p.name)), (error) => {
       env.debug(error);
       return new Set;
     }),
@@ -2675,7 +2671,7 @@ function createKata(env) {
         return;
       let reading = job.reads && nameReads.get(job.reads);
       if (!reading) {
-        reading = readProjects(job, cwd, LIMITS.parentReadMs - LIMITS.nameProbeMs);
+        reading = readProjects(job, cwd, LIMITS.parentReadMs);
         if (job.reads)
           nameReads.set(job.reads, reading);
       }
@@ -9511,6 +9507,8 @@ function createPlanOps(d) {
     });
     if (choice.parent && givenBody(request.body) !== undefined)
       throw new Error(BODY_NO_AUTO_PARENT);
+    if (choice.provenance !== "down")
+      d.refuseUnread(job, requested(request));
     if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
       state.requestedRef = choice.parent;
       try {
@@ -9524,7 +9522,6 @@ function createPlanOps(d) {
       d.goLocal(ctx);
       return;
     }
-    d.refuseUnread(job, requested(request));
     if (!state.plan.parent && choice.provenance === "session") {
       d.setParent({ ...choice.saved, parent: choice.parent, workspace: choice.workspace });
       await d.load(job, choice.workspace);
@@ -9658,7 +9655,8 @@ var snapshotEntry = (namespace) => entryName(namespace, "state");
 var SAVED_NAMES = 100;
 var SNAPSHOT_VERSION = 1;
 var withoutUrl = ({ url: _url, ...task }) => task;
-function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, native, teammate, moved, names }) {
+function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, native, teammate, moved, names, listed }) {
+  const kept = names && [...names].sort((a, b) => Number(!listed?.has(a)) - Number(!listed?.has(b))).slice(-SAVED_NAMES);
   return {
     version: SNAPSHOT_VERSION,
     sessionId,
@@ -9676,7 +9674,7 @@ function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, pl
     ...native ? { native } : {},
     ...teammate ? { teammate } : {},
     ...moved ? { moved } : {},
-    ...names?.length ? { names: names.slice(-SAVED_NAMES) } : {}
+    ...kept?.length ? { names: kept } : {}
   };
 }
 function decodeSnapshot(snapshot) {
@@ -12063,6 +12061,11 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         if (closedParent)
           return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
         let out;
+        const read = (await readItems(job, [item.title], cwd)).get(item.title);
+        refuseUnread([[item.title, read]]);
+        const { reading } = read;
+        if (reading)
+          throw new Error(itemNotCreatedLine(item.title, reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref))) : spawnTicketLine(reading.ref)));
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
             out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined };
@@ -12119,7 +12122,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     hinted: [...mem.hinted],
     native: savedNative(state.native),
     moved: mem.moved,
-    names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList).sort((a, b) => Number(!kata.names().listed.has(a)) - Number(!kata.names().listed.has(b)))
+    names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList),
+    listed: kata.names().listed
   });
   function persist(job) {
     mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
@@ -12474,9 +12478,9 @@ ${task.content}` : task.ref || task.content;
     ui.setWidget(WIDGET, options.widget ? options.widget(view()) : [line]);
   }
   let probing;
-  async function askKata(job, cwd, timeout = LIMITS.probeMs) {
+  async function askKata(job, cwd) {
     try {
-      await kata.run(job, ["list", "--limit", "1"], cwd, { timeout });
+      await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
       return { kind: "ok" };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized"))
@@ -13570,73 +13574,53 @@ ${task.content}` : task.ref || task.content;
     return same.find((t) => OPEN.has(t.status)) ?? same[0];
   };
   const itemReads = new WeakMap;
-  const listChecks = new WeakMap;
-  function listCheckOf(job, error, cwd) {
-    let check = listChecks.get(error);
-    if (!check)
-      listChecks.set(error, check = (async () => {
-        if (!outageOf(error) || (await askKata(job, cwd, LIMITS.nameProbeMs)).kind !== "down")
-          return "failed";
-        wentDown(error);
-        return "down";
-      })());
-    return check;
+  function heldRead(content) {
+    const held = heldItem(content);
+    return held && (held.ticket ? { reading: { ref: held.ticket, action: ticketAction(held.content) } } : {});
   }
   async function readItems(job, contents, cwd, replaying = false) {
     const found = (job.reads && itemReads.get(job.reads)) ?? new Map;
     if (job.reads)
       itemReads.set(job.reads, found);
-    const unread = contents.filter((content) => replaying || !heldItem(content) && !found.has(content));
+    const saved = (content) => replaying ? undefined : heldRead(content);
     const local = !replaying && !!state.plan.local;
-    let check = local ? "down" : "read", failure;
+    let failure;
     if (!local)
-      try {
-        await kata.learnNames(job, unread.map((content) => {
-          const ref = itemPrefix(content);
-          return ref && projectOf(ref);
-        }), cwd);
-      } catch (error) {
+      await kata.learnNames(job, contents.map((content) => {
+        const ref = saved(content) ? undefined : itemPrefix(content);
+        return ref && projectOf(ref);
+      }), cwd).catch((error) => {
         failure = error;
-        check = await listCheckOf(job, error, cwd);
-      }
-    if (!local)
-      for (const content of unread)
-        found.set(content, { reading: readItem(content, names(), check), failure });
+      });
+    for (const content of contents)
+      found.set(content, saved(content) ?? { reading: readItem(content, names(), !local && !failure), failure });
     return found;
   }
-  function itemRead(job, content) {
-    const held = heldItem(content);
-    if (held)
-      return held.ticket ? { reading: { ref: held.ticket, action: ticketAction(held.content) } } : {};
-    return job.reads && itemReads.get(job.reads)?.get(content) || { reading: readItem(content, names(), state.plan.local || state.scope === "down" ? "down" : "read") };
-  }
-  const readingOf = (job, content) => itemRead(job, content).reading;
+  const itemRead = (job, content) => heldRead(content) ?? (job.reads && itemReads.get(job.reads)?.get(content));
+  const readingOf = (job, content) => itemRead(job, content)?.reading;
   function ticketRefOf(job, content) {
-    const reading = readingOf(job, content);
+    const read = itemRead(job, content), reading = read ? read.reading : readItem(content, names());
     return reading?.refused || reading?.unread ? undefined : reading?.ref;
   }
   const needsOwnIssue = (job, contents) => needsParent(contents, (content) => readingOf(job, content));
-  const newReads = (job, contents) => [
-    ...[...job.reads && itemReads.get(job.reads) || []].filter(([content]) => !heldItem(content)),
-    ...contents.map((content) => [content, itemRead(job, content)])
-  ];
   function refuseUnread(items) {
-    for (const [content, { reading, failure }] of items) {
+    for (const [content, read] of items) {
+      if (!read)
+        throw new Error(`No reading of "${content}": read it before creating from it.`);
+      const { reading, failure } = read;
       if (reading?.unread)
         throw new Error(itemNotCreatedLine(content, unresolvableRefLine(reading.ref, messageOf(failure ?? state.outage))), { cause: failure });
     }
   }
   async function resolveNamed(job, items, cwd, isNew, replaying = false) {
     const tickets = new Map, checked = new Map, unresolved = [];
-    const found = await readItems(job, items.filter(isNew).map((item) => item.content), cwd, replaying);
-    if (replaying)
-      refuseUnread(found);
-    else if (state.plan.parent && !state.plan.local)
-      refuseUnread(items.filter(isNew).map((item) => [item.content, itemRead(job, item.content)]));
+    const found = await readItems(job, items.map((item) => item.content), cwd, replaying);
+    if (replaying || state.plan.parent && !state.plan.local)
+      refuseUnread(items.filter(isNew).map((item) => [item.content, found.get(item.content)]));
     for (const item of items) {
       if (!isNew(item))
         continue;
-      const { reading, failure } = replaying ? found.get(item.content) : itemRead(job, item.content);
+      const { reading } = found.get(item.content);
       if (!reading || reading.unread)
         continue;
       const { ref } = reading;
@@ -13644,8 +13628,6 @@ ${task.content}` : task.ref || task.content;
         unresolved.push({ item: { content: item.content, ref: at, why, ...successor && { successor }, ...hint && { hint } }, message: itemNotCreatedLine(item.content, message), cause });
       };
       if (reading.refused) {
-        if (failure)
-          throw new Error(itemNotCreatedLine(item.content, unresolvableRefLine(ref, messageOf(failure))), { cause: failure });
         skip("missing", unresolvableRefLine(ref, noProjectLine(projectOf(ref))));
         continue;
       }
@@ -14031,7 +14013,7 @@ ${task.content}` : task.ref || task.content;
     remove,
     load,
     readingOf,
-    refuseUnread: (job, contents) => refuseUnread(newReads(job, contents))
+    refuseUnread: (job, contents) => refuseUnread(contents.map((content) => [content, itemRead(job, content)]))
   });
   const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
   const attendedRef = (ctx) => {
@@ -14408,6 +14390,7 @@ ${task.content}` : task.ref || task.content;
       if (desired.some((d) => !d.content.trim() || !d.phase.trim()))
         throw new Error(BLANK_NAMES);
       const wanted = new Set(desired.map(itemKey));
+      params = { ...params, list: undefined, items: desired.map((d) => d.content) };
       const resolved = await resolveNamed(job, desired, state.plan.workspace, (d) => !state.named.some((t) => itemKey(t) === itemKey(d)));
       call.tickets = [...resolved.values()];
       if (state.plan.parent && state.plan.auto)

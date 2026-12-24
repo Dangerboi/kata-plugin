@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: codex/gpt-6.2-sol, at: "2026-12-24T00:05:30Z" }
+generated: { by: codex/gpt-6.2-sol, at: "2026-12-24T01:00:00Z" }
 ---
 
 # Codex reference
@@ -40,7 +40,7 @@ The plugin has no settings file. Its variables must be in the environment Codex 
 |  | host | on | `KATA_CODEX_DELEGATES` | — | `off` leaves a spawn whose `task_name` names no plan item untracked ([Delegates](#delegates)). |
 |  | host | off | `KATA_CODEX_CONTRACT` | — | On, the plugin supplies the contract and the session attention of `KATA_REF` where Kata's hook does not ([Kata's hook](#katas-hook)). Off, both are left to Kata's hook. |
 
-A leading `~/` in a path setting (the executable, the debug file) is the home folder, whether an option or a variable sets it. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value.
+A leading `~/` in a path setting (the executable, the debug file) that a variable sets is the home folder. An error Kata gives because of a configured ref, default project or teammate (`KATA_REF`, `KATA_DEFAULT_PROJECT`, `KATA_TEAMMATE`) ends with `check` and the name it was set under, with its value.
 
 These are not settings of the plugin: variables it reads from the environment, or reads and ignores:
 

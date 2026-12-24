@@ -54,6 +54,15 @@ test("init with workspace on a plan with open tasks is refused until replace, th
   expect((await children(planIn(moved.text, other.project))).map((c: { title: string }) => c.title)).toEqual(["Continue there"]);
 });
 
+test("a list whose step cannot be read makes no parent in another workspace", async () => {
+  const other = await otherRepo();
+  const a = lead();
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
+  const result = await call(a, "init", { workspace: other.folder, items: ["Claim App#gh78: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect((await a.view()).view?.parent).toBeUndefined();
+});
+
 test("a move whose new parent cannot be made leaves the old plan's tasks open", async () => {
   const other = await otherRepo();
   const a = lead();

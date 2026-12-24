@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { ConfirmationRequired } from "../../core/engine-state";
 import { linkedKeptNote } from "../../core/wording";
 import { LIMITS } from "../../core/limits";
-import { daemonUnavailable, revisionConflict, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, internalFailure, revisionConflict, siblingThrottle } from "../support/kata-errors";
 import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -468,25 +468,37 @@ test("an item whose project name cannot be checked is refused by name and create
   expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Listed first"]);
 });
 
-// The list read and the one question that follows it fail; the next probe answers.
-function listThenProbeFails() {
-  let listed = false, asked = false;
-  fault.refuse = args => {
-    if (args[0] === "projects" && args[1] === "list") { listed = true; return daemonUnavailable(); }
-    if (!listed || asked || args[0] !== "list" || args[args.indexOf("--limit") + 1] !== "1") return undefined;
-    asked = true;
-    return daemonUnavailable();
-  };
-}
+// Only the project list cannot be read: every probe answers.
+const listUnreachable = () => { fault.refuse = args => args[0] === "projects" && args[1] === "list" ? daemonUnavailable() : undefined; };
 const issuesNamed = async (text: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title.includes(text));
 
 test("an append under a parent makes no issue of a step it could not read", async () => {
   const a = lead();
   const parent = await a.plan(["Own step"]);
-  listThenProbeFails();
+  listUnreachable();
   const result = await call(a, "append", { items: ["Claim App#ab12: fix it"] });
   expect(result.failed).toBeTruthy();
   expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Own step"]);
+});
+
+test("a body for an item that is a ticket once the local plan is replayed is refused", async () => {
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Bodiless", { project: "Claim App" });
+  const b = lead();
+  fault.unreachable = () => true;
+  await ok(b, "init", { items: ["Local step"] });
+  fault.unreachable = undefined;
+  const result = await call(b, "append", { items: [`${ref}: fix it`], body: "Lost otherwise" });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("ticket item");
+});
+
+test("a spawn's task line that cannot be read makes no issue", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? internalFailure("list refused") : undefined;
+  await a.delegates.apply(a.started("nu", "Kata task: Claim App#ef56: fix it"));
+  expect(await issuesNamed("Claim App#ef56")).toHaveLength(0);
 });
 
 test("a replay keeps the local plan when a step still cannot be read", async () => {
@@ -494,16 +506,16 @@ test("a replay keeps the local plan when a step still cannot be read", async () 
   fault.unreachable = () => true;
   await ok(a, "init", { items: ["Claim App#cd34: fix it"] });
   fault.unreachable = undefined;
-  listThenProbeFails();
+  listUnreachable();
   const result = await call(a, "append", { items: ["Later step"] });
   expect(result.failed).toBeTruthy();
   expect(await issuesNamed("Claim App#cd34")).toHaveLength(0);
 });
 
-test("Kata answering again within the call makes no issue of a step it could not read", async () => {
+test("a first plan makes no parent for a step it could not read", async () => {
   const a = lead();
   await a.core.session.start(a.ctx);
-  listThenProbeFails();
+  listUnreachable();
   const result = await call(a, "init", { items: ["Claim App#ab12: fix it"] });
   expect(result.failed).toBeTruthy();
   expect(result.text).toContain("Claim App#ab12");
