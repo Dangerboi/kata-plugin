@@ -468,12 +468,42 @@ test("an item whose project name cannot be checked is refused by name and create
   expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Listed first"]);
 });
 
+// The list read and the one question that follows it fail; the next probe answers.
+function listThenProbeFails() {
+  let listed = false, asked = false;
+  fault.refuse = args => {
+    if (args[0] === "projects" && args[1] === "list") { listed = true; return daemonUnavailable(); }
+    if (!listed || asked || args[0] !== "list" || args[args.indexOf("--limit") + 1] !== "1") return undefined;
+    asked = true;
+    return daemonUnavailable();
+  };
+}
+const issuesNamed = async (text: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title.includes(text));
+
+test("an append under a parent makes no issue of a step it could not read", async () => {
+  const a = lead();
+  const parent = await a.plan(["Own step"]);
+  listThenProbeFails();
+  const result = await call(a, "append", { items: ["Claim App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Own step"]);
+});
+
+test("a replay keeps the local plan when a step still cannot be read", async () => {
+  const a = lead();
+  fault.unreachable = () => true;
+  await ok(a, "init", { items: ["Claim App#cd34: fix it"] });
+  fault.unreachable = undefined;
+  listThenProbeFails();
+  const result = await call(a, "append", { items: ["Later step"] });
+  expect(result.failed).toBeTruthy();
+  expect(await issuesNamed("Claim App#cd34")).toHaveLength(0);
+});
+
 test("Kata answering again within the call makes no issue of a step it could not read", async () => {
   const a = lead();
   await a.core.session.start(a.ctx);
-  let probes = 0;
-  // The list read and the one question that follows it fail; the next probe answers.
-  fault.refuse = args => args[0] === "projects" && args[1] === "list" || args[0] === "list" && args[args.indexOf("--limit") + 1] === "1" && !probes++ ? daemonUnavailable() : undefined;
+  listThenProbeFails();
   const result = await call(a, "init", { items: ["Claim App#ab12: fix it"] });
   expect(result.failed).toBeTruthy();
   expect(result.text).toContain("Claim App#ab12");

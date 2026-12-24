@@ -272,7 +272,7 @@ export function createKata(env: {
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));
 
 	async function readProjects(job: Job, cwd: string, timeout?: number): Promise<Project[]> {
-		const id = env.session(), started = ++listReads;
+		const id = env.session(), started = ++listReads, before = forgotten;
 		const out = await run(job, ["projects", "list"], cwd, { timeout });
 		const list: Project[] = (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
 		// A read that answers after a later one is older news.
@@ -280,6 +280,7 @@ export function createKata(env: {
 			heardRead = started;
 			const listed = new Set(list.map(p => p.name));
 			heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+			if (before === forgotten) registered = { id, pending: Promise.resolve(list), list };
 		}
 		return list;
 	}
@@ -333,11 +334,7 @@ export function createKata(env: {
 			if (held && wanted.every(name => held.some(p => p.name === name))) return;
 			let reading = job.reads && nameReads.get(job.reads);
 			if (!reading) {
-				const id = env.session(), before = forgotten;
-				reading = readProjects(job, cwd, LIMITS.parentReadMs).then(list => {
-					if (before === forgotten && id === env.session()) registered = { id, pending: Promise.resolve(list), list };
-					return list;
-				});
+				reading = readProjects(job, cwd, LIMITS.parentReadMs - LIMITS.nameProbeMs);
 				if (job.reads) nameReads.set(job.reads, reading);
 			}
 			await reading;

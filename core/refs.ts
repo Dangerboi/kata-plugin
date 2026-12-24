@@ -47,18 +47,19 @@ const TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
 const certain = (name: string) => !!name && name === name.trim() && name.split(/\s+/).length <= 4 && !/[,;:!?()[\]{}<>"`*]|\.(?:\s|$)/.test(name);
 
 // How a plan item's text reads: `<project>#<short_id>: <action>` names a ticket, anything else is a plain step. A listed project, or a
-// name the ref grammar reads, is a ticket (Kata answers for it). `PR#1234`, also after other words (`Fix PR#1234`), is a tracker's
-// number unless a project has that name. Any other name Kata does not list is prose, except one that was a project before, or has the
-// form of a ref and cannot be checked. An item the plan holds keeps the reading it was saved with: only new text is read.
+// name the ref grammar reads, is a ticket (Kata answers for it). `PR#1234` is a tracker's number unless a project has that name. Any
+// other name Kata does not list is prose, except one that was a project before, or has the form of a ref with an id that is not all
+// digits and cannot be checked; with Kata down no other name can be told. An item the plan holds keeps the reading it was saved with.
 export function readItem(content: string, names: Names = NO_NAMES, check: ListCheck = "read"): Reading | undefined {
 	const match = ITEM.exec(content.trim());
 	if (!match) return undefined;
 	const name = match[1]!, found = { ref: `${name}#${match[2]}`, action: match[3]! };
 	if (names.listed.has(name) || (!TRACKER_PREFIX.test(name) && readable(name))) return found;
+	if (check === "down") return { ...found, unread: true };
 	const had = names.earlier.has(name);
 	if (!had && !certain(name)) return undefined;
-	if (check === "down") return { ...found, unread: true };
-	const refused = had ? check === "failed" || !TRACKER_PREFIX.test(name) : check === "failed" && !TRACKER_PREFIX.test(name.split(/\s+/).at(-1)!);
+	// Never listed, an all-digit id is more likely a tracker's number than a ticket.
+	const refused = had ? check === "failed" || !TRACKER_PREFIX.test(name) : check === "failed" && !/^\d+$/.test(match[2]!);
 	return refused ? { ...found, refused: true } : undefined;
 }
 export function itemTicket(content: string, names?: Names): Reading | undefined {

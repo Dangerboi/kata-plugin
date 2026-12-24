@@ -40,6 +40,9 @@ export const givenBody = (body: unknown): string | undefined => typeof body === 
 // A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 export const TICKET: Who = { ticket: true };
 
+// The items a parent is asked for.
+const requested = (request: ParentRequest): string[] => [...(request.list ?? []).flatMap(p => p.items ?? []), ...(request.items ?? [])];
+
 // The first line of the request's first plan task that is no ticket item (a ticket item names its own issue).
 export function firstTaskTitle(request: Pick<ParentRequest, "list" | "items" | "task">, readingOf: (content: string) => Reading | undefined): string | undefined {
 	const contents = [...(request.list ?? []).flatMap(p => p.items ?? []), ...(request.items ?? []), ...(request.task ? [request.task] : [])];
@@ -84,8 +87,8 @@ export interface EnginePlanOps {
 export interface PlanOpsDeps {
 	// The plan item's reading: the one it was saved with, else what the operation read.
 	readingOf(job: Job, content: string): Reading | undefined;
-	// Throws when the operation holds a new item it could not read, which no issue may be made for.
-	refuseUnread(job: Job): void;
+	// Throws when the operation, or `contents`, holds a new item it could not read, which no issue may be made for.
+	refuseUnread(job: Job, contents: readonly string[]): void;
 	namespace: string;
 	state: SessionState;
 	memory(): Memory;
@@ -232,7 +235,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			catch (error) { state.bound = false; throw error; }
 		}
 		if (choice.provenance === "down") { d.goLocal(ctx); return; }
-		d.refuseUnread(job);
+		// Refused here too, before the plan takes another parent and its own items are removed.
+		d.refuseUnread(job, requested(request));
 		if (!state.plan.parent && choice.provenance === "session") { d.setParent({ ...choice.saved!, parent: choice.parent!, workspace: choice.workspace }); await d.load(job, choice.workspace); }
 		if (state.plan.parent) {
 			const ref = state.plan.parent;
@@ -252,6 +256,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// `workspace` named, whose project is `moved.project`.
 	// `beforeBind`: runs once the parent exists and before the plan takes it, while the plan is still the one the session had.
 	async function newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined> {
+		d.refuseUnread(job, requested(request));
 		const sessionId = sessionIdOf(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error(noSessionIdLine());
 		const title = parentTitle(job, request, sessionId, d.sessionName());

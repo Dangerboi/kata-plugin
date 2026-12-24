@@ -429,7 +429,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], native: savedNative(state.native), moved: mem.moved,
-		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList) });
+		// The saved list is cut from its start: the names Kata no longer lists, which only it can tell, go last.
+		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList).sort((a, b) => Number(!kata.names().listed.has(a)) - Number(!kata.names().listed.has(b))) });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -732,8 +733,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// An unregistered cwd is not an outage: Kata resolves it to the default or inferred project. Only an unusable Kata (missing executable, unreachable daemon) is down, and it is probed again next time.
 	let probing: { cwd: string; aliases: Set<string>; done: Promise<boolean> } | undefined;
-	async function askKata(job: Job, cwd: string): Promise<Asked> {
-		try { await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs }); return { kind: "ok" }; }
+	async function askKata(job: Job, cwd: string, timeout: number = LIMITS.probeMs): Promise<Asked> {
+		try { await kata.run(job, ["list", "--limit", "1"], cwd, { timeout }); return { kind: "ok" }; }
 		catch (error) {
 			if (isKataCode(error, "project_not_initialized")) return { kind: "unbound", refusal: (error as KataError).info.data ?? {} };
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
@@ -1347,6 +1348,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// `tickets`: the tickets the call plans as ticket items, whatever their order in it: an item citing one is no cite.
 	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[]; since?: number };
 	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [], since = 0 }: NewTask): Promise<KataIssue | undefined> {
+		refuseUnread([[content, itemRead(job, content)]]);
 		const parent = state.plan.parent;
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
@@ -1682,7 +1684,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		let check = listChecks.get(error);
 		if (!check) listChecks.set(error, check = (async (): Promise<ListCheck> => {
 			// The list's own wait is short: a timeout alone does not say Kata is down.
-			if (!outageOf(error) || (await askKata(job, cwd)).kind !== "down") return "failed";
+			if (!outageOf(error) || (await askKata(job, cwd, LIMITS.nameProbeMs)).kind !== "down") return "failed";
 			wentDown(error);
 			return "down";
 		})());
@@ -1717,6 +1719,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return reading?.refused || reading?.unread ? undefined : reading?.ref;
 	}
 	const needsOwnIssue = (job: Job, contents: string[]) => needsParent(contents, content => readingOf(job, content));
+	// The operation's new items and `contents`, as `refuseUnread` takes them.
+	const newReads = (job: Job, contents: readonly string[]): [string, ItemRead][] => [
+		...[...(job.reads && itemReads.get(job.reads)) || []].filter(([content]) => !heldItem(content)),
+		...contents.map((content): [string, ItemRead] => [content, itemRead(job, content)]),
+	];
 	// An item not read goes into no issue: with Kata answering again, or a parent already set, the outage is the call's.
 	function refuseUnread(items: Iterable<[string, ItemRead]>): void {
 		for (const [content, { reading, failure }] of items) {
@@ -2077,7 +2084,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const ownPlanOps = createPlanOps({
 		namespace, state, memory: () => mem, kata, debug, path, platform, home, nextStamp, configuredRef, currentId: () => currentId, sessionName: () => host.getSessionName?.(), firstRequest: () => ledger.opening, issues, tellLead,
-		wentDown, workspaceProject, dropAutoParent: ref => settlement.dropAutoParent(ref), probedSession, adopt, adoptClaimed, goLocal, setParent, orForgotten, destination, keyedCreate, remove, load, readingOf, refuseUnread: job => refuseUnread([...(job.reads && itemReads.get(job.reads)) || []].filter(([content]) => !heldItem(content))),
+		wentDown, workspaceProject, dropAutoParent: ref => settlement.dropAutoParent(ref), probedSession, adopt, adoptClaimed, goLocal, setParent, orForgotten, destination, keyedCreate, remove, load, readingOf, refuseUnread: (job, contents) => refuseUnread(newReads(job, contents)),
 	});
 	const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
 	// The ref a Kata call from the session's folder names for KATA_REF: the qualified parent a short one was kept on (see `explicitParent`), else KATA_REF itself.
@@ -2375,8 +2382,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
 			if (params.op === "init" && params.ref) throw new Error(BODY_WITH_REF);
 			if (params.op === "append" && items.length !== 1) throw new Error(BODY_SEVERAL_ITEMS);
-			if (params.op === "append") await readItems(job, items, state.plan.workspace);
-			if (params.op === "append" && ticketRefOf(job, items[0])) throw new Error(BODY_TICKET_ITEM);
 			if (params.op !== "init" && params.op !== "append") throw new Error(bodyNotForOpLine(params.op));
 		}
 		// An op on a task that names one in another argument, or in a blank `task`, meant to name something: it never falls back to the task in progress.
@@ -2390,6 +2395,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			catch (error) { if (params.op !== "view") throw new Error(replayFailedLine(messageOf(error)), { cause: error }); }
 		}
 		let cwd = state.plan.workspace;
+		// Read once the session is bound and a local plan replayed: both change how the item reads.
+		if (params.op === "append" && givenBody(params.body) !== undefined) {
+			const item = withoutListedSuffix((params.items?.length ? params.items[0] : params.task)!);
+			await readItems(job, [item], cwd);
+			if (ticketRefOf(job, item)) throw new Error(BODY_TICKET_ITEM);
+		}
 		const change: Change = { message: params.message?.trim() || undefined, evidence: params.evidence?.filter((e: string) => e.trim()), reason: params.reason?.trim() || undefined };
 		const op = params.op as (typeof TODO_OPS)[number];
 		if (op === "view") {

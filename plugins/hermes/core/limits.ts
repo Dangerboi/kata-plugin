@@ -79,6 +79,8 @@ export const LIMITS = {
 	workerAnswerMs: 30_000,
 	messageFileBytes: 1 << 20,
 	parentReadMs: 3000,
+	// The part of `parentReadMs` kept for asking whether Kata is down, after a read of the project list that a plan item waits for failed.
+	nameProbeMs: 1000,
 	probeMs: 15_000,
 	gitUserMs: 1000,
 	agentHookMs: 3000,

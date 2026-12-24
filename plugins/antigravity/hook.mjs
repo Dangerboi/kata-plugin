@@ -124,6 +124,7 @@ var LIMITS = {
   workerAnswerMs: 30000,
   messageFileBytes: 1 << 20,
   parentReadMs: 3000,
+  nameProbeMs: 1000,
   probeMs: 15000,
   gitUserMs: 1000,
   agentHookMs: 3000,
@@ -1341,12 +1342,12 @@ function readItem(content, names = NO_NAMES, check = "read") {
   const name = match[1], found = { ref: `${name}#${match[2]}`, action: match[3] };
   if (names.listed.has(name) || !TRACKER_PREFIX.test(name) && readable(name))
     return found;
+  if (check === "down")
+    return { ...found, unread: true };
   const had = names.earlier.has(name);
   if (!had && !certain(name))
     return;
-  if (check === "down")
-    return { ...found, unread: true };
-  const refused = had ? check === "failed" || !TRACKER_PREFIX.test(name) : check === "failed" && !TRACKER_PREFIX.test(name.split(/\s+/).at(-1));
+  const refused = had ? check === "failed" || !TRACKER_PREFIX.test(name) : check === "failed" && !/^\d+$/.test(match[2]);
   return refused ? { ...found, refused: true } : undefined;
 }
 function itemTicket(content, names) {
@@ -2596,13 +2597,15 @@ function createKata(env) {
   }
   const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
   async function readProjects(job, cwd, timeout) {
-    const id = env.session(), started = ++listReads;
+    const id = env.session(), started = ++listReads, before = forgotten;
     const out = await run(job, ["projects", "list"], cwd, { timeout });
     const list = JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
     if (id === env.session() && started > heardRead) {
       heardRead = started;
       const listed = new Set(list.map((p) => p.name));
       heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+      if (before === forgotten)
+        registered = { id, pending: Promise.resolve(list), list };
     }
     return list;
   }
@@ -2670,12 +2673,7 @@ function createKata(env) {
         return;
       let reading = job.reads && nameReads.get(job.reads);
       if (!reading) {
-        const id = env.session(), before = forgotten;
-        reading = readProjects(job, cwd, LIMITS.parentReadMs).then((list) => {
-          if (before === forgotten && id === env.session())
-            registered = { id, pending: Promise.resolve(list), list };
-          return list;
-        });
+        reading = readProjects(job, cwd, LIMITS.parentReadMs - LIMITS.nameProbeMs);
         if (job.reads)
           nameReads.set(job.reads, reading);
       }
@@ -9282,6 +9280,7 @@ var needsParent = (contents, readingOf) => contents.some((content) => {
 });
 var givenBody = (body) => typeof body === "string" && body.trim() ? body.trim() : undefined;
 var TICKET = { ticket: true };
+var requested = (request) => [...(request.list ?? []).flatMap((p) => p.items ?? []), ...request.items ?? []];
 function firstTaskTitle(request, readingOf) {
   const contents = [...(request.list ?? []).flatMap((p) => p.items ?? []), ...request.items ?? [], ...request.task ? [request.task] : []];
   return contents.map((content) => content.split(/\r?\n/).map((line) => line.trim()).find(Boolean)).find((line) => line && !readingOf(line));
@@ -9418,7 +9417,7 @@ function createPlanOps(d) {
       d.goLocal(ctx);
       return;
     }
-    d.refuseUnread(job);
+    d.refuseUnread(job, requested(request));
     if (!state.plan.parent && choice.provenance === "session") {
       d.setParent({ ...choice.saved, parent: choice.parent, workspace: choice.workspace });
       await d.load(job, choice.workspace);
@@ -9442,6 +9441,7 @@ function createPlanOps(d) {
     return newAutomaticParent(job, ctx, request);
   }
   async function newAutomaticParent(job, ctx, request, moved, beforeBind) {
+    d.refuseUnread(job, requested(request));
     const sessionId = sessionIdOf(ctx);
     if (typeof sessionId !== "string" || !sessionId.trim())
       throw new Error(noSessionIdLine());
@@ -12012,7 +12012,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     hinted: [...mem.hinted],
     native: savedNative(state.native),
     moved: mem.moved,
-    names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList)
+    names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList).sort((a, b) => Number(!kata.names().listed.has(a)) - Number(!kata.names().listed.has(b)))
   });
   function persist(job) {
     mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
@@ -12367,9 +12367,9 @@ ${task.content}` : task.ref || task.content;
     ui.setWidget(WIDGET, options.widget ? options.widget(view()) : [line]);
   }
   let probing;
-  async function askKata(job, cwd) {
+  async function askKata(job, cwd, timeout = LIMITS.probeMs) {
     try {
-      await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
+      await kata.run(job, ["list", "--limit", "1"], cwd, { timeout });
       return { kind: "ok" };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized"))
@@ -13088,6 +13088,7 @@ ${task.content}` : task.ref || task.content;
     return !under || !namesPlanParent(state.plan.parent, state.aliases, under);
   }
   async function create(job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [], since = 0 }) {
+    refuseUnread([[content, itemRead(job, content)]]);
     const parent = state.plan.parent;
     const blockers = blockersFor(phase, pool);
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || tickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
@@ -13467,7 +13468,7 @@ ${task.content}` : task.ref || task.content;
     let check = listChecks.get(error);
     if (!check)
       listChecks.set(error, check = (async () => {
-        if (!outageOf(error) || (await askKata(job, cwd)).kind !== "down")
+        if (!outageOf(error) || (await askKata(job, cwd, LIMITS.nameProbeMs)).kind !== "down")
           return "failed";
         wentDown(error);
         return "down";
@@ -13508,6 +13509,10 @@ ${task.content}` : task.ref || task.content;
     return reading?.refused || reading?.unread ? undefined : reading?.ref;
   }
   const needsOwnIssue = (job, contents) => needsParent(contents, (content) => readingOf(job, content));
+  const newReads = (job, contents) => [
+    ...[...job.reads && itemReads.get(job.reads) || []].filter(([content]) => !heldItem(content)),
+    ...contents.map((content) => [content, itemRead(job, content)])
+  ];
   function refuseUnread(items) {
     for (const [content, { reading, failure }] of items) {
       if (reading?.unread)
@@ -13919,7 +13924,7 @@ ${task.content}` : task.ref || task.content;
     remove,
     load,
     readingOf,
-    refuseUnread: (job) => refuseUnread([...job.reads && itemReads.get(job.reads) || []].filter(([content]) => !heldItem(content)))
+    refuseUnread: (job, contents) => refuseUnread(newReads(job, contents))
   });
   const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
   const attendedRef = (ctx) => {
@@ -14256,10 +14261,6 @@ ${task.content}` : task.ref || task.content;
         throw new Error(BODY_WITH_REF);
       if (params.op === "append" && items.length !== 1)
         throw new Error(BODY_SEVERAL_ITEMS);
-      if (params.op === "append")
-        await readItems(job, items, state.plan.workspace);
-      if (params.op === "append" && ticketRefOf(job, items[0]))
-        throw new Error(BODY_TICKET_ITEM);
       if (params.op !== "init" && params.op !== "append")
         throw new Error(bodyNotForOpLine(params.op));
     }
@@ -14278,6 +14279,12 @@ ${task.content}` : task.ref || task.content;
       }
     }
     let cwd = state.plan.workspace;
+    if (params.op === "append" && givenBody(params.body) !== undefined) {
+      const item = withoutListedSuffix(params.items?.length ? params.items[0] : params.task);
+      await readItems(job, [item], cwd);
+      if (ticketRefOf(job, item))
+        throw new Error(BODY_TICKET_ITEM);
+    }
     const change = { message: params.message?.trim() || undefined, evidence: params.evidence?.filter((e) => e.trim()), reason: params.reason?.trim() || undefined };
     const op = params.op;
     if (op === "view") {
