@@ -1175,16 +1175,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// Keeps the comment that now holds the delegate's finding. A handle needs a read of the issue; one that fails, is cut short or lacks the comment
 	// leaves no finding (and no line), and the settle goes on.
-	function noteFinding(job: Job, r: DelegateRecord, ref: string, outcome: DelegateOutcome, comment: { uid?: string; handle?: string } | undefined, posted?: Posted) {
+	// `shown`: the issue as Kata last showed it; only a closed one is told as finished.
+	function noteFinding(job: Job, r: DelegateRecord, ref: string, outcome: DelegateOutcome, shown: KataShow, comment: { uid?: string; handle?: string } | undefined, posted?: Posted) {
 		if (!comment?.uid || !comment.handle) return;
 		if (r.finding?.uid !== comment.uid) r.finding = { uid: comment.uid, handle: findingHandle(ref, comment.handle), ref, outcome, ...(posted ? { key: posted.key, after: posted.after } : {}) };
+		r.finding.closed = shown.issue.status === "closed" || undefined;
 		save(job, r);
 	}
 	async function readFinding(job: Job, r: DelegateRecord, ref: string, cwd: string, outcome: DelegateOutcome, posted: Posted | undefined) {
 		if (!posted?.uid) return;
 		try {
 			const shown = await env.kata.show(job, ref, cwd);
-			if (!shown.comments_truncated) noteFinding(job, r, ref, outcome, (shown.comments ?? []).find(c => c.uid === posted.uid), posted);
+			if (!shown.comments_truncated) noteFinding(job, r, ref, outcome, shown, (shown.comments ?? []).find(c => c.uid === posted.uid), posted);
 		} catch (error) { env.debug(error); }
 	}
 
@@ -1198,7 +1200,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const commented = later && reported >= 0 && comments.slice(reported + 1).some(c => ownComment(c, r.teammate));
 		if (r.report && !commented && (r.followUp || !mine.some(c => ownComment(c, r.teammate)))) return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own", r.followUp));
 		// Its own comment stands as its record: the newest of its comments, read from what is in hand.
-		if ((!r.followUp || commented) && !shown.comments_truncated) noteFinding(job, r, ref, outcome, mine.at(-1));
+		if ((!r.followUp || commented) && !shown.comments_truncated) noteFinding(job, r, ref, outcome, shown, mine.at(-1));
 	}
 
 	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome, replying = false, repeats = false) {
@@ -1289,7 +1291,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it
 			// included: its own comment stands as its finding.
-			if (kept(r) || r.followUp) { if (r.state === "assigned" && !unanswered && !shown.comments_truncated) noteFinding(job, r, ref, exited, mine.at(-1)); }
+			if (kept(r) || r.followUp) { if (r.state === "assigned" && !unanswered && !shown.comments_truncated) noteFinding(job, r, ref, exited, shown, mine.at(-1)); }
 			else if (r.state === "assigned") await postReport(job, r, ref, cwd, shown, exited);
 			return settled();
 		}
@@ -1738,7 +1740,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				});
 				return true;
 			};
-			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...(r.reportedOn && sameRef(r.reportedOn.ref, r.finding.ref) ? { report: true as const } : {}) });
+			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...(!r.finding.closed || [r.reportedOn, r.waitsOn].some(at => at && sameRef(at.ref, r.finding!.ref)) ? { report: true as const } : {}) });
 			for (const r of mine) if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure)) out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
 			// The agents of a run are told by the host's run plug-in.
 			for (const r of mine) {
@@ -1758,9 +1760,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r) return undefined;
 			const assigned = assignment(ctx);
 			if (assigned) return delegateContext(executable, nameOf(r), assigned.ref, assigned.teammate, assigned.binding, { inbox, citesHandle: r.citesHandle, context: r.contextRefs });
-			if (r.waitsOn) return waitingDelegateContext(nameOf(r), r.waitsOn.ref, inbox);
+			if (r.waitsOn) return waitingDelegateContext(nameOf(r), r.waitsOn.ref, executable, r.teammate, inbox);
 			const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
-			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
+			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), executable, r.teammate, { inbox, parent: parent?.ref }) : undefined;
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
 			let r = resolve(delegate);

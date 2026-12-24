@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { KEYS, PROJECT, SESSION_KEYS, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, MESSAGE } from "../support/kata-fixture";
+import { KEYS, pausedClock, PROJECT, SESSION_KEYS, type ClaudeHost } from "./claude-fixture";
+import { assignmentOf, EVIDENCE, eventually, MESSAGE } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { quote } from "../../core/shell-lex";
 import { delegatesKata, tagged, agentCall } from "./claude-delegates-host";
@@ -101,7 +101,7 @@ test("a subagent that fails after it ran a tool, with no answer, posts the engin
 	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
 	expect(report.body).toContain(`Failed: ${FAILURE}`);
 	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
-	expect(next).toContain(`Kata: Parser work failed ${ref}`);
+	expect(next).toContain(`Kata: Parser work failed and reported on ${ref}`);
 	expect(next).toContain(`${ref}:${report.handle.replace("c:", "")}`);
 	expect(next).not.toContain("failed before it ran a tool");
 });
@@ -222,6 +222,67 @@ test("a Workflow agent that says Kata: untracked gets its run's untracked line, 
 	const lines = (await h.todo({ op: "start", task: "Document the parser output" })).result.split("\n").filter((line: string) => line.includes("ran untracked"));
 	expect(lines.map((line: string) => /subagent (.+?) ran untracked/.exec(line)?.[1]).filter(Boolean)).toEqual(["Docs scan"]);
 	expect(lines.filter((line: string) => line.includes("1 agent of Workflow run wf_u ran untracked (Workflow scan)"))).toHaveLength(1);
+});
+
+test("an Agent call answered before its spawn hook is done still carries the untracked line", async () => {
+	const h = await started();
+	const tool_use_id = "toolu_agent_early";
+	const input = { tool_use_id, prompt: "Please implement the parsing module carefully.", description: "Early scan" };
+	const held = Promise.withResolvers<void>();
+	let spawning: Promise<unknown> | undefined;
+	const launched = await h.fire("tool.call", { tool: "Agent", ...input }, async () => {
+		spawning = h.spawn(input, "agent-early", async e => {
+			await held.promise;
+			// The engine lists the agent it started; a spawn it does not list is taken for a remote one.
+			h.agents.push({ id: "agent-early", status: "running", cwd: h.state.cwd });
+			return { model: "haiku", agentId: "agent-early", prompt: e.prompt };
+		});
+		// The spawn goes on only once the call's result is on its way back.
+		setImmediate(held.resolve);
+		return { text: "Async agent launched successfully." };
+	});
+	await spawning;
+	expect((launched.context as string[] | undefined ?? []).filter(line => line.includes("untracked"))).toHaveLength(1);
+});
+
+test("an Agent call waits for a spawn hook that is still at work seconds after the call was answered", async () => {
+	const h = await started();
+	const clock = pausedClock(h.$);
+	const tool_use_id = "toolu_agent_slow";
+	const input = { tool_use_id, prompt: "Please implement the parsing module carefully.", description: "Slow scan" };
+	const reached = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+	let spawning: Promise<unknown> | undefined, armed = 0;
+	const calling = h.fire("tool.call", { tool: "Agent", ...input }, async () => {
+		spawning = h.spawn(input, "agent-slow-scan", async e => {
+			reached.resolve();
+			await held.promise;
+			h.agents.push({ id: "agent-slow-scan", status: "running", cwd: h.state.cwd });
+			return { model: "haiku", agentId: "agent-slow-scan", prompt: e.prompt };
+		});
+		await reached.promise;
+		armed = clock.pending;
+		return { text: "Async agent launched successfully." };
+	});
+	await reached.promise;
+	await eventually(async () => clock.pending > armed, true);
+	// The spawn takes 4 s more; a wait that gives up earlier answers the call without the line.
+	let released = false;
+	h.$.clock.after(4000, () => { released = true; held.resolve(); });
+	while (!released && clock.fireNext());
+	const launched = await calling;
+	await spawning;
+	expect((launched.context as string[] | undefined ?? []).filter(line => line.includes("untracked"))).toHaveLength(1);
+});
+
+test("a subagent with no plan item that calls todo anyway is told the lead updates the plan", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "side question", tool_use_id: "", fork: true }, "agent-todo-fork");
+	expect(await h.offer("todo", "agent-todo-fork")).toBe(false);
+	const call = await h.fire("tool.offer", { tool: "todo", provider: { plugin: "kata-cc", tier: "plugin" }, for: "call", agentId: "agent-todo-fork" }, () => ({ isOffered: true }));
+	expect(call.isOffered).toBe(true);
+	const answer = await h.todo({ op: "view" }, "agent-todo-fork");
+	expect(answer.isError).toBe(true);
+	expect(answer.result).toContain("the lead updates the plan");
 });
 
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
@@ -364,7 +425,7 @@ test("an idle teammate's every turn posts its report, and the lead is told one l
 	const [first] = await reports();
 	const firstTold = lines(await h.todo({ op: "start", task: "Document the parser output" }));
 	expect(firstTold).toHaveLength(1);
-	expect(firstTold[0]).toStartWith(`Kata: Parser finished ${ref}`);
+	expect(firstTold[0]).toStartWith(`Kata: Parser reported on ${ref}`);
 	expect(firstTold[0]).toContain(`${ref}:${first.handle.replace("c:", "")}`);
 	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
 	await h.agentCall("agent-team-lines", "Read");
@@ -373,7 +434,7 @@ test("an idle teammate's every turn posts its report, and the lead is told one l
 	expect(second.handle).not.toBe(first.handle);
 	const secondTold = lines(await h.todo({ op: "view" }));
 	expect(secondTold).toHaveLength(1);
-	expect(secondTold[0]).toStartWith(`Kata: Parser finished ${ref}`);
+	expect(secondTold[0]).toStartWith(`Kata: Parser reported on ${ref}`);
 	expect(secondTold[0]).toContain(`${ref}:${second.handle.replace("c:", "")}`);
 	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
 	expect(lines(await h.todo({ op: "start", task: "Document the parser output" }))).toEqual([]);

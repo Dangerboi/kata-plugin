@@ -7,7 +7,7 @@ import { hostSettings } from "../core/settings";
 import { LIMITS } from "../core/limits";
 import type { KataCore } from "../core/core-api";
 import { dataRoot, fileCore, fileStore, type FileCore, type FileState } from "../core/file-session";
-import { PLAN_CLEARED } from "../core/session-ledger";
+import { inboxSection, PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
@@ -306,7 +306,7 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	const owed = child ? { messages: [], mark: () => undefined } : files.owed.due();
 	const sent = root.session.ledger.unsent(String(event.conversationId), [
 		{ name: sections.contractStub ? "contractStub" : "contract", text: contract ? sections.contract : undefined },
-		{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }, { name: "rules", text: child ? undefined : sections.todoRules },
+		{ name: "assignment", text: sections.assignment }, inboxSection(sections), { name: "rules", text: child ? undefined : sections.todoRules },
 		{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED }, { name: "notice", text: notice },
 	]);
 	const message = [...owed.messages, sent.text].filter(Boolean).join("\n\n");

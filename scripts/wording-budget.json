@@ -1,14 +1,14 @@
 {
-	"cc_description": 233432,
-	"opencode_system": 119904,
-	"cc_binding": 136199,
+	"cc_description": 234182,
+	"opencode_system": 119291,
+	"cc_binding": 143016,
 	"omp_rules": 68429,
-	"dsh_system": 52107,
+	"dsh_system": 52142,
 	"codex_rules": 38451,
 	"antigravity_rules": 15803,
-	"hermes_rules": 17545,
+	"hermes_rules": 17552,
 	"todo_results": 52422,
 	"plan_section": 23422,
-	"notices": 121744,
+	"notices": 121817,
 	"reminder": 13918
 }

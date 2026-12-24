@@ -10,7 +10,8 @@ import type { GuardCall } from "../core/ref-guard";
 import { isRecord } from "../core/status";
 import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
 import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
-import { PLAN_CLEARED, type Unsent } from "../core/session-ledger";
+import { inboxSection, PLAN_CLEARED, type Unsent } from "../core/session-ledger";
+import { INBOX_EMPTY } from "../core/wording";
 import { spawnText } from "../core/delegates";
 import { debugTo, waitAtMost } from "../core/platform";
 import { hostSettings } from "../core/settings";
@@ -248,9 +249,10 @@ export function createSidecar(init: Init) {
 
 	// The prompt's context, its parts marked as told; none when the answer comes too late for the shim, which has gone on without it.
 	function given(sent: Unsent, deadline: number): { context: string } | null {
-		if (!sent.text || Date.now() > deadline) return null;
+		if (Date.now() > deadline) return null;
+		// Run with nothing to send too: a mark may only record the address what is held is of.
 		sent.mark();
-		return { context: sent.text };
+		return sent.text ? { context: sent.text } : null;
 	}
 
 	async function prompt(root: Root, data: Data, extra: Extra, deadline: number, child?: string, request?: string): Promise<unknown> {
@@ -263,7 +265,10 @@ export function createSidecar(init: Init) {
 		if (child) {
 			await root.core.delegates.woken(child);
 			const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-			return given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }], PROMPT_BUDGET), deadline);
+			const answer = given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, inboxSection(sections)], PROMPT_BUDGET), deadline);
+			// The withdrawal this prompt carried is not repeated on a tool result.
+			if (answer?.context.includes(INBOX_EMPTY)) core.tools.delivered(ctx, "");
+			return answer;
 		}
 		release(root);
 		core.session.input(request);
@@ -277,11 +282,12 @@ export function createSidecar(init: Init) {
 			...owed.lines,
 			{ name: "contract", text: sections.contract },
 			{ name: "rules", text: unplanned(root) ? undefined : sections.todoRules },
-			{ name: "inbox", text: sections.inbox },
+			inboxSection(sections),
 			{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED },
 			{ name: "notice", text: view },
 		], PROMPT_BUDGET), deadline);
 		if (answer) root.saved.compacted = false;
+		if (answer?.context.includes(INBOX_EMPTY)) core.tools.delivered(ctx, "");
 		return answer;
 	}
 
@@ -302,7 +308,8 @@ export function createSidecar(init: Init) {
 		if (tool === "terminal" && typeof args.command === "string") {
 			let output: unknown = data.result, exitCode: number | null = null;
 			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
-			event = { shell: { command: args.command, cwd: str(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
+			// Only the call's own folder: the terminal may have left the session's (the core reads that one from the context where it needs it).
+			event = { shell: { command: args.command, cwd: str(args.workdir) }, content: output, details: { exitCode } };
 		} else if (mcpVerb(tool)) event = { mcp: tool, input: args, content: data.result };
 		// Any other tool is still work done in the turn, which a stop reminder waits for.
 		else event = {};
@@ -320,11 +327,8 @@ export function createSidecar(init: Init) {
 			const { ctx, core } = pick();
 			// What a claim did to the plan comes with the claim's own result.
 			const claim = route.child ? undefined : await core.tools.keptClaim(ctx, deadlineOf(extra));
-			const inbox = core.tools.inbox(ctx);
-			const notice = [inbox, claim].filter(Boolean).join("\n\n");
 			// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
-			if (inbox) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
-			return notice || null;
+			return [core.tools.inbox(ctx, route.child ?? root.id), claim].filter(Boolean).join("\n\n") || null;
 		});
 	}
 
@@ -349,8 +353,7 @@ export function createSidecar(init: Init) {
 			added = [notice, plan].filter((part): part is string => !!part);
 		}
 		if (Date.now() > deadline) return null;
-		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx);
-		if (inbox) core.session.ledger.mark(child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
+		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx, child ?? root.id);
 		return [...added, inbox].filter(Boolean).join("\n\n") || null;
 	}
 

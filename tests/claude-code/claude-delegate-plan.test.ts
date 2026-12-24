@@ -27,7 +27,7 @@ test("a subagent works its own issue through todo, and one without an issue is t
 	expect(tagged(loose.prompt)).toContain("you have no Kata issue");
 	const refused = await h.todo({ op: "view" }, "agent-loose");
 	expect(refused.isError).toBe(true);
-	expect(refused.result).toContain("no Kata issue");
+	expect(refused.result).toContain("the lead updates the plan");
 	expect((await h.todo({ op: "view" }, "agent-never-spawned")).isError).toBe(true);
 });
 
@@ -248,6 +248,7 @@ test("a delegate's note names its own inbox under the lead's session inbox", asy
 	const { teammate } = assignmentOf(tagged(spawned.prompt));
 	expect(spawned.prompt).toContain("Your Kata issue is");
 	expect(spawned.prompt).toContain(`Your Kata inbox is ${fixture.author}/${teammate};`);
+	expect(spawned.prompt).toContain(`notify <issue> --to ${fixture.author}/${teammate} --clear`);
 });
 
 test("a delegate's tool results carry what was sent to its own address, never the lead's", async () => {

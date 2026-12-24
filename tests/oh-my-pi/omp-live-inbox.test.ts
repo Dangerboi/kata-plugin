@@ -105,7 +105,7 @@ test("a section that empties because its requests were cleared or delivered as a
 	await kata(["notify", seeded, "--to", address, "--clear", "--json"]);
 	carried = "";
 	await eventually(async () => { carried += await app.section(); return carried.includes("no longer lists any request"); }, true);
-	expect(carried).not.toContain("empty or disabled");
+	expect(carried).not.toContain("is now empty");
 	expect(carried).not.toContain("no longer apply");
 	expect(carried).toContain("separate messages still stand");
 	await kata(["notify", live, "--to", address, "--clear", "--json"]);
@@ -123,7 +123,7 @@ test("a seeded request that is written again and delivered as an aside leaves th
 	expect(await until(() => app.sent.length === 1)).toBe(true);
 	let carried = "";
 	await eventually(async () => { carried += await app.section(); return carried.includes("no longer lists any request"); }, true);
-	expect(carried).not.toContain("empty or disabled");
+	expect(carried).not.toContain("is now empty");
 	expect(carried).toContain("separate messages still stand");
 	expect(carried).not.toContain("again-c-3312");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);

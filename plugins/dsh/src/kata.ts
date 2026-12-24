@@ -15,7 +15,7 @@ import type { DelegateOutcome } from "../core/delegate-record";
 import { guardCall } from "./guard-call";
 import { nodePlatform } from "../core/node-host";
 import { messageOf, waitAtMost } from "../core/platform";
-import { LIMITS } from "../core/limits";
+import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
 import { hostSettings } from "../core/settings";
 import { PLUGIN_SETS } from "../core/wording";
 import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
@@ -23,6 +23,7 @@ import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shel
 import { createLead, LEAD_LIMITS, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
 import { owes, savedSnapshot } from "../core/saved-state";
+import { inboxSection } from "../core/session-ledger";
 import { checkList, firstLine, gate, listOfCall, storedButNotApplied } from "./todo";
 import { WORDING } from "./host-wording";
 
@@ -176,6 +177,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (leads.has(id) || seen.has(id)) continue;
 			leave(leadFor(id, saved.directory, false), "end");
 		}
+		// After the owed work: records no work keeps (only they carry `endedAt`) go once they are as old as the other hosts' sessions get.
+		const expired = Date.now() - SESSION_KEEP_DAYS * 86_400_000;
+		const old = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !!saved?.ended && !saved.ending && saved.endedAt !== undefined && saved.endedAt < expired; }).slice(0, SWEEP_LIMIT);
+		for (const id of old) if (!leads.has(id) && !seen.has(id)) await store.delete(id).catch(report.step("sweep"));
 	})().catch(report.step("sweep")));
 
 	// The first lead of this plugin instance (dsh loads it once per process) writes one line: the first problem with its fix, or
@@ -215,6 +220,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	ctx.on("agent/created", created);
 
 	ctx.on("agent/disposed", ({ agent }) => {
+		unadmitted.delete(agent.id);
 		const lead = leads.get(agent.id);
 		if (!lead) return;
 		agents.delete(lead.id);
@@ -236,7 +242,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 	}, () => undefined));
 
-	// The Kata contract (unless another extension supplies it) and what todo_write does in Kata, for a lead and for a subagent that holds an issue.
+	// The Kata contract (unless another extension supplies it) for a lead, and what todo_write does in Kata for it and for a subagent that holds an issue.
 	ctx.systemPrompt.section({
 		name: "kata:contract",
 		order: CONTRACT_ORDER,
@@ -244,12 +250,22 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		text: ({ session }: AssembleContext) => {
 			const role = roleOf(session?.id);
 			if (role.kind === "other") return "";
-			const rules = role.kind === "lead" ? WORDING.todoRules(true) : role.lead.child(session!.id).assignment ? WORDING.todoRules(false) : "";
-			return [contracts.get(role.lead.id) ?? "", rules].filter(Boolean).join("\n\n");
+			if (role.kind === "child") return role.lead.child(session!.id).assignment ? WORDING.todoRules(false) : "";
+			return [contracts.get(role.lead.id) ?? "", WORDING.todoRules(true)].filter(Boolean).join("\n\n");
 		},
 	});
 
-	// What a step of the lead carries: the inbox at each step, and the plan the first time. A subagent's first step
+	// What a step's message told is marked once dsh logs it (`user/message`): a step dsh drops after this hook leaves it due.
+	const unadmitted = new Map<string, { id: string; mark: () => void }>();
+	const carry = (lead: Lead, session: string, sent: { text: string; mark: () => void }, summary: string): KataMessage | undefined => {
+		const mark = () => { sent.mark(); void lead.saveInbox(); };
+		if (!sent.text) { mark(); return undefined; }
+		const message = kataMessage(sent.text, summary);
+		unadmitted.set(session, { id: message.id, mark });
+		return message;
+	};
+
+	// What a step of the lead carries: the inbox when it changed, and the plan the first time. A subagent's first step
 	// waits for its binding and carries its assignment; a later turn retries an assignment that failed.
 	async function stepMessage(agent: Agent, turn: number): Promise<KataMessage | undefined> {
 		const role = roleOf(agent.id);
@@ -263,10 +279,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (sections.contract) contracts.set(lead.id, sections.contract);
 			// A plan the core left out (its read failed or ran out) was not sent: the next step asks again. A lead with no plan has none to send.
 			// The core hands back the plan it holds whether or not it was asked to read it: it is sent only when the lead has not been told.
-			const sent = ledger.unsent(lead.id, [{ name: "plan", text: plan ? sections.todo || undefined : undefined }]);
-			sent.mark();
-			const text = [sections.inbox, sent.text].filter(Boolean).join("\n\n");
-			return text ? kataMessage(text, "Kata inbox and plan") : undefined;
+			const sent = ledger.unsent(lead.id, [inboxSection(sections), { name: "plan", text: plan ? sections.todo || undefined : undefined }]);
+			return carry(lead, lead.id, sent, "Kata inbox and plan");
 		}
 		if (role.kind !== "child") return;
 		const { lead, child } = role;
@@ -279,9 +293,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
 		const sent = lead.core.session.ledger.unsent(agent.id, [{ name: "assignment", text: sections.assignment }]);
 		child.stepped = true;
-		if (!sent.text) return;
-		sent.mark();
-		return kataMessage(sent.text, "Kata assignment");
+		return carry(lead, agent.id, sent, "Kata assignment");
 	}
 
 	ctx.on("agent/pre-step", async (payload: PreStepPayload, next: () => Promise<PreStepDecision>) => {
@@ -426,6 +438,13 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!session?.id) return;
 		if (event.type === "assistant/message") { if (leads.has(session.id)) answers.set(session.id, event.data.message); return; }
 		if (event.type === "tool/call") { const role = roleOf(session.id); if (role.kind === "child") role.child.sent = undefined; return; }
+		if (event.type === "user/message") {
+			const owed = unadmitted.get(session.id);
+			if (owed?.id !== event.data.id) return;
+			unadmitted.delete(session.id);
+			owed.mark();
+			return;
+		}
 		// dsh's compaction replaces the session's history after this event (`compaction/end`): the model no longer holds what the plugin
 		// told it. A lead is told its plan again at its next step; a subagent that holds an issue, its assignment. A subagent's
 		// compaction never resets the lead.
@@ -434,7 +453,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// A compaction that failed changed no history.
 			if ((event.data as { error?: unknown } | undefined)?.error) return;
 			const role = roleOf(session.id);
-			if (role.kind === "lead") role.lead.core.session.forgetTold(role.lead.id);
+			if (role.kind === "lead") { role.lead.core.session.forgetTold(role.lead.id); void role.lead.saveInbox(); }
 			else if (role.kind === "child") role.lead.core.session.ledger.forget(session.id);
 			return;
 		}

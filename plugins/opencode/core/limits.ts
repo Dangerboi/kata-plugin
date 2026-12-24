@@ -9,6 +9,9 @@ const FILE_HOOK_MS = { antigravity: 20_000, codex: 8_000, codexEnd: 2_500 };
 // What a hook still does after its budget ends (settling, the last save) before its process is gone.
 const FILE_HOOK_SETTLE_MS = 10_000;
 
+// How long a saved session is kept after its last event (the hosts that run a process per event), or after it ended (dsh).
+export const SESSION_KEEP_DAYS = 30;
+
 export const LIMITS = {
 	boundMs: 250,
 	// How long a kept claim's line waits for the pin that qualifies a bare id.

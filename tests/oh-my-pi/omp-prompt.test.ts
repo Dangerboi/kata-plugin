@@ -142,7 +142,8 @@ test("unknown inbox reads preserve the snapshot until an authoritative empty res
   delete process.env.KATA_INBOX_USER;
   const removed = host({ sid: a.sid, entries: structuredClone(entries) });
   await removed.event("session_start");
-  try { expect((await prompt(removed))?.message?.content).toContain("inbox is now empty"); }
+  // An inbox switched off withdraws nothing: the request the model was told still stands.
+  try { expect((await prompt(removed))?.message?.content ?? "").not.toContain("inbox is now empty"); }
   finally { await removed.event("session_shutdown"); }
 
   process.env.KATA_INBOX_USER = "v2-builder/review95";
@@ -286,9 +287,29 @@ test("omp's prompt shows a reordered todo list in its new order", async () => {
   await app.event("session_shutdown");
 });
 
+test("a turn with nothing to tell still records the inbox address, so a later move is not told as emptied", () => {
+  const branch: any[] = [{ type: "custom_message", customType: "kata-prompt", details: { inbox: "request-a", plan: "" } }];
+  const replay = promptReplay({ delivered: () => {} }, (customType, data) => branch.push({ type: "custom", customType, data }));
+  const turn = (inbox: string, inboxAt: string) => replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, { inbox, inboxAt }, false)?.message;
+  expect(turn("request-a", "me/a")).toBeUndefined();
+  expect(turn("", "me/b")).toBeUndefined();
+  // Requests that stood as separate messages at the old address are not withdrawn at the new one, on any later turn.
+  branch.push({ type: "custom", customType: "kata-prompt", data: { inbox: "", plan: "", apart: true, at: "me/a" } });
+  expect(turn("", "me/b")).toBeUndefined();
+  expect(turn("", "me/b")).toBeUndefined();
+});
+
+test("an inbox switched off and on again still withdraws what the model was told before", () => {
+  const branch: any[] = [{ type: "custom_message", customType: "kata-prompt", details: { inbox: "request-a", plan: "", apart: true, at: "me/a" } }];
+  const replay = promptReplay({ delivered: () => {} }, (customType, data) => branch.push({ type: "custom", customType, data }));
+  const turn = (inbox: string, inboxAt: string) => replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, { inbox, inboxAt }, false)?.message;
+  expect(turn("", "")).toBeUndefined();
+  expect(turn("", "me/a")?.content).toContain("No request delivered to you as a separate message stands either");
+});
+
 test("once the last request delivered as a separate message clears, the model is told none stands", () => {
   const branch: any[] = [];
-  const replay = promptReplay({ delivered: () => {} });
+  const replay = promptReplay({ delivered: () => {} }, () => {});
   const turn = (sections: { inbox: string; inboxTold?: true }) => {
     const message = replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, sections, false)?.message;
     if (message) branch.push({ type: "custom_message", ...message });
@@ -306,7 +327,7 @@ test("a request delivered as a message of its own is told withdrawn although no 
   const delivered = { type: "message", message: { role: "user", content: [{ type: "text", text: deliveryText("kp#ab12", "alice/lead", { from: "alice", message: "stop" } as never) }] } };
   for (const seenStanding of [true, false]) {
     const branch: any[] = [];
-    const replay = promptReplay({ delivered: () => {} });
+    const replay = promptReplay({ delivered: () => {} }, () => {});
     const turn = (sections: { inbox: string; inboxTold?: true }) => {
       const message = replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, sections, false)?.message;
       if (message) branch.push({ type: "custom_message", ...message });
@@ -321,7 +342,7 @@ test("a request delivered as a message of its own is told withdrawn although no 
 });
 
 test("a contract already in the prompt is not added again when only its surrounding whitespace differs", () => {
-  const replay = promptReplay({ delivered: () => {} });
+  const replay = promptReplay({ delivered: () => {} }, () => {});
   const built = replay.build({ systemPrompt: ["<other>\nthe whole contract\n</other>"] }, { sessionManager: { getBranch: () => [] } }, { contract: "the whole contract\n\n" }, false);
   expect(built?.systemPrompt).toBeUndefined();
 });

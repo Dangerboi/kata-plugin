@@ -11,7 +11,7 @@ import type { StoredDelegate } from "./delegate-record";
 import { entryLog, hostContext, type EntryLog } from "./host-session";
 import type { HostContext, SavedEntry } from "./host-types";
 import { execKata, nodePlatform, processAlive } from "./node-host";
-import { LIMITS } from "./limits";
+import { LIMITS, SESSION_KEEP_DAYS } from "./limits";
 import { debugTo, type Platform } from "./platform";
 import type { HostSettings } from "./settings";
 import type { SavedLedger } from "./session-ledger";
@@ -21,9 +21,6 @@ import type { InterruptedUpdate } from "./native-mirror";
 export const dataRoot = (folder: string, env: Record<string, string | undefined> = process.env): string =>
 	env.PLUGIN_DATA || path.join(env.XDG_STATE_HOME || path.join(env.HOME || ".", ".local", "state"), folder);
 export const safeId = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
-
-// How long a session's file is kept after its last event; the hosts that run a process per event prune what is older.
-export const SESSION_KEEP_DAYS = 30;
 
 const CONTENDED = new Set(["ENOTEMPTY", "EEXIST", ...(process.platform === "win32" ? ["EPERM", "EACCES"] : [])]);
 const unique = () => `${process.pid}-${Math.random().toString(36).slice(2)}`;

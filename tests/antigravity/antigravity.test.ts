@@ -8,6 +8,23 @@ import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, inje
 
 const { cwd, kata, show, sessionParents, titles, ticketRef, conversation, close, childrenOf, planRef, written, planned, wrapKata, withKata } = antigravityHost();
 
+test("a conversation whose inbox is moved or switched off is not told its request was withdrawn or replaced", async () => {
+  for (const other of ["antigravity-builder", "antigravity-builder/elsewhere"]) {
+    const address = `antigravity-builder/${other.length}-lead`;
+    process.env.KATA_INBOX_USER = address;
+    const ref = await ticketRef("Moved inbox");
+    await kata(["notify", ref, "--to", address, "--message", "agy-hold-4410", "--json"]);
+    if (other.includes("/")) await kata(["notify", ref, "--to", other, "--message", "agy-there-4411", "--json"]);
+    const c = conversation();
+    await c.event("SessionStart");
+    expect(injected(await firstTurn(c))).toContain("agy-hold-4410");
+    process.env.KATA_INBOX_USER = other;
+    const text = injected(await firstTurn(c, 1));
+    expect(text, other).not.toContain("empty now");
+    expect(text, other).not.toContain("Replaces the earlier");
+  }
+});
+
 test("task.md lines become phases and native statuses", async () => {
   const c = await planned("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [ ] Ship\nplain text\n");
   const items = await childrenOf(c.id);

@@ -58,11 +58,23 @@ test("a subagent's kata call through a variable is refused with the way to write
 	]) {
 		const refused = await h.agentCall("agent-var", "Bash", { command });
 		expect(refused.deny).toMatch(/kata call.*in full/i);
+		// The assignment's own command, to copy as it stands.
+		expect(refused.deny).toContain(/Run Kata as: .+? <command>/.exec(tagged(spawned.prompt))![0]);
 	}
 	for (const command of [`K=value; echo $K`, `K=$(command -v ls); $K -l`, `\${K:-ls} -l`]) {
 		expect((await h.agentCall("agent-var", "Bash", { command })).deny).toBeUndefined();
 	}
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
+});
+
+test("a subagent's kata inbox reads its own address, not the one the lead exported", async () => {
+	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-inbox-cmd");
+	const { teammate } = assignmentOf(tagged(spawned.prompt));
+	const own = await h.agentCall("agent-inbox-cmd", "Bash", { command: "kata inbox" });
+	expect(own.command).toContain(`--for 'claude-builder/${teammate}'`);
+	const named = await h.agentCall("agent-inbox-cmd", "Bash", { command: "kata inbox --for someone/else" });
+	expect(named.command.match(/--for/g)).toHaveLength(1);
 });
 
 test("under auto mode the assignment's own command runs as written, and one that sets USER is pinned to the lead's actor", async () => {
@@ -432,4 +444,25 @@ test("a ticket from one project worked in a folder of a third project still tell
 		expect(lines).toHaveLength(1);
 		expect(lines[0]).toContain("kata create --project thirdproj");
 	} finally { rmSync(home, { recursive: true, force: true }); rmSync(third, { recursive: true, force: true }); }
+});
+
+test("a subagent's close that cites a test it never ran is noted in its own tool results", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-cites");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const run = (command: string) => h.agentCall("agent-cites", "Bash", { command }, (e: any) => ({ ...e, result: "", text: "" }));
+	const results = [await run("ls"), await run(`kata close ${ref} --done --message '${MESSAGE}' --test 'bun test'`), await run("ls")];
+	expect(results.flatMap(result => result.context ?? []).join("\n")).toContain("cites test:bun test");
+});
+
+test("a tracked subagent that writes in another project's folder tells the lead once", async () => {
+	const other = repoOf("elsewhere");
+	try {
+		const h = await started();
+		await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-writes");
+		for (const name of ["a.ts", "b.ts"]) await h.agentCall("agent-writes", "Write", { file_path: path.join(other, name), content: "export {};" });
+		const lines = (await h.todo({ op: "view" })).result.split("\n").filter((line: string) => line.startsWith("Kata: this work is in elsewhere"));
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(other);
+	} finally { rmSync(other, { recursive: true, force: true }); }
 });

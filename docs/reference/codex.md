@@ -81,7 +81,7 @@ When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core der
 
 ## Kata's hook
 
-Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context. With `KATA_CODEX_CONTRACT` off it never adds the contract: `kata agent-hook install codex --contract=false` (Kata 0.26.0 or later) installs attention only and leaves Codex with no contract.
+Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context. The inbox is sent when it changed, with a prompt or on a tool result, and one line says so when its requests are withdrawn; a failed read sends nothing. With `KATA_CODEX_CONTRACT` off it never adds the contract: `kata agent-hook install codex --contract=false` (Kata 0.26.0 or later) installs attention only and leaves Codex with no contract.
 
 With `KATA_CODEX_CONTRACT` on, the lead's SessionStart reads `kata agent-hook status codex` and decides each feature on its own ([the rule](../how-to/use-with-kata-agent-hooks.md#plugin-opt-in-for-what-katas-hook-leaves-out)):
 

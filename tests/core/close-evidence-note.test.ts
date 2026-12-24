@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { createActorRecord } from "../../core/actor-record";
+import path from "node:path";
+import { createActorRecord, provenRuns } from "../../core/actor-record";
+import { citedEvidence, citedTests } from "../../core/cited-tests";
+import { kataShell } from "../../core/shell";
 import { LIMITS } from "../../core/limits";
 import { delegateContext } from "../../core/delegate-context";
 import { MESSAGE } from "../support/kata-fixture";
@@ -7,6 +10,7 @@ import { delegatesFixture } from "./delegates-fixture";
 
 // The note a done close earns when it cites a test command the plugin never saw its actor run, and the docs-only evidence order, at the host seam: tool results and guard calls in, notes and refusals out.
 const { lead } = delegatesFixture();
+const LS = { text: "ls", key: "ls" };
 type Lead = ReturnType<typeof lead>;
 type Ctx = Lead["ctx"];
 
@@ -175,11 +179,11 @@ test("session.fresh completes a session left unknown without a new start, and on
 
 test("a reset over the lost-set cap forgets actors with no record before a live delegate", () => {
   const record = createActorRecord();
-  for (let i = 0; i < 5 * LIMITS.ranActorsMax; i++) record.record(`gone-${i}`, ["ls"]);
+  for (let i = 0; i < 5 * LIMITS.ranActorsMax; i++) record.record(`gone-${i}`, [LS]);
   record.reset(false);
-  record.record("live", ["ls"]);
+  record.record("live", [LS]);
   record.reset(false);
-  record.record("live", ["bun test"]);
+  record.record("live", [{ text: "bun test", key: "bun\0test" }]);
   expect(record.known("live")).toBe(false);
 });
 
@@ -289,4 +293,94 @@ test("the guard never rejects, whatever the call it records", async () => {
 test("a delegate's brief tells it to leave its issue open when its report lists work that remains", () => {
   const brief = delegateContext("kata", "Writer", "demo#9", "mate", { workspace: "/w", parent: "demo#1" } as any);
   expect(brief).toMatch(/report lists work that remains, leave the issue open for the lead/);
+});
+
+// What one passing shell command lets a later close cite, on the record alone: the cited command is noted unless the record holds it.
+const shell = kataShell({ basename: path.basename, executable: "kata", vars: [] });
+const citing = (command: string, cited: string, cwd?: string) => {
+  const record = createActorRecord();
+  record.record("", provenRuns(shell, command, cwd));
+  const [close] = citedTests(shell, { shell: { command: `kata close demo#9 --done --message '${MESSAGE}' --test "${cited.replace(/"/g, '\\"')}"` } });
+  return !record.ran("", close!.tests[0]!);
+};
+
+test("a test in a subshell, quoted or continued its own way, counts as run only when the shell's exit proves it", () => {
+  for (const [command, cited, noted] of [
+    ["(cd pkg && bun test)", "cd pkg && bun test", false],
+    ["(cd pkg && bun test) && echo ok", "bun test", false],
+    ["cd a && (cd pkg && (bun test))", "bun test", false],
+    ["(bun test) 2>&1", "bun test", false],
+    ["(\n  bun test\n)", "bun test", false],
+    ["bun test \\\n  --grep \"two words\"", "bun test --grep 'two words'", false],
+    ["(bun test) | tee log", "bun test", true],
+    ["(bun test | tee log)", "bun test", true],
+    ["(bun test) || true", "bun test", true],
+    ["(bun test; true)", "bun test", true],
+    ["(bun test); true", "bun test", true],
+    ["(bun test) &", "bun test", true],
+    ["(bun test &)", "bun test", true],
+    ["! (bun test)", "bun test", true],
+    ["true || (bun test)", "bun test", true],
+    ["(true || (bun test))", "bun test", true],
+    ["f() (bun test)", "bun test", true],
+    ["x=(bun test)", "bun test", true],
+    ["echo $(bun test)", "bun test", true],
+    ["bun test --grep two words", "bun test --grep 'two words'", true],
+  ] as const) expect(citing(command, cited), command).toBe(noted);
+});
+
+test("a run in one folder does not prove a cite that names another, and an unknown folder says nothing", () => {
+  for (const [command, cited, noted, cwd] of [
+    ["cd client && bun test", "cd server && bun test", true],
+    ["cd /r/client && bun test", "cd server && bun test", true],
+    ["bun test", "cd server && bun test", true, "/r/client"],
+    ["(cd server && bun test)", "cd server && bun test", false],
+    ["cd /r/server && bun test", "cd server && bun test", false],
+    ["cd server && bun test", "cd /r/server && bun test", false],
+    ["bun test", "cd server && bun test", false],
+    ["bun test", "cd server && bun test", false, "/r/server"],
+    ["cd client && bun test", "bun test", false],
+    ["cd \"$D\" && bun test", "cd server && bun test", false],
+    ["cd client && bun test", "cd ../server && bun test", false],
+    ["cd C:/repo/pkg && bun test", "cd C:/repo/pkg && bun test", false, "C:/repo"],
+  ] as const) expect(citing(command, cited, cwd), `${command} / ${cited}`).toBe(noted);
+});
+
+test("a shell result's subshell run and folder reach the note the close earns", async () => {
+  const a = await started();
+  await ran(a, "(cd client && bun test)");
+  await ran(a, close("cd client && bun test"));
+  expect(await told(a)).not.toContain("cites test:");
+  await ran(a, close("cd server && bun test"));
+  expect(await told(a)).toContain("cites test:cd server && bun test");
+});
+
+test("a passing command too long to keep leaves the record silent about every test", async () => {
+  const a = await started();
+  await ran(a, `bun test ${"x".repeat(LIMITS.ranTextMax)}`);
+  await ran(a, close(`bun test ${"x".repeat(LIMITS.ranTextMax)}`));
+  await ran(a, close("bun test --never"));
+  expect(await told(a)).not.toContain("cites test:");
+});
+
+test("a todo done that cites a test nobody ran says so in its own result, to the lead and to a subagent", async () => {
+  const a = lead();
+  await a.plan(["Task A", "Build the zeta widget"]);
+  await ran(a, "ls");
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Task A", message: MESSAGE, evidence: ["test:bun test"] });
+  expect(done.failed).toBeUndefined();
+  expect(done.text).toContain("cites test:bun test");
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"));
+  const sub = { cwd: a.ctx.cwd, agent: { kind: "sub", id: "zeta" }, sessionManager: { getSessionId: () => "zeta" } } as Ctx;
+  await ran(a, "ls", sub);
+  // A delegate closes its assigned issue with `kata close`; its `todo done` is for the steps of its own plan.
+  const mine = a.core.delegate("zeta");
+  expect((await mine.todo.apply(sub, "init", { items: ["Zeta sub step"] })).failed).toBeUndefined();
+  const own = await mine.todo.apply(sub, "done", { task: "Zeta sub step", message: MESSAGE, evidence: ["test:bun test --sub"] });
+  expect(own.failed).toBeUndefined();
+  expect(own.text).toContain("cites test:bun test --sub");
+});
+
+test("a todo done's test that the shell would expand says nothing of the command it was", () => {
+  expect(citedEvidence("demo#9", ["test:bun test $(ls a)", "test:bun test `ls a`"])).toEqual([]);
 });

@@ -14,7 +14,7 @@ import { offendingRefs, writtenPlaces, type GuardCall } from "./ref-guard";
 import { projectOf, qualify, sameRef } from "./refs";
 import { passingRuns } from "./seen";
 import { LEAD_ACTOR, mayWrite, provenRuns, type ActorRecord } from "./actor-record";
-import { citedTests } from "./cited-tests";
+import { citedTests, type CitedTests } from "./cited-tests";
 import type { KataCall, KataShell } from "./shell";
 
 // What a session works, as another thread's ref guard needs it: its refs, and the projects it learned without any ref of them.
@@ -106,9 +106,13 @@ export function createRefLearning(e: RefLearningEngine) {
 			const text = textOf(event.content), used = new Set<McpOutcome>();
 			// A result that lists the builtin calls omp ran has them proven, each naming its issue; one without the list has the command text read for them.
 			const ran = mcpToolCommands(event.details);
+			// Each block answers one call: the blocks of a verb are read once, so a taken one stays taken.
+			const blocks = new Map<McpOutcome["verb"], McpOutcome[]>();
 			for (const named of ran ? ran.map(call => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true })) : shell.mcpCommands(command)) {
 				// The builtin prints one block per successful call, so a call that failed names no block: its operands must fit the block it takes.
-				const outcome = mcpBlocks(named.verb, text).find(block => !used.has(block) && (!named.words.length || !block.issue || named.words.some(word => sameRef(word, block.issue!))));
+				let printed = blocks.get(named.verb);
+				if (!printed) blocks.set(named.verb, printed = mcpBlocks(named.verb, text));
+				const outcome = printed.find(block => !used.has(block) && (!named.words.length || !block.issue || named.words.some(word => sameRef(word, block.issue!))));
 				if (outcome) { used.add(outcome); found.push({ outcome, proven: named.proven }); }
 			}
 		}
@@ -138,11 +142,13 @@ export function createRefLearning(e: RefLearningEngine) {
 	}
 	// A done close that cites a test command the actor's record does not hold is told to the actor, once per issue and command; it is never refused. An actor the record cannot speak for
 	// (nothing recorded, a restart, a resume, a trim) is told nothing. `settled`: the close ran and succeeded (a shell close, on its result); an MCP close is checked before it runs, so its note says only that Kata judges it.
-	function adviseCall(ctx: HostContext, call: { shell: { command: string; cwd?: string } } | { mcp: { tool: string; input: unknown } }, settled: boolean): void {
+	// `cited`: the citations of a close the plugin made itself (a `todo done`).
+	function adviseCall(ctx: HostContext, call: { shell: { command: string; cwd?: string } } | { mcp: { tool: string; input: unknown } } | { cited: CitedTests[] }, settled: boolean): void {
 		try {
 			const actor = actorOf(ctx);
 			if (actor === undefined || !e.ran.known(actor)) return;
-			for (const { ref, tests } of citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined)) {
+			const closes = "cited" in call ? call.cited : citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined);
+			for (const { ref, tests } of closes) {
 				for (const test of tests) {
 					if (e.ran.ran(actor, test)) continue;
 					const line = testNotRunLine(ref, test, e.ran.recent(actor), e.ran.docsOnly(actor), settled);
@@ -153,7 +159,8 @@ export function createRefLearning(e: RefLearningEngine) {
 			}
 		} catch (error) { debug(error); }
 	}
-	const takeAdvice = (ctx: HostContext): string | undefined => { const actor = actorOf(ctx); return actor ? e.ran.take(actor) : undefined; };
+	// The lead's own key is "": a pi child, a delegate that leads its process, is owed its notes under it.
+	const takeAdvice = (ctx: HostContext): string | undefined => { const actor = actorOf(ctx); return actor === undefined ? undefined : e.ran.take(actor); };
 	async function learnCall(ctx: HostContext, call: GuardCall): Promise<void> {
 		if (!("shell" in call) || !main(ctx)) return;
 		for (const found of shell.call(call.shell.command, call.shell.cwd || ctx.cwd).calls) {
@@ -174,9 +181,9 @@ export function createRefLearning(e: RefLearningEngine) {
 			const actor = actorOf(ctx);
 			if (actor !== undefined) {
 				try {
-					const cwd = event.shell.cwd || ctx.cwd;
-					e.ran.record(actor, provenRuns(shell, event.shell.command, cwd));
-					adviseCall(ctx, { shell: { command: event.shell.command, cwd } }, true);
+					// The record keeps only a folder the call itself names: a host without one may have left the session's folder.
+					e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwd));
+					adviseCall(ctx, { shell: { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd } }, true);
 				} catch (error) { debug(error); }
 			}
 		}

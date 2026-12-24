@@ -4,10 +4,11 @@ import { LIMITS } from "../../core/limits";
 import { finishes, MISSING_ID, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { kataMcp } from "../support/mcp-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // AgentsView session labels: a delegate's own session carries its issue, the lead's carries the plan parent and the issues it
 // closes itself. `agentsview` is a recorded stand-in; nothing here needs the real one.
-const { PROJECT, binary, env, cwd, kata, issue, fault, agentsview, lead, taskOf, qref, childRef, ticketRef, closeByDelegate } = delegatesFixture();
+const { PROJECT, binary, env, cwd, run, kata, issue, fault, agentsview, lead, taskOf, qref, childRef, ticketRef, closeByDelegate } = delegatesFixture();
 const labelsNow = () => agentsview.labels;
 const IDLE_MS = 5000;
 
@@ -115,6 +116,73 @@ test("the lead is labelled with an issue it closes in its shell, by the qualifie
   await a.core.tools.result(a.ctx, { shell: { command: `kata close ${bare} --wontfix --message x`, cwd }, isError: false });
   await a.core.tools.idle(IDLE_MS);
   expect(labelsNow().sort()).toEqual([`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
+});
+
+// The pair the plugin sets on a close of session `id`, with Kata's recording turned on (it is off by default).
+const transcript = (id: string) => ({ KATA_TRANSCRIPT_AGENT: "omp", KATA_TRANSCRIPT_SESSION_ID: id, KATA_CLOSE_TRANSCRIPT_ENABLED: "true" });
+
+test("a close piped to another command labels the lead only once Kata shows the issue closed", async () => {
+  const a = lead();
+  const closed = await ticketRef("Piped ticket"), open = await ticketRef("Open ticket");
+  await kata(["close", closed.split("#").pop()!, "--done", "--test", "true", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"], undefined, transcript(a.id));
+  for (const ref of [closed, open]) await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${closed}`]);
+});
+
+test("a piped close labels nothing when the close that stands records another session, or none", async () => {
+  const a = lead();
+  const theirs = await ticketRef("Their ticket"), bare = await ticketRef("Unrecorded ticket");
+  const message = "Closed by the pipe fixture; no work was done on this ticket at all.";
+  // The same actor: only the recorded session tells the two apart.
+  await kata(["close", theirs.split("#").pop()!, "--done", "--test", "true", "--message", message, "--json"], undefined, transcript("another-session"));
+  await kata(["close", bare.split("#").pop()!, "--wontfix", "--message", message, "--json"]);
+  for (const ref of [theirs, bare]) await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([]);
+});
+
+test("with recording off, a piped close is labelled by the success line it printed, and by no other output", async () => {
+  const a = lead(), message = "Closed by the pipe fixture; no work was done on this ticket at all.";
+  const piped = (ref: string, text: string) => a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false, content: [{ type: "text", text }] });
+  const plain = await ticketRef("Plain ticket"), agent = await ticketRef("Agent ticket"), json = await ticketRef("Json ticket"), other = await ticketRef("Shown ticket");
+  const close = async (ref: string, ...extra: string[]) => (await run(["close", ref.split("#").pop()!, "--wontfix", "--message", message, ...extra], cwd)).stdout;
+  await close(other);
+  await piped(other, (await run(["show", other.split("#").pop()!, "--json"], cwd)).stdout);
+  await piped(plain, await close(plain));
+  await piped(agent, await close(agent, "--agent"));
+  await piped(json, await close(json, "--json"));
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().sort()).toEqual([plain, agent, json].map(ref => `omp:${a.id} kata=${ref}`).sort());
+});
+
+test("a success line proves no close beside a Kata read that could quote it, or a close of the same short id elsewhere", async () => {
+  const a = lead(), ref = await ticketRef("Quoted ticket"), short = ref.split("#")[1]!;
+  await kata(["close", short, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"]);
+  const content = [{ type: "text", text: `OK close ${short}` }];
+  for (const command of [`kata show ${ref} || kata close ${ref} --wontfix --message x`, `kata close ${ref} --wontfix --message x | tail -5; kata close elsewhere#${short} --wontfix --message x | tail -5`])
+    await a.core.tools.result(a.ctx, { shell: { command, cwd }, isError: false, content });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([]);
+});
+
+// Kata 0.24.0 does not record the teammate of a close.
+test.skipIf(!testKataMeets("0.28.0"))("a close under the lead's transcript but a subagent's teammate does not label the lead", async () => {
+  const a = lead(), ref = await ticketRef("Subagent ticket");
+  await kata(["close", ref.split("#").pop()!, "--done", "--test", "true", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--teammate", "mate-zeta", "--json"], undefined, transcript(a.id));
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([]);
+});
+
+test("a piped close in a project the ref grammar cannot read is labelled too", async () => {
+  const a = lead(), name = "delegates+test";
+  await kata(["projects", "create", name, "--json"]);
+  const ref = `${name}#${(await kata(["create", "Plus ticket", "--project", name, "--json"])).issue.short_id}`;
+  await kata(["close", ref, "--done", "--test", "true", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"], undefined, transcript(a.id));
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${ref}`]);
 });
 
 test("the lead is labelled with an issue it closes through MCP, once: a failed or a repeated MCP close labels nothing more", async () => {

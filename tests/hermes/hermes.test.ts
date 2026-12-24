@@ -251,6 +251,54 @@ test("a child still running after its lead's session ended is left alone, and th
 	expect(await hasEnded(restarted(ending), m.id)).toBe(false);
 });
 
+test("a withdrawn request is announced once, at the prompt, and the same request sent again reaches the lead", async () => {
+	const address = `hermes-builder/lead-${unique()}`;
+	process.env.KATA_INBOX_USER = address;
+	const s = sidecar(), l = lead(s);
+	const ref = `${PROJECT}#${await issue("Hermes withdrawal")}`;
+	const notify = () => kata(["notify", ref, "--to", address, "--message", "hermes-hold-3318", "--json"]);
+	await notify();
+	expect(await l.prompt()).toContain("hermes-hold-3318");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+	expect(count(await l.prompt(false), "empty now")).toBe(1);
+	expect((await l.tool()) ?? "").not.toContain("empty now");
+	expect(await l.prompt(false)).not.toContain("empty now");
+	await notify();
+	expect(await l.prompt(false)).toContain("hermes-hold-3318");
+});
+
+test("a session resumed with another inbox address, or none, is not told its request was withdrawn or replaced", async () => {
+	for (const other of ["hermes-builder", `hermes-builder/other-${unique()}`]) {
+		const address = `hermes-builder/lead-${unique()}`;
+		process.env.KATA_INBOX_USER = address;
+		const first = sidecar(), l = lead(first);
+		const ref = `${PROJECT}#${await issue("Hermes moved inbox")}`;
+		await kata(["notify", ref, "--to", address, "--message", "hermes-hold-9902", "--json"]);
+		expect(await l.prompt()).toContain("hermes-hold-9902");
+		if (other.includes("/")) await kata(["notify", ref, "--to", other, "--message", "hermes-there-9903", "--json"]);
+		process.env.KATA_INBOX_USER = other;
+		const context = await lead(restarted(first), l.id).prompt(false);
+		expect(context, other).not.toContain("empty now");
+		expect(context, other).not.toContain("Replaces the earlier");
+	}
+});
+
+test("a request told on a tool result after the address changed is not told again at the next prompt", async () => {
+	const address = `hermes-builder/lead-${unique()}`;
+	process.env.KATA_INBOX_USER = `${address}-before`;
+	process.env.KATA_INBOX_POLL_SECONDS = "0";
+	const first = sidecar(), l = lead(first);
+	await l.prompt();
+	process.env.KATA_INBOX_USER = address;
+	const resumed = restarted(first), again = lead(resumed, l.id);
+	await again.prompt(false);
+	await kata(["notify", `${PROJECT}#${await issue("Hermes told on a result")}`, "--to", address, "--message", "hermes-ping-6621", "--json"]);
+	await again.read();
+	await resumed.drain();
+	expect(await again.read()).toContain("hermes-ping-6621");
+	expect(await again.prompt(false)).not.toContain("hermes-ping-6621");
+});
+
 test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
 	const address = `hermes-builder/lead-${unique()}`;
 	process.env.KATA_INBOX_USER = address;
@@ -431,6 +479,16 @@ test("a /kata command before the first prompt leaves the session unknown, and a 
 	};
 	expect(await noticeAfter(true)).toContain("cites test:");
 	expect(await noticeAfter(false)).not.toContain("cites test:");
+});
+
+test("a test run with no workdir is recorded in no folder, so a cite naming one is not doubted", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"]));
+	const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+	await l.tool({ args: { command: "bun test" }, result: JSON.stringify({ output: "", exit_code: 0 }) });
+	const close = await l.shell(`kata close ${alpha} --done --message '${MESSAGE}' --test 'cd server && bun test'`);
+	expect([close.notice ?? "", await l.prompt(false)].join("\n")).not.toContain("cites test:");
 });
 
 test("a result queued behind an end and a resume is learned by the core the resume built", async () => {

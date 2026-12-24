@@ -86,6 +86,10 @@ test("a subagent's Kata command without its teammate is refused with the exact c
 	const [task] = (await planOf(id)).children;
 	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Delegate the close".', description: "Delegate the close", name: "closer" });
 	await host.step(childId!);
+	// The child gets the list rules and none of the lead's contract.
+	expect(host.system(childId!)).toStartWith("Your todo_write list is mirrored into Kata");
+	expect(host.system(childId!)).not.toContain("kata quickstart");
+	expect(host.system(id)).toContain("kata quickstart");
 	const command = `kata comment ${qref(task)} --body ${quote("progress")}`;
 	const refused = await host.callTool(childId!, "bash", { command, description: "comment" });
 	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");

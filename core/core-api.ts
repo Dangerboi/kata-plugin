@@ -40,7 +40,7 @@ export interface TodoResult { text: string; body: string; told: string[]; notice
 // inbox is omitted when unknown or not requested, empty when known empty or disabled, otherwise rendered trusted inbox text.
 // plan (a host with its own todo tracker): omitted while the session's plan is not known yet (a rebind still running, Kata unreachable), empty when known empty.
 // contractStub: the contract section is the failure stub, not Kata's contract.
-export type PromptSections = { contract?: string; inbox?: string; /** The live inbox delivered requests to the session that its section leaves out: they still stand. */ inboxTold?: true; todo?: string; assignment?: string; todoRules?: string; plan?: string; contractStub?: true };
+export type PromptSections = { contract?: string; inbox?: string; /** The address `inbox` is of; `""`: the session reads none. */ inboxAt?: string; /** The live inbox delivered requests to the session that its section leaves out: they still stand. */ inboxTold?: true; todo?: string; assignment?: string; todoRules?: string; plan?: string; contractStub?: true };
 
 export interface StartOptions {
 	// Host work (a delegate's assignment retry) the first context read waits for. Only a delegate's start (a context that is not main) takes it.
@@ -131,7 +131,8 @@ export interface ToolsApi {
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	// What a tool result tells of the inbox: the section as a notice when it changed since the model was told.
 	// Also the note owed to a delegate for a close it made that cites a test the plugin never saw it run (see `./actor-record`).
-	inbox(ctx: HostContext): string | undefined;
+	// `recipient`: the name the host's prompts keep this context's sections under in the ledger, when it is not the core's.
+	inbox(ctx: HostContext, recipient?: string): string | undefined;
 	// A Kata MCP call is about to run: the same note a shell close earns, for a host whose lead's MCP calls pass no other check (omp's `tool_call`).
 	advise(ctx: HostContext, call: { mcp: { tool: string; input: unknown } }): void;
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.

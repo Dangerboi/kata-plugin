@@ -260,3 +260,10 @@ test('omp bash form: the printed block teaches, a failed exit code does not', as
  await h.core.tools.result(h.ctx, { shell: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 0 } } as any);
  expect(await h.commit('q7x2')).toContain('q7x2');
 });
+
+test('omp bash form: two calls of one verb in a command each learn their own block', async () => {
+ const h = setup(), block = (ref: string) => '```json\n' + JSON.stringify({ issue: mcpIssue(ref), project: { name: 'demo' } }) + '\n```';
+ await h.core.tools.result(h.ctx, { shell: { command: 'mcp__kata_create --title a; mcp__kata_create --title b' }, content: `${block('q7x2')}\n${block('r8y3')}`, details: { exitCode: 0 } } as any);
+ expect(await h.commit('q7x2')).toContain('q7x2');
+ expect(await h.commit('r8y3')).toContain('r8y3');
+});

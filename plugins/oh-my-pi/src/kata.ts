@@ -653,7 +653,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
 	on("session_stop", (event, ctx) => core.session.settle(ctx, event.signal));
 
-	const replay = promptReplay(core.tools);
+	const replay = promptReplay(core.tools, (type, data) => pi.appendEntry(type, data));
 	// omp discards the result of a revive and nothing needs the work.
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (event.reason === "revive") return;

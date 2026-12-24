@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createLedger, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
+import { createLedger, inboxSection, LEAD_RECIPIENT, PLAN_CLEARED } from "../../core/session-ledger";
+import { inboxAgain, INBOX_EMPTY, INBOX_SECTION_CLEARED } from "../../core/wording";
 
 const plan = "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)";
 
@@ -27,6 +28,74 @@ test("a plan known to be empty clears what the model holds once; one not read ye
   expect(send("child", "")).toBe("");
   // After a clear the next plan is news again.
   expect(send(LEAD_RECIPIENT, plan)).toContain("demo#ab12");
+});
+
+test("an inbox request goes once, its withdrawal is told once, and an unread inbox withdraws nothing", () => {
+  const ledger = createLedger(() => 0);
+  const send = (sections: { inbox?: string; inboxTold?: true }) => { const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection(sections)]); sent.mark(); return sent.text; };
+  expect(send({ inbox: "- hold" })).toBe("- hold");
+  expect(send({ inbox: "- hold" })).toBe("");
+  expect(send({})).toBe("");
+  expect(send({ inbox: "" })).toBe(INBOX_EMPTY);
+  expect(send({ inbox: "" })).toBe("");
+  // The same request again is news after its withdrawal.
+  expect(send({ inbox: "- hold" })).toBe("- hold");
+  // Requests delivered as messages still stand, so only the section is withdrawn.
+  expect(send({ inbox: "", inboxTold: true })).toBe(INBOX_SECTION_CLEARED);
+});
+
+test("an inbox sent again says it replaces the earlier one, so a request it dropped is withdrawn", () => {
+  const ledger = createLedger(() => 0);
+  const send = (inbox: string, inboxTold?: true) => { const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox, inboxTold })]); sent.mark(); return sent.text; };
+  expect(send("- hold\n- check")).not.toContain("Replaces");
+  expect(send("- check")).toBe(inboxAgain("- check"));
+  expect(send("- check\n- more", true)).toBe(inboxAgain("- check\n- more", true));
+  // Nothing to replace after a withdrawal.
+  send("");
+  expect(send("- check")).toBe("- check");
+});
+
+test("a saved state that kept only the delivered mark still withdraws it", () => {
+  const ledger = createLedger(() => 0);
+  ledger.load({ inbox: { [LEAD_RECIPIENT]: { polledAt: 0, delivered: "- hold" } } });
+  const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox: "" })]);
+  expect(sent.text).toBe(INBOX_EMPTY);
+});
+
+test("an inbox switched off or at another address is neither told as emptied nor as replaced, whatever the recipient's name", () => {
+  for (const address of ["", "me/other"]) {
+    const ledger = createLedger(() => 0);
+    const send = (inbox: string, inboxAt: string) => { const sent = ledger.unsent("a-host-session", [inboxSection({ inbox, inboxAt })]); sent.mark(); return sent.text; };
+    expect(send("- hold", "me/session")).toBe("- hold");
+    expect(send("", address), address).toBe("");
+    expect(send("- check", "me/session"), address).toBe("- check");
+    if (address) expect(send("- more", address)).toBe("- more");
+  }
+});
+
+test("a delivered mark saved with its address and no section record was never sent, so nothing withdraws it", () => {
+  const ledger = createLedger(() => 0);
+  ledger.load({ inbox: { [LEAD_RECIPIENT]: { delivered: "- hold", at: "me/session" } } });
+  expect(ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox: "", inboxAt: "me/session" })]).text).toBe("");
+});
+
+test("an inbox told on a tool result is held with its address, so another address neither clears nor replaces it", () => {
+  const ledger = createLedger(() => 0);
+  ledger.toldInbox("a-host-session", "- hold", "me/session");
+  const send = (inbox: string, inboxAt: string) => ledger.unsent("a-host-session", [inboxSection({ inbox, inboxAt })]).text;
+  expect(send("- hold", "me/session")).toBe("");
+  expect(send("", "me/other")).toBe("");
+  expect(send("- there", "me/other")).toBe("- there");
+});
+
+test("what a poll delivered is what the prompt's inbox section compares with", () => {
+  const ledger = createLedger(() => 0);
+  const prompt = (inbox: string) => ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox })]).text;
+  ledger.polled(LEAD_RECIPIENT, "- hold");
+  expect(prompt("- hold")).toBe("");
+  expect(prompt("")).toBe(INBOX_EMPTY);
+  ledger.polled(LEAD_RECIPIENT, "");
+  expect(prompt("")).toBe("");
 });
 
 test("a budget leaves the parts that no longer fit for a later prompt, and the first part always goes", () => {

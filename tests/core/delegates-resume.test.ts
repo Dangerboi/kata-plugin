@@ -519,7 +519,7 @@ test("a lead resumed after its finding line was told does not tell it again; one
   await a.core.todo.command(a.ctx, "");
   // Reloaded before the line was told: the saved record owes it.
   const before = await resume(a);
-  expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 finished ${ref}; its finding is ${ref}:`)]);
+  expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 reported on ${ref}; its finding is ${ref}:`)]);
   await before.view();
   const after = await resume(before);
   expect(await todoLines(after, "Lead step two")).toEqual([]);

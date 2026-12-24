@@ -311,6 +311,47 @@ test("live inbox requests wake an idle lead through followup", async () => {
 	expect(await until(() => inboxChildren(cwd).length === 0)).toBe(true);
 });
 
+test("with the live inbox off a request enters the conversation once, and its withdrawal once", async () => {
+	const address = `${AUTHOR}/dsh-per-step`;
+	process.env.KATA_INBOX_USER = address;
+	const { host, id } = await startLead({ liveInbox: false });
+	const ref = await store.issue("Per-step dsh request");
+	await kata(["notify", ref, "--to", address, "--message", "dsh-step-ping", "--json"]);
+	const step = async () => (await host.step(id)).join("\n");
+	// A step dsh drops leaves what it would have told due.
+	expect((await host.step(id, 1, 1, false)).join("\n")).toContain("dsh-step-ping");
+	expect(await step()).toContain("dsh-step-ping");
+	expect(await step()).toBe("");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+	expect(await step()).toContain("empty now");
+	expect(await step()).toBe("");
+});
+
+test("a resumed conversation is not told a standing request again, and is told it was withdrawn meanwhile", async () => {
+	const address = `${AUTHOR}/dsh-resumed`;
+	process.env.KATA_INBOX_USER = address;
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ liveInbox: false }, storage);
+	const ref = await store.issue("Resumed dsh request");
+	await kata(["notify", ref, "--to", address, "--message", "dsh-resume-ping", "--json"]);
+	expect((await host.step(id)).join("\n")).toContain("dsh-resume-ping");
+	// No plan: only the standing request keeps the ended session's record.
+	const resume = async (previous: typeof host) => {
+		previous.dispose(id);
+		await finish(previous);
+		const next = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+		hosts.push(next);
+		await next.start(dsh);
+		await next.createLead(id, "resume");
+		return next;
+	};
+	const second = await resume(host);
+	expect(await second.step(id)).toEqual([]);
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+	const third = await resume(second);
+	expect((await third.step(id)).join("\n")).toContain("empty now");
+});
+
 test("the lead's first pre-step after a compaction carries the plan", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));

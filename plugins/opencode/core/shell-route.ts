@@ -42,16 +42,20 @@ interface ShellRouteDeps {
 	kataVersion(): string | undefined;
 }
 
-// `KATA_AUTHOR` pinned to the session's actor, so no `USER=` or `env -u` in a delegate's command moves its Kata calls to another actor. Kata's
-// own order (KATA_AUTHOR, then USER) stands in when Kata does not answer; with neither, this throws the refusal to show the delegate.
-async function pinnedEnv(deps: ShellRouteDeps, command: string, cwd: string, ref: string | undefined, onlyWhenMoved: boolean): Promise<Record<string, string>> {
-	if (!deps.shell.commands(command).length || (onlyWhenMoved && !movesActor(command))) return {};
-	try { return { KATA_AUTHOR: await deps.actor(cwd, ref) }; }
+// The actor a delegate's calls run as. Kata's own order (KATA_AUTHOR, then USER) stands in when Kata does not answer; with neither, this throws the refusal to show the delegate.
+async function delegateActor(deps: ShellRouteDeps, cwd: string, ref: string | undefined): Promise<string> {
+	try { return await deps.actor(cwd, ref); }
 	catch (error) {
 		const local = deps.localActor();
-		if (local) return { KATA_AUTHOR: local };
+		if (local) return local;
 		throw new Error(`Kata did not report the actor this subagent's Kata calls run as (${error instanceof Error ? error.message : String(error)}); run the command again.`);
 	}
+}
+
+// `KATA_AUTHOR` pinned to the session's actor, so no `USER=` or `env -u` in a delegate's command moves its Kata calls to another actor.
+async function pinnedEnv(deps: ShellRouteDeps, command: string, cwd: string, ref: string | undefined, onlyWhenMoved: boolean): Promise<Record<string, string>> {
+	if (!deps.shell.commands(command).length || (onlyWhenMoved && !movesActor(command))) return {};
+	return { KATA_AUTHOR: await delegateActor(deps, cwd, ref) };
 }
 
 // The folders a delegate's command works in, with the project each one's `.kata.toml` names, for pinning its Kata calls to the plan.
@@ -85,7 +89,9 @@ export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 		const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
 		const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
 		const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
-		return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where), teammate, deps.kataVersion(), options.schema);
+		// A host that gives the delegate an address of its own in `env` needs no flag.
+		const inbox = !extra.KATA_INBOX_USER && shell.readsOwnInbox(command) ? `${pinned.KATA_AUTHOR ?? await delegateActor(deps, binding?.workspace ?? cwd, binding?.parent)}/${teammate}` : undefined;
+		return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, deps.kataVersion(), options.schema);
 	};
 }
 
