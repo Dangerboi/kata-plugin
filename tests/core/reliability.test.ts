@@ -926,39 +926,39 @@ on028("a new session plans in the written name and is told once how to move the 
   expect(made.text).toContain(`\`kata move ${shellRef(ref)} 'Moved Name'\``);
   expect((await a.call({ op: "view" })).text).not.toContain("kata move");
 });
-on028("before the written name exists, the line gives the rename", async () => {
-  const { dir } = await leftBehind("Renamed Name", "Renamed-Name");
-  expect((await app({ cwd: dir }).call({ op: "view" })).text).toContain("`kata projects rename Renamed-Name 'Renamed Name'`");
+on028("before the written name exists, the line makes the project and then moves the plan, never renaming the stand-in", async () => {
+  const { dir, ref } = await leftBehind("Fresh Name", "Fresh-Name");
+  const told = (await app({ cwd: dir }).call({ op: "view" })).text;
+  expect(told).toContain(`\`kata projects create -- 'Fresh Name'\`, \`kata move ${shellRef(ref)} 'Fresh Name'\``);
+  expect(told).not.toContain("projects rename");
 });
 on028("a stand-in project holding none of the folder's open work is not mentioned", async () => {
   await leftBehind("Other Folder", "Other-Folder");
   const made = await app({ cwd: named("Other Folder") }).call({ op: "init", items: ["First"] });
   expect(made.text).not.toContain("Other-Folder");
 });
-on028("a stand-in another folder also planned in is not renamed: the folder's plans are moved, at most five named", async () => {
+on028("only the folder's own plans are named, at most five and a count of the rest", async () => {
   const { dir } = await leftBehind("Shared Name", "Shared-Name");
-  await issue("Their plan", { project: "Shared-Name", meta: ["omp.workspace=/another/folder"] });
+  const theirs = await issue("Their plan", { project: "Shared-Name", meta: ["omp.workspace=/another/folder"] });
   for (let i = 0; i < 6; i++) await issue(`Old plan ${i}`, { project: "Shared-Name", meta: [`omp.workspace=${dir}`] });
   const told = (await app({ cwd: dir }).call({ op: "view" })).text!;
-  expect(told).not.toContain("projects rename");
-  expect(told).toContain("`kata projects create -- 'Shared Name'`");
+  expect(told).not.toContain(`Shared-Name#${theirs}`);
   expect(told.match(/`kata move /g)).toHaveLength(5);
   expect(told).toContain("and 2 more");
 });
-on028("a rename told on a view is followed by the move once the first plan has made the written project", async () => {
+on028("a move told on a view is not told again when the first plan makes the written project", async () => {
   const { dir, ref } = await leftBehind("Early Name", "Early-Name");
   const a = app({ cwd: dir });
-  expect((await a.call({ op: "view" })).text).toContain("`kata projects rename Early-Name 'Early Name'`");
-  expect((await a.call({ op: "init", items: ["First"] })).text).toContain(`\`kata move ${shellRef(ref)} 'Early Name'\``);
+  expect((await a.call({ op: "view" })).text).toContain(`\`kata move ${shellRef(ref)} 'Early Name'\``);
+  expect((await a.call({ op: "init", items: ["First"] })).text).not.toContain("kata move");
 });
 on028("each stand-in with the folder's open work is reported", async () => {
-  const { dir } = await leftBehind("Café Plan", "Café-Plan");
+  const { dir, ref } = await leftBehind("Café Plan", "Café-Plan");
   await text(["projects", "create", "Caf-Plan"]);
   const older = `Caf-Plan#${await issue("Older plan", { project: "Caf-Plan", meta: [`omp.workspace=${dir}`] })}`;
-  const told = (await app({ cwd: dir }).call({ op: "view" })).text;
-  expect(told).toContain(`\`kata projects rename ${shellRef("Café-Plan")} ${shellRef("Café Plan")}\``);
-  expect(told).toContain(`\`kata move ${shellRef(older)} ${shellRef("Café Plan")}\``);
-  expect(told).not.toContain("projects create");
+  const told = (await app({ cwd: dir }).call({ op: "view" })).text!;
+  for (const each of [ref, older]) expect(told).toContain(`\`kata move ${shellRef(each)} ${shellRef("Café Plan")}\``);
+  expect(told.match(/`kata projects create /g)).toHaveLength(1);
 });
 on028("a stand-in with nothing of the folder's left is read once a session", async () => {
   await text(["projects", "create", "Quiet-Name"]);

@@ -158,8 +158,8 @@ test("an issue reopened under a list that still shows its item done or dropped i
 });
 
 // A mirrored list whose one item is done in the list and closed in Kata, beside an open one that keeps the plan going.
-const finished = async () => {
-  const { core, ctx } = session();
+const finished = async (wrap?: (real: Exec) => Exec) => {
+  const { core, ctx } = session(wrap);
   const [a, other] = [title("Parse"), title("Docs")];
   await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
   const ref = `${PROJECT}#${(await issueOf(a)).short_id}`;
@@ -170,7 +170,7 @@ const finished = async () => {
   return { core, ctx, a, other, ref, sent, notice };
 };
 
-test("a queued reopened line is dropped when the same pass starts the item", async () => {
+test("an item the same pass starts gets no reopened line", async () => {
   const { core, ctx, a, other, ref, notice } = await finished();
   await kata(["reopen", ref, "--json"]);
   const started = list({ [a]: "in_progress", [other]: "pending" });
@@ -178,7 +178,29 @@ test("a queued reopened line is dropped when the same pass starts the item", asy
   expect(await notice(started)).not.toContain("was reopened");
 });
 
-test("a queued reopened line is dropped when the issue is closed again before the lead's next result", async () => {
+test("an outage at the step that starts a reopened item leaves no reopened line, as the list already corrected it", async () => {
+  let down = false;
+  const { core, ctx, a, other, ref, notice } = await finished(real => async (file, args, opts) => down && (args[0] === "claim" || args[0] === "meta") ? daemonUnavailable() : real(file, args, opts));
+  await kata(["reopen", ref, "--json"]);
+  down = true;
+  const started = list({ [a]: "in_progress", [other]: "pending" });
+  await core.todo.mirror(ctx, started);
+  expect(await notice(started)).not.toContain("was reopened");
+});
+
+test("a pass that throws leaves no reopened line for a list that no longer shows the item done", async () => {
+  let down = false;
+  const { core, ctx, a, other, ref, sent, notice } = await finished(real => async (file, args, opts) => down && args[0] === "edit" ? daemonUnavailable() : real(file, args, opts));
+  await kata(["reopen", ref, "--json"]);
+  // Read while the list still shows it done, with no result in between to take a line.
+  await core.todo.mirror(ctx, sent);
+  down = true;
+  const renamed = title("Guides"), started = list({ [a]: "in_progress", [renamed]: "pending" });
+  await core.todo.mirror(ctx, started, { renames: [{ from: other, to: renamed }] });
+  expect(await notice(started)).not.toContain("was reopened");
+});
+
+test("an issue reopened and closed again before the lead's next result gets no reopened line", async () => {
   const { core, ctx, a, ref, sent, notice } = await finished();
   await kata(["reopen", ref, "--json"]);
   await core.todo.mirror(ctx, sent);
@@ -251,20 +273,6 @@ test("a ticket item reopened, finished and reopened again is told both times", a
     await core.todo.mirror(ctx, sent);
     expect(await notice()).toContain(`(${ref}) was reopened`);
   }
-});
-
-test("an item removed while open, then reopened and finished by a person between two reads, is listed again", async () => {
-  const { core, ctx } = session();
-  const [a, other] = [title("Cut"), title("Docs")];
-  await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
-  const rest = list({ [other]: "pending" });
-  await core.todo.mirror(ctx, rest);
-  const ref = `${PROJECT}#${(await issueOf(a)).short_id}`;
-  await kata(["reopen", ref, "--json"]);
-  await closeTask(a);
-  const rows = (await core.todo.apply(ctx, "view", {}, { force: true })).view!.phases.flatMap(phase => phase.tasks);
-  expect(rows.find(t => t.content === a)).toMatchObject({ status: "completed" });
-  expect((await issueOf(a)).metadata["todo.removed"]).toBeUndefined();
 });
 
 test("on a host that names no op, a finished step reopens while the list had work left and is a new issue once it had none", async () => {

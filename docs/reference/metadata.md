@@ -2,7 +2,7 @@
 type: Reference
 title: Kata metadata keys and labels the plugins write
 description: The Kata metadata keys and labels the plugins write to describe observed execution and plan state, and what each one means.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:23Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:28:05Z" }
 ---
 
 # Metadata and labels
@@ -29,7 +29,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | `teammate` | The teammate that holds the issue, written on every claim and every delegate assignment. With the actor it is the ownership rule: another teammate's issue is refused, and a delegate's is handed back to the lead's teammate. A delegate's Kata MCP calls run as the MCP server's actor (the lead's), and an MCP claim writes no delegate teammate to this key; its MCP `kata_create`, `kata_comment` and request-sending `kata_notify` (on Kata releases after 0.24.0), and on Kata 0.27.0 and later its claim, close and other issue writes, carry the teammate in the call ([Limits](../explanation/limits.md)). |
 | `omp.mission`, `pi.mission`, `opencode.mission`, `claude.mission` | The string `"true"` on a legacy mission issue: a closed issue an earlier version made to record an untracked delegate's run. The plugin reads it (the automatic parent's audit takes no evidence from it) and no longer writes it; new runs are comments on the plan parent. Such an issue also carries `<namespace>.mission_subagent_id` and, when the host said, `<namespace>.mission_agent`. |
 | `kata-plugin.folder` | Project metadata, not an issue's (Kata 0.28.0 and later): the canonical path of the folder without a git remote whose plans the project holds. A repository with a remote never reads it ([Where the plan lives](oh-my-pi.md#where-the-plan-lives)). |
-| `todo.phase`, `todo.status`, `todo.removed` | Phase and plan state: pending, in_progress, blocked, completed, or abandoned. `todo.removed` is a separate boolean: a removed task is left out of the plan only while closed, and the lead unsets the key on a reopened one of its own. |
+| `todo.phase`, `todo.status`, `todo.removed` | Phase and plan state: pending, in_progress, blocked, completed, or abandoned. `todo.removed` is a separate boolean: a removed task is left out of the plan only while closed, and the lead unsets the key on a reopened one of its own. One reopened and finished again before the plan is next read stays out. |
 | `todo.blocked_by` | On a plan task: the phase blockers the plugin linked, by issue uid, comma-separated, `none` for none. `+<uid>` and `~<uid>` note a link to be added or removed, so an interrupted rebuild is finished later; once the plugin has read the result it keeps that in its session, without writing the key again. `-<uid>` is a link somebody removed, which is not made again while the phase order still asks for it. A task without the key (made by an earlier release) keeps its links as they are. |
 | `todo.left_out` | On a plan task: `true` while the submitted plan does not hold it, for example one a replacing `init` leaves waiting on a PR. No new phase link is made to or from it; links made before stay. Not written on a task another session holds or somebody else owns. Cleared when the task is planned, started or unblocked again. |
 | `todo.phases` | On the plan parent: the phase order last submitted, as a JSON array. Written only once it differs from the order the tasks were made in. |

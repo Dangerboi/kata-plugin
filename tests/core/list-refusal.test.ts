@@ -642,7 +642,7 @@ test("a new plan's repeat whose create failed in a pass that ended gets a new is
 test("a dropped step Kata refused to restore cannot be completed, and is called closed, not missing", async () => {
   let failing = false;
   const step = title("Dropped");
-  const s = session(args => failing && args[0] === "create" && args.includes(step) ? { code: 1, stdout: "", stderr: "create refused by the test" } : undefined);
+  const s = session(args => failing && args[0] === "reopen" ? { code: 1, stdout: "", stderr: "reopen refused by the test" } : undefined);
   const other = title("Open");
   await s.core.todo.mirror(s.ctx, list({ [step]: "pending", [other]: "pending" }));
   const task = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === step);

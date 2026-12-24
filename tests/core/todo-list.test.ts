@@ -401,6 +401,12 @@ const led = () => true;
 const steps = (list: NativeStep[]) => list.map(s => s.step === "append" ? `append:${s.content}${s.start ? "+start" : ""}` : `${s.step}:${s.task.ref}`);
 
 describe("diffNativeList", () => {
+	test("a new plan's dropped step is restored by its issue while Kata still has the phase the list renamed", () => {
+		const dropped = task("p#1", "a", "abandoned", { phase: "Build" });
+		const out = diffNativeList([dropped], new Map(), [{ phase: "Implementation", content: "a", status: "pending" }], led, undefined, undefined, new Set(["a"]));
+		expect(out).toEqual([{ step: "append", phase: "Implementation", content: "a", reopen: dropped }]);
+	});
+
 	const ticketPair = [task("t#1", "x", "pending", { ticket: "k#1" }), task("t#2", "y", "pending", { ticket: "k#1" })];
 
 	test("a ticket item omp never listed still counts as open for the last-of-ticket flag", () => {
