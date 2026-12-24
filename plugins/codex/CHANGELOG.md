@@ -82,7 +82,7 @@
 - Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
 - An item whose issue was deleted in Kata leaves the plan with one line. Thanks to @salmonumbrella ([#770](https://github.com/Dangerboi/kata-plugin/issues/770)).
 - A plan goes on working after its Kata project was renamed. Thanks to @salmonumbrella ([#771](https://github.com/Dangerboi/kata-plugin/issues/771)).
-- A shell command that has nothing to do with Kata makes no Kata call, and a claim or plan update makes fewer. Thanks to @salmonumbrella ([#747](https://github.com/Dangerboi/kata-plugin/issues/747)).
+- A shell command that has nothing to do with Kata makes no Kata call unless a check of the session inbox is due, and a claim or plan update makes fewer. Thanks to @salmonumbrella ([#747](https://github.com/Dangerboi/kata-plugin/issues/747)).
 - An accepted `update_plan` whose hook ran out of time waiting for the session is kept and written to Kata by a later hook. Thanks to @salmonumbrella ([#501](https://github.com/Dangerboi/kata-plugin/issues/501)).
 - A step whose create was cut off or got no answer is not made a second time when its issue was closed meanwhile.
 
@@ -102,7 +102,7 @@
 - A second subagent on an item can finish the sub-issues the first one left open. Thanks to @salmonumbrella ([#753](https://github.com/Dangerboi/kata-plugin/issues/753)).
 - A temporary read error no longer deletes a subagent's saved report. Thanks to @salmonumbrella ([#671](https://github.com/Dangerboi/kata-plugin/issues/671)).
 - A subagent whose assignment failed, or whose item somebody else had, leaves its report on the item or the plan parent instead of losing it. Thanks to @salmonumbrella ([#810](https://github.com/Dangerboi/kata-plugin/issues/810)).
-- A running subagent's commands that do not name Kata are no longer held up or refused while another hook holds the session. Thanks to @salmonumbrella ([#503](https://github.com/Dangerboi/kata-plugin/issues/503)).
+- A running subagent's commands that do not name Kata are held up or refused less often while another hook holds the session. Thanks to @salmonumbrella ([#503](https://github.com/Dangerboi/kata-plugin/issues/503)).
 
 #### Inbox and attention
 
