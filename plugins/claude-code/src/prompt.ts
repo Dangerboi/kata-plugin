@@ -18,8 +18,6 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 		held = await sentOf($);
 		const { ledger } = rt.core.session;
 		ledger.importTold(held.value);
-		// Again over the imported record, which may hold another address's inbox.
-		if (sections.inboxAt !== undefined) ledger.addressed(LEAD_RECIPIENT, sections.inboxAt);
 		carried = ledger.unsent(LEAD_RECIPIENT, PROMPT_SECTIONS.map(name => name === "inbox" ? inboxSection(sections, text => tagged(name, text)) : { name, text: sections[name] && tagged(name, sections[name]!) }));
 		if (e.origin.kind === "task-notification") {
 			const status = /<status>([^<]+)<\/status>/.exec(e.text)?.[1].trim();

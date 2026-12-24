@@ -3040,16 +3040,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await bounded(kata.learnNames(NO_JOB, refs.map(ref => ref.includes("#") ? projectOf(ref) : undefined), cwd).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
 	}
 
-	// Whether Kata's close row says this session's actor closed the issue within `LIMITS.closeJustNowMs`; undefined when nothing tells.
-	async function closedHereJustNow(job: Job, issue: KataIssue, ref: string, cwd: string): Promise<boolean | undefined> {
-		const at = Date.parse(issue.closed_at ?? "");
-		if (!Number.isFinite(at)) return undefined;
-		if (now() - at > LIMITS.closeJustNowMs) return false;
-		try {
-			const { rows } = JSON.parse(await kata.run(job, ["audit", "closes", "--project", projectOf(ref), "--since", new Date(at).toISOString()], cwd));
-			const row = (rows as { issue?: string; actor?: string; event_id: number }[]).filter(r => r.issue === issue.short_id).sort((a, b) => b.event_id - a.event_id)[0];
-			return row?.actor ? row.actor === await actor(job, cwd, ref) : undefined;
-		} catch (error) { debug(error); return undefined; }
+	// Whether the close that stands on `issue` records this session's transcript, the pair the plugin sets on its closes. One user's sessions share an actor, so only the
+	// transcript says which session closed; a close with none, or another's, is not this one's. The audit row only says which event to read.
+	async function closedByThisSession(job: Job, issue: KataIssue, ref: string, cwd: string, ctx: HostContext): Promise<boolean> {
+		const session = options.noTranscript ? undefined : transcriptOf(ctx);
+		if (!session || !issue.closed_at) return false;
+		const project = projectOf(ref);
+		const { rows } = JSON.parse(await kata.run(job, ["audit", "closes", "--project", project, "--since", issue.closed_at], cwd));
+		const id = (rows as { issue?: string; event_id: number }[]).filter(r => r.issue === issue.short_id).reduce((last, r) => Math.max(last, r.event_id), 0);
+		if (!id) return false;
+		const event = JSON.parse(await kata.run(job, ["events", "--project", project, "--after", String(id - 1), "--limit", "1"], cwd)).events?.[0];
+		if (event?.event_id !== id || event.type !== "issue.closed" || event.issue_uid !== issue.uid) return false;
+		const transcript = event.payload?.transcript;
+		return transcript?.agent === namespace && transcript.session_id === session;
 	}
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
@@ -3107,20 +3110,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				continue;
 			}
-			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the lead labels it only when Kata shows this actor closed it just now.
+			// A close whose exit proves nothing (piped, or followed by another command) may still have run: the lead labels it only when Kata's close event names this session.
 			if (found.kind === "close" && found.closes && !found.proven && !found.as && main(ctx) && agentsviewOn()) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
 				if (workspace && (isRefValue(ref) || SHORT_ID_ONLY.test(ref))) {
-					const bound = currentId, memory = mem;
+					const bound = currentId;
 					await bounded(serial(async job => {
 						if (bound !== currentId) return;
 						const shown = (await kata.show(job, ref, workspace)).issue;
 						if (shown.status === "open") return;
 						const resolved = await kata.qualify(job, shown, workspace, ref);
 						if (bound !== currentId || isPlanTask(resolved)) return;
-						// No close row to go by: an issue last read open was closed since, and this command names its close.
-						const ours = await closedHereJustNow(job, shown, resolved, workspace) ?? memory.ticketClosed.get(resolved) === false;
-						if (ours && bound === currentId) labelLead(resolved, ctx);
+						if (await closedByThisSession(job, shown, resolved, workspace, ctx) && bound === currentId) labelLead(resolved, ctx);
 					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;
@@ -3478,13 +3479,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const marks = ledger.inbox(recipient);
 				if (marks.polledAt !== undefined && now() - marks.polledAt < box.inboxIntervalMs()) return { text: "", mark: () => undefined };
 				// The read marks what the prompt would carry; only `mark`, once the host delivered it, may.
-				const { delivered, polledAt } = marks, forgets = ledger.forgets(recipient);
+				const { delivered, at, polledAt } = marks, forgets = ledger.forgets(recipient);
 				const { sections } = await this.beforePrompt(ctx, { contract: false });
 				// A reset that landed during the read leaves the delivered mark forgotten.
-				marks.delivered = forgets === ledger.forgets(recipient) ? delivered : undefined; marks.polledAt = polledAt;
-				const inbox = sections.inbox;
-				if (inbox === undefined || inbox === (marks.delivered ?? "")) return { text: "", mark: () => ledger.polled(recipient) };
-				return { text: !inbox ? INBOX_EMPTY : marks.delivered ? inboxAgain(inbox, sections.inboxTold) : inbox, mark: () => ledger.polled(recipient, inbox) };
+				marks.delivered = forgets === ledger.forgets(recipient) ? delivered : undefined; marks.at = at; marks.polledAt = polledAt;
+				const inbox = sections.inbox, inboxAt = sections.inboxAt;
+				// What was delivered at another address is neither replaced nor cleared.
+				const held = at === undefined || inboxAt === undefined || at === inboxAt ? marks.delivered : undefined;
+				if (inbox === undefined || inbox === (held ?? "")) return { text: "", mark: () => ledger.polled(recipient) };
+				return { text: !inbox ? INBOX_EMPTY : held ? inboxAgain(inbox, sections.inboxTold) : inbox, mark: () => ledger.polled(recipient, inbox, inboxAt) };
 			},
 			// A pending close, a delegate still to settle, or an automatic parent's close the last audit still means to make; a parent left open on purpose (flagged for a person) is not owed.
 			owes: owing,

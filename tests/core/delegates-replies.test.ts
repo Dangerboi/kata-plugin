@@ -19,7 +19,7 @@ test("a follow-up's report is a reply to the delegate's earlier report, the firs
   expect(first.reply_to_uid).toBeUndefined();
   expect(second.body).toContain("Second pass.");
   expect(second.reply_to_uid).toBe(first.uid);
-  expectFinding(findingLines(await todoText(a, "Lead step two")), "fg1", "finished", ref, second);
+  expectFinding(findingLines(await todoText(a, "Lead step two")), "fg1", "reported on", ref, second);
 });
 
 test("a follow-up run in which the delegate also wrote a comment is named by the newest comment under its teammate, which is the report the settle posted after it", async () => {
@@ -36,7 +36,7 @@ test("a follow-up run in which the delegate also wrote a comment is named by the
   expect(first.body).toStartWith("Report from subagent");
   expect(own.body).toBe("Second pass, in my own words.");
   expect(newest.body).toContain("Second pass.");
-  expectFinding(findingLines(await todoText(a, "Lead step two")), "fg1b", "finished", ref, newest);
+  expectFinding(findingLines(await todoText(a, "Lead step two")), "fg1b", "reported on", ref, newest);
 });
 
 test("a follow-up after a delegate's own comment replies to that comment", async () => {

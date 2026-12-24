@@ -2,6 +2,7 @@ import { nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import type { SavedEntry } from "../core/host-types";
 import { PLUGIN_VERSION } from "../core/version";
 import { entryLog } from "../core/host-session";
+import { digest } from "../core/model";
 import { createPlanLead, type KataExec, type PlanLead, type Planner as BasePlanner } from "../core/plan-lead";
 import { describe, type StoredDelegate } from "../core/delegate-record";
 import type { HostSettings } from "../core/settings";
@@ -29,6 +30,8 @@ export interface Lead extends PlanLead<Accepting>, Accepting {
 	suspend(endsRecorded: () => Promise<unknown>): Promise<void>;
 	// The session came back (`agent/created` with `source: resume`): it is no ended session any more.
 	revive(): Promise<void>;
+	// Saves what the lead's model holds of the inbox when that changed.
+	saveInbox(): Promise<void>;
 }
 
 interface LeadDeps {
@@ -83,10 +86,19 @@ export function createLead(deps: LeadDeps): Lead {
 		}),
 	});
 	const { core, ctx, bound } = plan;
+	if (saved.inbox) core.session.ledger.load({ told: { [id]: saved.inbox } });
+	// Whether the model still holds a request: its record is kept, so that a resume can withdraw it.
+	const standing = () => saved.inbox?.inbox !== undefined && saved.inbox.inbox !== digest("");
 
 	return {
 		...plan,
 		directory,
+		async saveInbox() {
+			const { inbox, inboxAt } = core.session.ledger.exportTold()[id] ?? {};
+			if (inbox === saved.inbox?.inbox && inboxAt === saved.inbox?.inboxAt) return;
+			saved.inbox = { ...(inbox === undefined ? {} : { inbox }), ...(inboxAt === undefined ? {} : { inboxAt }) };
+			if (!gone) await persist().catch(report.step("store"));
+		},
 		async end(endsRecorded) {
 			core.delegates.releaseAll();
 			await bound;
@@ -97,7 +109,7 @@ export function createLead(deps: LeadDeps): Lead {
 				await endsRecorded();
 				const keep = await core.session.end(ctx, { resumable: true });
 				await log.settled();
-				if (keep) { saved.ended = true; delete saved.ending; await persist(); }
+				if (keep || standing()) { saved.ended = true; delete saved.ending; await persist(); }
 				else await store.delete(id);
 			} finally {
 				// Kept or not, this lead is done, even when a save failed: a resume, like the next start's sweep, builds a fresh one that starts its session.

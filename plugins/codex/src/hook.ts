@@ -133,7 +133,7 @@ async function promptContext(core: any, ctx: any, ledger: Ledger, contract = fal
   contract &&= !agentId && !ledger.holds(recipient, "contract");
   const { sections } = await core.session.beforePrompt(ctx, { contract });
   const inbox = inboxSection(sections);
-  const polled = () => ledger.polled(recipient, sections.inbox);
+  const polled = () => ledger.polled(recipient, sections.inbox, sections.inboxAt);
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) {
     const sent = ledger.unsent(recipient, [{ name: "assignment", text: sections.assignment }, inbox]);

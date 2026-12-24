@@ -188,10 +188,11 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const name = named || e.derivedName() || own || sessionName(prefix, platform.path, ctx.cwd, id);
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
-		if (!named) e.keepDerivedName(job, name);
 		signals.derived = address;
 		deriveWhy = undefined;
 		tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
+		// A save that fails costs the resume this name, never the address this session reads.
+		try { if (!named) e.keepDerivedName(job, name); } catch (error) { debug(error); }
 	}
 	// At most one derive per session id in flight; `session.start` and `branch` ask whatever came before, `warm` only outside the backoff after an unanswered `whoami`.
 	const deriveThenReconcile = (ctx: HostContext) => {
@@ -300,10 +301,9 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			out.inbox = inboxEligible ? inbox : unresolved ? undefined : "";
 			// Whose text that is; `""`: no inbox is read.
 			out.inboxAt = !inboxEligible ? (unresolved ? undefined : "") : main(ctx) && liveInbox !== undefined ? followed?.address : entry.inboxAt;
-			if (out.inboxAt !== undefined) e.ledger.addressed(entry.recipient, out.inboxAt);
 		}
 		if (main(ctx) && follower && liveRequests && liveRequests.told > 0) out.inboxTold = true;
-		if (out.inbox) e.ledger.inbox(entry.recipient).delivered = out.inbox;
+		if (out.inbox) Object.assign(e.ledger.inbox(entry.recipient), { delivered: out.inbox, at: out.inboxAt });
 		return out;
 	}
 
@@ -473,11 +473,13 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		// Undefined until a read succeeded in this process: a saved mark is then no sign of a withdrawal.
 		const inbox = entry.inbox;
 		let notice: string | undefined;
-		if (entry.inboxAt !== undefined) e.ledger.addressed(entry.recipient, entry.inboxAt);
 		const marks = e.ledger.inbox(entry.recipient);
-		if (inbox !== undefined && inbox !== (marks.delivered ?? "")) {
-			notice = tagged("inbox", !inbox ? INBOX_EMPTY : marks.delivered ? inboxAgain(inbox) : inbox);
+		// What was delivered at another address is neither replaced nor cleared.
+		const held = marks.at === undefined || marks.at === entry.inboxAt ? marks.delivered : undefined;
+		if (inbox !== undefined && inbox !== (held ?? "")) {
+			notice = tagged("inbox", !inbox ? INBOX_EMPTY : held ? inboxAgain(inbox) : inbox);
 			marks.delivered = inbox;
+			marks.at = entry.inboxAt;
 		}
 		const now = e.now(), polled = marks.polledAt;
 		const due = polled === undefined || (agent && signals.following ? signals.due.has(agent.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());

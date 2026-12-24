@@ -425,7 +425,7 @@ test("an idle teammate's every turn posts its report, and the lead is told one l
 	const [first] = await reports();
 	const firstTold = lines(await h.todo({ op: "start", task: "Document the parser output" }));
 	expect(firstTold).toHaveLength(1);
-	expect(firstTold[0]).toStartWith(`Kata: Parser finished ${ref}`);
+	expect(firstTold[0]).toStartWith(`Kata: Parser reported on ${ref}`);
 	expect(firstTold[0]).toContain(`${ref}:${first.handle.replace("c:", "")}`);
 	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
 	await h.agentCall("agent-team-lines", "Read");
@@ -434,7 +434,7 @@ test("an idle teammate's every turn posts its report, and the lead is told one l
 	expect(second.handle).not.toBe(first.handle);
 	const secondTold = lines(await h.todo({ op: "view" }));
 	expect(secondTold).toHaveLength(1);
-	expect(secondTold[0]).toStartWith(`Kata: Parser finished ${ref}`);
+	expect(secondTold[0]).toStartWith(`Kata: Parser reported on ${ref}`);
 	expect(secondTold[0]).toContain(`${ref}:${second.handle.replace("c:", "")}`);
 	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
 	expect(lines(await h.todo({ op: "start", task: "Document the parser output" }))).toEqual([]);

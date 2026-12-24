@@ -44,7 +44,7 @@ export function createKataExec(subprocess: Subprocess, settings: HostSettings, s
 
 // What the adapter saves per lead session: the core's entries, the folder they belong to, the contents of the last list Kata
 // accepted from each session that plans (the lead, a delegate under its issue), and whether the session ended with work left.
-export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; ended?: true; /** The session's end started and has not finished: a start that finds it finishes the end (the automatic parent's close is no pending work of its own). */ ending?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
+export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; /** What the lead's model holds of the inbox section (`Ledger.exportTold`): a resumed conversation still has it. */ inbox?: Record<string, string>; ended?: true; /** The session's end started and has not finished: a start that finds it finishes the end (the automatic parent's close is no pending work of its own). */ ending?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
 
 const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;

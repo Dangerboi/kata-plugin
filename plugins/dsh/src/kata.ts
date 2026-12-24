@@ -216,6 +216,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	ctx.on("agent/created", created);
 
 	ctx.on("agent/disposed", ({ agent }) => {
+		unadmitted.delete(agent.id);
 		const lead = leads.get(agent.id);
 		if (!lead) return;
 		agents.delete(lead.id);
@@ -252,10 +253,11 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 
 	// What a step's message told is marked once dsh logs it (`user/message`): a step dsh drops after this hook leaves it due.
 	const unadmitted = new Map<string, { id: string; mark: () => void }>();
-	const carry = (session: string, sent: { text: string; mark: () => void }, summary: string): KataMessage | undefined => {
-		if (!sent.text) { sent.mark(); return undefined; }
+	const carry = (lead: Lead, session: string, sent: { text: string; mark: () => void }, summary: string): KataMessage | undefined => {
+		const mark = () => { sent.mark(); void lead.saveInbox(); };
+		if (!sent.text) { mark(); return undefined; }
 		const message = kataMessage(sent.text, summary);
-		unadmitted.set(session, { id: message.id, mark: sent.mark });
+		unadmitted.set(session, { id: message.id, mark });
 		return message;
 	};
 
@@ -274,7 +276,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// A plan the core left out (its read failed or ran out) was not sent: the next step asks again. A lead with no plan has none to send.
 			// The core hands back the plan it holds whether or not it was asked to read it: it is sent only when the lead has not been told.
 			const sent = ledger.unsent(lead.id, [inboxSection(sections), { name: "plan", text: plan ? sections.todo || undefined : undefined }]);
-			return carry(lead.id, sent, "Kata inbox and plan");
+			return carry(lead, lead.id, sent, "Kata inbox and plan");
 		}
 		if (role.kind !== "child") return;
 		const { lead, child } = role;
@@ -287,7 +289,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
 		const sent = lead.core.session.ledger.unsent(agent.id, [{ name: "assignment", text: sections.assignment }]);
 		child.stepped = true;
-		return carry(agent.id, sent, "Kata assignment");
+		return carry(lead, agent.id, sent, "Kata assignment");
 	}
 
 	ctx.on("agent/pre-step", async (payload: PreStepPayload, next: () => Promise<PreStepDecision>) => {
@@ -447,7 +449,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// A compaction that failed changed no history.
 			if ((event.data as { error?: unknown } | undefined)?.error) return;
 			const role = roleOf(session.id);
-			if (role.kind === "lead") role.lead.core.session.forgetTold(role.lead.id);
+			if (role.kind === "lead") { role.lead.core.session.forgetTold(role.lead.id); void role.lead.saveInbox(); }
 			else if (role.kind === "child") role.lead.core.session.ledger.forget(session.id);
 			return;
 		}

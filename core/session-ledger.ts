@@ -15,19 +15,21 @@ export const PLAN_CLEARED = "The current Kata plan has been cleared; earlier pla
 
 // What each recipient holds, by section: the digest of the text it was last given.
 export type Told = Record<string, Record<string, string>>;
-type InboxMarks = { polledAt?: number; delivered?: string };
+// `at`: the address `delivered` is of; `""`: none was read.
+type InboxMarks = { polledAt?: number; delivered?: string; at?: string };
 export type SavedLedger = { reminders?: number; progressed?: false; told?: Told; inbox?: Record<string, InboxMarks>; opening?: string };
 // The first line of a request that is not a slash command: what an automatic parent is titled from when nothing better names it.
 export const openingLine = (text: string | undefined): string | undefined => text?.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("/"));
 
 // `text` undefined: not known now, nothing is said. `""`: known empty, which clears what a recipient held of it when `cleared` says how.
 // A part with no `name` is a line owed rather than a section (a notice): it is always sent, and `mark` says it went. `again`: sent in place
-// of `text` to a recipient that holds an earlier non-empty one.
-type Section = { name?: string; text: string | undefined; again?: string; cleared?: string; mark?: () => void };
+// of `text` to a recipient that holds an earlier non-empty one. `of`: the address the text is of (`""`: none is read): what the recipient
+// holds of another one is neither replaced nor cleared.
+type Section = { name?: string; text: string | undefined; again?: string; cleared?: string; of?: string; mark?: () => void };
 // The inbox as a section, sent once per change and withdrawn once; an unread inbox says nothing. Requests the live inbox delivered as
 // messages are not in the section and still stand. `wrap`: the host's markup around the text.
-export const inboxSection = ({ inbox, inboxTold }: { inbox?: string; inboxTold?: true }, wrap = (text: string) => text): Section =>
-	({ name: "inbox", text: inbox && wrap(inbox), again: inbox && wrap(inboxAgain(inbox, inboxTold)), cleared: wrap(inboxTold ? INBOX_SECTION_CLEARED : INBOX_EMPTY) });
+export const inboxSection = ({ inbox, inboxAt, inboxTold }: { inbox?: string; inboxAt?: string; inboxTold?: true }, wrap = (text: string) => text): Section =>
+	({ name: "inbox", text: inbox && wrap(inbox), again: inbox && wrap(inboxAgain(inbox, inboxTold)), cleared: wrap(inboxTold ? INBOX_SECTION_CLEARED : INBOX_EMPTY), of: inboxAt });
 // `text`: the parts joined; `mark`: said once the answer carrying them is set, after every wait, so a hook cut off before leaves them due.
 export type Unsent = { text: string; parts: string[]; mark: () => void };
 
@@ -40,11 +42,9 @@ export interface Ledger {
 	mark(recipient: string, name: string, text: string): void;
 	// The recipient's context was reset (a compaction, a clear, a thread starting): it holds nothing, and its inbox is told again. Omitted: every recipient.
 	forget(recipient?: string): void;
-	// The recipient now reads the inbox at `address` (`""`: it reads none): what it holds of another one is neither withdrawn nor replaced.
-	addressed(recipient: string, address: string): void;
 	inbox(recipient: string): InboxMarks;
-	// A poll or a delivery of the recipient's inbox: now, and the section text when one went out.
-	polled(recipient: string, delivered?: string): void;
+	// A poll or a delivery of the recipient's inbox: now, and the section text when one went out, with the address it is of.
+	polled(recipient: string, delivered?: string, at?: string): void;
 	// How many times `recipient` or the whole ledger was forgotten: a read of its inbox that spans a change of it knows a reset landed meanwhile.
 	forgets(recipient: string): number;
 	readonly reminders: number;
@@ -69,6 +69,13 @@ export function createLedger(now: () => number): Ledger {
 	let reminders = 0, progressed = true, opening: string | undefined, forgotAll = 0, told: Told = {}, inbox: Record<string, InboxMarks> = {};
 	const forgot = new Map<string, number>();
 	const heldOf = (recipient: string) => told[recipient] ??= {};
+	// The recipient holds `hash` for the section `name`; `of`: the address it is of, when the section has one.
+	const record = (recipient: string, name: string, hash: string, of: string | undefined) => {
+		const held = heldOf(recipient);
+		held[name] = hash;
+		if (of) held[`${name}At`] = digest(of);
+		else if (of === "") delete held[`${name}At`];
+	};
 	return {
 		unsent(recipient, sections, budget) {
 			const given: { text: string; mark: () => void }[] = [];
@@ -79,15 +86,18 @@ export function createLedger(now: () => number): Ledger {
 				given.push({ text, mark });
 				size += added;
 			};
-			for (const { name, text, again, cleared, mark } of sections) {
+			for (const { name, text, again, cleared, of, mark } of sections) {
 				if (text === undefined) continue;
 				if (name === undefined) { if (text) give(text, mark ?? (() => undefined)); continue; }
-				const held = told[recipient]?.[name], hash = digest(text);
-				if (text && held !== hash) give(held !== undefined && held !== EMPTY && again || text, () => { heldOf(recipient)[name] = hash; });
+				const at = told[recipient]?.[`${name}At`], moved = of !== undefined && (of === "" || (at !== undefined && at !== digest(of)));
+				const held = moved ? undefined : told[recipient]?.[name], hash = digest(text);
+				if (text && held !== hash) give(held !== undefined && held !== EMPTY && again || text, () => record(recipient, name, hash, of));
 				else if (!text && held !== EMPTY) {
-					if (cleared && held !== undefined) give(cleared, () => { heldOf(recipient)[name] = EMPTY; });
-					else given.push({ text: "", mark: () => { heldOf(recipient)[name] = EMPTY; } });
+					if (cleared && held !== undefined) give(cleared, () => record(recipient, name, EMPTY, of));
+					else given.push({ text: "", mark: () => record(recipient, name, EMPTY, of) });
 				}
+				// Nothing to send: the address is still the one the held text is of.
+				else if (of && at === undefined) given.push({ text: "", mark: () => record(recipient, name, hash, of) });
 			}
 			const parts = given.map(part => part.text).filter(Boolean);
 			return { text: parts.join("\n\n"), parts, mark: () => { for (const part of given) part.mark(); } };
@@ -100,23 +110,15 @@ export function createLedger(now: () => number): Ledger {
 			delete told[recipient];
 			if (inbox[recipient]) delete inbox[recipient].delivered;
 		},
-		addressed(recipient, address) {
-			const held = heldOf(recipient), at = address && digest(address);
-			if (!address || (held.inboxAt !== undefined && held.inboxAt !== at)) {
-				if (held.inbox !== undefined || inbox[recipient]?.delivered !== undefined) forgot.set(recipient, (forgot.get(recipient) ?? 0) + 1);
-				delete held.inbox;
-				delete inbox[recipient]?.delivered;
-			}
-			if (at) held.inboxAt = at; else delete held.inboxAt;
-		},
 		inbox: recipient => inbox[recipient] ??= {},
-		polled(recipient, delivered) {
+		polled(recipient, delivered, at) {
 			const marks = inbox[recipient] ??= {};
 			marks.polledAt = now();
 			if (delivered === undefined) return;
 			marks.delivered = delivered;
+			if (at !== undefined) marks.at = at;
 			// What a poll delivered counts for the prompt's inbox section too.
-			heldOf(recipient).inbox = digest(delivered);
+			record(recipient, "inbox", digest(delivered), at);
 		},
 		forgets: recipient => forgotAll + (forgot.get(recipient) ?? 0),
 		get reminders() { return reminders; },
@@ -137,8 +139,9 @@ export function createLedger(now: () => number): Ledger {
 			opening = typeof saved?.opening === "string" && saved.opening ? saved.opening : undefined;
 			told = structuredClone(saved?.told ?? {});
 			inbox = structuredClone(saved?.inbox ?? {});
-			// The recipient holds what was delivered to it, though no section records it.
-			for (const [recipient, marks] of Object.entries(inbox)) if (marks.delivered) heldOf(recipient).inbox ??= HELD;
+			// A saved state with no address beside its delivered mark recorded no section either: the recipient holds that text. With one, a
+			// mark without a section record was never sent.
+			for (const [recipient, marks] of Object.entries(inbox)) if (marks.delivered && marks.at === undefined) heldOf(recipient).inbox ??= HELD;
 		},
 		exportTold: () => structuredClone(told),
 		importTold(saved) {

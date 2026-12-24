@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-23T23:42:37Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-24T00:30:46Z" }
 ---
 
 # dsh reference
@@ -69,7 +69,7 @@ When Kata cannot read the plan, the call is refused and changes nothing. If Kata
 
 dsh's description of `todo_write` says nothing of Kata, so the plugin's system-prompt section (`kata:contract`, after dsh's own plan and team sections) adds, for the lead, after the Kata contract, what the list does in Kata: that new work goes in the list first, close an item's issue before sending it `completed`, drop an item by closing it as wontfix, ticket items, how to name an item for a subagent, and how to record a wait. A subagent that holds an issue gets the same rules for its own list, and no contract.
 
-The plan reaches the lead at its first step, and again at the first step after the lead's context is compacted (dsh's `compaction/end` session event, when the compaction did not fail). dsh 0.2.3-alpha.4 has no `/clear` command and announces an agent only as `startup` or `resume`, so a compaction is the only case; dsh's own todo reminder re-sends dsh's list now and then, but not Kata's refs, so the plugin does not rely on it. A subagent's compaction never re-sends the lead's plan: a subagent that holds an issue gets its assignment again at its next step. The compaction event is read from dsh's source and was not seen in a live run (headless runs never compacted). The inbox is checked on each step (`agent/pre-step`), with rate-limited reads. It enters the conversation only when it changed, and one line says so when its requests are withdrawn; a failed read sends nothing. When live inbox is on, requests also wake an idle lead through `agent.followup`.
+The plan reaches the lead at its first step, and again at the first step after the lead's context is compacted (dsh's `compaction/end` session event, when the compaction did not fail). dsh 0.2.3-alpha.4 has no `/clear` command and announces an agent only as `startup` or `resume`, so a compaction is the only case; dsh's own todo reminder re-sends dsh's list now and then, but not Kata's refs, so the plugin does not rely on it. A subagent's compaction never re-sends the lead's plan: a subagent that holds an issue gets its assignment again at its next step. The compaction event is read from dsh's source and was not seen in a live run (headless runs never compacted). The inbox is checked on each step (`agent/pre-step`), with rate-limited reads. It enters the conversation only when it changed, and one line says so when its requests are withdrawn; a failed read sends nothing. A resumed session remembers what its model was told, so a standing request is not sent again and one withdrawn meanwhile is still announced. When live inbox is on, requests also wake an idle lead through `agent.followup`.
 
 A subagent's `todo_write` reaches Kata only when the subagent holds an assigned issue: it plans under that issue, never the lead's plan. Without one, dsh stores the list and Kata is not touched.
 

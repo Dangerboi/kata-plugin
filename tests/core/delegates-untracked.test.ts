@@ -201,9 +201,10 @@ test("the leave-open phrase reads with every, any or all for 'the', and a negati
 });
 
 test("the leave-open phrase asks only as an instruction, not under a condition or in a question", () => {
-  for (const text of ["If you leave any Kata issue open, say why.", "When you leave the Kata issue open, comment.", "Do not stop unless you leave the Kata issue open.", "Should you leave the Kata issue open, say why.",
+  for (const text of ["If you leave any Kata issue open, say why.", "When you leave the Kata issue open, comment.", "Do not stop unless you leave the Kata issue open.", "Should you leave the Kata issue open, say why.", "If they leave all Kata issues open, ask.",
     "Should we leave the Kata issue open?", "Can you leave the Kata issue open (for now)?"]) expect(asksLeaveOpen(text), text).toBe(false);
-  for (const text of ["If the tests fail, leave the Kata issue open.", "You should leave the Kata issue open.", "Leave the Kata issue open. Is that clear?", "Leave the Kata issue open and check a.ts."])
+  for (const text of ["If the tests fail, leave the Kata issue open.", "You should leave the Kata issue open.", "Leave the Kata issue open. Is that clear?", "Leave the Kata issue open and check a.ts.",
+    "Report back when done and leave the Kata issue open.", "Comment when finished and leave the Kata issue open.", "If tests fail leave the Kata issue open."])
     expect(asksLeaveOpen(text), text).toBe(true);
 });
 

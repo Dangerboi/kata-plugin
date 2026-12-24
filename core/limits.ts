@@ -118,8 +118,6 @@ export const LIMITS = {
 	mcpRefusalMs: 10 * 60_000,
 	// A daemon that is still starting makes the label run wait up to 30 s.
 	agentsviewLabelMs: 5000,
-	// A close older than this was not made by the command whose result is being read.
-	closeJustNowMs: 5 * 60_000,
 	parkedPrSweepMs: 60_000,
 	parkedPrViewMs: 10_000,
 	parkedPrMax: 10,

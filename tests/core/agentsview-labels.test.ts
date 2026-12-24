@@ -118,26 +118,27 @@ test("the lead is labelled with an issue it closes in its shell, by the qualifie
   expect(labelsNow().sort()).toEqual([`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
 });
 
+// The pair the plugin sets on a close of session `id`.
+const transcript = (id: string) => ({ KATA_TRANSCRIPT_AGENT: "omp", KATA_TRANSCRIPT_SESSION_ID: id });
+
 test("a close piped to another command labels the lead only once Kata shows the issue closed", async () => {
   const a = lead();
   const closed = await ticketRef("Piped ticket"), open = await ticketRef("Open ticket");
-  await kata(["close", closed.split("#").pop()!, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"]);
+  await kata(["close", closed.split("#").pop()!, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"], undefined, transcript(a.id));
   for (const ref of [closed, open]) await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
   await a.core.tools.idle(IDLE_MS);
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${closed}`]);
 });
 
-test("a piped close labels nothing when somebody else closed the issue, or it was closed long before", async () => {
+test("a piped close labels nothing when the close that stands records another session, or none", async () => {
   const a = lead();
-  const theirs = await ticketRef("Their ticket"), old = await ticketRef("Old ticket");
+  const theirs = await ticketRef("Their ticket"), bare = await ticketRef("Unrecorded ticket");
   const message = "Closed by the pipe fixture; no work was done on this ticket at all.";
-  const piped = (ref: string) => a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
-  await kata(["close", theirs.split("#").pop()!, "--wontfix", "--message", message, "--as", "someone-else", "--json"]);
-  await piped(theirs);
-  await kata(["close", old.split("#").pop()!, "--wontfix", "--message", message, "--json"]);
-  fault.skew = LIMITS.closeJustNowMs + 60_000;
-  try { await piped(old); await a.core.tools.idle(IDLE_MS); }
-  finally { fault.skew = undefined; }
+  // The same actor: only the recorded session tells the two apart.
+  await kata(["close", theirs.split("#").pop()!, "--wontfix", "--message", message, "--json"], undefined, transcript("another-session"));
+  await kata(["close", bare.split("#").pop()!, "--wontfix", "--message", message, "--json"]);
+  for (const ref of [theirs, bare]) await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
+  await a.core.tools.idle(IDLE_MS);
   expect(labelsNow()).toEqual([]);
 });
 
@@ -146,7 +147,7 @@ test("a piped close in a project the ref grammar cannot read is labelled too", a
   await kata(["projects", "create", name, "--json"]);
   const ref = `${name}#${(await kata(["create", "Plus ticket", "--project", name, "--json"])).issue.short_id}`;
   learnProjects([name]);
-  await kata(["close", ref, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"]);
+  await kata(["close", ref, "--wontfix", "--message", "Closed by the pipe fixture; no work was done on this ticket at all.", "--json"], undefined, transcript(a.id));
   await a.core.tools.result(a.ctx, { shell: { command: `kata close ${ref} --wontfix --message x | tail -5`, cwd }, isError: false });
   await a.core.tools.idle(IDLE_MS);
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${ref}`]);

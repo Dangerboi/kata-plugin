@@ -109,7 +109,7 @@ export interface DelegateRecord {
 	// The comment that holds its latest finding (see `findingHandle`), named to the lead once (`told`). `ref`: the issue it is on,
 	// `outcome`: how the run that left it ended. A later report replaces it, and so is told again.
 	// `key` and `after`: the idempotency key of the report that posted it and the handle that report replied to, so a retry of that post replies to the same one.
-	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; told?: true; key?: string; after?: string };
+	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; closed?: true; told?: true; key?: string; after?: string };
 	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; `delegateTold` and `leadTold`: each side is told once.
 	doneTickets?: { ref: string; content: string; delegateTold?: true; leadTold?: true }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.

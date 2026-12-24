@@ -62,15 +62,21 @@ test("a saved state that kept only the delivered mark still withdraws it", () =>
   expect(sent.text).toBe(INBOX_EMPTY);
 });
 
-test("an inbox switched off or at another address is not told as emptied", () => {
+test("an inbox switched off or at another address is neither told as emptied nor as replaced, whatever the recipient's name", () => {
   for (const address of ["", "me/other"]) {
     const ledger = createLedger(() => 0);
-    const send = (inbox: string, at: string) => { ledger.addressed(LEAD_RECIPIENT, at); const sent = ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox })]); sent.mark(); return sent.text; };
-    ledger.polled(LEAD_RECIPIENT, "- hold");
-    expect(send("- hold", "me/session")).toBe("");
+    const send = (inbox: string, inboxAt: string) => { const sent = ledger.unsent("a-host-session", [inboxSection({ inbox, inboxAt })]); sent.mark(); return sent.text; };
+    expect(send("- hold", "me/session")).toBe("- hold");
     expect(send("", address), address).toBe("");
-    expect(ledger.inbox(LEAD_RECIPIENT).delivered, address).toBeUndefined();
+    expect(send("- check", "me/session"), address).toBe("- check");
+    if (address) expect(send("- more", address)).toBe("- more");
   }
+});
+
+test("a delivered mark saved with its address and no section record was never sent, so nothing withdraws it", () => {
+  const ledger = createLedger(() => 0);
+  ledger.load({ inbox: { [LEAD_RECIPIENT]: { delivered: "- hold", at: "me/session" } } });
+  expect(ledger.unsent(LEAD_RECIPIENT, [inboxSection({ inbox: "", inboxAt: "me/session" })]).text).toBe("");
 });
 
 test("what a poll delivered is what the prompt's inbox section compares with", () => {
