@@ -509,7 +509,7 @@ test("an item reads as its ticket, as plain text, as refused or as unread, by wh
     ["MR#1234: review", listed, true, undefined],
     // Renamed or deleted since it was listed, or held by the plan.
     ["My App#bc7q: fix it", gone, true, "refused My App#bc7q"],
-    ["PR#1234: review", gone, true, "refused PR#1234"],
+    ["PR#1234: review", gone, true, undefined],
     ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), true, "refused Acme (EU)#bc7q"],
     // Listed late: the next read of the list makes it a ticket.
     ["Late App#bc7q: fix it", known([]), true, undefined],
@@ -523,6 +523,7 @@ test("an item reads as its ticket, as plain text, as refused or as unread, by wh
     ["PR#1234: review", known([]), false, undefined],
     ["Fix bug#1234: tests", known([]), false, undefined],
     ["See issue #4567: tests", known([]), false, undefined],
+    ["See ticket #ab12: tests", known([]), false, undefined],
     // Prose with refs in it stays plain once the list is read.
     ...["See issue #4567: tests", "Fix the parser in PR#1234: tests", "Follow up (My App#bc7q: the fix)", "Read notes. Then My App#bc7q: fix", "Check w, then My App#bc7q: fix"]
       .map((text): [string, Names, boolean, undefined] => [text, gone, true, undefined]),

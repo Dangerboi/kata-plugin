@@ -45,7 +45,9 @@ const requested = (request: ParentRequest): string[] => [...(request.list ?? [])
 // The first line of the request's first plan task that is no ticket item (a ticket item names its own issue).
 export function firstTaskTitle(request: Pick<ParentRequest, "list" | "items" | "task">, readingOf: (content: string) => Reading | undefined): string | undefined {
 	const contents = [...(request.list ?? []).flatMap(p => p.items ?? []), ...(request.items ?? []), ...(request.task ? [request.task] : [])];
-	return contents.map(content => content.split(/\r?\n/).map(line => line.trim()).find(Boolean)).find(line => line && !readingOf(line));
+	// A reading is of the whole item.
+	const first = contents.find(content => content.trim() && !readingOf(content));
+	return first?.split(/\r?\n/).map(line => line.trim()).find(Boolean);
 }
 // What an automatic parent is titled when nothing else names it: the host and a short id of the session.
 export const sessionTitle = (namespace: string, sessionId: string) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;

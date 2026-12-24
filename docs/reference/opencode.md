@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-23T23:41:03Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-24T01:15:00Z" }
 ---
 
 # OpenCode reference
@@ -62,7 +62,7 @@ An item's identity is its exact `content`. The plugin reloads the Kata plan on e
 | New content | Appended as a child issue of the parent. A new item may arrive `pending`, `in_progress`, `completed` or blocked, but not `cancelled`. |
 | `pending` to `in_progress` | The task starts (claimed by the session). |
 | `completed` | Done, with a non-blank `message` (a message under 40 characters keeps its words and gains the evidence and the task title; the text sent to Kata must reach 40 characters) and a non-blank `evidence` entry (`pr:<url>` only for a merged PR; for an open PR keep the item `in_progress` with a `blocker` and `evidence: ["pr:<url>"]`, and the plugin records the PR). Kata validates the close as in [closing rules](closing-rules.md). A `completed` item refused for missing evidence carries a `Kata:` line listing the passing tests and commits the lead's `shell` calls ran since the item started (a call with no exit code yet is not listed); see [closing rules](closing-rules.md). |
-| `cancelled` | Dropped, with a `reason`. The issue stays in Kata. With `evidence` of `superseded-by:<ref>` or `duplicate-of:<ref>` it closes as superseded or duplicate instead of wontfix; `completed` with `no-change-audit:<rationale>` evidence closes as an audit that found nothing to change, and `completed` with `docbank:<node-id|/absolute/path>` evidence links that Docbank file to the item's issue and closes citing the attachment (a failed link refuses the item with Kata's error code; see [closing rules](closing-rules.md)). |
+| `cancelled` | Dropped, with a `reason`. The issue stays in Kata. With `evidence` of `superseded-by:<ref>` or `duplicate-of:<ref>` it closes as superseded or duplicate instead of wontfix; `completed` with `no-change-audit:<rationale>` evidence closes as an audit that found nothing to change, and `completed` with `docbank:<node-id|/path/inside/Docbank>` evidence links that Docbank file to the item's issue and closes citing the attachment (a failed link refuses the item with Kata's error code; see [closing rules](closing-rules.md)). |
 | `blocker` on an open item | The task is blocked with that reason, and the list shows it as `in_progress` with the `blocker` field. Removing `blocker` unblocks it. With `evidence: ["pr:<url>"]` beside it the item is parked on that PR: `work.pr_url` is written, attention is `needs-human` with `Waiting on review of <url>` and the blocker, and a later start of the session closes it once `gh` says the PR merged (see [closing rules](closing-rules.md)). `evidence` on an item with no blocker is ignored. |
 
 Nothing starts on its own, and several items may be `in_progress` at once; the list says what is in progress. Closes apply first, then unblocks, blocks and starts. `message`/`evidence` and `reason` are required only on the transition into `completed` or `cancelled`.

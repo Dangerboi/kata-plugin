@@ -43,15 +43,17 @@ const ITEM = new RegExp(`^([^\\n]*?)#(${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u
 const TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
 // How a plan item's text reads: `<project>#<short_id>: <action>` names a ticket, anything else is a plain step. A listed project, or a
 // name the ref grammar reads, is a ticket (Kata answers for it); `PR#1234` is a tracker's number unless a project has that name. Any
-// other name is prose, except one that was a project before. `read`: whether Kata's list was read; without it no other name can be told,
-// only that an all-digit id under a name never listed is a tracker's. An item the plan holds keeps the reading it was saved with.
+// other name is prose, except one that was a project before; one that ends in a space is always prose. `read`: whether Kata's list was
+// read; without it no other name can be told, only that an all-digit id under a name never listed is a tracker's. An item the plan
+// holds keeps the reading it was saved with.
 export function readItem(content: string, names: Names = NO_NAMES, read = true): Reading | undefined {
 	const match = ITEM.exec(content.trim());
 	if (!match) return undefined;
 	const name = match[1]!, found = { ref: `${name}#${match[2]}`, action: match[3]! };
+	if (name !== name.trimEnd()) return undefined;
 	if (names.listed.has(name) || (!TRACKER_PREFIX.test(name) && readable(name))) return found;
 	const had = names.earlier.has(name);
-	if (read) return had ? { ...found, refused: true } : undefined;
+	if (read) return had && !TRACKER_PREFIX.test(name) ? { ...found, refused: true } : undefined;
 	return had || !/^\d+$/.test(match[2]!) ? { ...found, unread: true } : undefined;
 }
 export function itemTicket(content: string, names?: Names): Reading | undefined {

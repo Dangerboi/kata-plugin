@@ -913,11 +913,13 @@ function readItem(content, names = NO_NAMES, read = true) {
   if (!match)
     return;
   const name = match[1], found = { ref: `${name}#${match[2]}`, action: match[3] };
+  if (name !== name.trimEnd())
+    return;
   if (names.listed.has(name) || !TRACKER_PREFIX.test(name) && readable(name))
     return found;
   const had = names.earlier.has(name);
   if (read)
-    return had ? { ...found, refused: true } : undefined;
+    return had && !TRACKER_PREFIX.test(name) ? { ...found, refused: true } : undefined;
   return had || !/^\d+$/.test(match[2]) ? { ...found, unread: true } : undefined;
 }
 function itemTicket(content, names) {
@@ -1597,6 +1599,7 @@ var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task:
 var markerTakenLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 var markerWaitingLine = (name, title, ref, pr) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
 var markerParentClosedLine = (name, title, parent, advice) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked, because ${parent} is closed. ${advice}`;
+var markerRefusedLine = (name, title, why) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked: it ${why}`;
 var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${shellRef(ref)}\`) and name it in the spawn: its ref in the prompt, or, where only the spawn's \`task_name\` is read (Codex), \`task_name\` \`${ref.replace(/[^a-z0-9]/g, "_")}\`.`;
 var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 function todoNoticeLine(n, advice = TODO_ADVICE) {
@@ -6908,6 +6911,10 @@ function createDelegates(env) {
       return;
     const phase = r.itemPhase;
     const made = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
+    if (made.refused) {
+      env.notices.tell(`marker-refused:${wanted}`, markerRefusedLine(name, title, made.refused), lead);
+      return;
+    }
     if (made.parentClosed) {
       env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, title, made.ref, made.parentClosed), lead);
       return;
@@ -9386,7 +9393,8 @@ var TICKET = { ticket: true };
 var requested = (request) => [...(request.list ?? []).flatMap((p) => p.items ?? []), ...request.items ?? []];
 function firstTaskTitle(request, readingOf) {
   const contents = [...(request.list ?? []).flatMap((p) => p.items ?? []), ...request.items ?? [], ...request.task ? [request.task] : []];
-  return contents.map((content) => content.split(/\r?\n/).map((line) => line.trim()).find(Boolean)).find((line) => line && !readingOf(line));
+  const first = contents.find((content) => content.trim() && !readingOf(content));
+  return first?.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
 }
 var sessionTitle = (namespace, sessionId) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;
 function createPlanOps(d) {
@@ -12061,11 +12069,16 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         if (closedParent)
           return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
         let out;
-        const read = (await readItems(job, [item.title], cwd)).get(item.title);
-        refuseUnread([[item.title, read]]);
-        const { reading } = read;
-        if (reading)
-          throw new Error(itemNotCreatedLine(item.title, reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref))) : spawnTicketLine(reading.ref)));
+        if (item.distinct)
+          itemReadsOf(job).set(item.title, {});
+        else {
+          const { reading, failure } = (await readItems(job, [item.title], cwd)).get(item.title);
+          if (reading) {
+            const why = reading.unread ? unresolvableRefLine(reading.ref, messageOf(failure ?? state.outage)) : reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref))) : (await kata.projectNames(job, cwd)).has(projectOf(reading.ref)) ? spawnTicketLine(reading.ref) : undefined;
+            if (why)
+              return { ref: "", fresh: false, refused: why };
+          }
+        }
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
             out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined };
@@ -13578,10 +13591,14 @@ ${task.content}` : task.ref || task.content;
     const held = heldItem(content);
     return held && (held.ticket ? { reading: { ref: held.ticket, action: ticketAction(held.content) } } : {});
   }
-  async function readItems(job, contents, cwd, replaying = false) {
+  function itemReadsOf(job) {
     const found = (job.reads && itemReads.get(job.reads)) ?? new Map;
     if (job.reads)
       itemReads.set(job.reads, found);
+    return found;
+  }
+  async function readItems(job, contents, cwd, replaying = false) {
+    const found = itemReadsOf(job);
     const saved = (content) => replaying ? undefined : heldRead(content);
     const local = !replaying && !!state.plan.local;
     let failure;

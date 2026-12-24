@@ -948,6 +948,35 @@ test("an item made from a label whose create answer was lost is replayed and dro
   expect(settled(a, "orph")).toBe(true);
 });
 
+test("an agent whose label looks like a ticket gets its item, also when only the settle makes it", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "tkt", { name: "kata#ab12: review" });
+  await a.delegates.apply({ type: "reported", id: "tkt", text: "Looked it over." });
+  await a.delegates.apply({ type: "exited", id: "tkt", outcome: "completed" });
+  expect(await itemOf(parent, "kata#ab12: review")).toBeDefined();
+  expect(settled(a, "tkt")).toBe(true);
+  // A record saved with its create asked and no ref: the settle makes the item.
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await autoStart(a, "lost", { name: "kata#cd34: audit" });
+  fault.rewrite = undefined;
+  await a.delegates.apply({ type: "exited", id: "lost", outcome: "completed" });
+  expect(settled(a, "lost")).toBe(true);
+});
+
+test("a Kata task title that only looks like a ticket makes its item, and one of a renamed project is told", async () => {
+  await kata(["projects", "create", "Late App", "--json"]);
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  await a.delegates.apply(a.started("doc", "Kata task: README.md#tests: rewrite the heading"));
+  expect(await itemOf(parent, "README.md#tests: rewrite the heading")).toBeDefined();
+  // An unknown name reads the list, which then lists the project about to be renamed.
+  await a.core.todo.apply(a.ctx, "append", { items: ["Unchecked App#ab12: note it"] });
+  await kata(["projects", "rename", "Late App", "Replay Source", "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: "kata projects rename 'Late App' 'Replay Source'", cwd: a.ctx.cwd }, content: "OK", details: { exitCode: 0 } });
+  await a.delegates.apply(a.started("old", "Kata task: Late App#ab12: fix it"));
+  expect((await a.view()).text).toContain('Kata lists no project "Late App"');
+  expect(await itemOf(parent, "Late App#ab12: fix it")).toBeUndefined();
+});
+
 test("an agent whose assignment failed after it ran tools has its report posted and its item closed as done, or blocked when it failed", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
   fault.failing = args => args[0] === "meta" && args.includes(DELEGATE.subagent);

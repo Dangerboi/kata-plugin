@@ -481,6 +481,13 @@ test("an append under a parent makes no issue of a step it could not read", asyn
   expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Own step"]);
 });
 
+test("a ticket item of several lines does not title the automatic parent", async () => {
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Titled elsewhere", { project: "Claim App" });
+  const parent = await lead().plan([`${ref}: fix it\nsee the log`, "Write docs"]);
+  expect((await show(parent)).issue.title).toBe("Todo plan: Write docs");
+});
+
 test("a body for an item that is a ticket once the local plan is replayed is refused", async () => {
   await kata(["projects", "create", "Claim App", "--json"]);
   const ref = await ticketRef("Bodiless", { project: "Claim App" });

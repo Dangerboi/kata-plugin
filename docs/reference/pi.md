@@ -2,7 +2,7 @@
 type: Reference
 title: Pi extension settings and behavior
 description: Reference for the pi Kata extension, covering its package and entry point, what it does on each pi event, the /todo and /kata commands, the guard on Kata refs in repository content and AgentsView labels.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-24T00:09:05Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-24T01:15:00Z" }
 ---
 
 # Pi reference
@@ -75,7 +75,7 @@ A `/todo` with no subcommand shows the plan to the person only (`ctx.ui.notify`)
 
 While a task is delegated (to a child pi process or a subagent), the plugin reads Kata before it builds the `kata_todo` section, so a task a child closed shows as done. The prompt waits for that read at most 250 ms; a read that fails or runs out sends no `kata_todo` section that turn, rather than one from memory that may still show the task as delegated.
 
-`done` also takes `docbank:<node-id|/absolute/path>` evidence for a Docbank file: the plugin links it to the closing issue (`kata docbank attachments link … --reuse-existing`) and closes with `attachment:<id>`, keeping the revision guard and idempotency key. A failed link refuses the `done` with Kata's error code, and a close that fails after a link leaves the task open and names the attachment; see [closing rules](closing-rules.md).
+`done` also takes `docbank:<node-id|/path/inside/Docbank>` evidence for a Docbank file: the plugin links it to the closing issue (`kata docbank attachments link … --reuse-existing`) and closes with `attachment:<id>`, keeping the revision guard and idempotency key. A failed link refuses the `done` with Kata's error code, and a close that fails after a link leaves the task open and names the attachment; see [closing rules](closing-rules.md).
 
 Typing `#` plus part of a ticket id or title word in the interactive editor offers matching open Kata issues beside Pi's own items; accepting inserts the qualified ref (`kata-plugin#bc7q `). Behavior, scoping (`#<project>#<token>`, `KATA_DEFAULT_PROJECT`, digits-only tokens left alone) and the never-block-typing rule match the [OMP reference](oh-my-pi.md#ticket-references-in-the-prompt). Pi receives `#` as an added trigger character; only the interactive main session registers it.
 

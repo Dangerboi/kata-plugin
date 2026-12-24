@@ -392,11 +392,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// No blockers: the agent works the item now, not after an earlier phase.
 				// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
 				// so the spawn counts it as made, and the next plan read shows it.
-				// A title is read as a list item is, and makes a plan task or nothing.
-				const read = (await readItems(job, [item.title], cwd)).get(item.title)!;
-				refuseUnread([[item.title, read]]);
-				const { reading } = read;
-				if (reading) throw new Error(itemNotCreatedLine(item.title, reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref))) : spawnTicketLine(reading.ref)));
+				// An agent's label is plain whatever it looks like. A `Kata task:` title is refused when the list could not tell, names a project
+				// Kata no longer lists, or is a ticket of one it lists; any other look-alike is a title.
+				if (item.distinct) itemReadsOf(job).set(item.title, {});
+				else {
+					const { reading, failure } = (await readItems(job, [item.title], cwd)).get(item.title)!;
+					if (reading) {
+						const why = reading.unread ? unresolvableRefLine(reading.ref, messageOf(failure ?? state.outage))
+							: reading.refused ? unresolvableRefLine(reading.ref, noProjectLine(projectOf(reading.ref)))
+							: (await kata.projectNames(job, cwd)).has(projectOf(reading.ref)) ? spawnTicketLine(reading.ref) : undefined;
+						if (why) return { ref: "", fresh: false, refused: why };
+					}
+				}
 				try {
 					await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined }; } });
 					await load(job, cwd);
@@ -1687,11 +1694,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const held = heldItem(content);
 		return held && (held.ticket ? { reading: { ref: held.ticket, action: ticketAction(held.content) } } : {});
 	}
+	// The operation's readings by item text, kept for its later steps.
+	function itemReadsOf(job: Job): Map<string, ItemRead> {
+		const found = (job.reads && itemReads.get(job.reads)) ?? new Map<string, ItemRead>();
+		if (job.reads) itemReads.set(job.reads, found);
+		return found;
+	}
 	// Reads `contents`, asking Kata's list only for the names of items the plan does not hold, at most once per operation.
 	// `replaying`: the items of a local plan, held as plain and none read yet.
 	async function readItems(job: Job, contents: readonly string[], cwd: string, replaying = false): Promise<Map<string, ItemRead>> {
-		const found = (job.reads && itemReads.get(job.reads)) ?? new Map<string, ItemRead>();
-		if (job.reads) itemReads.set(job.reads, found);
+		const found = itemReadsOf(job);
 		const saved = (content: string) => replaying ? undefined : heldRead(content);
 		// A local plan does not ask for names: its replay does.
 		const local = !replaying && !!state.plan.local;
