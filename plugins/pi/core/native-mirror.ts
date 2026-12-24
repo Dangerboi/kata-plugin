@@ -335,7 +335,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const groups = new Map<string, MirrorFailure[]>();
 		for (const f of failures) {
 			if (f.outage ? wasDown : memory().notices.has(shownKey(f)) || (f.task !== undefined && memory().notices.has(setupKey(messageOf(f.error))))) continue;
-			const group = f.outage ? OUTAGE : JSON.stringify([messageOf(f.error), kindOf(f)]);
+			const group = f.outage ? OUTAGE : JSON.stringify([messageOf(f.error), kindOf(f), !!f.task?.ref]);
 			groups.set(group, [...(groups.get(group) ?? []), f]);
 		}
 		for (const [group, members] of groups) {
@@ -878,9 +878,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if (state.plan.local) await replayLocal(job, ctx).catch(debug);
 		const items = nativeItems(phases).filter(item => item.content.trim());
 		await readItems(job, items.map(item => item.content), ctx.cwd);
-		// Only a named phase says where an item stands, and has a place in the plan's order.
-		const namedPhases = [...new Set(items.flatMap(item => item.unnamed ? [] : [item.phase]))];
-		const listPhases = memory().listPhases = namedPhases.length ? namedPhases : undefined;
 		// Forgotten before Kata is read, so a pass an outage stops has forgotten it too.
 		for (const { from, to } of renames) {
 			if (to !== undefined || items.some(item => item.content === from)) continue;
@@ -892,9 +889,13 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		for (const key of memory().toldUnresolved) if (!items.some(item => item.content === key.split("\0")[1])) memory().toldUnresolved.delete(key);
 		await load(job, state.plan.workspace);
 		bindRecord();
-		// A new item with no phase goes in the plan's last one. A plan with none yet takes the list's placeholder.
-		const last = lastPhase();
-		if (last !== undefined) for (const item of items) if (item.unnamed) item.phase = last;
+		// A new item with no phase goes beside the others that have none, under the placeholder. A list that names no phase at all puts it in the
+		// plan's last one where the plan has nothing under the placeholder: the phases are another host's.
+		const last = lastPhase(), named = items.some(item => !item.unnamed), inPlan = new Set(state.plan.tasks.map(t => t.phase));
+		if (!named && last !== undefined) for (const item of items) if (!inPlan.has(item.phase)) item.phase = last;
+		// Only a named phase, and the placeholder of items that are under it or new, has a place in the plan's order.
+		const placed = new Map(listedTasks().map(t => [t.content, t.phase]));
+		const listPhases = memory().listPhases = named ? [...new Set(items.filter(item => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map(item => item.phase))] : undefined;
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
 			const open = items.filter(item => nativeOpen(item.status) || (item.status === "completed" && state.native.owed.has(item.content)));

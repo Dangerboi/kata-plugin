@@ -108,15 +108,15 @@ test("a delegated item deleted with its phase is not put behind the later phases
 });
 
 // `cut`: Kata goes away right after the rename's one phase write, so only a later pass can finish the order.
-for (const cut of [false, true]) test(`a rename beside a deleted phase keeps that phase behind the renamed one${cut ? ", also after an outage cuts the pass" : ""}`, async () => {
+for (const cut of [undefined, "an outage", "a refusal"]) test(`a rename beside a deleted phase keeps that phase behind the renamed one${cut ? `, also after ${cut} cuts the pass` : ""}`, async () => {
   let armed = false, away = false;
   const app = host({ before: (args: string[]) => {
     if (away) return down();
-    if (armed && args.includes("set") && args.includes("todo.phase")) { armed = false; away = true; }
+    if (armed && args.includes("set") && args.includes("todo.phase")) { armed = false; if (cut === "a refusal") return internalFailure("refused"); away = true; }
     return undefined;
   } });
   await app.event("session_start");
-  const name = (title: string) => `${title}${cut ? " cut" : ""}`;
+  const name = (title: string) => `${title}${cut ? ` after ${cut}` : ""}`;
   const [build, review, ship] = [name("Beside build"), name("Beside review"), name("Beside ship")];
   await app.call(phases(["Build", [build]], ["Ship", [ship]]));
   // A phase added between two is one the plan has to save the order of: it differs from the order the tasks were made in.
@@ -127,7 +127,7 @@ for (const cut of [false, true]) test(`a rename beside a deleted phase keeps tha
   await eventually(async () => (await taskOf(review)).metadata[OMP_KEYS.subagent], "beside");
   const list = app.list().filter(phase => phase.name !== "Review");
   list[0]!.name = "Implementation";
-  armed = cut;
+  armed = !!cut;
   await app.edit(list);
   if (cut) {
     away = false;

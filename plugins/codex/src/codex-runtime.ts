@@ -14,6 +14,7 @@ import { hostSettings } from "../core/settings";
 import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
+import { SPAWN_PHASE } from "../core/model";
 
 export type CodexState = FileState & {
   plans: NativePhase[];
@@ -82,7 +83,6 @@ export const PLAN_UPDATED = "Plan updated";
 // Whether a spawn whose task_name names no plan item gets an item of its own (`KATA_CODEX_DELEGATES=off`, `0`, `false` or `no` leaves it untracked).
 export const trackFreeSpawns = (): boolean => settings.on("delegates");
 
-export const SPAWN_PHASE = "Codex subagents";
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
@@ -256,7 +256,7 @@ async function unlockedChildUse(event: CodexEvent, store: FileStore, id: string)
   return { root, state, core: root.delegate(agent), ctx: file.contextOf({ cwd: event.cwd || process.cwd(), id: agent, delegate: agent }) };
 }
 
-const coreOptions = () => ({ closeParent: "shutdown" as const, perEventProcess: true as const, mirror: true as const, wholeList: true as const, spawnPhase: SPAWN_PHASE, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true as const } });
+const coreOptions = () => ({ closeParent: "shutdown" as const, perEventProcess: true as const, mirror: true as const, wholeList: true as const, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true as const } });
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<unknown>, root: KataCore, stopped: ApplyStop, end: (entries?: SavedEntry[]) => Promise<unknown>) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
   const name = String(event.hook_event_name || "");

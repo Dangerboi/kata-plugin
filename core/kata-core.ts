@@ -30,7 +30,7 @@ import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { itemTitle } from "./spawn-match";
-import { attachmentEvidence, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, clip, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs } from "./model";
+import { attachmentEvidence, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, clip, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs, isSubagentPhase } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type Names, type Reading } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -108,8 +108,6 @@ interface CoreOptions {
 	perEventProcess?: true;
 	// A mirrored host whose list comes without the op that changed it (every one but omp's `todo`).
 	wholeList?: true;
-	// The phase the host puts the items of its subagents' spawns in; an item with no phase does not go there.
-	spawnPhase?: string;
 	// The core's clock, in milliseconds since the epoch. Default: the system clock.
 	clock?: () => number;
 	// The host's own metadata on its delegates' issues: observed run state and parent agent. Default: none.
@@ -607,7 +605,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The phase an item with none goes in: the plan's last, leaving out the phases made for subagents' items.
 	const runMade = (t: Pick<Task, "phase">) => !!options.workflow?.owns(t.phase);
-	const lastPhase = () => [...state.plan.tasks].reverse().find(t => !runMade(t) && t.phase !== options.spawnPhase)?.phase;
+	const lastPhase = () => [...state.plan.tasks].reverse().find(t => t.phase && !isSubagentPhase(t.phase))?.phase;
 	const defaultPhase = () => lastPhase() ?? "Tasks";
 	// A removed child is left out only while closed: reopened, it is open work again.
 	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
@@ -2534,18 +2532,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// what somebody else or another session holds, a closed task somebody else owns, and a Workflow run's items. A local plan waits for its replay, whose create keys hold the phase.
 	async function movePhases(job: Job, cwd: string, names: ReadonlySet<string>, listedAs: (task: Task) => string | undefined): Promise<void> {
 		if (state.plan.local) return;
-		const moves: [Task, string][] = [];
+		const renames: [string, string][] = [], moves: [Task, string][] = [];
 		for (const task of [...state.plan.tasks.filter(t => !t.ticket), ...state.named]) {
 			if (names.has(task.phase)) { mem.lead.untell(`phase-stays:${task.ref}`); continue; }
 			const to = listedAs(task);
-			if (to === undefined || runMade(task) || (OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd))) continue;
+			if (to === undefined || runMade(task)) continue;
+			renames.push([task.phase, to]);
+			if ((OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd))) continue;
 			moves.push([task, to]);
 		}
-		if (!moves.length) return;
-		// A new name takes its place behind the old one in the saved order before any item moves: what followed the old name stays
-		// behind the new one, also after a pass an outage or a refusal cut short. `followList` drops the old name once nothing uses it.
+		if (!renames.length) return;
+		// A new name takes its place behind the old one in the saved order before any item moves, and also when none can move yet: what followed
+		// the old name stays behind the new one after a pass cut short too. `followList` drops the old name once nothing uses it.
 		const order = lastOrder();
-		await keepShape(job, cwd, [...new Set(order.flatMap(phase => [phase, ...moves.flatMap(([task, to]) => task.phase === phase && !order.includes(to) ? [to] : [])]))]);
+		await keepShape(job, cwd, [...new Set(order.flatMap(phase => [phase, ...renames.flatMap(([from, to]) => from === phase && !order.includes(to) ? [to] : [])]))]);
 		let wrote = false;
 		for (const [task, to] of moves) {
 			const from = task.phase, key = `phase-stays:${task.ref}`;
@@ -2708,7 +2708,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await markLeftOut(job, cwd, t => kept.has(t.ref));
 		// The list's order is the plan's; a phase that only items outside the list still use keeps its place in the last one.
 		const used = new Set(state.plan.tasks.map(t => t.phase));
-		const unsaved = listed && await keepShape(job, cwd, submittedPhases(lastOrder().filter(phase => used.has(phase)), listed));
+		const unsaved = listed && await keepShape(job, cwd, submittedPhases(lastOrder().filter(phase => used.has(phase) || listed.includes(phase)), listed));
 		if (unsaved) tellLead("phase-order", `Kata: ${unsaved}`);
 		else await relink(job, cwd);
 	}

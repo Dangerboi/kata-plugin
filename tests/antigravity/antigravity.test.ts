@@ -117,7 +117,7 @@ test("items above the first heading keep their phase, and a `# Tasks` heading be
   const next = "- [ ] Mixed loose\n- [ ] Mixed more\n# Tasks\n- [ ] Mixed headed\n# Build\n- [ ] Mixed build\n";
   await written(c, writeTask(c, next), next, "Updated file.");
   const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
-  expect(phaseOf).toEqual({ "Mixed loose": "Design", "Mixed headed": "Tasks", "Mixed build": "Build", "Mixed more": "Build" });
+  expect(phaseOf).toEqual({ "Mixed loose": "Design", "Mixed headed": "Tasks", "Mixed build": "Build", "Mixed more": "Tasks" });
 });
 
 test("a list an earlier version saved, a lone unmarked `Tasks` phase, moves nothing when it is replayed", async () => {

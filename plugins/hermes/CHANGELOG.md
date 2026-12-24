@@ -92,6 +92,7 @@
 - A plan parent named after the first request skips code fences and rules, and leaves out heading, list, task and quote marks and emphasis around the whole line. Thanks to @salmonumbrella ([#851](https://github.com/Dangerboi/kata-plugin/issues/851)).
 - A long title, name or report no longer ends in a broken character when the cut falls on an emoji. Thanks to @salmonumbrella ([#859](https://github.com/Dangerboi/kata-plugin/issues/859)).
 - A plan too long for one prompt is cut to fit, open items first, and says how many items are left out, instead of going over the size at which Hermes moves the context to a file. Thanks to @salmonumbrella ([#853](https://github.com/Dangerboi/kata-plugin/issues/853)).
+- A plan another host gave phases keeps them when a list without headings takes it over, and a new item goes in its last phase.
 
 #### Delegates
 

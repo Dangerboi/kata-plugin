@@ -1447,6 +1447,9 @@ function savedPhases(value) {
     return [];
   }
 }
+var SPAWN_PHASE = "Codex subagents";
+var RUN_PHASE_PREFIX = "Workflow: ";
+var isSubagentPhase = (phase) => phase === SPAWN_PHASE || phase.startsWith(RUN_PHASE_PREFIX);
 function submittedPhases(known, submitted) {
   const order = [...new Set(submitted)];
   let previous;
@@ -10823,7 +10826,7 @@ function createNativeMirror(e) {
     for (const f of failures) {
       if (f.outage ? wasDown : memory().notices.has(shownKey(f)) || f.task !== undefined && memory().notices.has(setupKey(messageOf(f.error))))
         continue;
-      const group = f.outage ? OUTAGE : JSON.stringify([messageOf(f.error), kindOf(f)]);
+      const group = f.outage ? OUTAGE : JSON.stringify([messageOf(f.error), kindOf(f), !!f.task?.ref]);
       groups.set(group, [...groups.get(group) ?? [], f]);
     }
     for (const [group, members] of groups) {
@@ -11398,8 +11401,6 @@ function createNativeMirror(e) {
       await replayLocal(job, ctx).catch(debug);
     const items = nativeItems(phases).filter((item) => item.content.trim());
     await readItems(job, items.map((item) => item.content), ctx.cwd);
-    const namedPhases = [...new Set(items.flatMap((item) => item.unnamed ? [] : [item.phase]))];
-    const listPhases = memory().listPhases = namedPhases.length ? namedPhases : undefined;
     for (const { from, to } of renames) {
       if (to !== undefined || items.some((item) => item.content === from))
         continue;
@@ -11412,12 +11413,14 @@ function createNativeMirror(e) {
         memory().toldUnresolved.delete(key);
     await load(job, state.plan.workspace);
     bindRecord();
-    const last = lastPhase();
-    if (last !== undefined) {
+    const last = lastPhase(), named = items.some((item) => !item.unnamed), inPlan = new Set(state.plan.tasks.map((t) => t.phase));
+    if (!named && last !== undefined) {
       for (const item of items)
-        if (item.unnamed)
+        if (!inPlan.has(item.phase))
           item.phase = last;
     }
+    const placed = new Map(listedTasks().map((t) => [t.content, t.phase]));
+    const listPhases = memory().listPhases = named ? [...new Set(items.filter((item) => !item.unnamed || (placed.get(item.content) ?? item.phase) === item.phase).map((item) => item.phase))] : undefined;
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
       const open = items.filter((item) => nativeOpen(item.status) || item.status === "completed" && state.native.owed.has(item.content));
       const added = memory().endedParent ? new Set(diffNativeList(listedTasks(), state.native.prev, items, leads, undefined, undefined, state.native.fresh, state.native.owed, (content) => readingOf(job, content)).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
@@ -13596,7 +13599,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     saveParent({ parent: state.plan.parent, workspace: state.plan.workspace, sessionId: state.plan.sessionId, auto: state.plan.auto, label: state.plan.label });
   }
   const runMade = (t) => !!options.workflow?.owns(t.phase);
-  const lastPhase = () => [...state.plan.tasks].reverse().find((t) => !runMade(t) && t.phase !== options.spawnPhase)?.phase;
+  const lastPhase = () => [...state.plan.tasks].reverse().find((t) => t.phase && !isSubagentPhase(t.phase))?.phase;
   const defaultPhase = () => lastPhase() ?? "Tasks";
   const planTasks = (children, parent) => tasksOf(children.filter((c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
@@ -15799,21 +15802,24 @@ ${task.content}` : task.ref || task.content;
   async function movePhases(job, cwd, names, listedAs) {
     if (state.plan.local)
       return;
-    const moves = [];
+    const renames = [], moves = [];
     for (const task of [...state.plan.tasks.filter((t) => !t.ticket), ...state.named]) {
       if (names.has(task.phase)) {
         mem.lead.untell(`phase-stays:${task.ref}`);
         continue;
       }
       const to = listedAs(task);
-      if (to === undefined || runMade(task) || (OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd)))
+      if (to === undefined || runMade(task))
+        continue;
+      renames.push([task.phase, to]);
+      if (OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd))
         continue;
       moves.push([task, to]);
     }
-    if (!moves.length)
+    if (!renames.length)
       return;
     const order = lastOrder();
-    await keepShape(job, cwd, [...new Set(order.flatMap((phase) => [phase, ...moves.flatMap(([task, to]) => task.phase === phase && !order.includes(to) ? [to] : [])]))]);
+    await keepShape(job, cwd, [...new Set(order.flatMap((phase) => [phase, ...renames.flatMap(([from, to]) => from === phase && !order.includes(to) ? [to] : [])]))]);
     let wrote = false;
     for (const [task, to] of moves) {
       const from = task.phase, key = `phase-stays:${task.ref}`;
@@ -15980,7 +15986,7 @@ ${task.content}` : task.ref || task.content;
     const kept = held();
     await markLeftOut(job, cwd, (t) => kept.has(t.ref));
     const used = new Set(state.plan.tasks.map((t) => t.phase));
-    const unsaved = listed && await keepShape(job, cwd, submittedPhases(lastOrder().filter((phase) => used.has(phase)), listed));
+    const unsaved = listed && await keepShape(job, cwd, submittedPhases(lastOrder().filter((phase) => used.has(phase) || listed.includes(phase)), listed));
     if (unsaved)
       tellLead("phase-order", `Kata: ${unsaved}`);
     else
