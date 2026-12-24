@@ -6,7 +6,7 @@ import { workflowKata, launch, ran, tagged, view, labelled, toldOver } from "./c
 
 // Workflow agents tracked by default, against a real Kata: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
 const store = workflowKata();
-const { host, show, sh, commentsOf, closesOf, sessionParents, issue, binary, started, itemsOf, itemOfLabel } = store;
+const { host, show, sh, text, commentsOf, closesOf, sessionParents, issue, binary, started, itemsOf, itemOfLabel } = store;
 
 const REFUSED = { exitCode: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}\n', isStdoutTruncated: false, isStderrTruncated: false };
 const spawnOfRun = (run: string, index: number, description: string, prompt = "Look around.") => ({ tool_use_id: `toolu_${run}`, workflow: { runId: run, agentIndex: index }, prompt, description });
@@ -379,6 +379,8 @@ test("an automatic parent stays open while the items of ended agents are still t
 	await Promise.all(ends);
 	await h.idle();
 	await eventually(async () => (await children()).filter(c => c.status === "closed").length, 12);
+	await h.idle();
+	await eventually(async () => (await show(parent.short_id)).issue.status, "closed");
 });
 
 test("a /clear while items are still to be made makes them under the plan of the session it leaves", async () => {
@@ -469,7 +471,7 @@ test("a create Kata refuses when the agent ends leaves its record owed, and the 
 });
 
 const INTERNAL = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"internal","message":"something went wrong","exit_code":1}}\n' };
-const INVALID = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","code":"validation","message":"title is not allowed here","exit_code":3}}\n' };
+const INVALID = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","message":"create.default_priority must be an integer between 0 and 4","exit_code":3}}\n' };
 const UNAVAILABLE = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"access_unavailable","message":"federation access decision unavailable","exit_code":1}}\n' };
 // A `kata` that dies answers with no error envelope, after it may have made the item.
 const DIED = { ...REFUSED, exitCode: 2, stderr: "panic: runtime error\n" };
@@ -487,17 +489,28 @@ for (const [name, failure] of [["a passing error", INTERNAL], ["a code the plugi
 	});
 }
 
-test("a refusal after a create that got no answer does not give the item up: it may have been made", async () => {
+for (const landed of [true, false]) test(`a refusal after a create that got no answer ${landed ? "takes the item the create made" : "gives the item up when none was made"}`, async () => {
+	const label = landed ? "read:landed" : "read:lost";
 	let creates = 0;
-	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:twice") ? [DIED, INVALID][creates++] : undefined });
+	const h = host({ before: async (argv: string[]) => {
+		if (!argv.includes("create") || !argv.includes(label)) return undefined;
+		if (creates++) return INVALID;
+		// The first create reaches Kata or not; its answer is lost either way.
+		if (landed) await text(argv.slice(1));
+		return DIED;
+	} });
 	await h.start();
 	await h.todo({ op: "init", items: ["Implement parser module"] });
-	await labelled(h, "wf_twice", 1, "read:twice", "wf-twice1");
+	await labelled(h, "wf_twice", 1, label, "wf-twice1");
 	await h.agentCall("wf-twice1", "Read");
 	await h.agentTurn("wf-twice1", "The parser reads one line at a time.");
 	await h.idle();
 	await h.stop();
-	await eventually(async () => (await itemOfLabel(h, "read:twice"))?.closed_reason, "done");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	if (landed) await eventually(async () => (await itemOfLabel(h, label))?.closed_reason, "done");
+	else expect(await itemOfLabel(h, label)).toBeUndefined();
+	const place = landed ? await itemOfLabel(h, label) : parent;
+	await eventually(async () => (await commentsOf(place.qualified_id ?? place.short_id)).some(body => body.includes("one line at a time")), true);
 });
 
 test("an item Kata answers it cannot make is given up for good: no later tool call creates it or offers todo, and the report goes to the plan parent", async () => {

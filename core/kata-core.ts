@@ -10,7 +10,7 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL, type RawEnd, type StoredDelegate } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, lastingRefusal, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -400,7 +400,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		},
 		due: () => { void serial(drain).catch(debug); },
 		// The work of an ended delegate whose item is still to be made is not settled either.
-		delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
+		delegatesRunning: () => workLeft(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
 		performTask, performTicket, ticketDropped,
 		performHeld: (job, ref, hold) => closeHeld(job, ref, hold),
@@ -457,6 +457,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" }; } });
 					await load(job, cwd);
 				} catch (error) {
+					// An earlier try whose answer was lost may have made the agent's item: the read before this one has it, under the agent's own teammate.
+					const teammate = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key === META.teammate)?.[1] : undefined;
+					const landed = out ? undefined : teammate && loaded.find(c => teammateOf(c) === teammate);
+					if (landed) return { ref: qualifiedRef(landed, state.plan.parent!), fresh: false };
 					if (!out) throw error;
 					debug(error);
 				}
@@ -3672,12 +3676,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const ownerDue = !delegate && on.ownerChecked !== parent, closeDue = !open && !on.namedParentTold && hasPlanned();
 		return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
 	}
+	// A subagent still runs, or one that ended still waits for its item.
+	const workLeft = () => delegates.running() || delegates.itemsOwed();
 	const planOpen = () => state.plan.tasks.some(t => OPEN.has(t.status));
 	// A kept claim is told once per reason: claimed again when something else keeps the plan, it says so.
 	const keptKey = (ref: string, kept: Kept | undefined) => `kept-claim:${ref}:${kept?.next ?? ""}`;
 	// What keeps a plan that has had work from moving to a newly claimed issue; nothing once it is finished.
 	function planKeeps(): Kept | undefined {
-		if (delegates.running()) return { why: "a subagent is still running", next: "Wait for it to finish" };
+		if (workLeft()) return { why: "a subagent's work is not finished", next: "Wait for it to finish" };
 		const named = (tasks: Task[]) => tasks.map(t => t.ticket ?? t.ref).join(", ");
 		// What somebody else owns or another live session holds is not this session's to finish: it stays under the old parent.
 		const own = state.plan.tasks.filter(t => !t.owner && !t.holder);

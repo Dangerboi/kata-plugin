@@ -142,9 +142,12 @@ const expands = (source: string) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, p
 const EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
 // A variable a builtin is told to set: one of those, or a name the shell evaluates (`a[$(…)]`).
 const unsafeName = (name: string) => /[[$`]/.test(name) || EXEC_VARS.test(name);
-// A word that starts with an expansion may be any option, one that runs a program included.
-const LEADS_EXPANSION = /^(?:""|'')*"?(?:`|\$[\w{(@*])/;
-const filledOption = (args: ShellWord[], command: string) => args.some(({ start, end }) => LEADS_EXPANSION.test(command.slice(start, end)));
+// A word an expansion fills may be any option, one that runs a program included, unless its literal text starts as none does (`src/$dir`).
+const PLAIN_START = /^["']?[^-"'`${\\]/, BRACES = /(?:^|[^$])\{/;
+const filledOption = (args: ShellWord[], command: string) => args.some(({ start, end }) => {
+	const word = command.slice(start, end);
+	return expands(word) && (!PLAIN_START.test(word) || BRACES.test(word));
+});
 // A `sed` command that only prints, deletes, quits or substitutes (no `e` or `w`, as a command or a flag), behind at most an address or a range.
 const SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
 const SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
@@ -176,6 +179,7 @@ function readerRuns(program: string, args: ShellWord[], command: string): boolea
 	if (program === "read") return !args.some(arg => unsafeName(arg.value.replace(/^-[ers]*a/, "")));
 	if (program === "for") return !unsafeName(args[0]?.value ?? "");
 	if (program === "printf") {
+		if (filledOption(args.slice(0, 1), command)) return false;
 		const flag = args[0]?.value;
 		return !flag?.startsWith("-v") || !unsafeName(flag === "-v" ? args[1]?.value ?? "" : flag.slice(2));
 	}

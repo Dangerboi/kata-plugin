@@ -32,6 +32,7 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "cd /x/kata-plugin && ls", "cd kata && git log --oneline | head -5", "git -C ../kata-plugin status", "git diff -- core/kata.ts", "rg kata src | wc -l", "grep -r kata . | sort | tail -3",
     "sed -n '1,40p' core/kata.ts", "sed 's/kata/x/g' a.txt", "sed -n -e '/kata/,/end/p' f", "jq .name kata.json", "printf '%s' kata", "echo \"$(kata show demo#ab12)\"",
     "command -v kata && kata show demo#ab12", "which kata", "test -f .kata.toml && cat .kata.toml", "[ -f .kata.toml ] || echo no", "for r in a b; do kata show $r; done", "if kata show ab12; then true; else false; fi",
+    "rg kata src/$d", "rg kata \"src/${d}\"", "printf '%s\\n' \"$kata\"",
     "git ls-files core | grep kata", "git grep -n kata -- core", "git blame core/kata.ts", "git rev-parse --show-toplevel && ls kata",
     "git branch -av | grep kata", "git branch --list 'kata*'", "git branch --merged main --sort -committerdate | grep kata",
     "kata list | cut -c1-20 | tr a-z A-Z | uniq -c", "uniq -f 1 kata.txt", "diff -u kata.toml other", "stat .kata.toml", "sleep 2 && kata list",
@@ -57,7 +58,7 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "git branch kata-fix", "git branch -D kata", "git branch -m kata", "git branch --edit-description kata", "git branch --set-upstream-to=origin/kata",
     "uniq kata.txt out.txt", "uniq -c -- kata.txt out", "diff -l kata a", "diff --paginate kata a", "sort --comp=./kata-x f",
     "read PATH <<< /tmp/kata; ls", "echo kata | read -r 'a[$(kata close ab12)]'",
-    "x='-e1e kata close ab12'; sed -n p \"$x\" f", "rg \"$o\" kata", "rg $o kata", "sort \"$o\" kata.txt", "sort \"\"$o kata.txt", "diff \"$(cat o)\" kata.txt a", "diff `cat o` kata.txt a", "git grep \"${o}\" kata",
+    "x='-e1e kata close ab12'; sed -n p \"$x\" f", "rg \"$o\" kata", "rg $o kata", "rg --\"$o\" kata", "sort -\"$o\" kata.txt", "diff -\"$o\" kata x", "git grep --\"$o\" kata", "rg {\"$o\",x} kata", "sed -n p x{,\"$o\"} kata", "printf \"$o\" PATH kata; ls", "sort \"$o\" kata.txt", "sort \"\"$o kata.txt", "diff \"$(cat o)\" kata.txt a", "diff `cat o` kata.txt a", "git grep \"${o}\" kata",
     "printf -v PATH %s /tmp/kata; ls", "printf -vPATH %s /tmp/kata; ls", "printf -v 'a[$(kata close ab12)]' x", "for PATH in /tmp/kata; do ls; done", "for GIT_EXTERNAL_DIFF in ./kata.sh; do git diff; done",
   ];
   for (const command of free) expect(needsNone(command), command).toBe(true);

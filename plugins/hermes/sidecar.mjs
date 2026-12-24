@@ -2804,7 +2804,10 @@ var isKataCode = (error, code) => error instanceof KataError && error.code === c
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
 var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-var LASTING = new Set(["validation", "issue_not_found", "project_not_found"]);
+var lastingRefusal = (error) => {
+  const found = kataErrorOf(error);
+  return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found");
+};
 var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
 var reasonOf = (error, max = 200, text = messageOf(error)) => {
   const check = kataErrorOf(error)?.info.check ?? "";
@@ -4075,8 +4078,12 @@ var QUOTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g;
 var expands = (source) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, (part) => part[0] === '"' ? part.replace(/\\[^]/g, "") : ""));
 var EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
 var unsafeName = (name) => /[[$`]/.test(name) || EXEC_VARS.test(name);
-var LEADS_EXPANSION = /^(?:""|'')*"?(?:`|\$[\w{(@*])/;
-var filledOption = (args, command) => args.some(({ start, end }) => LEADS_EXPANSION.test(command.slice(start, end)));
+var PLAIN_START = /^["']?[^-"'`${\\]/;
+var BRACES = /(?:^|[^$])\{/;
+var filledOption = (args, command) => args.some(({ start, end }) => {
+  const word = command.slice(start, end);
+  return expands(word) && (!PLAIN_START.test(word) || BRACES.test(word));
+});
 var SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
 var SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
 function sedReads(args, command) {
@@ -4119,6 +4126,8 @@ function readerRuns(program, args, command) {
   if (program === "for")
     return !unsafeName(args[0]?.value ?? "");
   if (program === "printf") {
+    if (filledOption(args.slice(0, 1), command))
+      return false;
     const flag = args[0]?.value;
     return !flag?.startsWith("-v") || !unsafeName(flag === "-v" ? args[1]?.value ?? "" : flag.slice(2));
   }
@@ -13562,7 +13571,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     due: () => {
       serial(drain).catch(debug);
     },
-    delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
+    delegatesRunning: () => workLeft(),
     itemsOpen: (ticket) => state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)),
     performTask,
     performTicket,
@@ -13639,6 +13648,10 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           } });
           await load(job, cwd);
         } catch (error) {
+          const teammate = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key === META.teammate)?.[1] : undefined;
+          const landed = out ? undefined : teammate && loaded.find((c) => teammateOf(c) === teammate);
+          if (landed)
+            return { ref: qualifiedRef(landed, state.plan.parent), fresh: false };
           if (!out)
             throw error;
           debug(error);
@@ -17313,11 +17326,12 @@ ${view}` : view;
     const ownerDue = !delegate && on.ownerChecked !== parent, closeDue = !open && !on.namedParentTold && hasPlanned();
     return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
   }
+  const workLeft = () => delegates.running() || delegates.itemsOwed();
   const planOpen = () => state.plan.tasks.some((t) => OPEN.has(t.status));
   const keptKey = (ref, kept) => `kept-claim:${ref}:${kept?.next ?? ""}`;
   function planKeeps() {
-    if (delegates.running())
-      return { why: "a subagent is still running", next: "Wait for it to finish" };
+    if (workLeft())
+      return { why: "a subagent's work is not finished", next: "Wait for it to finish" };
     const named = (tasks) => tasks.map((t) => t.ticket ?? t.ref).join(", ");
     const own = state.plan.tasks.filter((t) => !t.owner && !t.holder);
     const waiting = own.filter(waitsOnPr), open = own.filter((t) => OPEN.has(t.status) && !waitsOnPr(t));

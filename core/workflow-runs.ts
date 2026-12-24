@@ -364,13 +364,12 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			const key = `${r.run}:${r.id}`;
 			const owner = await ports().guard.actor(job, src.workspace, src.parent);
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
-			const unanswered = r.pluginIssue?.asked;
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };
 			ports().save(job, r);
 			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true, meta: ports().marks(r), owner }).catch(error => {
-				// Refused for good with no earlier try unanswered, so Kata holds nothing under the key: the agent runs untracked.
-				// Else the item may be there, and the record stays owed.
-				if (unanswered || !lastingRefusal(error)) throw error;
+				// Refused for good, and no earlier try made the item (`append` looked): the agent runs untracked. Else the item may be there or
+				// made later, and the record stays owed.
+				if (!lastingRefusal(error)) throw error;
 				ports().debug(error);
 				r.pluginIssue = undefined; r.unnamed = {};
 			});
