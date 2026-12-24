@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { writeFileSync, utimesSync } from "node:fs";
+import { readFileSync, writeFileSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { notifyHas } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { rolloutLine } from "./codex-fixtures";
-import { codexReal, E, hook } from "./codex-host";
+import { codexReal, E, holdLock, hook } from "./codex-host";
 
 // How many Kata calls each hook makes, and what a hook that needs none still does.
 
@@ -70,4 +70,15 @@ test("a command that asks Kata nothing is still guarded from the saved plan", { 
   expect(s.run(E.bashPre(commit(parent))).stdout).toContain("deny");
   expect(s.run(E.bashPre({ tool_input: { command: 'git commit -m "fix the count"' } })).stdout).toBe("");
   expect(s.kw.kataCalls()).toEqual([]);
+  // With the session lock held, the lead's commit and Kata read are judged from what was saved: the guard still refuses, and nothing is written or asked.
+  const release = holdLock(s.data, "plain-guard");
+  try {
+    const file = path.join(s.data, "session", "plain-guard.json"), saved = readFileSync(file, "utf8");
+    const refused = s.run(E.bashPre(commit(parent))).stdout;
+    expect(refused).toContain("deny");
+    expect(refused).not.toContain("held this session's lock");
+    expect(s.run(E.bashPre({ tool_input: { command: `kata show ${parent}` } })).stdout).toBe("");
+    expect(s.kw.kataCalls()).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe(saved);
+  } finally { release(); }
 });

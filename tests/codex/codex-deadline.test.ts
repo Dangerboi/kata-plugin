@@ -3,7 +3,7 @@ import { kataWrapper } from "../support/kata-wrapper";
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, POLLED, startHook, planFixture, contextOf, mcpCall, lockHolder, BUDGET_MS, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, type RunningHook } from "./codex-host";
+import { E, startHook, planFixture, contextOf, mcpCall, lockHolder, BUDGET_MS, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, type RunningHook } from "./codex-host";
 
 // Hooks that reach their own deadline on a Kata that never answers.
 
@@ -97,7 +97,7 @@ test.concurrent("a hook that runs out of time refuses a guarded tool it could no
     // The lock is free only near the end of the hooks' wait for it, and Kata then takes the rest of the budget: they are cut off before they decided.
     const late = (event: Record<string, unknown>) => startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...event, session_id: "late-lead", cwd: f.root }).done;
     const hooks = Promise.all([
-      late(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } })),
+      late(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata comment demo#ab12 --body x" } })),
       late(E.planPre({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } })),
       late(mcpCall("mcp__kata__kata_search", { query: "x" })),
     ]);
@@ -106,6 +106,8 @@ test.concurrent("a hook that runs out of time refuses a guarded tool it could no
     holder.child.kill("SIGKILL");
     const [child, plan, search] = await hooks;
     for (const result of [child, plan]) expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(REFUSED_UNJUDGED) });
+    // A refusal at the deadline tells the wait for the lock apart from the rest.
+    for (const result of [child, plan]) expect(Number(/(?:\(lock wait|session's lock for) (\d+) ms/.exec(JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason)?.[1])).toBeGreaterThan(1000);
     // A tool the hook does not guard (the lead's MCP read) is let through.
     expect(search.stdout).toBe("");
   } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
@@ -120,10 +122,12 @@ test.concurrent("a guarded tool is refused at the deadline when the hook's own w
     const file = path.join(f.root, "session", "stall-lead.json");
     rmSync(file);
     expect(spawnSync("mkfifo", [file]).status).toBe(0);
+    // A read, which takes no lock: its stall is in reading the state, not in waiting for the lock.
     const guarded = await startHook(bounded(f.env), { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), session_id: "stall-lead", cwd: f.root }).done;
     expect(guarded.status).toBe(0);
     expect(JSON.parse(guarded.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(RAN_OUT) });
     expect(RAN_OUT.exec(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason)?.groups?.stage).toBe("load");
+    expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason).toContain("(lock wait 0 ms)");
     expect(existsSync(sessionLock(f, "stall-lead"))).toBe(false);
   } finally { f.close(); }
 });
@@ -153,8 +157,10 @@ test.concurrent("a hook that cannot get the session lock in its budget says what
   try {
     const lead = { session_id: "locked-lead", cwd: f.root };
     const other = { session_id: "other-lead", cwd: f.root };
-    const guardedBash = { ...E.bashPre({ tool_input: { command: "true" } }) };
-    const [skipped, guarded, control] = await Promise.all([startHook(bounded(f.env), { ...POLLED, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...other }).done]);
+    const guardedBash = { ...E.bashPre({ tool_input: { command: "kata comment demo#ab12 --body x" } }) };
+    // A result that may have written to Kata; a read-only one is left without a word.
+    const wrote = E.bashPost({ tool_input: { command: "kata comment demo#ab12 --body x" }, tool_response: "" });
+    const [skipped, guarded, control] = await Promise.all([startHook(bounded(f.env), { ...wrote, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...other }).done]);
     expect(skipped.status).toBe(0);
     expect(skipped.stderr.trim().split("\n")).toEqual([expect.stringMatching(/^kata-codex: skipped the PostToolUse hook for Bash: another hook kept the session state locked/)]);
     const reason = JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason;

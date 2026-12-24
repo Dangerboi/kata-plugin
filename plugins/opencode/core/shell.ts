@@ -105,6 +105,96 @@ export function movesActor(command: string): boolean {
 // The value an assignment word gives `name` with a plain `=`, or undefined (another name, or an append `+=`, which keeps what is set).
 const plainValue = (word: ShellWord, name: string) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
 
+// The Kata verbs Kata documents as pure reads.
+export const READ_VERBS: ReadonlySet<string> = new Set(["show", "list", "search", "next", "ready", "brief", "status", "whoami", "labels", "inbox", "digest", "events", "audit", "wait", "health", "version", "help", "quickstart", "cli"]);
+// The only other programs a command that names Kata may run and still surely write nothing to it: readers and builtins, by their bare names, and the words that only close or head a shell construct.
+const READERS = new Set(["cd", "pwd", "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "sed", "jq", "echo", "printf", "test", "[", "[[", "true", "false", "which", "git", "cut", "tr", "uniq", "diff", "stat", "sleep", "read", "for", "fi", "done", "}", "esac"]);
+const GIT_READS = new Set(["status", "log", "diff", "show", "ls-files", "grep", "blame", "rev-parse", "branch"]);
+// The `git branch` options that only list; `BRANCH_VALUES` take a value, after `=` or as the next word.
+const BRANCH_FLAGS = /^(?:-[arvil]+|--(?:all|remotes|list|verbose|show-current|ignore-case|omit-empty|color|no-color|column|no-column|abbrev|no-abbrev)(?:=.*)?)$/;
+const BRANCH_VALUES = /^--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(=|$)/;
+// Whether `git branch` with `args` only lists: an operand makes a branch, unless `--list` makes it a pattern.
+function branchLists(args: ShellWord[]): boolean {
+	const patterns = args.some(({ value }) => /^(?:--list|-[arvi]*l[arvil]*)$/.test(value));
+	for (let n = 0; n < args.length; n++) {
+		const { value } = args[n], valued = BRANCH_VALUES.exec(value);
+		if (valued) { if (!valued[1]) n++; }
+		else if (!BRANCH_FLAGS.test(value) && !(patterns && !value.startsWith("-"))) return false;
+	}
+	return true;
+}
+// Whether `uniq` with `args` names one operand at most: a second one is the file it writes.
+function uniqReads(args: ShellWord[]): boolean {
+	let operands = 0;
+	for (let n = 0; n < args.length; n++) {
+		const { value } = args[n];
+		if (value === "--") return operands + args.length - n - 1 <= 1;
+		if (/^(?:-[cdDiuz]*[fsw]|--skip-fields|--skip-chars|--check-chars)$/.test(value)) n++;
+		else if (value === "-" || !value.startsWith("-")) operands++;
+	}
+	return operands <= 1;
+}
+// Quoted and escaped text of a word as written; what is left of it after `expands` drops them is what the shell reads.
+const QUOTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g;
+// Whether the shell expands a variable or a substitution in `source`: outside single quotes and escapes.
+const expands = (source: string) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, part => part[0] === '"' ? part.replace(/\\[^]/g, "") : ""));
+// Variables that change what a reader runs.
+const EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
+// A variable a builtin is told to set: one of those, or a name the shell evaluates (`a[$(…)]`).
+const unsafeName = (name: string) => /[[$`]/.test(name) || EXEC_VARS.test(name);
+// A word an expansion fills may be any option, one that runs a program included, unless its literal text starts as none does (`src/$dir`, taken for the one word it nearly always is).
+const PLAIN_START = /^["']?[^-"'`${\\]/, BRACES = /(?:^|[^$])\{/;
+const filledOption = (args: ShellWord[], command: string) => args.some(({ start, end }) => {
+	const word = command.slice(start, end);
+	return expands(word) && (!PLAIN_START.test(word) || BRACES.test(word));
+});
+// A `sed` command that only prints, deletes, quits or substitutes (no `e` or `w`, as a command or a flag), behind at most an address or a range.
+const SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
+const SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
+// A script the shell fills in (`"$p"`) is not the text read here, so it is never a read.
+function sedReads(args: ShellWord[], command: string): boolean {
+	const scripts: ShellWord[] = [];
+	let script: ShellWord | undefined, explicit = false;
+	for (let n = 0; n < args.length; n++) {
+		const { value } = args[n];
+		if (/^-[nErsuz]*e$/.test(value)) { explicit = true; if (args[++n]) scripts.push(args[n]); }
+		else if (/^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended)$/.test(value)) continue;
+		else if (value.startsWith("-") && value !== "-") return false;
+		else script ??= args[n];
+	}
+	if (!explicit && script) scripts.push(script);
+	return scripts.every(({ value, start, end }) => !expands(command.slice(start, end)) && value.split(/[;\n]/).every(part => SED_READS.test(part)));
+}
+// Whether one of the allowed programs, run with `args` (words of `command`), only reads.
+function readerRuns(program: string, args: ShellWord[], command: string): boolean {
+	if (!READERS.has(program)) return false;
+	if (/^(?:sed|rg|sort|diff)$/.test(program) && filledOption(args, command)) return false;
+	if (program === "sed") return sedReads(args, command);
+	if (program === "rg") return !args.some(arg => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg.value));
+	// `sort` takes any shortening of `--compress-program`.
+	if (program === "sort") return !args.some(arg => arg.value.startsWith("--co"));
+	if (program === "uniq") return uniqReads(args);
+	// `-l`, `--paginate`: runs `pr`.
+	if (program === "diff") return !args.some(arg => /^(?:-[^-]*l|--pag)/.test(arg.value));
+	if (program === "read") return !args.some(arg => unsafeName(arg.value.replace(/^-[ers]*a/, "")));
+	if (program === "for") return !unsafeName(args[0]?.value ?? "");
+	if (program === "printf") {
+		if (filledOption(args.slice(0, 1), command)) return false;
+		const flag = args[0]?.value;
+		return !flag?.startsWith("-v") || !unsafeName(flag === "-v" ? args[1]?.value ?? "" : flag.slice(2));
+	}
+	if (program !== "git") return true;
+	let at = 0;
+	while (args[at]?.value === "-C" || args[at]?.value === "--no-pager") at += args[at].value === "-C" ? 2 : 1;
+	const verb = args[at]?.value;
+	if (!GIT_READS.has(verb)) return false;
+	if (verb === "branch") return branchLists(args.slice(at + 1));
+	// `-O`, `--open-files-in-pager` and `--textconv` run a program.
+	if (verb !== "grep") return true;
+	const rest = args.slice(at + 1);
+	return !filledOption(rest, command) && !rest.some(arg => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
+}
+
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 const MAX_NESTING = 32;
 // A command word longer than this names none of the programs that print a path; `basename` would read all of it.
@@ -180,6 +270,28 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			};
 		});
 		return { calls, lone: loneCommand(command) };
+	}
+
+	// Whether a command that names Kata surely writes nothing to it: the lexer reads it whole, every Kata call in it is a read, and every other
+	// program is a plain reader (`readerRuns`). Anything else (an interpreter, a runner, a function, an unreadable command word) may hide a write.
+	function readsOnly(command: string): boolean {
+		const segments = commandSegments(command);
+		if (segments[0].unclosed) return false;
+		return segments.every(({ words, bodies, end, leftOut }) => {
+			// A substitution in a heredoc or here-string runs, and the lexer lists no command for it; one it left out cannot be looked at.
+			if (end === "<<" || leftOut || bodies.some(body => body.includes("$(") || body.includes("`"))) return false;
+			const context = commandContext(words);
+			if (words.slice(0, context?.index ?? words.length).some(word => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value)))) return false;
+			if (!context) {
+				// `command -v` only looks a name up; `env -S` and `exec -c` leave no command to read.
+				const plain = words.filter(word => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+				return (plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "")) || !plain.some(word => word.value.startsWith("-"));
+			}
+			const word = words[context.index].value, args = words.slice(context.index + 1);
+			if (!isKata(word)) return readerRuns(word, args, command);
+			const verb = shellOptions(args).args[0];
+			return verb === undefined || READ_VERBS.has(verb);
+		});
 	}
 
 	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`, `"${K[@]}"`, `${K:-kata}`) after the command itself set it to a Kata
@@ -424,7 +536,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 	}
 
 	return {
-		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
+		commands, variableCommand, call, readsOnly, folders, withTranscript, mcpCommands, mcpDelegate,
 		readsOwnInbox: (command: string) => commands(command).some(invocation => readsInbox(shellOptions(invocation.words))),
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where, inbox?: string) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where, inbox)),
 	};

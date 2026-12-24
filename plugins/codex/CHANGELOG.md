@@ -144,6 +144,7 @@
 #### Saved state
 
 - Pruning old sessions keeps a file that was saved again meanwhile. Thanks to @salmonumbrella ([#657](https://github.com/Dangerboi/kata-plugin/issues/657)).
+- A command that does not name Kata, a patch or a Kata read (`bun test`, `kata show`) is no longer refused because another hook of the session holds its lock: it is judged from the saved state and runs. Claims, closes, spawns, plan updates and the first call of a subagent the plugin has not recorded yet still wait, and a refusal says for how long. Thanks to @salmonumbrella ([#503](https://github.com/Dangerboi/kata-plugin/issues/503)).
 
 ## [0.8.0] - 2026-12-20
 

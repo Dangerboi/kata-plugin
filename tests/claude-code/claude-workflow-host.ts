@@ -34,8 +34,12 @@ export async function sharedItem(h: ClaudeHost, run: string) {
 export const toldOver = async (h: ClaudeHost) => (await view(h)) + (await view(h)) + (await view(h));
 
 // Workflow agents tracked by default: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
-export const labelled = (h: ClaudeHost, run: string, index: number, description: string, id: string, prompt = "Look around and report.", call = `toolu_${run}`) =>
-	h.spawn({ tool_use_id: call, workflow: { runId: run, agentIndex: index }, prompt, description }, id);
+// The agent starts before its item is made: the queued work is waited for, so a test finds the item. A test that holds Kata spawns with `h.spawn`.
+export const labelled = async (h: ClaudeHost, run: string, index: number, description: string, id: string, prompt = "Look around and report.", call = `toolu_${run}`) => {
+	const spawned = await h.spawn({ tool_use_id: call, workflow: { runId: run, agentIndex: index }, prompt, description }, id);
+	await h.idle();
+	return spawned;
+};
 
 /** The real Kata and the helpers of one test file: call it once at the top of the file, which gets its own store and daemon. */
 export function workflowKata() {

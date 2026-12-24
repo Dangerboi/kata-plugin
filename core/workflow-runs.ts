@@ -4,13 +4,13 @@ import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
 import { LIMITS } from "./limits";
-import { isKataCode, NO_JOB, type Job } from "./kata-cli";
+import { isKataCode, lastingRefusal, NO_JOB, type Job } from "./kata-cli";
 import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, clip, type KataIssue, type KataShow, RUN_PHASE_PREFIX } from "./model";
 import { mcpVerb } from "./mcp";
 import { DRY_FLAGS, isDryRun, shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
 import { sameRef } from "./refs";
-import { refAndRow, stalledHoldLine } from "./wording";
+import { markerParentClosedLine, refAndRow, spawnMarker, stalledHoldLine } from "./wording";
 import { isRecord, OPEN } from "./status";
 
 // Claude Code's Workflow runs layered on the delegate lifecycle (delegates.ts): the agents of one run, the plan items and child issues the plugin makes for them,
@@ -187,9 +187,11 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 		});
 	};
 
-	const itemsOfRun = (leadId: string, run: string) => ports().store.records(leadId).filter(o => o.leadSessionId === leadId && o.run === run && (o.madeItem || o.pluginIssue?.ref)).length;
+	// The run's items made so far; with `due`, also those still to be made for agents other than it, which its agent comes after.
+	const itemsOfRun = (r: DelegateRecord, due: boolean) => ports().store.records(r.leadSessionId).filter(o => o.leadSessionId === r.leadSessionId && o.run === r.run && (o.madeItem || o.pluginIssue?.ref || (due && o !== r && o.itemDue))).length;
 	function capped(r: DelegateRecord): boolean {
-		if (!r.run || itemsOfRun(r.leadSessionId, r.run) < LIMITS.workflowItemsPerRun) return false;
+		// An agent whose item is due was counted when it started; any other comes after all of those.
+		if (!r.run || itemsOfRun(r, !r.itemDue) < LIMITS.workflowItemsPerRun) return false;
 		ports().notices.tell(keys.cap(r.run), capLine(r.run, LIMITS.workflowItemsPerRun), r.leadSessionId);
 		return true;
 	}
@@ -359,6 +361,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 			r.pluginIssue = { kind: "child", shares: item, title, key: `${ports().namespace}-child:${r.leadSessionId}:${r.id}:${item}` };
 		},
 		capped,
+		makes: r => plugin.claims(r) === "make" && !ports().plan.current().local && itemsOfRun(r, true) < LIMITS.workflowItemsPerRun,
 
 		// The plan item of a Workflow agent that named none, made from its label under the run's phase: one per agent (a key of this spawn, never matched by title), or undefined when the agent runs untracked.
 		async autoItem(job, r, src, parentMarked) {
@@ -368,12 +371,25 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 			if (capped(r)) return undefined;
 			const title = clip(r.name?.replace(/\s+/g, " ").trim() || nameOf({ ...r, name: undefined }), TITLE_MAX);
 			const key = `${r.run}:${r.id}`;
+			const owner = await ports().guard.actor(job, src.workspace, src.parent);
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true, marked: true };
 			ports().save(job, r);
-			const owner = await ports().guard.actor(job, src.workspace, src.parent);
-			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true, meta: ports().marks(r), owner });
+			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true, meta: ports().marks(r), owner }).catch(error => {
+				// Refused for good, and no earlier try made the item (`append` looked): the agent runs untracked. Else the item may be there or
+				// made later, and the record stays owed.
+				if (!lastingRefusal(error)) throw error;
+				ports().debug(error);
+				r.pluginIssue = undefined; r.unnamed = {};
+			});
+			if (!made) return undefined;
 			if (made.gone) { r.pluginIssue = undefined; return undefined; }
+			// The plan's explicit parent is closed: the answer's ref is that parent, which the agent is not bound to.
+			if (made.parentClosed) {
+				r.pluginIssue = undefined; r.markerTold = true;
+				ports().notices.tell(`marker-parent-closed:${made.ref}:${r.run}`, markerParentClosedLine(nameOf(r), spawnMarker(title, "label"), made.ref, made.parentClosed), r.leadSessionId);
+				return undefined;
+			}
 			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, ref: made.ref, marked: true };
 			if (parentMarked) {
 				r.parentNamed = parentMarked;
@@ -434,7 +450,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 		},
 
 		noTodo(r) {
-			if (r.pluginIssue?.kind !== "item" || !r.pluginIssue.ref) return undefined;
+			if (!r.itemDue && (r.pluginIssue?.kind !== "item" || !r.pluginIssue.ref)) return undefined;
 			return `Subagent ${nameOf(r)}'s work is tracked by the plugin on an item of its own, so it has no todo list; report in your reply.`;
 		},
 

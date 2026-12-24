@@ -25,6 +25,7 @@ test("a Workflow agent labelled after an item its prompt never names does not ta
 	const before = (await itemsOf(h)).find(item => item.title === "Implement parser module")!.short_id;
 	const spawned = await h.spawn({ tool_use_id: "toolu_wf_label", workflow: { runId: "wf_label", agentIndex: 1 }, prompt: "Look around and report.", description: "Implement parser module" }, "wf-label");
 	expect(spawned.prompt).toBe("Look around and report.");
+	await h.idle();
 	expect((await show(before)).issue.metadata[KEYS.subagent]).toBeUndefined();
 	expect((await itemsOf(h)).filter(item => item.title === "Implement parser module")).toHaveLength(2);
 });

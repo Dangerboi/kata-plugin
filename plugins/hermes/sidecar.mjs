@@ -482,6 +482,8 @@ function commandSegments(command) {
       value += char;
       i++;
     }
+    if (quote && !stopped)
+      segments[0].unclosed = true;
     if (wantDelimiter) {
       heredoc = value;
       heredocFd = hereFd;
@@ -589,6 +591,8 @@ function commandSegments(command) {
 `);
       if (stdinFd(heredocFd))
         addBody(owner, body);
+      else
+        owner.leftOut = true;
       if (!heredocQuoted && /`|\$\(/.test(body))
         owner.unsafe = true;
       if (i >= command.length)
@@ -732,6 +736,8 @@ function commandSegments(command) {
     }
     readWord();
   }
+  if (frames.length || joinable && resume.get(joinable)?.inQuote)
+    segments[0].unclosed = true;
   return segments;
 }
 var foldDir = (base, dir) => dir.startsWith("/") || dir.startsWith("~") || /^[A-Za-z]:[\\/]/.test(dir) ? dir : base === null ? null : !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
@@ -4045,6 +4051,108 @@ function movesActor(command) {
   });
 }
 var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
+var READ_VERBS = new Set(["show", "list", "search", "next", "ready", "brief", "status", "whoami", "labels", "inbox", "digest", "events", "audit", "wait", "health", "version", "help", "quickstart", "cli"]);
+var READERS = new Set(["cd", "pwd", "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "sed", "jq", "echo", "printf", "test", "[", "[[", "true", "false", "which", "git", "cut", "tr", "uniq", "diff", "stat", "sleep", "read", "for", "fi", "done", "}", "esac"]);
+var GIT_READS = new Set(["status", "log", "diff", "show", "ls-files", "grep", "blame", "rev-parse", "branch"]);
+var BRANCH_FLAGS = /^(?:-[arvil]+|--(?:all|remotes|list|verbose|show-current|ignore-case|omit-empty|color|no-color|column|no-column|abbrev|no-abbrev)(?:=.*)?)$/;
+var BRANCH_VALUES = /^--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(=|$)/;
+function branchLists(args) {
+  const patterns = args.some(({ value }) => /^(?:--list|-[arvi]*l[arvil]*)$/.test(value));
+  for (let n = 0;n < args.length; n++) {
+    const { value } = args[n], valued = BRANCH_VALUES.exec(value);
+    if (valued) {
+      if (!valued[1])
+        n++;
+    } else if (!BRANCH_FLAGS.test(value) && !(patterns && !value.startsWith("-")))
+      return false;
+  }
+  return true;
+}
+function uniqReads(args) {
+  let operands = 0;
+  for (let n = 0;n < args.length; n++) {
+    const { value } = args[n];
+    if (value === "--")
+      return operands + args.length - n - 1 <= 1;
+    if (/^(?:-[cdDiuz]*[fsw]|--skip-fields|--skip-chars|--check-chars)$/.test(value))
+      n++;
+    else if (value === "-" || !value.startsWith("-"))
+      operands++;
+  }
+  return operands <= 1;
+}
+var QUOTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|'[^']*'|"(?:\\[^]|[^"\\])*"/g;
+var expands = (source) => /`|\$[\w{(@*]/.test(source.replace(QUOTED, (part) => part[0] === '"' ? part.replace(/\\[^]/g, "") : ""));
+var EXEC_VARS = /^(?:PATH|GIT_\w*|LD_\w*|BASH_ENV|RIPGREP_CONFIG_PATH)$/;
+var unsafeName = (name) => /[[$`]/.test(name) || EXEC_VARS.test(name);
+var PLAIN_START = /^["']?[^-"'`${\\]/;
+var BRACES = /(?:^|[^$])\{/;
+var filledOption = (args, command) => args.some(({ start, end }) => {
+  const word = command.slice(start, end);
+  return expands(word) && (!PLAIN_START.test(word) || BRACES.test(word));
+});
+var SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\.|[^\\\/])*\/)`;
+var SED_READS = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?\s*!?\s*)?(?:[pdq=]|s([\/|#,:])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiI0-9]*)?\s*$`);
+function sedReads(args, command) {
+  const scripts = [];
+  let script, explicit = false;
+  for (let n = 0;n < args.length; n++) {
+    const { value } = args[n];
+    if (/^-[nErsuz]*e$/.test(value)) {
+      explicit = true;
+      if (args[++n])
+        scripts.push(args[n]);
+    } else if (/^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended)$/.test(value))
+      continue;
+    else if (value.startsWith("-") && value !== "-")
+      return false;
+    else
+      script ??= args[n];
+  }
+  if (!explicit && script)
+    scripts.push(script);
+  return scripts.every(({ value, start, end }) => !expands(command.slice(start, end)) && value.split(/[;\n]/).every((part) => SED_READS.test(part)));
+}
+function readerRuns(program, args, command) {
+  if (!READERS.has(program))
+    return false;
+  if (/^(?:sed|rg|sort|diff)$/.test(program) && filledOption(args, command))
+    return false;
+  if (program === "sed")
+    return sedReads(args, command);
+  if (program === "rg")
+    return !args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg.value));
+  if (program === "sort")
+    return !args.some((arg) => arg.value.startsWith("--co"));
+  if (program === "uniq")
+    return uniqReads(args);
+  if (program === "diff")
+    return !args.some((arg) => /^(?:-[^-]*l|--pag)/.test(arg.value));
+  if (program === "read")
+    return !args.some((arg) => unsafeName(arg.value.replace(/^-[ers]*a/, "")));
+  if (program === "for")
+    return !unsafeName(args[0]?.value ?? "");
+  if (program === "printf") {
+    if (filledOption(args.slice(0, 1), command))
+      return false;
+    const flag = args[0]?.value;
+    return !flag?.startsWith("-v") || !unsafeName(flag === "-v" ? args[1]?.value ?? "" : flag.slice(2));
+  }
+  if (program !== "git")
+    return true;
+  let at = 0;
+  while (args[at]?.value === "-C" || args[at]?.value === "--no-pager")
+    at += args[at].value === "-C" ? 2 : 1;
+  const verb = args[at]?.value;
+  if (!GIT_READS.has(verb))
+    return false;
+  if (verb === "branch")
+    return branchLists(args.slice(at + 1));
+  if (verb !== "grep")
+    return true;
+  const rest = args.slice(at + 1);
+  return !filledOption(rest, command) && !rest.some((arg) => /^(?:-[^-]*O|--op|--textc)/.test(arg.value));
+}
 var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 var MAX_NESTING = 32;
 var MAX_PROGRAM = 256;
@@ -4149,6 +4257,27 @@ function kataShell({ basename, executable, vars, names }) {
       };
     });
     return { calls, lone: loneCommand(command) };
+  }
+  function readsOnly(command) {
+    const segments = commandSegments(command);
+    if (segments[0].unclosed)
+      return false;
+    return segments.every(({ words, bodies, end, leftOut }) => {
+      if (end === "<<" || leftOut || bodies.some((body) => body.includes("$(") || body.includes("`")))
+        return false;
+      const context = commandContext(words);
+      if (words.slice(0, context?.index ?? words.length).some((word) => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value))))
+        return false;
+      if (!context) {
+        const plain = words.filter((word) => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+        return plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "") || !plain.some((word) => word.value.startsWith("-"));
+      }
+      const word = words[context.index].value, args = words.slice(context.index + 1);
+      if (!isKata(word))
+        return readerRuns(word, args, command);
+      const verb = shellOptions(args).args[0];
+      return verb === undefined || READ_VERBS.has(verb);
+    });
   }
   function variableCommand(command) {
     const set = new Map, segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
@@ -4439,6 +4568,7 @@ function kataShell({ basename, executable, vars, names }) {
     commands,
     variableCommand,
     call,
+    readsOnly,
     folders,
     withTranscript,
     mcpCommands,
@@ -6826,7 +6956,7 @@ var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.stat
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
-    return r.binding || r.reportedOn || r.held || owesLine || unposted(r) ? [r] : [];
+    return r.binding || r.reportedOn || r.held || r.itemDue || owesLine || unposted(r) ? [r] : [];
   const { report: _report, restore: _restore, error: _error, ...ended } = r;
   return resumable(r) || owesLine ? [ended] : [];
 };
@@ -7490,7 +7620,7 @@ function createDelegates(env) {
       }
     }
     if (!r.planRef && r.pluginIssue?.kind !== "child") {
-      if (!r.text.trim()) {
+      if (!r.text.trim() && !r.itemDue) {
         r.state = "untracked";
         return;
       }
@@ -7530,6 +7660,8 @@ function createDelegates(env) {
           r.unnamed = await unnamedBy(job, r, src, projects) ?? {};
           return;
         }
+        if (claim === "make" && r.neverRan)
+          return;
         if (claim === "make")
           planRef = await env.workflow.autoItem(job, r, src, src.parent && marksParent(r.text, src.parent) ? { ref: src.parent, auto: !!src.auto } : undefined);
         else
@@ -7639,6 +7771,7 @@ function createDelegates(env) {
     r.error = undefined;
     try {
       await decide(job, r);
+      r.itemDue = undefined;
     } catch (error) {
       r.state = "failed";
       r.error = messageOf(error);
@@ -7915,7 +8048,7 @@ function createDelegates(env) {
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
-      const left = askedBefore.has(r) ? askedBefore.get(r) : r.leftFlag;
+      const left = r.leftFlag?.since ? undefined : r.leftFlag;
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
@@ -8121,6 +8254,14 @@ ${r.report}`;
   }
   const endedSince = new WeakSet;
   async function settleOne(job, r) {
+    if (r.itemDue) {
+      if (!(r.lostExit && !r.ranTool && !r.report && !r.held)) {
+        await assign(job, r);
+        if (r.itemDue && !r.binding)
+          throw new Error(`Subagent ${nameOf(r)}'s item is still to be made.`);
+      }
+      r.itemDue = undefined;
+    }
     await env.workflow?.replay(job, r);
     const ref = refOf(r);
     let earlier, own;
@@ -8313,9 +8454,11 @@ ${newer}` : cut(r.held);
         await clearSlot(job, ref, cwd, to, slot.from);
     }
   }
-  async function settle(job) {
+  async function settle(job, which) {
     for (const r of [...unfinished(), ...env.store.left?.().filter((r) => r.run === undefined && !FINAL.has(r.state)) ?? []]) {
       if (!r.exited && !r.owedFlag)
+        continue;
+      if (which !== "all" && (which ? which !== r : !!r.itemDue && assigning.has(r)))
         continue;
       try {
         await giveBack(job, r).catch(env.debug);
@@ -8346,7 +8489,20 @@ ${newer}` : cut(r.held);
       r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan.current().workspace };
     if (call !== undefined)
       spawnOf.set(r, { call, index: index ?? 0 });
+    if (getsItem(r, reserved))
+      r.itemDue = true;
     return r;
+  }
+  function getsItem(r, reserved) {
+    if (r.state !== "started" || r.planRef || r.pluginIssue || taskMarker(r.text) !== undefined || !env.workflow?.makes(r))
+      return false;
+    const plan = env.plan.current();
+    if (plan.parent && marksParent(r.text, plan.parent))
+      return false;
+    if (reserved)
+      return !reserved.wait;
+    const named = spawnTargets(r.text, plan, new Set(qualifiedRefs(r.text).map(projectOf)));
+    return !named.tasks.length && !named.tickets.length;
   }
   function keepLines(r) {
     if (r.failure && !r.failure.told && r.exited === "failed" && !r.ranTool)
@@ -8436,7 +8592,6 @@ ${newer}` : cut(r.held);
     }
   }
   const assigning = new Map, waking = new Map;
-  const askedBefore = new WeakMap;
   function track(queued, r, work) {
     queued.set(r, work);
     work.then(() => {
@@ -8446,10 +8601,16 @@ ${newer}` : cut(r.held);
     return work;
   }
   const resolve = (delegate) => typeof delegate === "string" ? env.store.get(delegate) : delegate;
+  const beginsRun = (r) => {
+    if (r.leftFlag?.since)
+      r.leftFlag = { ...r.leftFlag, since: undefined };
+  };
   function open(job, event, held) {
     env.began();
     const known = held ?? env.store.get(event.id);
     if (known && (!FINAL.has(known.state) || resumable(known))) {
+      if (known.exited || FINAL.has(known.state))
+        beginsRun(known);
       if (known.sessionId !== event.sessionId) {
         known.sessionId = event.sessionId;
         save(job, known);
@@ -8464,14 +8625,19 @@ ${newer}` : cut(r.held);
         save(job, known);
         labelSession(known);
       }
-      return track(waking, known, env.serial((queued) => wake(queued, event, known), job).catch(env.debug));
+      if (known.itemDue && !known.exited)
+        return assigning.get(known) ?? makeDue(known, job);
+      return track(waking, known, env.serial((queued) => wake(queued, event, known), job, !!known.itemDue && assigning.has(known)).catch(env.debug));
     }
     const r = fresh(event, known);
     save(job, r);
+    return makeDue(r, job);
+  }
+  function makeDue(r, job) {
     return track(assigning, r, env.serial(async (queued) => {
-      if (undecided(r))
+      if (undecided(r) || r.itemDue)
         await assign(queued, r);
-    }, job).catch(env.debug));
+    }, job, !!r.itemDue).catch(env.debug));
   }
   function note(job, event, r) {
     switch (event.type) {
@@ -8485,7 +8651,6 @@ ${newer}` : cut(r.held);
       case "ranTool":
         if (r && !r.ranTool) {
           r.ranTool = true;
-          askedBefore.set(r, r.leftFlag);
           r.owedFlag = undefined;
           save(job, r);
           labelSession(r);
@@ -8508,6 +8673,10 @@ ${newer}` : cut(r.held);
         }
         if (event.end && taken)
           r.end = event.end;
+        if (event.unstarted && !r.ranTool && !r.report && !r.held) {
+          r.neverRan = true;
+          r.itemDue = undefined;
+        }
         save(job, r);
         return r;
       case "reported": {
@@ -8521,6 +8690,8 @@ ${newer}` : cut(r.held);
           r.posted = undefined;
           r.reportSynthetic = event.synthetic || undefined;
           r.keep = event.turn || undefined;
+          if (r.itemDue)
+            save(job, r);
         }
         return r;
       }
@@ -8544,6 +8715,7 @@ ${newer}` : cut(r.held);
       return open(job, start, held);
     }
     const firstTool = event.type === "ranTool" && !known?.ranTool;
+    const behind = !!known?.itemDue && assigning.has(known);
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
       return env.serial((queued) => unmark(queued, r), job).catch(env.debug);
@@ -8560,10 +8732,10 @@ ${newer}` : cut(r.held);
     }
     const work = env.serial(async (queued) => {
       if (event.type === "exited")
-        await env.plan.drain(queued);
+        await env.plan.drain(queued, behind ? r : undefined);
       else if (undecided(r))
         await assign(queued, r);
-    }, job).catch(env.debug);
+    }, job, event.type === "exited" ? behind : !!r.itemDue).catch(env.debug);
     return event.type === "exited" ? work : track(assigning, r, work);
   }
   function wakeSettled(r, within) {
@@ -8719,12 +8891,13 @@ ${newer}` : cut(r.held);
       unreplayed.clear();
       answered.clear();
     },
-    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end }, within = NO_JOB) {
+    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted }, within = NO_JOB) {
       const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
       if (report?.trim())
         await apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
-      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {} }, within);
+      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {}, ...unstarted ? { unstarted } : {} }, within);
     },
+    itemDue: (id) => !!env.store.get(id)?.itemDue,
     loseRuns(gone) {
       for (const r of unfinished())
         if (!r.exited && gone(r.id)) {
@@ -8812,10 +8985,10 @@ ${newer}` : cut(r.held);
     },
     recordOf: (ctx) => env.store.of(ctx),
     noteFlagSet(ctx, id, { ref, key, value }) {
-      const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
+      const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
       if (!r?.ref || !sameRef(r.ref, ref))
         return;
-      r.leftFlag = { ...r.leftFlag, [key]: value };
+      r.leftFlag = { ...r.leftFlag, [key]: value, since: true };
       env.store.put(r);
       env.store.flagSet?.(r);
     },
@@ -8889,6 +9062,13 @@ ${newer}` : cut(r.held);
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
+      const pending = !!r && (assigning.has(r) || waking.has(r));
+      if (wake && r?.itemDue && (!r.exited || pending)) {
+        used(delegate, within);
+        if (!pending)
+          apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
+        return;
+      }
       if (wake) {
         await wakeSettled(r, within);
         r = resolve(delegate);
@@ -8905,6 +9085,7 @@ ${newer}` : cut(r.held);
         return;
       const idle = idleTeammate(r) && !r.queuedExit;
       endedSince.delete(r);
+      beginsRun(r);
       await track(idle ? assigning : waking, r, env.serial(async (queued) => {
         const now = typeof delegate === "string" ? env.store.get(delegate) : r;
         if (!now)
@@ -8952,6 +9133,7 @@ ${newer}` : cut(r.held);
     returnClosed,
     tidyClosed,
     running: () => env.store.records().some((r) => !r.exited),
+    itemsOwed: () => unfinished().some((r) => !!r.itemDue),
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.held || unposted(r)),
@@ -8987,6 +9169,7 @@ ${newer}` : cut(r.held);
           env.store.put({ ...r, text: "" });
       for (const end of replays) {
         const r = env.store.get(end.id);
+        beginsRun(r);
         track(waking, r, env.serial(async (job) => {
           if (FINAL.has(r.state) || r.exited)
             await wake(job, startedOf(r, ""), r);
@@ -9007,6 +9190,7 @@ ${newer}` : cut(r.held);
             env.store.put(r);
           if (!r.exited || idleTeammate(r))
             continue;
+          beginsRun(r);
           track(waking, r, env.serial(async (job) => {
             if (!FINAL.has(r.state))
               await env.plan.drain(job);
@@ -13266,7 +13450,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const uiOf = (ctx) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
   const state = newState(path.resolve(platform.cwd()));
   let mem = newMemory(), touched = newShell();
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), queuedJobs = 0;
+  const waitingBackground = [];
   let warnedFor;
   let startupChecked = false;
   let currentId;
@@ -13462,7 +13647,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     due: () => {
       serial(drain).catch(debug);
     },
-    delegatesRunning: () => delegates.running(),
+    delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
     itemsOpen: (ticket) => state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)),
     performTask,
     performTicket,
@@ -13522,6 +13707,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         if (closedParent)
           return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
         let out;
+        const madeFrom = (ref, fresh, issue) => ({ ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" });
         if (item.distinct)
           itemReadsOf(job).set(item.title, {});
         else {
@@ -13535,10 +13721,14 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         }
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
-            out = { ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" };
+            out = madeFrom(ref, fresh, issue);
           } });
           await load(job, cwd);
         } catch (error) {
+          const id = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key.endsWith(".subagent_id")) : undefined;
+          const landed = !out && id ? loaded.find((c) => c.metadata?.[id[0]] === id[1]) : undefined;
+          if (landed)
+            out = madeFrom(qualifiedRef(landed, state.plan.parent), false, landed);
           if (!out)
             throw error;
           debug(error);
@@ -13630,17 +13820,36 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     state.lastSnapshot = encoded;
     return true;
   }
-  function serial(fn, within = NO_JOB) {
+  function serial(fn, within = NO_JOB, background = false) {
     const joined = within.batch?.open ? within.batch : undefined;
+    if (background && !joined)
+      return new Promise((resolve, reject) => {
+        waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject) });
+        startBackground();
+      });
     const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
     const settled = run.catch(() => {
       return;
     });
     if (joined)
       joined.tail = settled;
-    else
-      queue = settled;
+    else {
+      queuedJobs++;
+      queue = settled.then(() => {
+        queuedJobs--;
+        startBackground();
+      });
+    }
     return run;
+  }
+  function startBackground() {
+    const next = queuedJobs ? undefined : waitingBackground.shift();
+    if (next)
+      serial(next.run, { ...NO_JOB, ctx: next.ctx });
+  }
+  async function runBackground(job) {
+    for (let next;next = waitingBackground.shift(); )
+      await next.run(job);
   }
   function batch(ctx, fn) {
     return serial(async (job) => {
@@ -16498,23 +16707,23 @@ ${task.content}` : task.ref || task.content;
     tellLead(`gave-up:${ref}`, body, undefined, { keep: true, repeat: true });
     await flagForReview(job, { ref }, `${namespace}-gave-up:${digest(ref, body)}`, body, cwd);
   }
-  async function drain(job) {
-    return sweep(job, options.closeParent !== "shutdown");
+  async function drain(job, which) {
+    return sweep(job, options.closeParent !== "shutdown", false, which);
   }
   let draining = false;
-  async function sweep(job, closeParents, ending = false) {
+  async function sweep(job, closeParents, ending = false, which) {
     const outer = draining;
     draining = true;
     try {
-      await sweepOnce(job, closeParents, ending);
+      await sweepOnce(job, closeParents, ending, which);
     } finally {
       draining = outer;
     }
   }
-  async function sweepOnce(job, closeParents, ending) {
+  async function sweepOnce(job, closeParents, ending, which) {
     if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent))
       await load(job, state.plan.workspace).catch(debug);
-    await delegates.settle(job);
+    await delegates.settle(job, ending ? "all" : which);
     if (state.plan.local && currentCtx)
       await replayLocal(job, currentCtx).catch(debug);
     await settlement.drain(job, { parents: closeParents, ending });
@@ -16608,6 +16817,7 @@ ${task.content}` : task.ref || task.content;
     return leaving();
   }
   async function enterSession(job, ctx, begin = {}, opts = {}) {
+    await runBackground(job);
     const id = sessionIdOf(ctx), explicit = configuredRef();
     const forkOf = forkSource(ctx);
     const switchedToFork = !!currentId && forkOf === currentId && state.bound;
@@ -17208,6 +17418,8 @@ ${view}` : view;
   function planKeeps() {
     if (delegates.running())
       return { why: "a subagent is still running", next: "Wait for it to finish" };
+    if (delegates.itemsOwed())
+      return { why: "an ended subagent's item is still to be made", next: "Wait for the plugin to make it" };
     const named = (tasks) => tasks.map((t) => t.ticket ?? t.ref).join(", ");
     const own = state.plan.tasks.filter((t) => !t.owner && !t.holder);
     const waiting = own.filter(waitsOnPr), open = own.filter((t) => OPEN.has(t.status) && !waitsOnPr(t));
@@ -17890,7 +18102,7 @@ ${planText}` : planText;
     const until = (promise) => Promise.race([promise, aborted]);
     const drained = async (job) => {
       const before = delegates.pendingIds().join();
-      await drain(job);
+      await drain(job, "all");
       if (delegates.pendingIds().join() !== before)
         await load(job, state.plan.workspace);
       return true;
@@ -18124,6 +18336,7 @@ ${planText}` : planText;
       return;
     await bounded((async () => {
       await serial(async (job) => {
+        await runBackground(job);
         await attention.release()(job);
         if (main(ctx))
           await parentReady(job, ctx);
@@ -18351,6 +18564,7 @@ ${planText}` : planText;
           if (abandon?.aborted)
             return;
           started?.();
+          await runBackground(job);
           if (!state.bound || state.plan.local || !currentId || sessionIdOf(ctx) !== currentId)
             return;
           await endLead(job).catch(debug);
@@ -18486,9 +18700,7 @@ ${planText}` : planText;
       },
       async idle(ms) {
         const settled = async () => {
-          await serial(async () => {
-            return;
-          });
+          await serial(runBackground);
           await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]);
         };
         await bounded(settled(), ms);

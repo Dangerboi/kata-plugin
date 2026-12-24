@@ -308,6 +308,14 @@ export async function lockHolder(f: { root: string; env: NodeJS.ProcessEnv }, ka
   return holder;
 }
 
+// The session lock as a live holder leaves it (this test process), made by hand: held until the returned call removes it.
+export function holdLock(root: string, session: string): () => void {
+  const lock = path.join(root, "session", `${session}.json.lock`);
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(path.join(lock, "owner"), `${process.pid}:${Date.now()}:test`);
+  return () => rmSync(lock, { recursive: true, force: true });
+}
+
 // A Kata that never answers: each call waits until the test lets it go, so a hook that ends anyway ended at its own deadline (no wall-clock bound is asserted: a hook that
 // waited for Kata would never exit and the test would time out). The hook stops itself `BUDGET_MS` after it starts (`KATA_CODEX_HOOK_BUDGET_MS` shortens the default 8 s), the one wait these tests pay for; they run side by side.
 export const BUDGET_MS = 4500;

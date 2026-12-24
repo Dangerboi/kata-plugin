@@ -8,10 +8,10 @@ import { createSessionInbox, sessionName } from "./session-inbox";
 import { createLedger, LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import { createInboxSignals, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, type Delegates, type DelegateAssignment, type DelegateHost, type DelegateStore, type RunPlugin } from "./delegates";
-import { FINAL, type RawEnd } from "./delegate-record";
+import { FINAL, type RawEnd, type StoredDelegate } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, lastingRefusal, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -302,7 +302,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const uiOf = (ctx: HostContext | undefined) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
 	const state = newState(path.resolve(platform.cwd()));
 	let mem = newMemory(), touched = newShell();
-	let queue: Promise<unknown> = Promise.resolve();
+	let queue: Promise<unknown> = Promise.resolve(), queuedJobs = 0;
+	const waitingBackground: { ctx: HostContext | undefined; run: (job: Job) => Promise<void> }[] = [];
 	let warnedFor: string | undefined;
 	let startupChecked = false;
 	let currentId: string | undefined;
@@ -399,7 +400,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return () => timers.clearTimer(handle);
 		},
 		due: () => { void serial(drain).catch(debug); },
-		delegatesRunning: () => delegates.running(),
+		// The work of an ended delegate whose item is still to be made is not settled either.
+		delegatesRunning: () => delegates.running() || delegates.itemsOwed(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
 		performTask, performTicket, ticketDropped,
 		performHeld: (job, ref, hold) => closeHeld(job, ref, hold),
@@ -434,6 +436,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const closedParent = await closedExplicitParent(job);
 				if (closedParent) return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
 				let out: { ref: string; fresh: boolean; gone?: "closed" | "removed" } | undefined;
+				const madeFrom = (ref: string, fresh: boolean, issue: Pick<KataIssue, "status" | "metadata">): typeof out => ({ ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" });
 				// No blockers: the agent works the item now, not after an earlier phase.
 				// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
 				// so the spawn counts it as made, and the next plan read shows it.
@@ -453,9 +456,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				try {
-					await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = { ref, fresh, gone: issue.status !== "closed" ? undefined : issue.metadata?.[META.removed] === true ? "removed" : "closed" }; } });
+					await create(job, { phase, content: item.title, cwd, pool: [], meta: item.meta, owner: item.owner, keyed: `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => { out = madeFrom(ref, fresh, issue); } });
 					await load(job, cwd);
 				} catch (error) {
+					// An earlier try whose answer was lost may have made the agent's item: the read before this one has it. The agent's own issues have its
+					// teammate too, but only the plugin writes the subagent id.
+					const id = item.distinct && lastingRefusal(error) ? item.meta?.find(([key]) => key.endsWith(".subagent_id")) : undefined;
+					const landed = !out && id ? loaded.find(c => c.metadata?.[id[0]] === id[1]) : undefined;
+					if (landed) out = madeFrom(qualifiedRef(landed, state.plan.parent!), false, landed);
 					if (!out) throw error;
 					debug(error);
 				}
@@ -529,12 +537,29 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// Serializes every plan mutation: tool calls, /todo, session reloads and delegate events. `within`: the job of the code that queues this one;
 	// when it is a still-open batch's job, this one joins the batch, and one queued after the batch ended (a timer, a callback) queues as usual.
-	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB): Promise<T> {
+	// `background`: the job starts only when no other job of the queue waits, one at a time, unless `runBackground` runs it first.
+	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB, background = false): Promise<T> {
 		const joined = within.batch?.open ? within.batch : undefined;
+		if (background && !joined) return new Promise<T>((resolve, reject) => {
+			waitingBackground.push({ ctx: within.ctx, run: job => fn(job).then(resolve, reject) });
+			startBackground();
+		});
 		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
 		const settled = run.catch(() => undefined);
-		if (joined) joined.tail = settled; else queue = settled;
+		if (joined) joined.tail = settled;
+		else {
+			queuedJobs++;
+			queue = settled.then(() => { queuedJobs--; startBackground(); });
+		}
 		return run;
+	}
+	function startBackground(): void {
+		const next = queuedJobs ? undefined : waitingBackground.shift();
+		if (next) void serial(next.run, { ...NO_JOB, ctx: next.ctx });
+	}
+	// Run by what must not overtake the background jobs (a session switch, the session's end, `idle`), inside its own job.
+	async function runBackground(job: Job): Promise<void> {
+		for (let next; (next = waitingBackground.shift());) await next.run(job);
 	}
 	// One job that keeps its place in the queue while `fn` queues further jobs (see todo.batch); it ends only when they all have, even one nothing waited for.
 	function batch<T>(ctx: HostContext, fn: (job: QueuedJob) => Promise<T>): Promise<T> {
@@ -3038,17 +3063,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await flagForReview(job, { ref }, `${namespace}-gave-up:${digest(ref, body)}`, body, cwd);
 	}
 
-	async function drain(job: Job) { return sweep(job, options.closeParent !== "shutdown"); }
+	// `which`: the delegates' records this drain settles (see `Delegates.settle`).
+	async function drain(job: Job, which?: "all" | StoredDelegate) { return sweep(job, options.closeParent !== "shutdown", false, which); }
 	let draining = false;
-	async function sweep(job: Job, closeParents: boolean | (() => boolean), ending = false) {
+	async function sweep(job: Job, closeParents: boolean | (() => boolean), ending = false, which?: "all" | StoredDelegate) {
 		const outer = draining;
 		draining = true;
-		try { await sweepOnce(job, closeParents, ending); } finally { draining = outer; }
+		try { await sweepOnce(job, closeParents, ending, which); } finally { draining = outer; }
 	}
-	async function sweepOnce(job: Job, closeParents: boolean | (() => boolean), ending: boolean) {
+	async function sweepOnce(job: Job, closeParents: boolean | (() => boolean), ending: boolean, which?: "all" | StoredDelegate) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
-		await delegates.settle(job);
+		await delegates.settle(job, ending ? "all" : which);
 		if (state.plan.local && currentCtx) await replayLocal(job, currentCtx).catch(debug);
 		await settlement.drain(job, { parents: closeParents, ending });
 		if (state.plan.local) settlement.schedule();
@@ -3145,6 +3171,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// starts. `session.start` runs it, and so does every other entry of a native host that finds a new main session first (a mirrored list, a guarded call,
 	// `/todo ref`, a prompt: omp may deliver any of them before `session_start`), so the switch is handled once, whichever comes first.
 	async function enterSession(job: Job, ctx: HostContext, begin: Pick<StartOptions, "forked" | "source" | "attention" | "live" | "resumed" | "parkedPrMs"> = {}, opts: BindOptions = {}): Promise<void> {
+		// The items still to be made are of the session being left.
+		await runBackground(job);
 		const id = sid(ctx), explicit = configuredRef();
 		// A switch away from a bound lead ends it; a switch to its own fork hands its tasks on (settleFork).
 		const forkOf = forkSource(ctx);
@@ -3668,6 +3696,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// What keeps a plan that has had work from moving to a newly claimed issue; nothing once it is finished.
 	function planKeeps(): Kept | undefined {
 		if (delegates.running()) return { why: "a subagent is still running", next: "Wait for it to finish" };
+		if (delegates.itemsOwed()) return { why: "an ended subagent's item is still to be made", next: "Wait for the plugin to make it" };
 		const named = (tasks: Task[]) => tasks.map(t => t.ticket ?? t.ref).join(", ");
 		// What somebody else owns or another live session holds is not this session's to finish: it stays under the old parent.
 		const own = state.plan.tasks.filter(t => !t.owner && !t.holder);
@@ -4297,7 +4326,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A drain that finished a cleanup may have handed a task back: the plan is read again then, so the reminder sees it.
 		const drained = async (job: Job) => {
 			const before = delegates.pendingIds().join();
-			await drain(job);
+			await drain(job, "all");
 			if (delegates.pendingIds().join() !== before) await load(job, state.plan.workspace);
 			return true;
 		};
@@ -4476,6 +4505,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (reason.kind === "reload" && reason.quiet) return;
 		await bounded((async () => {
 			await serial(async job => {
+				await runBackground(job);
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
 				if (main(ctx)) await parentReady(job, ctx);
@@ -4599,6 +4629,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await serial(async job => {
 					if (abandon?.aborted) return;
 					started?.();
+					await runBackground(job);
 					if (!state.bound || state.plan.local || !currentId || sid(ctx) !== currentId) return;
 					await endLead(job).catch(debug);
 				});
@@ -4721,7 +4752,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async idle(ms) {
 				// A bind still in the queue starts its sweep at its end: what runs beside the queue is read once the queue is through.
-				const settled = async () => { await serial(async () => undefined); await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]); };
+				const settled = async () => { await serial(runBackground); await Promise.all([labels.idle(), verdicts.idle(), box.idle(), ...sweeping]); };
 				await bounded(settled(), ms);
 			},
 			async prsChecked(ms) { await bounded(serial(async () => undefined).then(() => Promise.all(sweeping)), ms); },

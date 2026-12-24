@@ -34,6 +34,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - `init` with a `ref` while items of the current plan are open is refused and names them; `replace: true` closes them as replaced. Thanks to @salmonumbrella ([#707](https://github.com/Dangerboi/kata-plugin/issues/707)).
 - A session that is resumed or forked after its plan was finished goes on under the same parent: the automatic parent the plugin closed is opened again for new work. One a person closed stays closed. Thanks to @salmonumbrella ([#756](https://github.com/Dangerboi/kata-plugin/issues/756), [#761](https://github.com/Dangerboi/kata-plugin/issues/761), [#762](https://github.com/Dangerboi/kata-plugin/issues/762), [#802](https://github.com/Dangerboi/kata-plugin/issues/802), [#814](https://github.com/Dangerboi/kata-plugin/issues/814)).
 
+#### Workflow
+
+- Workflow agents started together no longer wait for one another's plan items: each starts at once, and its item is made while it runs. Thanks to @salmonumbrella ([#746](https://github.com/Dangerboi/kata-plugin/issues/746)).
+
 ### Fixed
 
 #### Settings

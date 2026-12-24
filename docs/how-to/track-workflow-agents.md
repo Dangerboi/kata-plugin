@@ -2,7 +2,7 @@
 type: Guide
 title: Track Claude Code Workflow agents
 description: How Claude Code Workflow agents are tracked in a plan, the item each gets from its label by default, how to name one yourself, how to leave an agent out, and what the plugin tells the lead about refused agents while the lead's own tasks wait on a run.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T15:43:13Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T16:15:22Z" }
 ---
 
 # Track Workflow agents in a plan
@@ -39,12 +39,12 @@ await agent(`Work on "Implement parser module": fix what review.md lists.\n${CON
 
 ## Agents that name nothing
 
-An agent whose prompt names no plan item, ticket or `Kata task:` line gets a plan item of its own when it spawns, unless the `workflowItems` option (or `KATA_CLAUDE_WORKFLOW_ITEMS`) is off. Naming the plan parent only gives context, so it does not count as naming an item.
+An agent whose prompt names no plan item, ticket or `Kata task:` line gets a plan item of its own when it spawns (it does not wait for it: the item is made while it runs; an agent whose prompt marks the plan parent as its task, or names a ticket or an item, still waits for its assignment), unless the `workflowItems` option (or `KATA_CLAUDE_WORKFLOW_ITEMS`) is off. Naming the plan parent only gives context, so it does not count as naming an item.
 
 - The title is the agent's label (`label` in the script), else its description, else `Workflow agent <n>`. The phase is `Workflow: <meta.name>`. The item goes under the plan parent, or under the automatic parent made at the first agent when the plan has none.
 - The item is the agent's own, whatever its label says: two agents with one label, or the run launched again, make an item each. A title that matches an item already in the plan binds nothing.
 - The agent is told nothing of the issue and has no `todo` list under it: it closes nothing and reports in its reply. When it finishes, the plugin posts its answer as a report on the item and closes the item as done, under the agent's teammate, with `external:Workflow agent <name>, run <run>` as evidence (an agent with no label is named `Workflow agent <n>`, the item's title, and the evidence reads `external:Workflow agent <n>, run <run>`): the plugin cannot verify the work, so the evidence says where it was done. An agent that answered nothing and left no comment (one that returns a schema, say: the plugin is not handed that output) has its item closed the same way, and the close message says no report or comment was found. Check the report before you rely on it.
-- An agent that fails or is stopped after it ran a tool leaves its item blocked and flagged `stuck`, with the reason, and its report on it. An agent that ran no tool and said nothing, or that another hook denied, has its item closed as wontfix.
+- An agent that fails or is stopped after it ran a tool leaves its item blocked and flagged `stuck`, with the reason, and its report on it. An agent that ran no tool and said nothing has its item closed as wontfix; so does one another hook denied, if its item was already being made (otherwise none is made).
 - Write `leave the Kata issue open` in the prompt to keep the quiet hand back: the plugin posts the report and leaves the item open for you.
 - A claim made while the run is going (`kata claim <ref>`) adopts that issue as the plan parent; the run's items move under it.
 - With Kata's close throttle on, many agents ending together can delay the closes by minutes; the plugin retries them.

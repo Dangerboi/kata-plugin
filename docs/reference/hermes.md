@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:04:19Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T16:15:22Z" }
 ---
 
 # Hermes Agent

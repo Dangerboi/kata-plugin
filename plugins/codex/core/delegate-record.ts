@@ -45,6 +45,10 @@ export interface DelegateRecord {
 	madeItem?: { title: string; phase: string; ref?: string; told?: true };
 	// The issue the host's run plug-in (core/workflow-runs.ts) made for this agent, read and written by that plug-in alone.
 	pluginIssue?: PluginIssue;
+	// The item the run plug-in is to make for it, while it may already run; cleared once it is decided, also when Kata refuses it for good. Saved, so a restart or an early exit still makes it.
+	itemDue?: true;
+	// The engine never ran it (its spawn was denied or failed): no item is made for it.
+	neverRan?: true;
 	// The record was restored with no exit of its own: its `aborted` exit is the session's end, not the agent being stopped.
 	lostExit?: true;
 	// Its `report` is the host's wording of how a turn ended (a stop with no answer), not the agent's own text: it is no work.
@@ -107,7 +111,8 @@ export interface DelegateRecord {
 	error?: string;
 	restore?: Restore;
 	// The flag its own shell commands set on its issue: a later run of this agent takes it off, as it does the hand back's.
-	leftFlag?: { attention?: string; message?: string };
+	// `since`: set in the current run, so a clear of what an earlier run left does not take it (see `beginsRun`).
+	leftFlag?: { attention?: string; message?: string; since?: true };
 	// What a follow-up's clear took off a question the run had asked again, until it is written back: the flag it lowered, and whether it removed the message.
 	owedFlag?: { attention?: string; message?: true };
 	ranTool?: boolean;
@@ -161,7 +166,7 @@ export const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" |
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
 	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
 	// `held`: an earlier run's report still to be posted, on a record whose exit was taken back.
-	if (!FINAL.has(r.state)) return r.binding || r.reportedOn || r.held || owesLine || unposted(r) ? [r] : [];
+	if (!FINAL.has(r.state)) return r.binding || r.reportedOn || r.held || r.itemDue || owesLine || unposted(r) ? [r] : [];
 	const { report: _report, restore: _restore, error: _error, ...ended } = r;
 	return resumable(r) || owesLine ? [ended] : [];
 };

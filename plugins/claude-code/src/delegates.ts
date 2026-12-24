@@ -82,9 +82,10 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 
 const reported = (rt: Runtime, record: StoredDelegate, report: string) => rt.core.delegates.apply({ type: "reported", id: record.id, record, text: report, turn: true });
 
-async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_MS) {
+// `unstarted`: the engine never ran the agent, so no item is made for it.
+async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_MS, unstarted = false) {
 	rt.core.delegates.release(id);
-	await waitFor($, rt, rt.core.delegates.exit(homeRecord(rt, id) ?? id, { outcome: "failed" }), ms);
+	await waitFor($, rt, rt.core.delegates.exit(homeRecord(rt, id) ?? id, { outcome: "failed", unstarted }), ms);
 }
 
 // The delegate ran a tool: the core records its first, and a use after the run ended (or while its assignment failed) retries the assignment, which only this host does.
@@ -201,8 +202,13 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// A Workflow agent's label and name never claim an item: only its prompt does.
 	const text = spawnText(e.workflow ? { prompt: e.prompt } : { prompt: e.prompt, description: e.description, name: e.name });
 	if (!untracked) {
-		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
-		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined), await within(spend, ENGINE_MS));
+		const ready = rt.core.tools.call(ctx, { startsChild: true });
+		// A run's agents start together: both checks are queued before the first is waited for, so no item of another agent is made between them.
+		// Any other spawn's second check goes behind a session switch that came meanwhile, so the record starts in the session that is live then.
+		if (!e.workflow) await waitFor($, rt, ready, await within(spend, ENGINE_MS));
+		const reserved = rt.core.delegates.reserve([text], id, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined);
+		await waitFor($, rt, ready, await within(spend, ENGINE_MS));
+		const refusal = await waitFor($, rt, reserved, await within(spend, ENGINE_MS));
 		if (refusal && e.workflow) {
 			return { deny: rt.workflow.refuse(ctx, { run: e.workflow.runId || e.tool_use_id || "", name: e.name || e.description || `agent ${e.workflow.agentIndex}`, reason: refusal }) };
 		}
@@ -226,11 +232,14 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		untracked
 	};
 	// `id` is the call's, not the agent's session: the archive id comes with the second start, which has the agent's own session id.
-	await waitFor($, rt, rt.core.delegates.start({ ...host, archiveId: undefined }), await within(spend, ENGINE_MS));
+	const started = rt.core.delegates.start({ ...host, archiveId: undefined });
+	// An agent the plugin makes an item for is told nothing of it: it starts while the item is made.
+	const due = rt.core.delegates.itemDue(id);
+	if (!due) await waitFor($, rt, started, await within(spend, ENGINE_MS));
 	if (e.permissionMode === "auto") (homeSession(rt, id) ?? ctx.held).autoMode.add(id);
 	let note: string | undefined;
 	try {
-		note = await assignmentNote($, rt, ctx.held, id, await within(spend, ENGINE_MS));
+		if (!due) note = await assignmentNote($, rt, ctx.held, id, await within(spend, ENGINE_MS));
 	} catch (error) {
 		rt.debug(error);
 	}
@@ -238,12 +247,12 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	try {
 		result = await next(note ? { ...e, prompt: `${e.prompt}\n\n${note}` } : e);
 	} catch (error) {
-		await abandon($, rt, id, await spend(RETURN_MS));
+		await abandon($, rt, id, await spend(RETURN_MS), true);
 		throw error;
 	}
 	const agentId = "deny" in result ? undefined : (result.agentId ?? result.teammateId);
 	if (!agentId) {
-		await abandon($, rt, id, await spend(RETURN_MS));
+		await abandon($, rt, id, await spend(RETURN_MS), true);
 		return result;
 	}
 	// From here the engine's own id finds the record. A second `started` for a record that goes on moves its session and brings the id
@@ -255,10 +264,11 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const { resolve } = rt.platform.path, listed = row?.cwd ?? e.cwd;
 	const dir = listed && resolve(rt.platform.cwd(), listed) === resolve(rt.platform.cwd()) ? undefined : listed;
 	// A switch since the first start leaves the record with the session it began in.
-	await waitFor($, rt, rt.core.delegates.start({ ...host, record: homeRecord(rt, id), sessionId: agentId, ...e.isTeammate ? { archiveId: undefined } : {}, dir }), await within(spend, RETURN_MS));
+	// Not waited for: the record holds the session at once, and the write is queued behind every item still being made. `start` never rejects.
+	void rt.core.delegates.start({ ...host, record: homeRecord(rt, id), sessionId: agentId, ...e.isTeammate ? { archiveId: undefined } : {}, dir });
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
-	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS));
+	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS), true);
 	else if (!untracked && e.tool_use_id && waiting.has(e.tool_use_id)) {
 		// The lead can fix a forgotten name only now, so a spawn that named nothing is told in the Agent call's result, not after the delegate exits.
 		const line = await waitFor($, rt, rt.core.delegates.untrackedAtSpawn(id), await within(spend, RETURN_MS));
