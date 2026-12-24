@@ -36,8 +36,8 @@ interface AttentionDeps {
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
-// `restart`: handed over while its first starts were still being made, which the instance that takes it makes again.
-type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean; restart?: true };
+// `entering`: its own starts are not made yet; an instance that is handed it like that makes them.
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean; entering?: boolean };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
 export type KeptAttention = Session;
 
@@ -142,8 +142,9 @@ export function createAttention(deps: AttentionDeps) {
 
 		async enter(job: Job, next: AttentionStart, startParent: () => Promise<ParentStart>): Promise<void> {
 			let previous = current;
-			// The same session after a reload: it goes on as it is.
-			if (previous?.id === next.id && !previous.restart) { if (!leaving) previous.kept = false; return; }
+			const same = previous?.id === next.id ? previous : undefined;
+			// The same session after a reload: it goes on as it is, unless the hand-over cut off its own starts: it then takes over what it attends as a fork does, and makes them.
+			if (same && !(same.entering && harness)) { if (!leaving) same.kept = false; return; }
 			// A fork ends nothing: it takes what the source attends, and ends it with its own.
 			const kept = previous?.kept ? previous.attended : undefined;
 			// The source's own start on its ref is ended too, by the fork: nothing else is left that would.
@@ -162,7 +163,7 @@ export function createAttention(deps: AttentionDeps) {
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
-			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: kept ?? new Map(), starting: new Map() };
+			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: same?.marker, attended: kept ?? new Map(), starting: new Map(), entering: true };
 			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
 			for (const ref of marked) starting(session, ref, 1);
 			await run(job, "start", session);
@@ -181,6 +182,7 @@ export function createAttention(deps: AttentionDeps) {
 				previous.attended.delete(next.parent);
 			}
 			for (const ref of marked) starting(session, ref, -1);
+			if (!stopped) session.entering = false;
 			if (previous) { await endAttended(job, previous); departing = undefined; }
 		},
 
@@ -224,7 +226,6 @@ export function createAttention(deps: AttentionDeps) {
 			leaving = true;
 			stopped ||= last;
 			if (current) current.kept = true;
-			if (last && current?.starting.size) current.restart = true;
 			return current;
 		},
 

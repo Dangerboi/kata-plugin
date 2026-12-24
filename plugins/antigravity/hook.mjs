@@ -13031,9 +13031,10 @@ function createAttention(deps) {
     },
     async enter(job, next, startParent) {
       let previous = current;
-      if (previous?.id === next.id && !previous.restart) {
+      const same = previous?.id === next.id ? previous : undefined;
+      if (same && !(same.entering && harness)) {
         if (!leaving)
-          previous.kept = false;
+          same.kept = false;
         return;
       }
       const kept = previous?.kept ? previous.attended : undefined;
@@ -13061,7 +13062,7 @@ function createAttention(deps) {
         }
         return;
       }
-      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: kept ?? new Map, starting: new Map };
+      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: same?.marker, attended: kept ?? new Map, starting: new Map, entering: true };
       const marked = [session.ref, next.parent].filter((ref) => !!ref);
       for (const ref of marked)
         starting(session, ref, 1);
@@ -13087,6 +13088,8 @@ function createAttention(deps) {
       }
       for (const ref of marked)
         starting(session, ref, -1);
+      if (!stopped)
+        session.entering = false;
       if (previous) {
         await endAttended(job, previous);
         departing = undefined;
@@ -13137,8 +13140,6 @@ function createAttention(deps) {
       stopped ||= last;
       if (current)
         current.kept = true;
-      if (last && current?.starting.size)
-        current.restart = true;
       return current;
     },
     takeOver(session) {

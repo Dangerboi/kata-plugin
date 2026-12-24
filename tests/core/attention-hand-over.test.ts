@@ -8,26 +8,28 @@ const JOB: Job = {};
 const issue = (ref: string) => ({ short_id: ref, title: ref, status: "open", owner: "builder", metadata: { "work.attention": "ok" } }) as unknown as KataIssue;
 
 /** One instance: the attention calls it sent as `<mode> <ref>`, and a gate that holds its ownership reads. */
-function instance(harness: string | undefined = "pi") {
+function instance(env = new Map<string, string>()) {
   const sent: string[] = [];
-  let gate: Promise<void> | undefined, reached = () => {};
+  let gate: Promise<void> | undefined, reached = () => {}, down = false;
   const kata = {
-    run: async (_job: Job, args: string[]) => { sent.push(`${args[3]} ${args.at(-1)}`); return {}; },
+    run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") return '{"address":"unix:///d"}'; sent.push(`${args[3]} ${args.at(-1)}`); return ""; },
     argv: (args: string[]) => args,
     fresh: (job: Job) => job,
     show: async (_job: Job, ref: string) => ({ issue: issue(ref) }),
   } as unknown as Kata;
-  const attention = createAttention({ harness, namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: () => undefined, set: () => {} } }, httpTimeout: () => undefined, kata,
-    owned: async (_job, ref) => { if (gate) { reached(); await gate; } return issue(ref); }, delegateTeammates: () => [], log: error => { throw error; } });
+  const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } } }, httpTimeout: () => undefined, kata,
+    owned: async (_job, ref) => { if (down) throw new Error("Kata is down"); if (gate) { reached(); await gate; } return issue(ref); }, delegateTeammates: () => [], log: () => {} });
   return {
     attention, sent,
-    enter: (id: string, refs: { ref?: string; parent?: string } = {}) => attention.enter(JOB, { id, cwd: "/w", hostCwd: "/w", ...refs }, async () => refs.parent ? attention.startParent(JOB, refs.parent, "/w") : "skipped"),
+    enter: (id: string, refs: { ref?: string; hostRef?: string; parent?: string } = {}) => attention.enter(JOB, { id, cwd: "/w", hostCwd: "/w", ...refs }, async () => refs.parent ? attention.startParent(JOB, refs.parent, "/w") : "skipped"),
     /** Holds the next ownership reads: `reached` settles at the first, `release` lets them go. */
     hold() {
       const open = Promise.withResolvers<void>(), first = Promise.withResolvers<void>();
       gate = open.promise; reached = first.resolve;
       return { reached: first.promise, release: () => { gate = undefined; open.resolve(); } };
     },
+    /** Kata answers no ownership read from now on. */
+    fails: () => { down = true; },
     end: () => attention.release()(JOB),
   };
 }
@@ -42,7 +44,64 @@ for (const refs of [{ ref: "p#ref" }, { parent: "p#parent" }]) test(`a session h
   await next.enter("s", refs);
   expect([old.sent, next.sent]).toEqual([[], [`start ${name}`]]);
   await next.end();
-  expect(new Set(next.sent.slice(1))).toEqual(new Set([`end ${name}`]));
+  // The old instance had read who owns the ref, so it is ended as a taken-over one too, which Kata ignores.
+  expect(next.sent.slice(1)).toEqual("ref" in refs ? [`end ${name}`, `end ${name}`] : [`end ${name}`]);
+});
+
+test("a claim still being taken up at the last hand-over makes the next instance start nothing again", async () => {
+  const old = instance(), next = instance();
+  await old.enter("s", { parent: "p#parent" });
+  const held = old.hold(), claiming = old.attention.startParent(JOB, "p#claim", "/w");
+  await held.reached;
+  next.attention.takeOver(over(old.attention.handOver(true)));
+  held.release();
+  expect(await claiming).toBe("skipped");
+  await next.enter("s", { parent: "p#parent" });
+  expect(next.sent).toEqual([]);
+});
+
+test("a session made again by the next instance goes on after another reload without another start", async () => {
+  const old = instance(), second = instance(), third = instance();
+  const held = old.hold(), entering = old.enter("s", { parent: "p#parent" });
+  await held.reached;
+  second.attention.takeOver(over(old.attention.handOver(true)));
+  held.release(); await entering;
+  await second.enter("s", { parent: "p#parent" });
+  third.attention.takeOver(over(second.attention.handOver(true)));
+  await third.enter("s", { parent: "p#parent" });
+  await third.end();
+  expect([second.sent, third.sent]).toEqual([["start p#parent"], ["end p#parent"]]);
+});
+
+test("a cut-off session taken over with attention off ends nothing before it ends", async () => {
+  const source = instance(), fork = instance(), next = instance();
+  await source.enter("s"); await source.attention.startParent(JOB, "p#ticket", "/w");
+  fork.attention.takeOver(over(source.attention.handOver(true)));
+  const held = fork.hold(), entering = fork.enter("f", { parent: "p#parent" });
+  await held.reached;
+  next.attention.takeOver(over(fork.attention.handOver(true)));
+  held.release(); await entering;
+  next.attention.use(undefined);
+  await next.enter("f", { parent: "p#parent" });
+  expect(next.sent).toEqual([]);
+  await next.end();
+  expect(next.sent).toEqual(["end p#ticket"]);
+});
+
+test("the host marker a cut-off session published is withdrawn at the end, though the next instance's own start fails", async () => {
+  const env = new Map<string, string>(), old = instance(env), next = instance(env);
+  const refs = { ref: "p#ref", hostRef: "p#ref", parent: "p#parent" };
+  let parentRead = () => {};
+  const reading = new Promise<void>(resolve => { parentRead = resolve; }), open = Promise.withResolvers<void>();
+  const entering = old.attention.enter(JOB, { id: "s", cwd: "/w", hostCwd: "/w", ...refs }, async () => { parentRead(); await open.promise; return "skipped"; });
+  await reading;
+  expect([...env.keys()]).toEqual(["KATA_ATTENTION_HOST"]);
+  next.attention.takeOver(over(old.attention.handOver(true)));
+  open.resolve(); await entering;
+  next.fails();
+  await next.enter("s", refs);
+  await next.end();
+  expect([...env.keys()]).toEqual([]);
 });
 
 test("a session whose starts were made goes on after a reload without another start", async () => {
