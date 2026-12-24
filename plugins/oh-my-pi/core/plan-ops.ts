@@ -9,7 +9,7 @@ import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
-import { digest, SESSION_ENDED, endedParentAttention, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, oursToChange, SESSION_PARENT_LABEL, sessionParentKeys, standingQuestion, waitFlag, wroteMarks, TITLE_MAX, type Binding, type Change, type KataIssue, type OwnedOptions, type Task, type Wait, type Who } from "./model";
+import { waitRecord, digest, SESSION_ENDED, endedParentAttention, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, oursToChange, SESSION_PARENT_LABEL, sessionParentKeys, standingQuestion, waitFlag, wroteMarks, TITLE_MAX, type Binding, type Change, type KataIssue, type OwnedOptions, type Task, type Wait, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
 import { hasRef, projectOf, type Reading } from "./refs";
 import { WORKING, type Status } from "./status";
@@ -192,6 +192,9 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// A wait written again from its record moves `work.pr_url` only from what that record replaced.
 	async function writeWait(job: Job, ref: string, cwd: string, decision: KataIssue, { was, ...wait }: Wait, quiet = false, status?: "blocked" | "completed"): Promise<KataIssue> {
 		const flag = waitFlag(wait.kind), record = (value: Wait) => work(job, ref, META.wait, JSON.stringify(value), cwd, decision);
+		// The same block again, as a host's resent list asks for it: a text somebody wrote over it since stays.
+		const written = waitRecord(decision.metadata ?? {});
+		if (status === "blocked" && written && !written.was && written.message === wait.message && decision.metadata?.[META.attention] === flag) return decision;
 		decision = await keepText(job, ref, cwd, decision);
 		const meta = decision.metadata ?? {}, held = meta[META.attention], message = meta[META.attentionMsg];
 		const url = typeof meta[META.prUrl] === "string" ? meta[META.prUrl] as string : undefined;

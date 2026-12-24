@@ -9884,6 +9884,9 @@ function createPlanOps(d) {
   }
   async function writeWait(job, ref, cwd, decision, { was, ...wait }, quiet = false, status) {
     const flag = waitFlag(wait.kind), record = (value) => work(job, ref, META.wait, JSON.stringify(value), cwd, decision);
+    const written = waitRecord(decision.metadata ?? {});
+    if (status === "blocked" && written && !written.was && written.message === wait.message && decision.metadata?.[META.attention] === flag)
+      return decision;
     decision = await keepText(job, ref, cwd, decision);
     const meta = decision.metadata ?? {}, held = meta[META.attention], message = meta[META.attentionMsg];
     const url = typeof meta[META.prUrl] === "string" ? meta[META.prUrl] : undefined;
