@@ -17,6 +17,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A project name from `.kata.toml` is used as written when a ref can carry it, letters outside Latin included. Under `KATA_DEFAULT_PROJECT`, a folder or repository name that would lose letters in its label, or has none, gets a short digest (`café` was `caf`, now `caf-1a2b3c4d`), so a filter on the old label misses new plans. Thanks to @salmonumbrella ([#792](https://github.com/Dangerboi/kata-plugin/issues/792)).
 - Claiming another issue once the plan is finished moves the plan there, in the same session. While something is open, waits on a pull request or runs in a subagent, the plan stays and the agent is told what keeps it. Thanks to @salmonumbrella ([#758](https://github.com/Dangerboi/kata-plugin/issues/758), [#759](https://github.com/Dangerboi/kata-plugin/issues/759), [#496](https://github.com/Dangerboi/kata-plugin/issues/496)).
 - An item that somebody else owns stays in the plan with its owner's name, out of the reminders and automatic starts. The agent can start others, may leave it out of its list, and is not told to close it. The plan's parent stays open until it is closed, and such an item does not keep the plan from moving on. Thanks to @salmonumbrella ([#743](https://github.com/Dangerboi/kata-plugin/issues/743), [#812](https://github.com/Dangerboi/kata-plugin/issues/812)).
+- The reminder tells ticket steps apart and says to leave their ticket open for its review. Thanks to @salmonumbrella ([#533](https://github.com/Dangerboi/kata-plugin/issues/533)).
 
 ### Fixed
 
@@ -56,6 +57,15 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - An item a subagent handed back starts again only once the list has sent it as pending and then in progress, also after a restart. Thanks to @salmonumbrella ([#591](https://github.com/Dangerboi/kata-plugin/issues/591), [#727](https://github.com/Dangerboi/kata-plugin/issues/727)).
 - A ticket that cannot be used is named with the reason, and the other items of the list are written. Thanks to @salmonumbrella ([#785](https://github.com/Dangerboi/kata-plugin/issues/785)).
 - An item whose pull request is not merged yet can be sent as completed and then waits for the merge. Thanks to @salmonumbrella ([#740](https://github.com/Dangerboi/kata-plugin/issues/740)).
+- An automatic plan parent with somebody's open question stays open, and one the plugin closes no longer asks for a person. Thanks to @salmonumbrella ([#570](https://github.com/Dangerboi/kata-plugin/issues/570), [#751](https://github.com/Dangerboi/kata-plugin/issues/751)).
+- A task that waited on a pull request keeps no mark of it once it is dropped or closed. Thanks to @salmonumbrella ([#509](https://github.com/Dangerboi/kata-plugin/issues/509)).
+- A new step on a ticket whose status reads completed sets it back to pending. Thanks to @salmonumbrella ([#528](https://github.com/Dangerboi/kata-plugin/issues/528)).
+- The reminder to go on working leaves out items that wait for a person's answer. Thanks to @salmonumbrella ([#522](https://github.com/Dangerboi/kata-plugin/issues/522)).
+- Sending a ticket step back to pending no longer claims a ticket nobody holds. Thanks to @salmonumbrella ([#540](https://github.com/Dangerboi/kata-plugin/issues/540)).
+- The result of `kata claim --ttl` says when the plugin removes the expiry. Thanks to @salmonumbrella ([#543](https://github.com/Dangerboi/kata-plugin/issues/543)).
+- The agent is told once when a pull request a task waits on was closed without merging, whether GitHub or Kata's `work.pr_state` says so. Thanks to @salmonumbrella ([#532](https://github.com/Dangerboi/kata-plugin/issues/532), [#605](https://github.com/Dangerboi/kata-plugin/issues/605)).
+- Every pull request that tasks wait on is checked over successive session starts, not only the first ten. Thanks to @salmonumbrella ([#553](https://github.com/Dangerboi/kata-plugin/issues/553)).
+- Replacing or removing `work.pr_url` updates what the task says it waits for. Thanks to @salmonumbrella ([#524](https://github.com/Dangerboi/kata-plugin/issues/524)).
 
 #### Delegates
 
@@ -83,6 +93,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A reread that failed after a reset, a deletion or a restore is tried again, and an update that arrived earlier no longer overwrites a newer read. Thanks to @salmonumbrella ([#611](https://github.com/Dangerboi/kata-plugin/issues/611), [#658](https://github.com/Dangerboi/kata-plugin/issues/658)).
 - With the live inbox off, a request enters the conversation once instead of at every step. Thanks to @salmonumbrella ([#728](https://github.com/Dangerboi/kata-plugin/issues/728)).
 - The suggested `kata notify` command works when the user name has a space. Thanks to @salmonumbrella ([#804](https://github.com/Dangerboi/kata-plugin/issues/804)).
+- A `needs-human` or `stuck` mark that a person or another tool set or edited stays through start, block, done, drop, resume and the session's end. The agent is told that the question stands. Thanks to @salmonumbrella ([#529](https://github.com/Dangerboi/kata-plugin/issues/529), [#564](https://github.com/Dangerboi/kata-plugin/issues/564)).
 
 #### Repository content
 

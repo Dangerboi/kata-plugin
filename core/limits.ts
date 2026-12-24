@@ -124,6 +124,10 @@ export const LIMITS = {
 	parkedPrSweepMs: 60_000,
 	parkedPrViewMs: 10_000,
 	parkedPrMax: 10,
+	// A `gh` call given less is not made: it would be cut off and yet count as asked.
+	parkedPrMinViewMs: 1_000,
+	// The same check in a host whose process ends with the event: the start waits for it inside the hook's own deadline.
+	parkedPrHookMs: 3_000,
 	// Kata takes a comment of up to 1 MiB per request (its HTTP default), and JSON spends at most 6 bytes on one UTF-16 unit, so 160,000 characters always fit; a longer report is cut rather than refused and lost.
 	reportChars: 160_000,
 	// The Workflow run plug-in's cap on plan items and child issues made for one run.

@@ -110,3 +110,13 @@ test("an MCP create of the lead teaches its issue: a commit message naming the n
   expect((await commit(id)).deny).toContain(id);
   expect((await commit("zzzz")).deny).toBeUndefined();
 });
+
+test("an MCP claim with a ttl is told that its expiry is gone", async () => {
+  const h = host();
+  await h.start();
+  const ticket = await issue("MCP ttl told");
+  await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`] });
+  const claimed = await mcp.call("claim", { ref: ticket, ttl_seconds: 120 });
+  const result = await call(h, "mcp__kata__kata_claim", { ref: ticket, ttl_seconds: 120 }, { result: claimed.structuredContent });
+  expect((result.context ?? []).join("\n")).toContain("removed the ttl expiry of your claim on");
+});

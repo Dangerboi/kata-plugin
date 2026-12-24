@@ -1,6 +1,6 @@
 // Generated from core/list-diff.ts; edit there.
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
-import { proofProblem, citedClose, docbankSelector, parkedPr, waitingOnReviewReason } from "./model";
+import { proofProblem, citedClose, docbankSelector, waitingOnReviewReason, parkedPrs, waitedPrs } from "./model";
 import { isStructuredRef } from "./refs";
 import { messageOf } from "./platform";
 import { OPEN, type Status } from "./status";
@@ -68,26 +68,28 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (cited && ticket) { problems.push(`"${item.content}": ${ticketDropCitedLine(ticket.ref!, cited, cited.ref)}`); return; }
 		for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
 	};
-	// The PR a blocked item's evidence cites; false: its `pr:` entries are malformed, which is a problem of the list.
-	const citedPr = (item: ListItem): string | undefined | false => {
-		try { return parkedPr(item.evidence); }
+	// The PRs a blocked item's evidence cites; false: its `pr:` entries are malformed, which is a problem of the list.
+	const citedPrs = (item: ListItem): string[] | false => {
+		try { return parkedPrs(item.evidence); }
 		catch (error) { problems.push(`"${item.content}": ${messageOf(error)}`); return false; }
 	};
 	// The blocks an item with a blocker asks for. The list reads a blocked task back with the reason the plugin rendered, so that echo changes
 	// nothing by itself; a PR hold reaches every open copy.
 	const block = (item: ListItem, blocker: string, current: PlanItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
-		const pr = citedPr(item);
-		if (pr === false) return;
+		const found = citedPrs(item);
+		if (found === false) return;
+		const pr = found.length ? found : undefined;
 		const cited = item.evidence?.filter(e => e.trim());
 		const blocked = current.status === "blocked", echo = blocked && blocker === (current.blocker || "blocked");
-		const rendered = current.pr ? waitingOnReviewReason(current.pr) : undefined;
+		const rendered = current.pr ? waitingOnReviewReason(waitedPrs(current).join(", ")) : undefined;
 		const reason = rendered && blocker === rendered ? "" : rendered && blocker.startsWith(`${rendered}: `) ? blocker.slice(rendered.length + 2) : blocker;
 		for (const copy of copies) {
-			const on = pr ?? copy.pr;
-			const changed = !echo && copy.blocker !== (on ? waitingOnReviewReason(on, reason || undefined) : reason);
-			if (copy.status === "blocked" ? !changed && !(pr && pr !== copy.pr) : !pr && blocked) continue;
-			// A block without the PR would end the wait on it, so a new reason names it again.
-			const evidence = !pr && copy.pr ? [`pr:${copy.pr}`] : cited;
+			const held = copy.pr ? waitedPrs(copy) : undefined, on = pr ?? held;
+			const changed = !echo && copy.blocker !== (on ? waitingOnReviewReason(on.join(", "), reason || undefined) : reason);
+			const moved = !!pr && pr.join(", ") !== held?.join(", ");
+			if (copy.status === "blocked" ? !changed && !moved : !pr && blocked) continue;
+			// A block without the PRs would end the wait on them, so a new reason names them again.
+			const evidence = !pr && held ? held.map(url => `pr:${url}`) : cited;
 			for (const task of names(item, [copy], all)) blocks.push({ op: "block", task, reason, ...(evidence?.length ? { evidence } : {}) });
 		}
 	};

@@ -460,3 +460,59 @@ test("a claim after every task left the plan moves it to the claimed issue", asy
   expect((await app.call({ op: "append", items: ["Pi next task"] })).isError).toBeFalsy();
   expect((await show(other)).children.map((c: any) => c.title)).toEqual(["Pi next task"]);
 });
+
+test("pi's stop reminder leaves out what asks for a person and tells a ticket action apart", async () => {
+  const app = await start();
+  const t = await issue("Ticket under review");
+  await app.call({ op: "init", items: ["Sign off", `pitest#${t}: review step`] });
+  const ref = /Sign off \((pitest#\w+)\)/.exec((await app.call({ op: "view" })).content[0].text)![1]!;
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  const stop = () => app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  const reminder = (await stop()).entries[0].content;
+  expect(reminder).not.toContain("Sign off");
+  expect(reminder).toContain("pending, ticket action");
+  expect(reminder).toContain("leave its ticket for review");
+  expect(reminder).not.toContain("done with evidence");
+  await kata(["meta", "set", `pitest#${t}`, "work.attention", "needs-human", "--json"]);
+  await app.event("tool_result", { toolName: "read", isError: false });
+  expect(await stop()).toBeUndefined();
+});
+
+test("a ticket item sent back to pending does not claim a ticket somebody released", async () => {
+  const app = await start();
+  const t = await issue("Released ticket");
+  const item = `pitest#${t}: paused step`;
+  await app.call({ op: "init", items: [item] });
+  await app.call({ op: "block", task: item, reason: "Waiting on a vendor reply" });
+  await kata(["unassign", `pitest#${t}`, "--json"]);
+  const unblocked = await app.call({ op: "unblock", task: item });
+  expect(unblocked.isError).toBeUndefined();
+  const after = (await show(t)).issue;
+  expect(after.owner ?? null).toBeNull();
+  expect(after.metadata["todo.status"]).toBe("pending");
+});
+
+test("a resumed session takes back Kata's session-end flag and still reminds of the ticket", async () => {
+  const app = await start();
+  const t = await issue("Ticket left open");
+  await app.call({ op: "init", items: [`pitest#${t}: left step`] });
+  // Kata flags only a claimed ticket, and init claims none.
+  await app.call({ op: "start", task: `pitest#${t}: left step` });
+  await kata(["meta", "set", `pitest#${t}`, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", `pitest#${t}`, "work.attention_msg", "session ended without hand-off", "--json"]);
+  const resumed = await start({ sid: app.sid, entries: copy(app.entries) });
+  // The start does not wait for the clear, which is two writes.
+  await eventually(async () => (await show(t)).issue.metadata["work.attention_msg"], undefined);
+  expect((await show(t)).issue.metadata["work.attention"]).toBe("ok");
+  const stopped = await resumed.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  expect(stopped.entries[0].content).toContain("left step");
+});
+
+test("a ticket step waiting on a PR does not silence the ticket's other step", async () => {
+  const app = await start();
+  const t = await issue("Two step ticket");
+  await app.call({ op: "init", items: [`pitest#${t}: implement it`, `pitest#${t}: write docs`] });
+  await app.call({ op: "block", task: `pitest#${t}: implement it`, evidence: ["pr:https://github.com/o/r/pull/7"] });
+  const stopped = await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  expect(stopped.entries[0].content).toContain("write docs");
+});

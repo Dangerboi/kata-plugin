@@ -101,6 +101,8 @@ export interface DelegateRecord {
 	binding?: Binding;
 	error?: string;
 	restore?: Restore;
+	// The flag its own shell commands set on its issue: a later run of this agent takes it off, as it does the hand back's.
+	leftFlag?: { attention?: string; message?: string };
 	ranTool?: boolean;
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
@@ -165,7 +167,7 @@ export type Resemblance = { title: string; ref?: string };
 // What a host that moves records between threads or processes needs of one: where it belongs and how far it got.
 // `ended`: it exited and does not idle, so it runs again only when woken; `settled`: its exit is settled and nothing more is written to it;
 // `left`: the tickets its agent marked done without being assigned them (see `Delegates.noteLeftTicket`).
-export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; left: readonly { ref: string; content: string; delegateTold?: true }[] } {
+export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; left: readonly { ref: string; content: string; delegateTold?: true }[]; flag?: { ref: string; attention?: string; message?: string } } {
 	const r = stored as DelegateRecord;
-	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [] };
+	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [], ...(r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {}) };
 }

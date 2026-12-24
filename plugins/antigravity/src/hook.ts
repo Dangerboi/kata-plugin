@@ -182,14 +182,16 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			host: { exec: (...args) => released ? Promise.reject(new Error("the session lock was released")) : execKata(...args) },
 			save: async entries => { state.entries = entries; },
 			settings,
-			options: { mirror: true, wholeList: true, wording: WORDING },
+			options: { perEventProcess: true, mirror: true, wholeList: true, wording: WORDING },
 			pendingKeepMs: Number.POSITIVE_INFINITY,
 		});
 		const { root } = file;
 		const ctx = file.contextOf({ cwd: cwdOf(event), id, ...(child ? { delegate: child } : {}) });
 		const core = child ? root.delegate(child) : root;
 		const wait = claim.startWait ? claim.startWait(core) : LIMITS.fileStartWaitAntigravityMs;
-		if (wait !== null) await core.session.start(ctx, { wait }).catch(file.debug);
+		// agy sends no SessionStart, so a conversation opens at its lead's first event and the first after an idle gap.
+		const opening = !child && !claim.startWait && (state.seen === undefined || claim.now() - state.seen > RESUME_GAP_MS);
+		if (wait !== null) await core.session.start(ctx, { wait, ...opening ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, deadline - claim.now() - 3_000) } : {} }).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later. A drain is no event of the lead's.
 		const now = claim.now();
 		const drain = !!claim.startWait;

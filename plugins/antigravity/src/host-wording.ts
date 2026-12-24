@@ -23,6 +23,7 @@ export const WORDING: ToolWording = {
 		doneAgain: "Then mark the task.md item [x] again.",
 		unresolved: `Keep the item in task.md or replace it with an open ticket of yours; close an existing issue with \`${wontfixCommand("<ref>")}\` before rewording it.`,
 		reminderNext: `Continue working, keep the items in task.md, close with ${closeCommand("<ref>")}, or close with \`${wontfixCommand("<ref>")}\`. To record a wait, comment on the issue with kata comment <ref> --body-stdin.`,
+		reminderTicket: "Ticket action: finish it and mark its task.md item [x]; the ticket stays open for its review, so do not close it.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining items in task.md unticked and stop.",
 		tasks: "task.md items",
 		nextCall: "task.md write",

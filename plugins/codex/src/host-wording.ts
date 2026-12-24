@@ -31,6 +31,7 @@ export const wordingFor = (trackFree: () => boolean): ToolWording => ({
 		doneAgain: "Then call update_plan again.",
 		unresolved: `Keep the step in the list or replace it with an open ticket of yours; close an existing issue with ${wontfixCommand("<ref>")} before rewording it.`,
 		reminderNext: `Continue working, keep the steps in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}.`,
+		reminderTicket: "Ticket action: finish it and send its step completed; the ticket stays open for its review, so do not close it.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining steps in the list and stop.",
 		tasks: "plan steps",
 		nextCall: "update_plan call",

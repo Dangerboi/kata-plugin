@@ -25,7 +25,7 @@ export const SCHEMA: Shape = {
 					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters).` },
 					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
 					reason: { type: "string", description: "cancelled: why." },
-					blocker: { type: "string", description: "in_progress: what the item is waiting on; with `evidence` [\"pr:<url>\"] it is the review of that PR." },
+					blocker: { type: "string", description: "in_progress: what the item is waiting on; with `evidence` [\"pr:<url>\"] (one per PR) it is the review of that PR." },
 				},
 				required: ["content", "status"],
 			},

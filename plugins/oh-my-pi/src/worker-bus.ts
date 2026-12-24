@@ -8,7 +8,7 @@ import type { Known } from "../core/ref-learning";
 import type { HostDelegates } from "../core/core-api";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
-export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket">;
+export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet">;
 
 export const onWorker = !isMainThread;
 
@@ -168,7 +168,8 @@ type Wire =
 	| { kind: "refsAsk"; req: string; key: string }
 	| { kind: "refsAnswer"; req: string; known?: Known }
 	| { kind: "ranTool"; key: string; id: string }
-	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string; delegateTold?: true }[] };
+	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string; delegateTold?: true }[] }
+	| { kind: "leftFlag"; key: string; id: string; flag: { ref: string; attention?: string; message?: string } };
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
 channel.unref();
 
@@ -203,7 +204,8 @@ export const records = {
 		for (const arrived of arrivals.get(sessionId) ?? []) arrived();
 		arrivals.delete(sessionId);
 		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
-		const { left } = describe(record);
+		const { left, flag } = describe(record);
+		if (!isMainThread && flag) channel.postMessage({ kind: "leftFlag", key: sessionId, id: record.id, flag } satisfies Wire);
 		if (!isMainThread && left.length) channel.postMessage({ kind: "doneTickets", key: sessionId, id: record.id, doneTickets: left } satisfies Wire);
 	},
 };
@@ -271,6 +273,11 @@ async function answerWorker(message: Wire) {
 	const lead = leads.get(describe(record).leadSessionId);
 	if (message.kind === "doneTickets") {
 		for (const ticket of message.doneTickets) lead?.noteLeftTicket(record, ticket.ref, ticket.content, ticket.delegateTold);
+		return;
+	}
+	if (message.kind === "leftFlag") {
+		const { ref, ...flag } = message.flag;
+		for (const key of ["attention", "message"] as const) if (flag[key] !== undefined) lead?.noteFlagSet(undefined, record.id, { ref, key, value: flag[key] });
 		return;
 	}
 	if (message.kind === "ranTool") await lead?.used(record);

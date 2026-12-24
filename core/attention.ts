@@ -36,7 +36,9 @@ interface AttentionDeps {
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
-type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> };
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean };
+// A session's attention as one instance of the plugin hands it to the next in the same process.
+export type KeptAttention = Session;
 
 // One `attention-native` call for a host that writes the configured ref's attention from its own events, as Kata's hook would, rather than through `createAttention`. Kata keys the attention
 // owner on the harness, a launch generation and `session`: `hostPid` names the host process for a plugin that runs inside it (Kata then reads its start time, as its in-process adapters do);
@@ -133,15 +135,28 @@ export function createAttention(deps: AttentionDeps) {
 		use(next: string | undefined, ownsRef = false) { harness = next; hookOwnsRef = ownsRef; },
 
 		async enter(job: Job, next: AttentionStart, startParent: () => Promise<ParentStart>): Promise<void> {
-			const previous = current;
-			if (previous?.id === next.id) return;
+			let previous = current;
+			// The same session after a reload: it goes on as it is.
+			if (previous?.id === next.id) { previous.kept = false; return; }
+			// A fork ends nothing: it takes what the source attends, and ends it with its own.
+			const kept = previous?.kept ? previous.attended : undefined;
+			// The source's own start on its ref is ended too, by the fork: nothing else is left that would.
+			if (kept && previous?.ref && previous.guard && previous.harness) {
+				const { ref, cwd, guard: { show, owner, teammates }, id } = previous;
+				const held = kept.get(ref) ?? { cwd, sessions: new Set<string>(), guard: { show, owner, teammate: teammates[0]!, lead: id }, harness: previous.harness };
+				held.sessions.add(id);
+				kept.set(ref, held);
+			}
+			if (kept) previous = undefined;
 			if (previous) { departing = previous; await run(job, "end", previous); previous.guard = undefined; }
 			if (!harness) {
+				const forked = current;
 				current = undefined;
+				if (kept && forked) await endAttended(job, forked);
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
-			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map(), starting: new Map() };
+			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: kept ?? new Map(), starting: new Map() };
 			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
 			for (const ref of marked) starting(session, ref, 1);
 			await run(job, "start", session);
@@ -195,6 +210,16 @@ export function createAttention(deps: AttentionDeps) {
 			const held = current;
 			if (held) { detach(held); if (!held.starting.size) current = undefined; }
 		},
+
+		// Nothing ends: the next instance takes the session as it is (`takeOver`).
+		handOver(): KeptAttention | undefined {
+			const session = current;
+			current = undefined;
+			if (session) session.kept = true;
+			return session;
+		},
+
+		takeOver(session: KeptAttention) { current = session; },
 
 		release(): (job: Job) => Promise<void> {
 			const session = current;

@@ -128,6 +128,19 @@ test("a parked task that omp's list sets back to pending is unparked in Kata", a
   expect(shown.metadata["work.attention"]).toBe("ok");
 });
 
+test("unparking a task keeps a question a person put over its wait", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
+  await kata(["meta", "set", child, "work.attention_msg", "Which API do I keep?", "--json"]);
+  const list = app.list();
+  list[0]!.tasks.find(t => t.content === "Ship feature")!.status = "pending";
+  await app.edit(list);
+  expect((await issueOf(child)).metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" });
+});
+
 test("a parked task parks again on a new PR after start and done", async () => {
   const PR2 = "https://github.com/o/r/pull/10";
   const app = host(); await app.event("session_start");

@@ -1,5 +1,5 @@
 // What a host sees of the engine: the plan, the prompt, the lead and the answers of one `todo` call, and the `KataCore` a host drives them through.
-import type { AttentionDecision, NativeAttention } from "./attention";
+import type { AttentionDecision, KeptAttention, NativeAttention } from "./attention";
 import type { AgentHook, AgentHooks } from "./agent-hook";
 import type { Delegates } from "./delegates";
 import type { HostContext } from "./host-types";
@@ -22,14 +22,16 @@ export type Lead = { parent?: string; workspace: string; label?: string; settled
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); `leave` is given the tasks this session leaves for it, before the bounded work, and the host hands them to the fork's `session.start` as `source`.
 // `delegate` (of `end`): the session is a delegate's own: its audit runs on the shorter delegate budget, then `settle` (the host's report and exit of the delegate) runs inside that budget.
 // `quiet`: a reload that only stops the timers and saves nothing new: no Kata call is started (the host's cleanup ran out of time).
-export type ShutdownReason = { kind: "end"; delegate?: { settle(): Promise<void> } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean };
+// `keepAttention`: the host goes on in a new instance of the plugin in this process (pi's /reload and /fork), so no attention ends:
+// what the session attends is handed to it, for that instance's start (`StartOptions.attended`) to end when it ends.
+export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean }) & { keepAttention?(kept: KeptAttention): void };
 export type Leaving = { session: string; workspace: string; parent: string; refs: string[] };
 export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string };
 // The plan as todo results and the widget hand it to the host. `ref` is the task's issue or named ticket.
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string; delegated?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; prs?: string[]; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string; delegated?: true }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did
@@ -51,12 +53,16 @@ export interface StartOptions {
 	forked?: boolean;
 	// What the source's shutdown left (its `fork` reason's `leave`), when the fork runs in a new instance; the fork reads the source's tasks from its own plan otherwise.
 	source?: Leaving;
+	// What the instance this one replaces handed over (see `ShutdownReason.keepAttention`).
+	attended?: KeptAttention;
 	// How long the start waits for the bind (default 250 ms; an explicit ref on a host with an attention harness waits for the attention start instead, unless Kata's hook writes that ref's attention).
 	wait?: number;
 	// Who writes this session's attention, decided from a status read that runs beside the start (`harness`: the one Kata's hook is told, undefined: the plugin writes none; `read`: what the status said, for /kata status); no attention starts before it settles.
 	attention?: Promise<AttentionDecision>;
 	// Ids of the delegates whose runs are still going: a resumed lead takes their records back unexited.
 	live?: ReadonlySet<string>;
+	// This start opens a session: check the PRs its tasks wait on, for at most this long. Only a host whose process ends with each event needs to say (see `CoreOptions.perEventProcess`).
+	parkedPrMs?: () => number;
 	// Whether this start continues a session that had a life before this process (a resume, a continuation, a reload): the actors' earlier runs are then unknown and the record stays silent.
 	// false only when the host knows the session starts empty (a new session, a clear). Absent: resumed.
 	resumed?: boolean;
@@ -141,6 +147,8 @@ export interface ToolsApi {
 	// Waits (at most `ms`) until every Kata job queued so far has finished (the adoption of a claim or the tidy of a close that `result` left running past its short bound) and the background work started so far has ended: label commands, verdict, contract and inbox reads, the parked-PR sweep.
 	// For a host whose hook is a process of its own, which saves what the core wrote and ends.
 	idle(ms: number): Promise<void>;
+	// Waits (at most `ms`) for the bind and the parked-PR check it started, and for nothing else.
+	prsChecked(ms: number): Promise<void>;
 	learn(ctx: HostContext, event: ToolResult): Promise<void>;
 	// The one-time line for a claim the lead's shell ran that did not become the plan parent, for a host whose lead may never call todo: why, and how to bind it. Taken like a todo
 	// result's claim line, which then skips it. Undefined when there is none, the host has no way to bind, or the plugin is still looking the claim up.
@@ -233,7 +241,7 @@ export interface RunEngine {
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
 export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "reservedFor" | "markerBinds" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
-	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport">;
+	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport">;
 
 export interface KataCore {
 	shell: HostShell;

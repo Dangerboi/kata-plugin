@@ -1,6 +1,7 @@
 // Generated from core/model.ts; edit there.
-import { handedBackBy } from "./delegate-text";
+import { handedBackBy, isHandBackAttention, isPluginAttention } from "./delegate-text";
 import { isStructuredRef, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY } from "./refs";
+import { LIMITS } from "./limits";
 import { type Status } from "./status";
 import { sha256Hex } from "./sha256";
 
@@ -13,12 +14,12 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `released`: started in Kata but marked by no session (its session released it).
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession). `owner`: who else holds the open item, another actor or a teammate this session may not take over from (see IssueGuard.elsewhere); it has no `holder` then, as no takeover gets past them.
-export type Task = { /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+export type Task = { /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; /** The issue asks for a person (see `asksPerson`). */ asks?: true; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** Every PR it waits on, set only when there are several; the first is `pr` (or `prUrl`). */ prs?: string[]; /** A ticket item's: the PR URLs and wait messages the plugin has written on its ticket for any of its items. */ wrote?: string[]; /** The issue's `work.pr_state` while the task waits on a PR: what some tool recorded, read for notices only. */ prState?: "merged" | "closed"; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
-export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; pr?: string };
+export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; prs?: string[] };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
 export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
@@ -41,9 +42,13 @@ export function proofProblem(change: { message?: string; evidence?: string[] }, 
 }
 // The message Kata's claim-expiry sweep writes to `work.attention_msg` beside `work.attention: needs-human`.
 export const CLAIM_EXPIRED = "claim expired without hand-off";
+// What Kata's attention end writes there when a session ends on an issue still `ok`.
+export const SESSION_ENDED = "session ended without hand-off";
 // An issue carrying the sweep's mark, owned or not; claimed again, it is still marked until recovered.
 export const sweepMarked = (issue: KataIssue) => issue.metadata?.[META.attention] === "needs-human" && issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED;
 export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
+// Whether the issue waits on a person's question. A flag the plugin or Kata wrote (a hand back, a PR wait, a session's end, an expired claim) leaves the work the session's.
+export const asksPerson = (meta: Record<string, unknown>): boolean => meta[META.attention] === "needs-human" && !oursToChange(meta);
 export const TITLE_MAX = 120;
 // The title older plugin versions gave an automatic parent no message, name or task could title (any case of `tasks`).
 export const OLD_FALLBACK_TITLE = /^Todo plan: tasks$/i;
@@ -99,8 +104,9 @@ export type KataShow = { issue: KataIssue; parent?: { qualified_id?: string }; l
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // `teammateOf` spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s.
+// `wait`: the plugin's record of the block or PR wait on an issue (see `Wait`). `prWait`: what an earlier release kept of a PR block; only read.
 // `links`, on a plan task: the phase blockers the plugin linked, by issue uid, which a project rename or a move does not change (see `settledLinks`). `leftOut`, there too: `true` while the submitted plan does not hold it. `phases`, on the plan parent: the phase order last submitted.
-export const META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
+export const META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prState: "work.pr_state", prWait: "todo.pr_wait", wait: "todo.wait", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
@@ -132,12 +138,58 @@ export const hasLabel = (issue: Pick<KataIssue, "labels">, label: string) => (is
 export const waitingOnMerge = (pr: string) => `Waiting on merge of ${pr}`;
 export const waitingOnReviewReason = (pr: string, reason?: string) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
 const isReviewWait = (message: unknown, pr: string): boolean => typeof message === "string" && (message === waitingOnReviewReason(pr) || message.startsWith(`${waitingOnReviewReason(pr)}: `));
-export const wroteReviewWait = (meta: Record<string, unknown>, pr: string): boolean => isReviewWait(meta[META.prWait], pr);
-// Whether the attention message is still the wait the plugin wrote for `pr`, with nothing added. A wait saved without `todo.pr_wait` (an earlier release) is told by its opening.
+// Whether an earlier release's review wait names `pr` first, alone or before others.
+export const wroteReviewWait = (meta: Record<string, unknown>, pr: string): boolean => isReviewWait(meta[META.prWait], pr) || String(meta[META.prWait]).startsWith(`${waitingOnReviewReason(pr)}, `);
+
+// The record of one wait, kept in `todo.wait` from before it is written until whatever ends it. `message`: the `work.attention_msg`
+// it writes; `was`: the flag, message and `work.pr_url` it replaces, present until the issue shows the wait. `old`: the `work.pr_state`
+// found when the PR changed, which therefore speaks of the earlier one.
+export type Wait = { kind: "block" | "review" | "merge"; prs: string[]; reason?: string; message: string; was?: [string, string | null, string?]; old?: string };
+export const waitFlag = (kind: Wait["kind"]) => kind === "block" ? "stuck" : "needs-human";
+export function waitRecord(meta: Record<string, unknown>): Wait | undefined {
+	const value = meta[META.wait];
+	if (typeof value !== "string") return undefined;
+	try {
+		const wait: unknown = JSON.parse(value);
+		return !!wait && typeof wait === "object" && "kind" in wait && "message" in wait && "prs" in wait && Array.isArray(wait.prs) ? wait as Wait : undefined;
+	} catch { return undefined; }
+}
+// The wait the issue shows or records: the record, else the PR wait an earlier release wrote.
+export function waitOf(meta: Record<string, unknown>): Wait | undefined {
+	const record = waitRecord(meta), message = meta[META.attentionMsg];
+	if (meta[META.attention] !== "needs-human" || typeof message !== "string" || record?.message === message || record?.was) return record;
+	const kind = message.startsWith(waitingOnMerge("")) ? "merge" : message === meta[META.prWait] && message.startsWith(waitingOnReviewReason("")) ? "review" : undefined;
+	if (!kind) return record;
+	const rest = message.slice((kind === "merge" ? waitingOnMerge("") : waitingOnReviewReason("")).length);
+	const at = kind === "merge" ? -1 : rest.indexOf(": ");
+	const prs = (at < 0 ? rest : rest.slice(0, at)).split(", ");
+	return prs.every(httpsUrl) ? { kind, prs, message, ...(at < 0 ? {} : { reason: rest.slice(at + 2) }) } : record;
+}
+// Whether the attention message is still the wait the plugin wrote for `pr`, with nothing added. A wait on several PRs names them all, `a, b`, and `pr` is that
+// whole list: a wait that names more or fewer is another one. A wait an earlier release saved without `todo.pr_wait` is told by its opening.
 export function isPrWaitMessage(meta: Record<string, unknown>, pr: string): boolean {
 	const message = meta[META.attentionMsg];
 	if (message === waitingOnMerge(pr)) return true;
-	return wroteReviewWait(meta, pr) ? message === meta[META.prWait] : isReviewWait(message, pr);
+	const record = waitRecord(meta);
+	// The record before the earlier release's key, which a write cut short may leave beside a newer wait.
+	if (record && message === record.message) return record.kind !== "block" && record.prs.join(", ") === pr;
+	if (isReviewWait(meta[META.prWait], pr)) return message === meta[META.prWait];
+	return !record && isReviewWait(message, pr);
+}
+// Every PR the issue waits on: `work.pr_url`, then the rest of the recorded ones.
+export function waitPrs(meta: Record<string, unknown>): string[] {
+	const url = httpsUrl(meta[META.prUrl]);
+	if (!url) return [];
+	const prs = waitRecord(meta)?.prs;
+	// A record an earlier release blocked over: its own wait names `url` alone.
+	if (prs?.[0] !== url || isReviewWait(meta[META.attentionMsg], url)) return [url];
+	return [url, ...prs.slice(1).filter(other => other !== url && !!httpsUrl(other))];
+}
+// The plugin's wait on `meta` whose first PR is no longer `work.pr_url`: that was changed or removed.
+export function staleWait(meta: Record<string, unknown>): Wait | undefined {
+	const wait = waitOf(meta);
+	if (!wait || wait.kind === "block" || meta[META.attention] !== "needs-human" || meta[META.attentionMsg] !== wait.message) return undefined;
+	return wait.prs[0] === httpsUrl(meta[META.prUrl]) ? undefined : wait;
 }
 // Whether the message still begins with the wait the plugin wrote, whatever was added after it.
 export function opensAsPrWait(meta: Record<string, unknown>): boolean {
@@ -146,22 +198,76 @@ export function opensAsPrWait(meta: Record<string, unknown>): boolean {
 }
 export function ownPrWait(meta: Record<string, unknown>): boolean {
 	const url = httpsUrl(meta[META.prUrl]);
-	return meta[META.attention] === "needs-human" && url !== undefined && isPrWaitMessage(meta, url);
+	if (meta[META.attention] !== "needs-human" || url === undefined) return false;
+	// A ticket keeps its items' lists in the session record, so an earlier item's wait on several is told by the record's own message.
+	return isPrWaitMessage(meta, waitPrs(meta).join(", ")) || (meta[META.attentionMsg] === meta[META.prWait] && wroteReviewWait(meta, url));
 }
-// A `work.pr_url` alone, which the agent's own `kata meta set` may have written, parks nothing.
+// A done task still waiting on its PR's merge: the park's own wait, one recorded behind somebody's question, or one whose
+// `work.pr_url` was set to no https URL, which stays a wait until it is set right.
+export function mergeWaiting(meta: Record<string, unknown>): boolean {
+	const record = waitRecord(meta), url = httpsUrl(meta[META.prUrl]);
+	return ownPrWait(meta) || (!!url && !!record?.was && record.kind === "merge" && record.prs[0] === url) || (!!meta[META.prUrl] && !url && staleWait(meta)?.kind === "merge");
+}
+// What `work.pr_state` says of the PR the issue waits on now: not what was recorded before that PR changed.
+export function recordedPrState(meta: Record<string, unknown>): "merged" | "closed" | undefined {
+	const state = meta[META.prState];
+	return (state === "merged" || state === "closed") && state !== waitRecord(meta)?.old && !staleWait(meta) ? state : undefined;
+}
+// `work.attention_msg` of an automatic parent the session ended on with open tasks.
+export const endedParentAttention = "session ended with tasks still open";
+
+// Whether the plugin (or Kata, at a claim's expiry or a session's end) wrote `work.attention` and its message as they read, or nothing is there.
+export function wroteMarks(meta: Record<string, unknown>): boolean {
+	const flag = meta[META.attention], message = meta[META.attentionMsg];
+	const cleared = flag === undefined || flag === "ok";
+	if (message === undefined) return cleared;
+	if (typeof message !== "string") return false;
+	const record = waitRecord(meta);
+	if (record) {
+		const recorded = message === record.message, replaced = !!record.was && message === record.was[1];
+		if (cleared ? recorded || replaced : (flag === waitFlag(record.kind) && recorded) || (flag === record.was?.[0] && (recorded || replaced))) return true;
+	}
+	if (isPluginAttention(message) && !isHandBackAttention(message)) return cleared || flag === "stuck";
+	if (!cleared && flag !== "needs-human") return false;
+	const url = httpsUrl(meta[META.prUrl]), merge = waitingOnMerge("");
+	return message === meta[META.prWait] || message === endedParentAttention || message === CLAIM_EXPIRED || message === SESSION_ENDED || isHandBackAttention(message)
+		|| (message.startsWith(merge) && HTTPS_URL.test(message.slice(merge.length)))
+		|| (url !== undefined && isPrWaitMessage(meta, url));
+}
+// Whether `work.attention` and its message are the plugin's to overwrite or clear: it wrote them and nobody changed them since, or
+// they are the `stuck` of a blocked task, whose text is kept in a comment when the plugin did not write it. Anything else is a person's or another tool's.
+export const oursToChange = (meta: Record<string, unknown>): boolean => (meta[META.attention] === "stuck" && meta[META.status] === "blocked") || wroteMarks(meta);
+// A `needs-human` or `stuck` somebody else put there: the plugin never overwrites or clears it.
+export const standingQuestion = (meta: Record<string, unknown>): boolean => (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") && !oursToChange(meta);
+// The recorded wait to write once nothing of anybody else's is in the way: one the issue has not shown yet (a write cut short, or a
+// question stood over it), or one whose flag was answered or half cleared to `ok` with words left beside it. A flag and message both
+// cleared by hand withdraw a shown wait.
+export function pendingWait(meta: Record<string, unknown>): Wait | undefined {
+	const wait = waitRecord(meta), flag = meta[META.attention], message = meta[META.attentionMsg];
+	if (!wait || standingQuestion(meta)) return undefined;
+	const cleared = flag === undefined || flag === "ok";
+	if (wait.was) return cleared || message === wait.was[1] || message === wait.message ? wait : undefined;
+	return cleared && typeof message === "string" ? wait : undefined;
+}
+// The PR a blocked task waits on. A `work.pr_url` alone, which the agent's own `kata meta set` may have written, parks nothing.
 const parkedOn = (meta: Record<string, unknown>): string | undefined => {
-	const url = meta[META.prUrl];
-	return meta[META.attention] === "needs-human" && typeof url === "string" && url ? url : undefined;
+	const url = httpsUrl(meta[META.prUrl]), wait = waitRecord(meta);
+	if (!url) return undefined;
+	if (wait && meta[META.attentionMsg] === wait.message) return wait.kind === "block" ? undefined : url;
+	// A wait recorded behind somebody's question is followed all the same.
+	return (!!wait?.was && wait.kind !== "block" && wait.prs[0] === url) || meta[META.attention] === "needs-human" ? url : undefined;
 };
-// What a block's `evidence` names as the PR the task waits on: the one `pr:<https URL>` entry (a space after `pr:` is dropped), undefined when there is none; other kinds are ignored.
+// What a block's `evidence` names as the PRs the task waits on: each `pr:<https URL>` entry (a space after `pr:` is dropped), none when there is no such entry; other kinds are ignored.
 const HTTPS_URL = /^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/;
 const httpsUrl = (value: unknown): string | undefined => typeof value === "string" && HTTPS_URL.test(value) ? value : undefined;
-export function parkedPr(evidence?: readonly string[]): string | undefined {
-	const cited = (evidence ?? []).map(e => e.trim()).filter(e => e.startsWith("pr:")).map(e => e.slice("pr:".length).trim());
-	if (!cited.length) return undefined;
-	if (cited.length !== 1 || !HTTPS_URL.test(cited[0])) throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map(c => `pr:${c}`).join(", ")}); nothing changed.`);
-	return cited[0];
+export function parkedPrs(evidence?: readonly string[]): string[] {
+	const cited = [...new Set((evidence ?? []).map(e => e.trim()).filter(e => e.startsWith("pr:")).map(e => e.slice("pr:".length).trim()))];
+	// One session start must be able to ask about every PR of a task.
+	if (cited.length > LIMITS.parkedPrMax || !cited.every(c => HTTPS_URL.test(c))) throw new Error(`block takes at most ${LIMITS.parkedPrMax} pr:<https URL> entries in evidence (got ${cited.map(c => `pr:${c}`).join(", ")}); nothing changed.`);
+	return cited;
 }
+// The PRs a task waits on, whether blocked on their review or done and waiting on their merge.
+export const waitedPrs = (t: Pick<Task, "pr" | "prs" | "prUrl">): string[] => t.prs ?? [t.pr ?? t.prUrl].filter((url): url is string => !!url);
 
 // A task whose PR is not merged yet, as the plan last read it: marked done and waiting on the merge, or blocked on the review.
 export const waitsOnPr = (t: Pick<Task, "waiting" | "status" | "pr">): boolean => !!t.waiting || (t.status === "blocked" && !!t.pr);
@@ -231,8 +337,9 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 			if (c.status === "closed") status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
 			else status = openTaskStatus(meta[META.status]);
 			// The park's own wait too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
-			const waiting = c.status !== "closed" && meta[META.status] === "completed" && ownPrWait(meta) ? true as const : undefined;
+			const waiting = c.status !== "closed" && meta[META.status] === "completed" && mergeWaiting(meta) ? true as const : undefined;
 			const ref = qualifiedRef(c, parent), owner = rule.owner?.(c, ref);
+			const pr = status === "blocked" ? parkedOn(meta) : undefined, prs = pr || waiting ? waitPrs(meta) : [];
 			return {
 				ref,
 				uid: c.uid,
@@ -250,9 +357,12 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
 				review: hasLabel(c, NEEDS_REVIEW),
 				handedBack: status === "pending" ? handedBackOf(c) : undefined,
+				asks: c.status !== "closed" && asksPerson(meta) || undefined,
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
-				pr: status === "blocked" ? parkedOn(meta) : undefined,
+				pr,
+				prs: prs.length > 1 ? prs : undefined,
+				prState: pr || waiting ? recordedPrState(meta) : undefined,
 				verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
 				prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
 				waiting,

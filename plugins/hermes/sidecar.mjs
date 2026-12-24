@@ -95,6 +95,8 @@ var LIMITS = {
   parkedPrSweepMs: 60000,
   parkedPrViewMs: 1e4,
   parkedPrMax: 10,
+  parkedPrMinViewMs: 1000,
+  parkedPrHookMs: 3000,
   reportChars: 160000,
   workflowItemsPerRun: 250,
   timerMarginMs: 100,
@@ -1071,6 +1073,7 @@ var isHandBackAttention = (text) => typeof text === "string" && HAND_BACK_ATTENT
 var handedBackBy = (text) => typeof text === "string" ? HAND_BACK_ATTENTION.exec(text)?.[1] : undefined;
 var isHandBackNotice = (text) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
 var STRANDED = "'s item has open child issues no agent of its run closes (";
+var isStrandedAttention = (text) => typeof text === "string" && text.includes(STRANDED);
 var failedRunAttention = (name, reason) => `${name} failed: ${reason}`;
 var endedRunAttention = (name) => `${name} ended with the session`;
 var stoppedRunAttention = (name, reason) => `${name} was stopped${reason ? `: ${reason}` : ""}`;
@@ -1229,8 +1232,10 @@ function proofProblem(change, tail) {
     return `a message that, with the evidence and task the plugin adds, reaches ${PROOF_MIN} characters`;
 }
 var CLAIM_EXPIRED = "claim expired without hand-off";
+var SESSION_ENDED = "session ended without hand-off";
 var sweepMarked = (issue) => issue.metadata?.[META.attention] === "needs-human" && issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED;
 var swept = (issue) => !issue.owner && sweepMarked(issue);
+var asksPerson = (meta) => meta[META.attention] === "needs-human" && !oursToChange(meta);
 var TITLE_MAX = 120;
 var OLD_FALLBACK_TITLE = /^Todo plan: tasks$/i;
 var SESSION_PARENT_LABEL = "kata-session-parent";
@@ -1252,7 +1257,7 @@ function ownedBy(issue, guard) {
 var nextRevision = (read) => read.revision + 1;
 var ownWriteLanded = (after, owner, read) => after.owner === owner && after.revision === nextRevision(read);
 var SESSION_KEY = "todo.session";
-var META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" };
+var META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prState: "work.pr_state", prWait: "todo.pr_wait", wait: "todo.wait", teammate: "teammate" };
 var PLAN_LABEL = "kata-plan";
 var isSessionAddress = (address) => /^[^/]+\/[^/]/.test(address);
 var NEEDS_REVIEW = "needs-review";
@@ -1282,12 +1287,56 @@ var hasLabel = (issue, label) => (issue.labels ?? []).some((l) => (typeof l === 
 var waitingOnMerge = (pr) => `Waiting on merge of ${pr}`;
 var waitingOnReviewReason = (pr, reason) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
 var isReviewWait = (message, pr) => typeof message === "string" && (message === waitingOnReviewReason(pr) || message.startsWith(`${waitingOnReviewReason(pr)}: `));
-var wroteReviewWait = (meta, pr) => isReviewWait(meta[META.prWait], pr);
+var wroteReviewWait = (meta, pr) => isReviewWait(meta[META.prWait], pr) || String(meta[META.prWait]).startsWith(`${waitingOnReviewReason(pr)}, `);
+var waitFlag = (kind) => kind === "block" ? "stuck" : "needs-human";
+function waitRecord(meta) {
+  const value = meta[META.wait];
+  if (typeof value !== "string")
+    return;
+  try {
+    const wait = JSON.parse(value);
+    return !!wait && typeof wait === "object" && "kind" in wait && "message" in wait && "prs" in wait && Array.isArray(wait.prs) ? wait : undefined;
+  } catch {
+    return;
+  }
+}
+function waitOf(meta) {
+  const record = waitRecord(meta), message = meta[META.attentionMsg];
+  if (meta[META.attention] !== "needs-human" || typeof message !== "string" || record?.message === message || record?.was)
+    return record;
+  const kind = message.startsWith(waitingOnMerge("")) ? "merge" : message === meta[META.prWait] && message.startsWith(waitingOnReviewReason("")) ? "review" : undefined;
+  if (!kind)
+    return record;
+  const rest = message.slice((kind === "merge" ? waitingOnMerge("") : waitingOnReviewReason("")).length);
+  const at = kind === "merge" ? -1 : rest.indexOf(": ");
+  const prs = (at < 0 ? rest : rest.slice(0, at)).split(", ");
+  return prs.every(httpsUrl) ? { kind, prs, message, ...at < 0 ? {} : { reason: rest.slice(at + 2) } } : record;
+}
 function isPrWaitMessage(meta, pr) {
   const message = meta[META.attentionMsg];
   if (message === waitingOnMerge(pr))
     return true;
-  return wroteReviewWait(meta, pr) ? message === meta[META.prWait] : isReviewWait(message, pr);
+  const record = waitRecord(meta);
+  if (record && message === record.message)
+    return record.kind !== "block" && record.prs.join(", ") === pr;
+  if (isReviewWait(meta[META.prWait], pr))
+    return message === meta[META.prWait];
+  return !record && isReviewWait(message, pr);
+}
+function waitPrs(meta) {
+  const url = httpsUrl(meta[META.prUrl]);
+  if (!url)
+    return [];
+  const prs = waitRecord(meta)?.prs;
+  if (prs?.[0] !== url || isReviewWait(meta[META.attentionMsg], url))
+    return [url];
+  return [url, ...prs.slice(1).filter((other) => other !== url && !!httpsUrl(other))];
+}
+function staleWait(meta) {
+  const wait = waitOf(meta);
+  if (!wait || wait.kind === "block" || meta[META.attention] !== "needs-human" || meta[META.attentionMsg] !== wait.message)
+    return;
+  return wait.prs[0] === httpsUrl(meta[META.prUrl]) ? undefined : wait;
 }
 function opensAsPrWait(meta) {
   const message = meta[META.attentionMsg], pr = httpsUrl(meta[META.prUrl]);
@@ -1295,22 +1344,67 @@ function opensAsPrWait(meta) {
 }
 function ownPrWait(meta) {
   const url = httpsUrl(meta[META.prUrl]);
-  return meta[META.attention] === "needs-human" && url !== undefined && isPrWaitMessage(meta, url);
+  if (meta[META.attention] !== "needs-human" || url === undefined)
+    return false;
+  return isPrWaitMessage(meta, waitPrs(meta).join(", ")) || meta[META.attentionMsg] === meta[META.prWait] && wroteReviewWait(meta, url);
+}
+function mergeWaiting(meta) {
+  const record = waitRecord(meta), url = httpsUrl(meta[META.prUrl]);
+  return ownPrWait(meta) || !!url && !!record?.was && record.kind === "merge" && record.prs[0] === url || !!meta[META.prUrl] && !url && staleWait(meta)?.kind === "merge";
+}
+function recordedPrState(meta) {
+  const state = meta[META.prState];
+  return (state === "merged" || state === "closed") && state !== waitRecord(meta)?.old && !staleWait(meta) ? state : undefined;
+}
+var endedParentAttention = "session ended with tasks still open";
+function wroteMarks(meta) {
+  const flag = meta[META.attention], message = meta[META.attentionMsg];
+  const cleared = flag === undefined || flag === "ok";
+  if (message === undefined)
+    return cleared;
+  if (typeof message !== "string")
+    return false;
+  const record = waitRecord(meta);
+  if (record) {
+    const recorded = message === record.message, replaced = !!record.was && message === record.was[1];
+    if (cleared ? recorded || replaced : flag === waitFlag(record.kind) && recorded || flag === record.was?.[0] && (recorded || replaced))
+      return true;
+  }
+  if (isPluginAttention(message) && !isHandBackAttention(message))
+    return cleared || flag === "stuck";
+  if (!cleared && flag !== "needs-human")
+    return false;
+  const url = httpsUrl(meta[META.prUrl]), merge = waitingOnMerge("");
+  return message === meta[META.prWait] || message === endedParentAttention || message === CLAIM_EXPIRED || message === SESSION_ENDED || isHandBackAttention(message) || message.startsWith(merge) && HTTPS_URL.test(message.slice(merge.length)) || url !== undefined && isPrWaitMessage(meta, url);
+}
+var oursToChange = (meta) => meta[META.attention] === "stuck" && meta[META.status] === "blocked" || wroteMarks(meta);
+var standingQuestion = (meta) => (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") && !oursToChange(meta);
+function pendingWait(meta) {
+  const wait = waitRecord(meta), flag = meta[META.attention], message = meta[META.attentionMsg];
+  if (!wait || standingQuestion(meta))
+    return;
+  const cleared = flag === undefined || flag === "ok";
+  if (wait.was)
+    return cleared || message === wait.was[1] || message === wait.message ? wait : undefined;
+  return cleared && typeof message === "string" ? wait : undefined;
 }
 var parkedOn = (meta) => {
-  const url = meta[META.prUrl];
-  return meta[META.attention] === "needs-human" && typeof url === "string" && url ? url : undefined;
+  const url = httpsUrl(meta[META.prUrl]), wait = waitRecord(meta);
+  if (!url)
+    return;
+  if (wait && meta[META.attentionMsg] === wait.message)
+    return wait.kind === "block" ? undefined : url;
+  return !!wait?.was && wait.kind !== "block" && wait.prs[0] === url || meta[META.attention] === "needs-human" ? url : undefined;
 };
 var HTTPS_URL = /^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/;
 var httpsUrl = (value) => typeof value === "string" && HTTPS_URL.test(value) ? value : undefined;
-function parkedPr(evidence) {
-  const cited = (evidence ?? []).map((e) => e.trim()).filter((e) => e.startsWith("pr:")).map((e) => e.slice("pr:".length).trim());
-  if (!cited.length)
-    return;
-  if (cited.length !== 1 || !HTTPS_URL.test(cited[0]))
-    throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map((c) => `pr:${c}`).join(", ")}); nothing changed.`);
-  return cited[0];
+function parkedPrs(evidence) {
+  const cited = [...new Set((evidence ?? []).map((e) => e.trim()).filter((e) => e.startsWith("pr:")).map((e) => e.slice("pr:".length).trim()))];
+  if (cited.length > LIMITS.parkedPrMax || !cited.every((c) => HTTPS_URL.test(c)))
+    throw new Error(`block takes at most ${LIMITS.parkedPrMax} pr:<https URL> entries in evidence (got ${cited.map((c) => `pr:${c}`).join(", ")}); nothing changed.`);
+  return cited;
 }
+var waitedPrs = (t) => t.prs ?? [t.pr ?? t.prUrl].filter((url) => !!url);
 var waitsOnPr = (t) => !!t.waiting || t.status === "blocked" && !!t.pr;
 function settledLinks(issue, noted) {
   const value = issue?.metadata?.[META.links];
@@ -1377,8 +1471,9 @@ function tasksOf(children, parent, rule) {
       status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
     else
       status = openTaskStatus(meta[META.status]);
-    const waiting = c.status !== "closed" && meta[META.status] === "completed" && ownPrWait(meta) ? true : undefined;
+    const waiting = c.status !== "closed" && meta[META.status] === "completed" && mergeWaiting(meta) ? true : undefined;
     const ref = qualifiedRef(c, parent), owner = rule.owner?.(c, ref);
+    const pr = status === "blocked" ? parkedOn(meta) : undefined, prs = pr || waiting ? waitPrs(meta) : [];
     return {
       ref,
       uid: c.uid,
@@ -1395,9 +1490,12 @@ function tasksOf(children, parent, rule) {
       released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
       review: hasLabel(c, NEEDS_REVIEW),
       handedBack: status === "pending" ? handedBackOf(c) : undefined,
+      asks: c.status !== "closed" && asksPerson(meta) || undefined,
       status,
       blocker: status === "blocked" ? meta[META.attentionMsg] : undefined,
-      pr: status === "blocked" ? parkedOn(meta) : undefined,
+      pr,
+      prs: prs.length > 1 ? prs : undefined,
+      prState: pr || waiting ? recordedPrState(meta) : undefined,
       verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
       prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
       waiting,
@@ -1524,6 +1622,7 @@ var TODO_ADVICE = {
   doneAgain: "Then call todo done again.",
   unresolved: "Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.",
   reminderNext: "Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.",
+  reminderTicket: "Ticket action: finish that action only and leave its ticket for review. done on a ticket's last item closes it, so block that one until the work is reviewed and merged.",
   reminderStop: "If the user asked you to stop or pause, block the remaining tasks with that reason and stop.",
   tasks: "todo tasks",
   nextCall: "todo call"
@@ -1587,7 +1686,7 @@ var RULES = {
   delegate: (host) => `Delegate: put the work in the ${host.list} and name its item in ${host.where} by its exact ${host.title} in quotes or its ref, else the ${host.agent} is untracked. A bound ${host.agent} closes its own issue unless ${host.where} says "${LEAVE_OPEN}".`,
   refusal: "A refusal says what to do next: follow it.",
   openPr: (hold) => `An unmerged PR is not evidence: ${hold}; run \`kata meta set <ref> work.pr_url <url>\` yourself.`,
-  openPrBlock: (hold) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it and closes the task once a resumed session finds the PR merged.`,
+  openPrBlock: (hold) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\` (one entry per PR); the plugin records it and closes the task once a resumed session finds the PR merged.`,
   takeover: (repeat, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
   ticketClose: "once its work is reviewed and merged into the base branch"
 };
@@ -1665,6 +1764,7 @@ function unboundClaimLine(n, wording) {
 var keptClaimLine = (claimed, parent, w, kept = {}) => `Kata: claimed ${claimed}. ${kept.closed ? `The plan stays under ${parent}, which is closed, so no new ${w.advice.tasks} are created there` : `This session still adds ${w.advice.tasks} under ${parent}`}${kept.why ? `: ${kept.why}` : ""}. ${kept.next ? `${kept.next}, then claim` : "Once the plan has nothing open, claim"} ${claimed} again: ${w.tool} then adds new ${w.advice.tasks} there.`;
 var movedClaimLine = (claimed, from, w) => `Kata: claimed ${claimed}. ${from ? `The plan under ${from}` : "The plan"} had nothing open, so it moved: new ${w.advice.tasks} go under ${claimed}.`;
 var unmovedClaimLine = (claimed, parent, reason) => `Kata: claimed ${claimed}. ${parent ? `The plan stays under ${parent}` : "The plan does not move there"}: ${reason.replace(/\.+$/, "")}.`;
+var expiryDroppedLine = (ref) => `Kata: the plugin removed the ttl expiry of your claim on ${ref}, so it does not lapse; release it with \`kata unassign ${shellRef(ref)}\`.`;
 var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it and claim ${claimed}) in a new session before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
 var LOOKALIKE_TITLE_MAX = 80;
@@ -1724,7 +1824,7 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
     case "closed":
       return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
     case "ticket-open":
-      return `Kata: ticket ${named} stays open; dropping its item only commented on it.`;
+      return n.written ? `Kata: ticket ${named} stays open${n.written === "claimed" ? " and claimed" : ""}; dropping its item commented on it and set its todo.status to pending.` : `Kata: ticket ${named} stays open; dropping its item only commented on it.`;
     case "ticket-done":
       return n.by ? `Kata: subagent ${n.by} marked ticket ${named} done; it stays open. Once its work is reviewed and merged, close it: ${closeStart(n.ref)} '<what changed, how verified>' ${TEST_FLAG}` : `Kata: ticket ${named} stays open; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
     case "ticket-leave":
@@ -1791,6 +1891,12 @@ function phasesOf(tasks, order = []) {
   return phases;
 }
 var handedBackMark = (t) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
+function prSuffix(t) {
+  const urls = waitedPrs(t);
+  if (urls.length > 1)
+    return `waiting on merge of ${urls.join(", ")}${t.prState ? ` (${urls[0]} recorded ${t.prState})` : ""}`;
+  return `${t.prState === "closed" ? "PR closed, not merged:" : t.prState === "merged" ? "PR merged, close it:" : "waiting on merge of"} ${urls[0]}`;
+}
 function render(plan, wording, delegation, isDelegated, order = []) {
   if (plan.error)
     return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -1812,7 +1918,7 @@ function render(plan, wording, delegation, isDelegated, order = []) {
   for (const phase of phases) {
     lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
     for (const t of phase.tasks)
-      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
   }
   return lines.join(`
 `);
@@ -1824,15 +1930,16 @@ var nativePlanText = (plan, wording, delegation, isDelegated, order = []) => pla
 ${render(plan, wording, delegation, isDelegated, order)}` : "";
 function reminderText(parent, count, open, plain, advice = TODO_ADVICE) {
   const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
-  const list = open.map((t) => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}${t.prUrl && !t.ticket && advice.prUrlSaved ? ` (${t.prUrl}: ${advice.prUrlSaved})` : ""}`);
+  const next = [...open.some((t) => !t.ticket) ? [advice.reminderNext] : [], ...open.some((t) => t.ticket) ? [advice.reminderTicket] : []];
+  const list = open.map((t) => `- ${listedName(t)} — ${t.status}${t.ticket ? ", ticket action" : ""}${handedBackMark(t)}${t.prUrl && !t.ticket && advice.prUrlSaved ? ` (${t.prUrl}: ${advice.prUrlSaved})` : ""}`);
   if (plain)
-    return [head, ...list, `${advice.reminderNext} ${advice.reminderStop}`].join(`
+    return [head, ...list, `${next.join(" ")} ${advice.reminderStop}`].join(`
 `);
   return [
     "<system-reminder>",
     head,
     ...list,
-    advice.reminderNext,
+    ...next,
     advice.reminderStop,
     "</system-reminder>"
   ].join(`
@@ -1921,12 +2028,18 @@ var mergeHold = {
 var mergedNotClosedLine = (url, named, why, recheck) => `Kata: PR ${url} is merged; the plugin did not close ${named}: ${why.join("; ")}. ${recheck ? "Once that is settled, the next session start checks it again." : "The plugin does not close it; close it yourself if it is done."}`;
 var stayedOpenLine = (named, unwatched = []) => `Waiting on a PR, so they were not closed and stay open in Kata: ${named.join(", ")}.${unwatched.length ? ` The plugin no longer watches ${unwatched.join(", ")}: once the PR is merged, close ${unwatched.length === 1 ? "it" : "them"} yourself.` : ""}`;
 var bulkWaitingLine = (tasks) => `This done covers tasks waiting on a PR that is not merged, so nothing changed:
-${tasks.map((t) => `- "${t.content}" (${t.pr ?? t.prUrl})`).join(`
+${tasks.map((t) => `- "${t.content}" (${waitedPrs(t).join(", ")})`).join(`
 `)}
 Do not cite other evidence for them. A later session start closes a blocked one once its PR is merged; close one marked done and waiting yourself after the merge. To close one now, name it in done.`;
 var mergedTicketOpenLine = (url, named, ticket) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
-var mergedConfirmedAdvice = (wording, url, name) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
-var mergedUnconfirmedLine = (url, ref, wording, name) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url, name) ?? mergedConfirmedAdvice(wording, url, name)}`;
+var mergedConfirmedAdvice = (wording, urls, name) => `Then call ${wording.tool} done on "${name}", keeping ${urls.map((url) => `pr:${url}`).join(" and ")} and adding confirmed:c:<claim> evidence.`;
+var mergedUnconfirmedLine = (urls, ref, wording, name) => `PR ${urls.join(", ")} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, urls, name) ?? mergedConfirmedAdvice(wording, urls, name)}`;
+var closedPrLine = (url, named) => `Kata: PR ${url} was closed without merging; ${named} still waits on it and stays open. Name the replacement PR, or decide what happens to the work.`;
+var recordedClosedPrLine = (url, named) => `Kata: work.pr_state records PR ${url} as closed; ${named} still waits on it. Check it, then name the replacement PR or decide what happens to the work.`;
+var recordedMergedPrLine = (url, named, waited) => waited > 1 ? `Kata: work.pr_state records PR ${url}, one of the ${waited} that ${named} waits on, as merged; it still waits on the others.` : `Kata: work.pr_state records PR ${url} as merged; ${named} still waits on it. Check it, then close it with pr: evidence.`;
+var badPrUrlLine = (url, ref) => `Kata: work.pr_url of ${ref} is now "${url}", which is no https URL, so the wait on the earlier PR stays. Set work.pr_url to the PR's https URL.`;
+var mergedWaitingLine = (urls, named) => `Kata: PR ${urls.join(", ")} is merged; ${named} is marked done and still open. Close it with pr: evidence.`;
+var unwaitedComment = (content) => `"${content}" was marked done waiting on a PR, and its issue no longer names one. The task stays open: close it with its evidence, or set it back to pending.`;
 var mergedClosedLine = (url, named) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 var ticketDropCitedLine = (ticket, cited, by) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${shellRef(ticket)} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
 var assignedIssueLine = (target, ref, command, quoted) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
@@ -1970,7 +2083,10 @@ var adoptedParentClose = (parent) => `This session adopted ${parent} as its plan
 var takeoverComment = (to, from, kind) => `Taken over by session ${to} from session ${from}, ${kind}.`;
 var movedPlanClose = (by) => `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`;
 var endedEmptyParent = (namespace, sessionId) => `${namespace.toUpperCase()} session ${sessionId}: session ended before it planned any task, so this parent held no work and is closed as wontfix.`;
-var endedParentAttention = "session ended with tasks still open";
+var questionStandsLine = (ref, noted) => `Kata: the question on ${ref} (work.attention) is not the plugin's, so it stays${noted ? "; your reason is in a comment" : ""}.`;
+var blockNoteBody = (reason) => `Blocked in the plan: ${reason}`;
+var replacedNoteBody = (note) => `work.attention_msg before the plan's wait replaced it: ${note}`;
+var parentQuestionLine = (ref) => `Kata: automatic parent ${ref} stays open: the question on it (work.attention) is unanswered.`;
 var endedParentComment = (namespace, sessionId, open) => `${namespace.toUpperCase()}: session ${sessionId} ended with ${open.length} task${open.length === 1 ? "" : "s"} still open, so this automatic parent is labelled needs-review and flagged for a person to decide what happens to ${open.length === 1 ? "it" : "them"}:
 ${open.map((t) => `- ${t.ref} ${t.title}`).join(`
 `)}`;
@@ -2056,9 +2172,9 @@ var droppedInListMessage = (list) => `dropped in ${list}`;
 var movedLeftFailedLine = (made, ref, content, why) => `Kata: the plan moved to ${made}, but closing ${ref} ("${content}") in ${projectOf(ref)} failed (${why}); close it with ${wontfixCommand(ref)}.`;
 var FOUND_MERGED = "; the session start found its PR merged";
 var mergedCloseMessage = (content, url) => `Merged: ${content} (${url})${FOUND_MERGED}`;
-function mergedCloseUrl(message, evidence) {
-  const url = evidence.length === 1 && evidence[0].startsWith("pr:") ? evidence[0].slice("pr:".length) : undefined;
-  return url && message?.includes(`(${url})${FOUND_MERGED}`) ? url : undefined;
+function mergedCloseUrls(message, evidence) {
+  const urls = evidence.length && evidence.every((e) => e.startsWith("pr:")) ? evidence.map((e) => e.slice("pr:".length)) : undefined;
+  return urls && message?.includes(`(${urls.join(", ")})${FOUND_MERGED}`) ? urls : undefined;
 }
 var retireFailedMessage = (old, why) => `could not retire the empty automatic parent ${old}: ${why}`;
 var ticketItemDoneComment = (content, proof, evidence) => `Todo item done: "${content}"
@@ -3043,6 +3159,7 @@ function mcpBlocks(verb, text) {
     return outcome ? [outcome] : [];
   });
 }
+var asksTtl = (input) => isRecord(input) && input.ttl_seconds != null;
 function mcpToolCommands(details) {
   const record = isRecord(details) ? details.toolCommands : undefined;
   if (!Array.isArray(record))
@@ -3050,7 +3167,7 @@ function mcpToolCommands(details) {
   return record.flatMap((entry) => {
     const verb = isRecord(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
     const ref = verb && isRecord(entry) && isRecord(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
-    return verb ? [{ verb, ref }] : [];
+    return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args) }] : [];
   });
 }
 
@@ -3861,7 +3978,9 @@ function kataShell({ basename, executable, vars, names }) {
     const calls = commands(command, cwd).map((invocation) => {
       const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
       const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
+      const key = kind === "meta" && first === "set" ? third === "work.attention" ? "attention" : third === "work.attention_msg" ? "message" : undefined : undefined;
       return {
+        ...key && second && fourth !== undefined ? { flagged: { ref: second, key, value: fourth } } : {},
         kind,
         refs: callRefs(invocation.words, names?.()),
         project: parsed.value("--project"),
@@ -3871,7 +3990,8 @@ function kataShell({ basename, executable, vars, names }) {
         target: kind === "claim" ? first : attention ? second : undefined,
         closes: kind === "close" && !isDryRun(parsed) ? first : undefined,
         reply: kind === "comment" ? parsed.value("--reply") : undefined,
-        folder: folderOf(invocation, parsed, cwd)
+        folder: folderOf(invocation, parsed, cwd),
+        ttl: kind === "claim" && parsed.options.has("--ttl")
       };
     });
     return { calls, lone: loneCommand(command) };
@@ -4015,14 +4135,16 @@ function kataShell({ basename, executable, vars, names }) {
       if (!verb)
         continue;
       const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter((arg) => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
+      let ttl = parsed.options.has("--ttl-seconds");
       for (const word of rest) {
         try {
           const input = JSON.parse(word.value);
           if (typeof input?.ref === "string")
             named.push(input.ref);
+          ttl ||= asksTtl(input);
         } catch {}
       }
-      found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven });
+      found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven, ttl });
     }
     return found;
   }
@@ -4256,23 +4378,23 @@ function createRefLearning(e) {
     if (verb) {
       const outcome = mcpOutcome(verb, event);
       if (outcome)
-        found.push({ outcome, proven: true });
+        found.push({ outcome, proven: true, ttl: asksTtl(event.input) });
     } else if (command !== undefined) {
       const text = textOf(event.content), used = new Set;
       const ran = mcpToolCommands(event.details);
       const blocks = new Map;
-      for (const named of ran ? ran.map((call) => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true })) : shell.mcpCommands(command)) {
+      for (const named of ran ? ran.map((call) => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true, ttl: call.ttl })) : shell.mcpCommands(command)) {
         let printed = blocks.get(named.verb);
         if (!printed)
           blocks.set(named.verb, printed = mcpBlocks(named.verb, text));
         const outcome = printed.find((block) => !used.has(block) && (!named.words.length || !block.issue || named.words.some((word) => sameRef(word, block.issue))));
         if (outcome) {
           used.add(outcome);
-          found.push({ outcome, proven: named.proven });
+          found.push({ outcome, proven: named.proven, ttl: named.ttl });
         }
       }
     }
-    return found.map(({ outcome, proven }) => ({
+    return found.map(({ outcome, proven, ttl }) => ({
       outcome,
       call: {
         kind: outcome.verb,
@@ -4282,7 +4404,8 @@ function createRefLearning(e) {
         proven,
         as: false,
         target: outcome.verb === "claim" ? outcome.issue : undefined,
-        closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined
+        closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined,
+        ttl: outcome.verb === "claim" && !!ttl
       }
     }));
   }
@@ -6519,7 +6642,7 @@ var kept = (r) => !!r.isTeammate || !!r.idled;
 var refOf = (r) => r.ref ?? r.planRef;
 function describe(stored) {
   const r = stored;
-  return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [] };
+  return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [], ...r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {} };
 }
 
 // core/delegate-context.ts
@@ -7360,7 +7483,7 @@ function createDelegates(env) {
     const set = (key) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, "--", String(restore.meta[key])];
     const mine = await claimForSettle(job, ref, cwd, issue, r.teammate);
     let current = mine ?? issue;
-    if (mine) {
+    if (mine && !standingQuestion(mine.metadata ?? {})) {
       const saved = restore.meta[META.attention];
       current = await env.guard.work(job, ref, META.attention, typeof saved === "string" && ATTENTION_VALUES.includes(saved) ? saved : undefined, cwd, mine);
       current = await env.guard.work(job, ref, META.attentionMsg, restore.meta[META.attentionMsg], cwd, current);
@@ -7505,7 +7628,9 @@ function createDelegates(env) {
     const meta = issue.metadata ?? {}, before = r.restore?.meta;
     const flag = meta[META.attention], message = meta[META.attentionMsg];
     const earlier = !before || before[META.attention] === flag && before[META.attentionMsg] === message;
-    const flagged = earlier && (flag === "needs-human" || flag === "stuck");
+    const left = r.leftFlag;
+    const own = isPluginAttention(message, runName(r)) || !!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message;
+    const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
     const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
     if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW))
       return;
@@ -7517,6 +7642,8 @@ function createDelegates(env) {
       current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
     if (flagged || marked)
       await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
+    if (r.leftFlag === left)
+      r.leftFlag = undefined;
     for (const { to, from } of notices)
       await clearSlot(job, ref, cwd, to, from);
   }
@@ -7535,7 +7662,7 @@ function createDelegates(env) {
     const status = metadata?.[META.status];
     if (status === "blocked")
       return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-    return status === "completed" && metadata?.[META.attention] === "needs-human" && opensAsPrWait(metadata);
+    return status === "completed" && !!metadata && (mergeWaiting(metadata) || metadata[META.attention] === "needs-human" && opensAsPrWait(metadata));
   }
   function ownFlag({ metadata }, r) {
     const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
@@ -7556,17 +7683,20 @@ function createDelegates(env) {
         writes.push(["meta", "unset", ref, key]);
     };
     const flagged = meta[META.attention] === "needs-human" || meta[META.attention] === "stuck";
-    if (isPluginAttention(meta[META.attentionMsg])) {
+    const said = meta[META.attentionMsg];
+    if (oursToChange(meta) && said !== CLAIM_EXPIRED && said !== SESSION_ENDED && (flagged || said !== undefined)) {
+      if (typeof said === "string" && !wroteMarks(meta)) {
+        await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-note:${digest(ref, said)}`, "--body", replacedNoteBody(said)], cwd);
+        const fresh = (await env.kata.show(job, ref, cwd)).issue;
+        if (fresh.metadata?.[META.attentionMsg] !== said)
+          return clearMarks(job, ref, cwd, fresh, { outcome, release });
+        revision = fresh.revision;
+      }
       if (flagged)
         set(META.attention, "ok");
       unset(META.attentionMsg);
-    } else if (ownPrWait(meta)) {
-      set(META.attention, "ok");
-      unset(META.attentionMsg);
-    } else if (meta[META.status] === "blocked" && meta[META.attention] === "stuck") {
-      unset(META.attentionMsg);
-      set(META.attention, "ok");
     }
+    unset(META.wait);
     if (typeof meta[META.phase] === "string" || meta[META.status] !== undefined || heldBy(meta))
       set(META.status, closedTaskStatus(issue.closed_reason));
     if (statusKey) {
@@ -8335,6 +8465,13 @@ ${newer}` : cut(r.held);
       env.store.put(r);
     },
     recordOf: (ctx) => env.store.of(ctx),
+    noteFlagSet(ctx, id, { ref, key, value }) {
+      const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
+      if (!r?.ref || !sameRef(r.ref, ref))
+        return;
+      r.leftFlag = { ...r.leftFlag, [key]: value };
+      env.store.put(r);
+    },
     noteLeftTicket(record, ticket, content, told) {
       const r = record;
       if (r.ref && sameRef(r.ref, ticket))
@@ -8862,17 +8999,19 @@ function createSettlement(deps) {
       if (!labelled)
         marks.push("label");
       const attention = meta[META.attention];
-      if (attention === undefined || attention === "ok")
+      if ((attention === undefined || attention === "ok") && oursToChange(meta))
         marks.push("attention");
     }
     issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
     issue = await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
     if (!labelled)
       await kata.run(job, reviewLabelArgs(parent), workspace);
-    if (marks.includes("attention") && issue.metadata?.[META.attentionMsg] !== endedParentAttention) {
+    if (marks.includes("attention"))
       issue = (await kata.show(kata.fresh(job), parent, workspace)).issue;
-      issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
+    const now = issue.metadata ?? {};
+    if (marks.includes("attention") && oursToChange(now) && now[META.attention] !== "stuck" && !(now[META.attention] === "needs-human" && now[META.attentionMsg] === endedParentAttention)) {
       issue = await deps.work(job, parent, META.attentionMsg, endedParentAttention, workspace, issue);
+      issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
     }
     const names = open.map((c) => ({ ref: qualifiedRef(c, parent), title: c.title }));
     await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-session-end:${digest(shown.issue.uid, sessionId, ...names.map((n) => n.ref).sort())}`, "--body", endedParentComment(namespace, sessionId, names)], workspace);
@@ -8925,7 +9064,18 @@ function createSettlement(deps) {
           continue;
         }
         const proven = provenWork(children);
-        decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true, who: { parent: true } });
+        decision = await deps.releaseToClose(job, parent, workspace, initial.issue, { silent: true, who: { parent: true } });
+        if (!decision) {
+          parentDone.add(parent);
+          continue;
+        }
+        if (decision.revision !== initial.issue.revision) {
+          initial = await kata.show(kata.fresh(job), parent, workspace);
+          if (initial.issue.revision !== decision.revision) {
+            schedule();
+            continue;
+          }
+        }
         revision = initial.issue.revision;
         const closedTimes = proven.map((c) => Date.parse(c.closed_at ?? ""));
         if (closedTimes.some((time) => !Number.isFinite(time)))
@@ -9599,6 +9749,7 @@ function createIssueGuard(deps) {
     if (out.issue.status !== "open" || !ownWriteLanded(out.issue, me, issue))
       throw new OwnershipRefused(ownership.claimChanged(ref));
     deps.delegates().renewed(job, ref, issue.assignment_expires_on);
+    deps.dropped(ref);
     return out.issue;
   }
   async function keepClaim(job, ref, cwd, issue, recover) {
@@ -9659,7 +9810,6 @@ function createIssueGuard(deps) {
     work,
     markReview,
     flagForReview,
-    keepQuestion,
     endReview,
     owned,
     dropExpiry,
@@ -9704,9 +9854,66 @@ function createPlanOps(d) {
   }
   const inPlan = (ref) => state.plan.tasks.some((t) => hasRef(t.ref, ref) || t.ticket !== undefined && hasRef(t.ticket, ref));
   const localTask = (phase, content) => ({ phase, content, ref: `local-${digest(phase, content)}`, status: "pending", at: d.nextStamp() });
+  async function commented(job, ref, cwd, kind, text, body) {
+    await kata.run(job, ["comment", ref, "--idempotency-key", `${namespace}-${kind}:${digest(ref, text)}`, "--body", body], cwd);
+    return (await kata.show(kata.fresh(job), ref, cwd)).issue;
+  }
+  async function keepText(job, ref, cwd, decision) {
+    for (let kept;; ) {
+      const meta = decision.metadata ?? {}, message = meta[META.attentionMsg];
+      if (typeof message !== "string" || message === kept || standingQuestion(meta) || wroteMarks(meta))
+        return decision;
+      kept = message;
+      decision = await commented(job, ref, cwd, "note", message, replacedNoteBody(message));
+    }
+  }
   async function clearAttention(job, ref, cwd, decision) {
+    if (!oursToChange(decision.metadata ?? {}))
+      return decision;
+    decision = await keepText(job, ref, cwd, decision);
+    if (!oursToChange(decision.metadata ?? {}))
+      return decision;
     decision = await work(job, ref, META.attention, "ok", cwd, decision);
     return work(job, ref, META.attentionMsg, undefined, cwd, decision);
+  }
+  async function endWait(job, ref, cwd, decision) {
+    return work(job, ref, META.wait, undefined, cwd, await clearAttention(job, ref, cwd, decision));
+  }
+  function sayStands(ref, issue, noted = false) {
+    const meta = issue.metadata ?? {};
+    if (standingQuestion(meta))
+      d.tellLead(`question-stands:${ref}:${digest(String(meta[META.attentionMsg]))}`, questionStandsLine(ref, noted));
+  }
+  async function writeWait(job, ref, cwd, decision, { was, ...wait }, quiet = false, status) {
+    const flag = waitFlag(wait.kind), record = (value) => work(job, ref, META.wait, JSON.stringify(value), cwd, decision);
+    const written = waitRecord(decision.metadata ?? {});
+    const shown = decision.metadata ?? {};
+    if (status === "blocked" && written && !written.was && written.message === wait.message && shown[META.attention] === flag && typeof shown[META.attentionMsg] === "string" && !standingQuestion(shown))
+      return decision;
+    decision = await keepText(job, ref, cwd, decision);
+    const meta = decision.metadata ?? {}, held = meta[META.attention], message = meta[META.attentionMsg];
+    const url = typeof meta[META.prUrl] === "string" ? meta[META.prUrl] : undefined;
+    const place = async () => {
+      if (status)
+        decision = await work(job, ref, META.status, status, cwd, decision);
+      if (wait.prs[0] && (!was || url === (was[2] ?? undefined)))
+        decision = await work(job, ref, META.prUrl, wait.prs[0], cwd, decision);
+    };
+    if (standingQuestion(meta)) {
+      decision = await record({ ...wait, was: ["ok", null, url] });
+      await place();
+      if (!quiet)
+        decision = await commented(job, ref, cwd, "block-note", wait.message, blockNoteBody(wait.message));
+      sayStands(ref, decision, !quiet);
+      return decision;
+    }
+    if (held !== flag || message !== wait.message)
+      decision = await record({ ...wait, was: [typeof held === "string" ? held : "ok", typeof message === "string" ? message : null, url] });
+    await place();
+    decision = await work(job, ref, META.attentionMsg, wait.message, cwd, decision);
+    decision = await work(job, ref, META.attention, flag, cwd, decision);
+    decision = await record(wait);
+    return work(job, ref, META.prWait, undefined, cwd, decision);
   }
   async function settleTicket(job, task, cwd, keepAttention = false) {
     const ticket = task.ticket;
@@ -9719,7 +9926,28 @@ function createPlanOps(d) {
       debug(error);
       return;
     }
-    await work(job, ticket, META.status, "pending", cwd, keepAttention ? decision : await clearAttention(job, ticket, cwd, decision));
+    if (!keepAttention)
+      decision = await endWait(job, ticket, cwd, decision);
+    return work(job, ticket, META.status, "pending", cwd, decision);
+  }
+  async function reopenTicketStatus(job, ticket, cwd) {
+    const shown = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
+    if (shown.status !== "open" || shown.metadata?.[META.status] !== "completed")
+      return;
+    await work(job, ticket, META.status, "pending", cwd, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
+  }
+  async function releaseToClose(job, ref, cwd, shown, options) {
+    if (standingQuestion(shown.metadata ?? {})) {
+      d.tellLead(`parent-question:${ref}:${digest(String(shown.metadata?.[META.attentionMsg]))}`, parentQuestionLine(ref));
+      return;
+    }
+    let decision = await owned(job, ref, cwd, { ...options, revision: shown.revision });
+    if (decision.metadata?.[keys.ended] !== undefined)
+      decision = await takeBackEnd(job, ref, cwd, decision);
+    if (standingQuestion(decision.metadata ?? {}))
+      return;
+    const message = decision.metadata?.[META.attentionMsg];
+    return decision.metadata?.[META.attention] === "needs-human" && (message === SESSION_ENDED || message === endedParentAttention) ? clearAttention(job, ref, cwd, decision) : decision;
   }
   function parentSources(ctx, initRef, assigned = { ref: state.assignedRef, workspace: state.plan.workspace }) {
     return { path, cwd: ctx.cwd, project: state.cwdProject, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
@@ -9767,7 +9995,10 @@ function createPlanOps(d) {
     if (attention && decision.metadata?.[META.attention] === undefined)
       decision = await work(job, ref, META.attention, "ok", cwd, decision);
     if (attention && decision.metadata?.[keys.ended] !== undefined && decision.metadata[keys.ended] === d.currentId())
-      decision = await takeBackEnd(job, ref, cwd, decision);
+      decision = await takeBackEnd(job, ref, cwd, decision).catch((error) => {
+        debug(error);
+        return decision;
+      });
     try {
       if (!hasLabel(decision, SESSION_PARENT_LABEL))
         await kata.run(job, ["label", "add", ref, SESSION_PARENT_LABEL], cwd);
@@ -9782,20 +10013,17 @@ function createPlanOps(d) {
     }
   }
   async function takeBackEnd(job, ref, cwd, decision) {
-    try {
-      const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
-      if (marks.includes("label") && hasLabel(decision, NEEDS_REVIEW)) {
-        await kata.run(job, ["label", "rm", ref, NEEDS_REVIEW], cwd);
-        decision = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-      }
-      if (marks.includes("attention") && decision.metadata?.[META.attention] === "needs-human" && decision.metadata?.[META.attentionMsg] === endedParentAttention)
-        decision = await clearAttention(job, ref, cwd, decision);
-      decision = await work(job, ref, keys.ended, undefined, cwd, decision);
-      decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
-    } catch (error) {
-      debug(error);
+    const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
+    const meta = decision.metadata ?? {}, message = meta[META.attentionMsg];
+    const still = marks.includes("attention") ? oursToChange(meta) && (message === undefined || message === endedParentAttention) : !standingQuestion(meta);
+    if (still && marks.includes("label") && hasLabel(decision, NEEDS_REVIEW)) {
+      await kata.run(job, ["label", "rm", ref, NEEDS_REVIEW], cwd);
+      decision = (await kata.show(kata.fresh(job), ref, cwd)).issue;
     }
-    return decision;
+    if (marks.includes("attention") && decision.metadata?.[META.attentionMsg] === endedParentAttention)
+      decision = await clearAttention(job, ref, cwd, decision);
+    decision = await work(job, ref, keys.ended, undefined, cwd, decision);
+    return work(job, ref, keys.endedMarks, undefined, cwd, decision);
   }
   async function ensureParent(job, request, ctx) {
     const choice = await decidePlanParent({
@@ -9922,11 +10150,13 @@ function createPlanOps(d) {
     const shown = await kata.show(job, old, workspace);
     if (shown.issue.status !== "open" || (shown.children ?? []).some((c) => c.status !== "closed" || !NO_PROOF_REASONS.has(c.closed_reason ?? "")))
       return;
-    const decision = await owned(job, old, workspace, { revision: shown.issue.revision, who: { parent: true } });
+    const decision = await releaseToClose(job, old, workspace, shown.issue, { who: { parent: true } });
+    if (!decision)
+      return;
     await kata.run(job, ["close", old, "--if-match", String(decision.revision), "--wontfix", "--message", movedPlanClose(by)], workspace);
     d.dropAutoParent(old);
   }
-  return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
+  return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, endWait, writeWait, sayStands, settleTicket, reopenTicketStatus, releaseToClose, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
 }
 
 // core/plan-copies.ts
@@ -9954,7 +10184,7 @@ var snapshotEntry = (namespace) => entryName(namespace, "state");
 var SAVED_NAMES = 100;
 var SNAPSHOT_VERSION = 1;
 var withoutUrl = ({ url: _url, ...task }) => task;
-function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, linkNotes, native, teammate, inboxName, moved, names, listed }) {
+function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, linkNotes, native, teammate, inboxName, moved, names, listed, swept }) {
   const kept = names && [...names].sort((a, b) => Number(!listed?.has(a)) - Number(!listed?.has(b))).slice(-SAVED_NAMES);
   return {
     version: SNAPSHOT_VERSION,
@@ -9975,7 +10205,8 @@ function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, pl
     ...teammate ? { teammate } : {},
     ...inboxName ? { inboxName } : {},
     ...moved ? { moved } : {},
-    ...kept?.length ? { names: kept } : {}
+    ...kept?.length ? { names: kept } : {},
+    ...swept?.length ? { swept: [...swept] } : {}
   };
 }
 function decodeSnapshot(snapshot) {
@@ -9989,7 +10220,8 @@ function decodeSnapshot(snapshot) {
     lead: snapshot?.lead,
     moved: typeof snapshot?.moved === "string" ? snapshot.moved : undefined,
     verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
-    unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter((u) => typeof u?.ref === "string" && typeof u?.workspace === "string").map((u) => ({ ref: u.ref, workspace: u.workspace, ...typeof u.tries === "number" ? { tries: u.tries } : {}, ...u.hinted ? { hinted: true } : {} })) : [],
+    swept: Array.isArray(snapshot?.swept) ? snapshot.swept.filter((s) => typeof s === "string") : undefined,
+    unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter((u) => typeof u?.ref === "string" && typeof u?.workspace === "string").map((u) => ({ ref: u.ref, workspace: u.workspace, ...typeof u.tries === "number" ? { tries: u.tries } : {}, ...u.hinted ? { hinted: true } : {}, ...u.ttl ? { ttl: true } : {} })) : [],
     hinted: Array.isArray(snapshot?.hinted) ? snapshot.hinted.filter((h) => typeof h === "string" && !!h) : [],
     names: Array.isArray(snapshot?.names) ? snapshot.names.filter((n) => typeof n === "string" && !!n) : [],
     linkNotes: Array.isArray(snapshot?.linkNotes) ? snapshot.linkNotes.filter((n) => typeof n === "string") : [],
@@ -10230,7 +10462,7 @@ function createNativeMirror(e) {
     projectNames
   } = e;
   const { owned, work, markReview, flagForReview } = issues;
-  const { clearAttention, settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
+  const { settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
   const parentKeys = sessionParentKeys(namespace);
   const noticeLine = (n) => todoNoticeLine(n, advice);
   const sid = sessionIdOf;
@@ -10324,14 +10556,15 @@ function createNativeMirror(e) {
   }
   async function parkOnPr(job, task, cwd) {
     let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
-    await kata.run(job, ["comment", task.ref, "--idempotency-key", `${namespace}-native-parked:${digest(task.ref, task.prUrl)}`, "--body", parkedComment(task.content, listName, task.prUrl)], cwd);
+    const saved = waitPrs(decision.metadata ?? {}), prs = saved[0] === task.prUrl ? saved : [task.prUrl], waited = prs.join(", ");
+    await kata.run(job, ["comment", task.ref, "--idempotency-key", `${namespace}-native-parked:${digest(task.ref, waited)}`, "--body", parkedComment(task.content, listName, waited)], cwd);
     try {
-      decision = await work(job, task.ref, META.attention, "needs-human", cwd, decision);
-      decision = await work(job, task.ref, META.attentionMsg, waitingOnMerge(task.prUrl), cwd, decision);
+      decision = await plan.writeWait(job, task.ref, cwd, decision, { kind: "merge", prs, message: waitingOnMerge(waited) }, true);
       await work(job, task.ref, META.status, "completed", cwd, decision);
       if (task.review)
         await markReview(job, task, false, cwd);
       task.waiting = true;
+      task.prs = prs.length > 1 ? prs : undefined;
     } catch (error) {
       throw new AfterLanded("status", error);
     }
@@ -10348,6 +10581,7 @@ function createNativeMirror(e) {
     await note(job, task, "native-done", ticketItemDoneNote(task.content, listName, delegated), cwd);
     if (!decision)
       return;
+    plan.sayStands(ticket, decision);
     if (!isLeadCall(job)) {
       const record = delegates.recordOf(job.ctx ?? currentCtx());
       if (record)
@@ -10439,11 +10673,11 @@ function createNativeMirror(e) {
       pushNotice(ctx, { kind: "unresolved", ...item });
     }
   }
-  function noteDropped(ctx, task, wasOpen) {
+  function noteDropped(ctx, task, wasOpen, { settled }) {
     if (sid(ctx) === currentId())
       memory().toldWaiting.delete(task.ticket ?? task.ref);
     if (wasOpen)
-      pushNotice(ctx, task.ticket ? { kind: "ticket-open", ref: task.ticket, content: task.content } : { kind: "closed", ref: task.ref, content: task.content });
+      pushNotice(ctx, task.ticket ? { kind: "ticket-open", ref: task.ticket, content: task.content, ...settled ? { written: settled.owner ? "claimed" : "pending" } : {} } : { kind: "closed", ref: task.ref, content: task.content });
   }
   async function noteDropFailure(job, ctx, task, error, outage) {
     const ref = task.ticket ?? task.ref, base = { ref, content: task.content };
@@ -10783,14 +11017,18 @@ function createNativeMirror(e) {
           const current = () => state.plan.tasks.find((t) => "task" in step && t.ref === step.task.ref);
           const wasOpen = "task" in step && OPEN.has(step.task.status);
           switch (step.step) {
-            case "rm":
-              await apply(job, { op: "rm", task: step.task.ref, message: removedFromListMessage(listName) }, ctx);
-              noteDropped(ctx, step.task, wasOpen);
+            case "rm": {
+              const call = newCall();
+              await apply(job, { op: "rm", task: step.task.ref, message: removedFromListMessage(listName) }, ctx, call);
+              noteDropped(ctx, step.task, wasOpen, call);
               break;
-            case "drop":
-              await apply(job, { op: "drop", task: step.task.ref, message: droppedInListMessage(listName) }, ctx);
-              noteDropped(ctx, step.task, wasOpen);
+            }
+            case "drop": {
+              const call = newCall();
+              await apply(job, { op: "drop", task: step.task.ref, message: droppedInListMessage(listName) }, ctx, call);
+              noteDropped(ctx, step.task, wasOpen, call);
               break;
+            }
             case "start":
               if (!OPEN.has(step.task.status) && step.task.ticket && delegates.tookRef(step.task.ticket))
                 break;
@@ -10834,7 +11072,8 @@ function createNativeMirror(e) {
                 break;
               try {
                 let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
-                decision = await clearAttention(job, task.ref, cwd, decision);
+                plan.sayStands(task.ref, decision);
+                decision = await plan.endWait(job, task.ref, cwd, decision);
                 await work(job, task.ref, META.status, "pending", cwd, decision);
                 task.waiting = undefined;
               } catch (error) {
@@ -11401,6 +11640,8 @@ var newMemory = () => ({
   hinted: new Set,
   linkNotes: new Set,
   linkRefused: new Set,
+  ttlClaims: new Set,
+  unexpired: new Set,
   unqualified: new Map,
   stepping: new Map,
   planned: false,
@@ -11485,7 +11726,22 @@ async function prState(deps, url, cwd, timeout) {
     return;
   }
 }
-async function sweepParked(deps, id) {
+function batchOf(deps, waiting) {
+  const keys = waiting.map(deps.key);
+  const last = [...deps.asked()].reverse().find((key) => keys.includes(key));
+  const from = last === undefined ? 0 : keys.indexOf(last) + 1;
+  const batch = [], urls = new Set;
+  for (const task of [...waiting.slice(from), ...waiting.slice(0, from)]) {
+    const more = waitedPrs(task).filter((url) => !urls.has(url));
+    if (batch.length && urls.size + more.length > LIMITS.parkedPrMax)
+      break;
+    batch.push(task);
+    for (const url of more)
+      urls.add(url);
+  }
+  return batch;
+}
+async function sweepParked(deps, id, ms = LIMITS.parkedPrSweepMs) {
   const open = () => {
     const plan = deps.plan();
     return plan.id === id && !plan.local && !plan.down;
@@ -11493,27 +11749,52 @@ async function sweepParked(deps, id) {
   if (!open())
     return;
   const plan = deps.plan();
-  const urls = [...new Set(plan.tasks.filter(deps.sweepable).map((t) => t.pr))].slice(0, LIMITS.parkedPrMax);
-  if (!urls.length)
+  const waiting = plan.tasks.filter(deps.sweepable);
+  if (!waiting.length)
     return;
-  const deadline = deps.now() + LIMITS.parkedPrSweepMs, merged = new Set;
-  for (const url of urls) {
-    const left = deadline - deps.now();
-    if (left <= 0)
+  const batch = batchOf(deps, waiting);
+  const deadline = deps.now() + ms, states = new Map, asked = [];
+  for (const task of batch) {
+    for (const url of waitedPrs(task)) {
+      const left = deadline - deps.now();
+      if (!states.has(url) && left >= LIMITS.parkedPrMinViewMs)
+        states.set(url, await prState(deps, url, plan.workspace, Math.min(LIMITS.parkedPrViewMs, left)));
+    }
+    if (!waitedPrs(task).every((url) => states.has(url)))
       break;
-    if (await prState(deps, url, plan.workspace, Math.min(LIMITS.parkedPrViewMs, left)) === "MERGED")
-      merged.add(url);
+    asked.push(task);
   }
-  if (!merged.size)
+  if (!states.size)
+    return;
+  if (!asked.length)
+    asked.push(batch[0]);
+  const found = [...states.values()].some((state) => state === "MERGED" || state === "CLOSED") || batch.some((task) => waitedPrs(task).some((url) => states.get(url) === "OPEN" && deps.toldClosed(task, url)));
+  const partial = asked.length < waiting.length;
+  if (!found && !partial && !deps.asked().length)
     return;
   await deps.serial(async (job) => {
     const now = deps.plan();
     if (now.id !== id || now.local)
       return;
+    deps.saveAsked(job, partial ? asked.map(deps.key) : []);
+    if (!found)
+      return;
     await deps.reload(job);
-    const after = deps.plan();
-    for (const task of after.tasks.filter((t) => deps.sweepable(t) && merged.has(t.pr)))
-      await deps.close(job, task, task.pr).catch(deps.debug);
+    for (const task of deps.plan().tasks.filter(deps.sweepable)) {
+      const urls = waitedPrs(task);
+      for (const url of urls) {
+        if (states.get(url) === "CLOSED")
+          deps.closedUnmerged(task, url);
+        else if (states.get(url) === "OPEN")
+          deps.reopened(task, url);
+      }
+      if (!urls.length || !urls.every((url) => states.get(url) === "MERGED"))
+        continue;
+      if (task.waiting)
+        deps.mergedWaiting(task, urls);
+      else
+        await deps.close(job, task, urls).catch(deps.debug);
+    }
     await deps.drain(job);
   });
 }
@@ -11759,6 +12040,9 @@ function createShellRoute(deps) {
     const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead);
     const base = ctx?.cwd ?? platform.cwd();
     const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
+    for (const { flagged, proven } of shell.call(command, cwd).calls)
+      if (flagged && proven)
+        delegates.noteFlagSet(ctx, id, flagged);
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
     const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
     const inbox = !extra.KATA_INBOX_USER && shell.readsOwnInbox(command) ? `${pinned.KATA_AUTHOR ?? await delegateActor(deps, binding?.workspace ?? cwd, binding?.parent)}/${teammate}` : undefined;
@@ -11865,23 +12149,37 @@ function createAttention(deps) {
       hookOwnsRef = ownsRef;
     },
     async enter(job, next, startParent) {
-      const previous = current;
-      if (previous?.id === next.id)
+      let previous = current;
+      if (previous?.id === next.id) {
+        previous.kept = false;
         return;
+      }
+      const kept = previous?.kept ? previous.attended : undefined;
+      if (kept && previous?.ref && previous.guard && previous.harness) {
+        const { ref, cwd, guard: { show, owner, teammates }, id } = previous;
+        const held = kept.get(ref) ?? { cwd, sessions: new Set, guard: { show, owner, teammate: teammates[0], lead: id }, harness: previous.harness };
+        held.sessions.add(id);
+        kept.set(ref, held);
+      }
+      if (kept)
+        previous = undefined;
       if (previous) {
         departing = previous;
         await run(job, "end", previous);
         previous.guard = undefined;
       }
       if (!harness) {
+        const forked = current;
         current = undefined;
+        if (kept && forked)
+          await endAttended(job, forked);
         if (previous) {
           await endAttended(job, previous);
           departing = undefined;
         }
         return;
       }
-      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map, starting: new Map };
+      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: kept ?? new Map, starting: new Map };
       const marked = [session.ref, next.parent].filter((ref) => !!ref);
       for (const ref of marked)
         starting(session, ref, 1);
@@ -11949,6 +12247,16 @@ function createAttention(deps) {
         if (!held.starting.size)
           current = undefined;
       }
+    },
+    handOver() {
+      const session = current;
+      current = undefined;
+      if (session)
+        session.kept = true;
+      return session;
+    },
+    takeOver(session) {
+      current = session;
     },
     release() {
       const session = current;
@@ -12018,7 +12326,6 @@ function resolved2(given) {
     ...given,
     widget: mirror ? false : given.widget,
     autoStart: !mirror && given.autoStart !== false,
-    parkedSweep: !mirror,
     blockedStatus: !mirror,
     recordRuns: !mirror,
     entersEarly: mirror,
@@ -12234,9 +12541,16 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: isDefaultName }),
     isLead: isLeadCall,
     delegates: () => delegates,
-    hinted: (ref) => noteHint(ref)
+    hinted: (ref) => noteHint(ref),
+    dropped: (ref) => {
+      for (const claimed of mem.ttlClaims)
+        if (sameRef(claimed, ref)) {
+          mem.ttlClaims.delete(claimed);
+          mem.unexpired.add(ref);
+        }
+    }
   });
-  const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, keepQuestion, endReview } = issues;
+  const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, endReview } = issues;
   const names = () => {
     const { listed, earlier } = kata.names();
     const planned = [state.plan.parent, ...state.named.map((t) => t.ticket)].flatMap((ref) => ref ? [projectOf(ref)] : []);
@@ -12336,6 +12650,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     owned,
     work,
     held,
+    releaseToClose: (...args) => plan.releaseToClose(...args),
     clock: now,
     timer(fire, ms) {
       const timers = host.contextTimers?.(currentCtx) ?? platform;
@@ -12467,6 +12782,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     settlement: settlement.snapshot(),
     delegates: records.filter((r) => !FINAL.has(r.state)),
     lead: mem.lead.saved(),
+    swept: mem.swept,
     verdicts: mem.verdictCursor,
     unqualified: [...mem.unqualified.values()],
     hinted: [...mem.hinted],
@@ -12680,10 +12996,15 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           }
         if (shown.status !== "closed") {
           reopenNamed(ticket);
+          if (!owner)
+            await rewaitTicket(job, ticket, shown, cwd);
           const by = handedBackOf({ labels: read.labels ?? shown.labels, metadata: shown.metadata });
+          const asks = asksPerson(shown.metadata ?? {}) || undefined;
           for (const task of state.named)
-            if (task.ticket === ticket)
+            if (task.ticket === ticket) {
               task.handedBack = task.status === "pending" ? by : undefined;
+              task.asks = asks;
+            }
           if (!state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)))
             state.tidied.add(ticket);
           return;
@@ -12724,6 +13045,127 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
       }
     }
   }
+  async function rewait(job, ref, decision, prs, { kind, reason }, cwd) {
+    const state = decision.metadata?.[META.prState], old = typeof state === "string" ? state : undefined;
+    if (prs.length) {
+      const message = kind === "merge" ? waitingOnMerge(prs.join(", ")) : waitingOnReviewReason(prs.join(", "), reason);
+      return plan.writeWait(job, ref, cwd, decision, { kind, prs, reason, message, old });
+    }
+    if (kind === "review") {
+      const said = reason || blockedInPlanReason(wording.tool);
+      return plan.writeWait(job, ref, cwd, decision, { kind: "block", prs, reason: said, message: said });
+    }
+    await flagForReview(job, { ref, review: hasLabel(decision, NEEDS_REVIEW) }, `${namespace}-native-unwaited:${digest(ref, String(decision.metadata?.[META.attentionMsg]))}`, unwaitedComment(decision.title), cwd);
+    return plan.endWait(job, ref, cwd, (await kata.show(kata.fresh(job), ref, cwd)).issue);
+  }
+  const questionedWait = (meta) => {
+    const record = waitRecord(meta);
+    return record && !record.was && standingQuestion(meta) ? { ...record, was: ["ok", null, record.prs[0]] } : undefined;
+  };
+  async function rewaitChildren(job, children, parent, cwd) {
+    if (!isLeadCall(job))
+      return;
+    for (const child of children) {
+      const meta = child.metadata ?? {}, status = meta[META.status];
+      if (child.status === "closed" || typeof meta[META.phase] !== "string" || status !== "blocked" && status !== "completed" && !waitRecord(meta)?.was)
+        continue;
+      const stale = oursToChange(meta) ? staleWait(meta) : undefined, due = stale ? undefined : pendingWait(meta), questioned = questionedWait(meta);
+      const ref = (stale || due || questioned) && qualifiedRef(child, parent);
+      if (!ref || delegates.holds(ref) || delegates.heldBy(meta) || heldBySession(child, state.ownSessions))
+        continue;
+      if (stale && tellBadUrl(ref, meta))
+        continue;
+      try {
+        const read = await owned(job, ref, cwd, { mayClaim: "check", revision: child.revision });
+        const after = questioned ? await work(job, ref, META.wait, JSON.stringify(questioned), cwd, read) : stale ? await rewait(job, ref, read, waitPrs(meta), stale, cwd) : await plan.writeWait(job, ref, cwd, read, due, true, due.kind === "merge" ? "completed" : "blocked");
+        child.metadata = after.metadata;
+        child.revision = after.revision;
+      } catch (error) {
+        debug(error);
+      }
+    }
+  }
+  function noteWrote(ticket, values) {
+    for (const item of state.named)
+      if (item.ticket === ticket)
+        item.wrote = [...new Set([...item.wrote ?? [], ...values])];
+  }
+  async function rewaitTicket(job, ticket, shown, cwd) {
+    const meta = shown.metadata ?? {}, record = waitRecord(meta), flag = meta[META.attention], message = meta[META.attentionMsg];
+    const items = state.named.filter((t) => t.ticket === ticket), blocked = items.filter((t) => t.status === "blocked" && !!t.blocker);
+    for (const item of blocked)
+      if (item.pr)
+        item.prState = item.pr === meta[META.prUrl] ? recordedPrState(meta) : undefined;
+    if (!isLeadCall(job) || delegates.holds(ticket))
+      return;
+    const stale = oursToChange(meta) ? staleWait(meta) : undefined, moved = stale && blocked.find((t) => t.blocker === stale.message);
+    if (moved) {
+      if (tellBadUrl(ticket, meta))
+        return;
+      const url = waitPrs(meta)[0], prs = url ? [url, ...waitedPrs(moved).slice(1).filter((other) => other !== url)] : [];
+      moved.blocker = prs.length ? waitingOnReviewReason(prs.join(", "), stale.reason) : stale.reason || blockedInPlanReason(wording.tool);
+      moved.pr = prs[0];
+      moved.prs = prs.length > 1 ? prs : undefined;
+      noteWrote(ticket, [moved.blocker, ...prs]);
+    }
+    try {
+      const questioned = questionedWait(meta);
+      if (questioned) {
+        await work(job, ticket, META.wait, JSON.stringify(questioned), cwd, await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }));
+        return;
+      }
+      if (items.some((t) => t.status === "in_progress") || standingQuestion(meta) || isHandBackAttention(message) || isStrandedAttention(message) || message === CLAIM_EXPIRED)
+        return;
+      const url = meta[META.prUrl], next = blocked.find((t) => t.pr && t.pr === url) ?? [...blocked].reverse().find((t) => t.pr) ?? blocked.at(-1);
+      if (!next) {
+        if (record && items.some((t) => t.status === "pending" && t.wrote?.includes(record.message)))
+          await plan.endWait(job, ticket, cwd, await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }));
+        return;
+      }
+      const cleared = (flag === undefined || flag === "ok") && message === undefined;
+      if (cleared && record && !record.was && blocked.some((t) => t.blocker === record.message))
+        return;
+      if (!record?.was && blocked.some((t) => t.blocker === message && flag === waitFlag(t.pr ? "review" : "block")))
+        return;
+      const ours = typeof url === "string" && (items.some((t) => t.wrote?.includes(url) || waitedPrs(t).includes(url)) || wroteReviewWait(meta, url));
+      if (next.pr && url !== undefined && !ours)
+        return;
+      let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
+      const prs = next.pr ? waitedPrs(next) : [], opening = `${waitingOnReviewReason(prs.join(", "))}: `, said = next.blocker;
+      const recorded = meta[META.prState], old = (moved || url !== next.pr) && typeof recorded === "string" ? recorded : record?.old;
+      await plan.writeWait(job, ticket, cwd, decision, { kind: next.pr ? "review" : "block", prs, reason: !next.pr ? said : said.startsWith(opening) ? said.slice(opening.length) : undefined, message: said, old }, true);
+      next.prState = undefined;
+    } catch (error) {
+      debug(error);
+    }
+  }
+  function tellRecordedStates(job) {
+    if (!isLeadCall(job))
+      return;
+    for (const task of state.plan.tasks) {
+      if (!waitsOnPr(task) || task.holder || task.owner || delegatedTask(task))
+        continue;
+      const urls = waitedPrs(task), url = urls[0];
+      if (!url)
+        continue;
+      const closed = prNoticeKey("pr-recorded-closed", task, url);
+      if (task.prState === "closed")
+        tellLead(closed, recordedClosedPrLine(url, mergedName(task)));
+      else {
+        mem.lead.untell(closed);
+        if (task.prState === "merged")
+          tellLead(prNoticeKey("pr-recorded-merged", task, url), recordedMergedPrLine(url, mergedName(task), urls.length));
+      }
+    }
+  }
+  function tellBadUrl(ref, meta) {
+    const url = meta[META.prUrl];
+    if (url === undefined || url === "" || waitPrs(meta).length)
+      return false;
+    tellLead(`pr-bad-url:${digest(ref, String(url))}`, badPrUrlLine(String(url), ref));
+    return true;
+  }
+  const prNoticeKey = (kind, task, url) => `${kind}:${digest(windowKey(task), url)}`;
   let loaded = [];
   let loadedPhases = [];
   let unsavedOrder;
@@ -12765,6 +13207,7 @@ ${task.content}` : task.ref || task.content;
       }
       state.plan.tasks = withNamed([]);
       noteAppeared();
+      tellRecordedStates(job);
       return [];
     }
     const ref = state.plan.parent;
@@ -12780,8 +13223,10 @@ ${task.content}` : task.ref || task.content;
       const done = new Set;
       const followed = await followTickets(job, cwd, children, done);
       await tidyChildren(job, children, state.plan.parent, cwd, done);
+      await rewaitChildren(job, children, state.plan.parent, cwd);
       state.plan.tasks = byPhase(withNamed(planTasks(children, state.plan.parent)), loadedPhases);
       noteAppeared();
+      tellRecordedStates(job);
       delete state.plan.error;
       if (followed)
         markPlanRead();
@@ -13003,7 +13448,7 @@ ${task.content}` : task.ref || task.content;
             else
               await transition(job, task, "blocked", { reason: COMPLETED_WHILE_DOWN }, cwd);
           } else
-            await transition(job, task, t.status, { ...t.proof, reason: t.blocker, pr: t.pr }, cwd);
+            await transition(job, task, t.status, { ...t.proof, reason: t.blocker, prs: t.pr ? waitedPrs(t) : undefined }, cwd);
         } catch (error) {
           debug(error);
           const reason = replayFailedReason(t.status, messageOf(error));
@@ -13127,7 +13572,7 @@ ${task.content}` : task.ref || task.content;
     });
     return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
   }
-  async function bind(job, ctx, { replay = true, initRef, live, resumed } = {}) {
+  async function bind(job, ctx, { replay = true, initRef, live, resumed, parkedPrMs } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -13191,8 +13636,10 @@ ${task.content}` : task.ref || task.content;
       mem.names.add(name);
     if (isNew && !source && main(ctx))
       mem.inboxName = saved.inboxName;
-    if (isNew && main(ctx))
+    if (isNew && main(ctx)) {
       mem.lead.restore(saved.lead, { toldOnly: !!source });
+      mem.swept = saved.swept;
+    }
     if (isNew && !source && main(ctx)) {
       mem.verdictCursor = saved.verdicts;
       mem.moved = saved.moved;
@@ -13312,6 +13759,8 @@ ${task.content}` : task.ref || task.content;
           }
         }
       }
+      if (isNew && main(ctx))
+        await takeBackTicketEnds(job);
       state.held = undefined;
       state.pending = undefined;
       state.settled = true;
@@ -13320,14 +13769,28 @@ ${task.content}` : task.ref || task.content;
       state.bound = true;
       state.planRead = true;
       refresh(ctx);
-      if (isNew && main(ctx) && options.parkedSweep && id) {
-        const sweep = sweepParked(parkedDeps, id).catch(debug).finally(() => {
+      const sweepMs = options.perEventProcess ? parkedPrMs?.() : isNew ? LIMITS.parkedPrSweepMs : undefined;
+      if (sweepMs !== undefined && sweepMs > 0 && main(ctx) && id) {
+        const sweep = sweepParked(parkedDeps, id, sweepMs).catch(debug).finally(() => {
           sweeping.delete(sweep);
         });
         sweeping.add(sweep);
       }
     }
     await step(job);
+  }
+  async function takeBackTicketEnds(job) {
+    const cwd = state.plan.workspace;
+    for (const ticket of new Set(state.named.filter((t) => OPEN.has(t.status) && !delegates.holds(t.ticket)).map((t) => t.ticket))) {
+      try {
+        const shown = (await kata.show(job, ticket, cwd)).issue;
+        if (shown.status !== "open" || !shown.owner || shown.metadata?.[META.attention] !== "needs-human" || shown.metadata[META.attentionMsg] !== SESSION_ENDED)
+          continue;
+        await clearAttention(job, ticket, cwd, await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET, silent: true }));
+      } catch (error) {
+        debug(error);
+      }
+    }
   }
   const sweeping = new Set;
   const parkedDeps = {
@@ -13336,16 +13799,30 @@ ${task.content}` : task.ref || task.content;
     debug,
     serial,
     plan: () => ({ id: currentId, local: !!state.plan.local, down: state.scope === "down", workspace: state.plan.workspace, tasks: state.plan.tasks }),
-    sweepable: (t) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder && !t.owner && !mem.lead.known(mergedConfirmKey(t)),
+    sweepable: (t) => (t.status === "blocked" && !!t.pr && !mem.lead.known(mergedConfirmKey(t)) || !!t.waiting && !!t.prUrl) && !delegatedTask(t) && !t.holder && !t.owner,
+    key: (task) => windowKey(task),
+    asked: () => mem.swept ?? [],
+    saveAsked: (job, keys) => {
+      mem.swept = keys.length ? keys : undefined;
+      persist(job);
+    },
     reload: async (job) => {
       await load(job, state.plan.workspace);
     },
-    close: (job, task, url) => closeParked(job, task, url, state.plan.workspace),
-    drain
+    close: (job, task, urls) => closeParked(job, task, urls, state.plan.workspace),
+    closedUnmerged: (task, url) => tellLead(prNoticeKey("pr-closed", task, url), closedPrLine(url, mergedName(task))),
+    toldClosed: (task, url) => mem.lead.known(prNoticeKey("pr-closed", task, url)),
+    reopened: (task, url) => mem.lead.untell(prNoticeKey("pr-closed", task, url)),
+    mergedWaiting: (task, urls) => tellLead(`pr-merged-waiting:${digest(task.ref, ...urls)}`, mergedWaitingLine(urls, mergedName(task))),
+    drain: async (job) => {
+      await drain(job);
+      persist(job);
+    }
   };
-  const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "", task.verify ?? "")}`;
+  const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.prs?.join(" ") ?? task.pr ?? "", task.blocker ?? "", task.verify ?? "")}`;
   const mergedName = (task) => `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
-  async function mergeHeldBack(job, ref, url, cwd, named, subject, { cleared, others = [], plainTask = false, recheck = true } = {}) {
+  async function mergeHeldBack(job, ref, urls, cwd, named, subject, { cleared, others = [], plainTask = false, recheck = true } = {}) {
+    const url = urls[0], waited = urls.join(", ");
     const shown = await kata.show(kata.fresh(job), ref, cwd);
     const { issue } = shown, why = [];
     if (issue.status !== "open") {
@@ -13353,16 +13830,18 @@ ${task.content}` : task.ref || task.content;
       recheck = false;
     } else {
       const meta = issue.metadata ?? {}, prUrl = meta[META.prUrl], attention = meta[META.attention], message = meta[META.attentionMsg], wait = clearedBy(issue, cleared) ?? { attention, message };
-      const named = prUrl === url || others.length > 0 && typeof prUrl === "string" && wroteReviewWait(meta, prUrl);
+      const record = waitRecord(meta), prWait = record && record.kind !== "block" ? record : undefined;
+      const named = prUrl === url || others.length > 0 && typeof prUrl === "string" && (prWait?.prs[0] === prUrl || wroteReviewWait(meta, prUrl) || others.some((other) => other.wrote?.includes(prUrl)));
       if (!named) {
         why.push(mergeHold.otherPr(prUrl));
         recheck = false;
       }
-      const ours = wait.attention === "needs-human" && isPrWaitMessage({ ...meta, [META.attentionMsg]: wait.message }, named ? prUrl : url);
-      const theirs = others.length > 0 && (attention === "ok" && message === undefined || attention === "stuck" && others.some((other) => other.status === "blocked" && other.blocker === message));
+      const ours = wait.attention === "needs-human" && isPrWaitMessage({ ...meta, [META.attentionMsg]: wait.message }, named && prUrl !== url ? prUrl : waited) || (wait.attention === undefined || wait.attention === "ok") && !!prWait?.was && prWait.prs.join(", ") === waited;
+      const theirs = others.length > 0 && (attention === "ok" && message === undefined || attention === "stuck" && others.some((other) => other.status === "blocked" && other.blocker === message) || wait.attention === "needs-human" && wait.message === (prWait?.message ?? meta[META.prWait]) && others.some((other) => other.status === "blocked" && other.blocker === wait.message));
       if (!ours && !theirs) {
         why.push(mergeHold.attention(attention, message));
-        recheck = false;
+        if (!(prWait?.was && standingQuestion(meta)))
+          recheck = false;
       }
       const blockers = (shown.links ?? []).filter((l) => l.type === "blocks" && l.to.uid === issue.uid && l.from.status !== "closed").map((l) => l.from.qualified_id ?? l.from.short_id);
       if (blockers.length)
@@ -13373,21 +13852,22 @@ ${task.content}` : task.ref || task.content;
     }
     if (!why.length)
       return false;
-    tellLead(`pr-merged-held:${subject}:${digest(url, ...why)}`, mergedNotClosedLine(url, named, why, recheck));
+    tellLead(`pr-merged-held:${subject}:${digest(waited, ...why)}`, mergedNotClosedLine(waited, named, why, recheck));
     return true;
   }
-  async function closeParked(job, task, url, cwd) {
+  async function closeParked(job, task, urls, cwd) {
+    const url = urls.join(", ");
     const named = mergedName(task);
     const key = `pr-merged:${windowKey(task)}`;
     const confirmKey = mergedConfirmKey(task);
     const others = task.ticket ? state.named.filter((other) => other !== task && other.ticket === task.ticket) : [];
-    if (await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, named, windowKey(task), { others, plainTask: !task.ticket }))
+    if (await mergeHeldBack(job, task.ticket ?? task.ref, urls, cwd, named, windowKey(task), { others, plainTask: !task.ticket }))
       return;
     try {
-      await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false);
+      await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: urls.map((u) => `pr:${u}`) }, cwd, undefined, false);
     } catch (error) {
       if (error instanceof ConfirmationRequired) {
-        tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording, task.content.replace(/\s+/g, " ").trim()));
+        tellLead(confirmKey, mergedUnconfirmedLine(urls, error.ref, wording, task.content.replace(/\s+/g, " ").trim()));
         return;
       }
       if (!(error instanceof ClosePending))
@@ -13459,7 +13939,7 @@ ${task.content}` : task.ref || task.content;
       moving = runKids(kids);
       if (shown?.issue.status !== "open" || moving.length !== kids.length)
         return;
-      return (await owned(job, old, state.plan.workspace, { revision: shown.issue.revision })).revision;
+      return (await plan.releaseToClose(job, old, state.plan.workspace, shown.issue, {}))?.revision;
     }) : undefined;
     if (from && !old)
       moving = runKids((await kata.show(job, from, state.plan.workspace).catch((error) => {
@@ -13669,31 +14149,36 @@ ${task.content}` : task.ref || task.content;
       task.marked = true;
     }
     if (to === "blocked") {
-      const waited = decision.metadata?.[META.prUrl];
+      const meta = decision.metadata ?? {}, waited = meta[META.prUrl], prs = change.prs?.length ? change.prs : undefined, several = prs && prs.length > 1 ? prs : undefined;
       const othersWait = !!task.ticket && state.named.some((other) => other !== task && other.ticket === task.ticket && other.status === "blocked" && !!other.pr);
-      if (!change.pr && !othersWait && typeof waited === "string" && (from === "blocked" || isPrWaitMessage(decision.metadata ?? {}, waited))) {
+      const ofPlan = typeof waited === "string" && (!!waitOf(meta)?.prs.includes(waited) || wroteReviewWait(meta, waited) || waitedPrs(task).includes(waited) || !!task.wrote?.includes(waited));
+      if (!prs && !othersWait && typeof waited === "string" && ofPlan && (from === "blocked" || isPrWaitMessage(meta, waitPrs(meta).join(", ") || waited))) {
+        decision = await work(job, ref, META.prState, undefined, cwd, decision);
         decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
         task.prUrl = undefined;
       }
-      if (from !== "blocked")
-        await keepQuestion(job, ref, decision, cwd);
-      const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
-      if (change.pr) {
-        decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
-        decision = await work(job, ref, META.prWait, reason, cwd, decision);
-      }
-      decision = await work(job, ref, META.attention, change.pr ? "needs-human" : "stuck", cwd, decision);
-      decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
+      const reason = prs ? waitingOnReviewReason(prs.join(", "), change.reason) : change.reason || blockedInPlanReason(wording.tool);
+      if (prs && waited !== prs[0])
+        decision = await work(job, ref, META.prState, undefined, cwd, decision);
       task.blocker = reason;
-      task.pr = change.pr;
-    } else if (to === "in_progress" || from === "blocked") {
+      task.pr = prs?.[0];
+      task.prs = several;
+      task.prState = undefined;
+      if (task.ticket) {
+        task.status = "blocked";
+        noteWrote(task.ticket, [reason, ...prs ?? []]);
+        persist(job);
+      }
+      decision = await plan.writeWait(job, ref, cwd, decision, { kind: prs ? "review" : "block", prs: prs ?? [], reason: change.reason, message: reason }, false, "blocked");
+    } else if (to === "in_progress" || from === "blocked" || !OPEN.has(from) || waitRecord(decision.metadata ?? {})?.was) {
       if (to === "in_progress") {
         const reviewed = await endReview(job, ref, decision, cwd, from !== "blocked");
         if (reviewed !== decision)
           task.review = false;
         decision = reviewed;
       }
-      decision = await clearAttention(job, ref, cwd, decision);
+      plan.sayStands(ref, decision);
+      decision = await plan.endWait(job, ref, cwd, decision);
       if (task.leftOut) {
         decision = await work(job, ref, META.leftOut, undefined, cwd, decision);
         task.leftOut = undefined;
@@ -13722,8 +14207,8 @@ ${task.content}` : task.ref || task.content;
       const message = fresh.metadata?.[META.attentionMsg];
       if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || message !== undefined && message !== was.message)
         return;
-      const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
-      return (await work(job, ref, META.attentionMsg, was.message, cwd, set)).revision;
+      const set = await work(job, ref, META.attentionMsg, was.message, cwd, fresh);
+      return (await work(job, ref, META.attention, was.attention, cwd, set)).revision;
     } catch (error) {
       debug(error);
       return;
@@ -13731,7 +14216,10 @@ ${task.content}` : task.ref || task.content;
   }
   const isClosing = (to) => to === "completed" || to === "abandoned";
   const afterClose = (issue, closed_reason) => ({ ...issue, status: "closed", closed_reason, revision: nextRevision(issue) });
-  const tidyAfterClose = async (job, ref, cwd, closed) => ({ ...closed, revision: await tidy(job, ref, cwd, closed) });
+  const tidyAfterClose = async (job, ref, cwd, closed) => {
+    plan.sayStands(ref, closed);
+    return { ...closed, revision: await tidy(job, ref, cwd, closed) };
+  };
   async function transition(job, task, to, change, cwd, validated, asked = true, call) {
     const from = task.status;
     await transitionWrite(job, task, to, change, cwd, validated, asked, call);
@@ -13762,7 +14250,8 @@ ${task.content}` : task.ref || task.content;
     if (state.plan.local) {
       task.status = to;
       task.blocker = to === "blocked" ? change.reason || BLOCKED_IN_LOCAL_PLAN : undefined;
-      task.pr = to === "blocked" ? change.pr : undefined;
+      task.pr = to === "blocked" ? change.prs?.[0] : undefined;
+      task.prs = to === "blocked" && change.prs && change.prs.length > 1 ? change.prs : undefined;
       if (isClosing(to))
         task.proof = { message: change.message, evidence: change.evidence };
       if (to === "in_progress")
@@ -13786,7 +14275,7 @@ ${task.content}` : task.ref || task.content;
       case "completed": {
         const linked = await linkDocbank(job, ref, change, cwd, decision, { mayClaim: "check" });
         decision = linked.issue;
-        const parked = from === "blocked" ? attentionOf(decision) : undefined;
+        const parked = from === "blocked" && oursToChange(decision.metadata ?? {}) ? attentionOf(decision) : undefined;
         const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
         try {
           if (parked)
@@ -13839,6 +14328,8 @@ ${task.content}` : task.ref || task.content;
     if (to !== "blocked") {
       task.blocker = undefined;
       task.pr = undefined;
+      task.prs = undefined;
+      task.prState = undefined;
     }
   }
   const taskTail2 = (task) => taskTail(task.ticket ? "item" : "task", task.content, task.ticket ?? task.ref);
@@ -13905,15 +14396,22 @@ ${task.content}` : task.ref || task.content;
     if (to === "abandoned") {
       refuseTicketClose(task, change);
       await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
-      if (WORKING.has(from))
-        await settleTicket(job, task, cwd);
+      plan.sayStands(ticket, (await kata.show(job, ticket, cwd)).issue);
+      if (WORKING.has(from)) {
+        const written = await settleTicket(job, task, cwd);
+        if (call)
+          call.settled = written;
+      }
     } else {
       const shown = (await kata.show(job, ticket, cwd)).issue;
       if (shown.status !== "open") {
         if (to !== "pending")
           throw new Error(ticketClosedLine(ticket, task.content, successorOf(shown)));
       } else if (to !== "completed") {
-        await mark(job, ticket, task, from, to, change, cwd, await owned(job, ticket, cwd, { mayClaim: true, who: TICKET }));
+        let decision = await owned(job, ticket, cwd, { mayClaim: to === "pending" ? "check" : true, who: TICKET });
+        if (to === "pending")
+          decision = await recoverClaim(job, ticket, cwd, decision);
+        await mark(job, ticket, task, from, to, change, cwd, decision);
       } else {
         let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
         const childBlocked = state.plan.tasks.some((t) => !t.ticket && t.status === "blocked" && sameRef(t.ref, ticket));
@@ -13925,7 +14423,8 @@ ${task.content}` : task.ref || task.content;
         if (!last)
           await note(job, task, "done", comment, cwd);
         if (last) {
-          const parked = from === "blocked" ? attentionOf(decision) : undefined;
+          plan.sayStands(ticket, decision);
+          const parked = from === "blocked" && oursToChange(decision.metadata ?? {}) ? attentionOf(decision) : undefined;
           try {
             if (parked)
               decision = await clearPark(job, ticket, cwd, decision, parked);
@@ -13945,6 +14444,8 @@ ${task.content}` : task.ref || task.content;
     if (to !== "blocked") {
       task.blocker = undefined;
       task.pr = undefined;
+      task.prs = undefined;
+      task.prState = undefined;
     }
     if (OPEN.has(to)) {
       unflag(task);
@@ -13969,7 +14470,8 @@ ${task.content}` : task.ref || task.content;
 `), unusable);
   }
   function addNamed(phase, content, ticket) {
-    state.named.push({ ref: `item:${digest(phase, content)}`, content, phase, status: "pending", ticket, at: nextStamp() });
+    const wrote = state.named.find((t) => t.ticket === ticket)?.wrote;
+    state.named.push({ ref: `item:${digest(phase, content)}`, content, phase, status: "pending", ticket, at: nextStamp(), ...wrote ? { wrote: [...wrote] } : {} });
     state.tidied.delete(ticket);
   }
   const heldItem = (content) => {
@@ -14116,10 +14618,11 @@ ${task.content}` : task.ref || task.content;
     }
   }
   async function performTicket(job, ticket, request) {
-    const url = mergedCloseUrl(request.message, request.evidence);
-    if (url && await mergeHeldBack(job, ticket, url, request.cwd, ticket, ticket, { cleared: request.cleared, others: state.named.filter((t) => t.ticket === ticket).slice(1), recheck: false }))
+    const urls = mergedCloseUrls(request.message, request.evidence);
+    if (urls && await mergeHeldBack(job, ticket, urls, request.cwd, ticket, ticket, { cleared: request.cleared, others: state.named.filter((t) => t.ticket === ticket).slice(1), recheck: false }))
       return ticketDropped(job, ticket, request, "its PR wait no longer allows the close");
     let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
+    plan.sayStands(ticket, decision);
     const parked = clearedBy(decision, request.cleared);
     if (parked)
       decision = await clearPark(job, ticket, request.cwd, decision, parked);
@@ -14235,17 +14738,25 @@ ${task.content}` : task.ref || task.content;
     if (forget && (waitsOnPr(task) || task.owner)) {
       state.named = state.named.filter((t) => t !== task);
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
+      for (const item of state.named)
+        if (item.ticket === task.ticket && item.wrote)
+          item.wrote = item.wrote.filter((value) => value !== task.blocker);
       return;
     }
     if (task.ticket) {
       const working = WORKING.has(task.status);
       refuseTicketClose(task, change);
-      if (OPEN.has(task.status))
+      if (OPEN.has(task.status)) {
         await note(job, task, "rm", leftPlan("Removed", task, change), cwd);
+        plan.sayStands(task.ticket, (await kata.show(job, task.ticket, cwd)).issue);
+      }
       state.named = state.named.filter((t) => t !== task);
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
-      if (working)
-        await settleTicket(job, task, cwd);
+      if (working) {
+        const written = await settleTicket(job, task, cwd);
+        if (call)
+          call.settled = written;
+      }
       return;
     }
     if (state.plan.local) {
@@ -14777,8 +15288,8 @@ ${task.content}` : task.ref || task.content;
   }
   async function closeHeld(job, ref, { args, key, cwd, cleared }) {
     const request = { key, cwd };
-    const url = mergedCloseUrl(args[args.indexOf("--message") + 1], args.filter((_, i) => args[i - 1] === "--evidence"));
-    if (url && await mergeHeldBack(job, ref, url, cwd, ref, ref, { cleared, plainTask: true }))
+    const urls = mergedCloseUrls(args[args.indexOf("--message") + 1], args.filter((_, i) => args[i - 1] === "--evidence"));
+    if (urls && await mergeHeldBack(job, ref, urls, cwd, ref, ref, { cleared, plainTask: true }))
       return;
     let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
     const parked = clearedBy(decision, cleared);
@@ -14799,8 +15310,8 @@ ${task.content}` : task.ref || task.content;
   }
   async function performTask(job, pending) {
     const { task, change, cwd } = pending;
-    const url = pending.to === "completed" ? mergedCloseUrl(change.message, change.evidence ?? []) : undefined;
-    if (url && await mergeHeldBack(job, task.ticket ?? task.ref, url, cwd, mergedName(task), windowKey(task), { plainTask: !task.ticket }))
+    const urls = pending.to === "completed" ? mergedCloseUrls(change.message, change.evidence ?? []) : undefined;
+    if (urls && await mergeHeldBack(job, task.ticket ?? task.ref, urls, cwd, mergedName(task), windowKey(task), { plainTask: !task.ticket }))
       return;
     if (change.remove)
       await remove(job, task, change, cwd);
@@ -14945,7 +15456,7 @@ ${task.content}` : task.ref || task.content;
       source = leaving();
     else if (begin.forked && forkOf)
       source = begin.source;
-    const unbound = await bind(job, ctx, { ...opts, ...begin.live ? { live: begin.live } : {}, ...begin.resumed !== undefined ? { resumed: begin.resumed } : {} }).then(() => {
+    const unbound = await bind(job, ctx, { ...opts, ...begin.live ? { live: begin.live } : {}, ...begin.resumed !== undefined ? { resumed: begin.resumed } : {}, ...begin.parkedPrMs !== undefined ? { parkedPrMs: begin.parkedPrMs } : {} }).then(() => {
       return;
     }, (error) => ({ error }));
     if (begin.attention) {
@@ -15176,9 +15687,11 @@ ${unmade}` : report);
       for (const d of desired)
         if (!have.has(itemKey(d))) {
           const ticket = resolved.get(itemKey(d));
-          if (ticket)
+          if (ticket) {
             addNamed(d.phase, d.content, ticket);
-          else if (state.plan.local)
+            if (!state.plan.local)
+              await plan.reopenTicketStatus(job, ticket, state.plan.workspace).catch(debug);
+          } else if (state.plan.local)
             state.plan.tasks.push(localTask(d.phase, d.content));
           else
             await create(job, { phase: d.phase, content: d.content, cwd: state.plan.workspace, pool, order, tickets: call.tickets });
@@ -15219,7 +15732,7 @@ ${unmade}` : report);
       if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op)))
         throw new Error(TAKEOVER_NEEDS_TASK);
       if (op === "block")
-        parkedPr(change.evidence);
+        parkedPrs(change.evidence);
       const named = await resolve(job, params.task, params.phase, { wholePhase: true, openCopy: op === "done" || op === "drop" || op === "block" });
       if (op === "done" || op === "drop" || op === "rm") {
         if (op === "done" && change.evidence?.some((value) => docbankSelector(value) === ""))
@@ -15275,8 +15788,11 @@ ${unmade}` : report);
           if (ticket) {
             reread = true;
             state.named = state.named.filter((t) => itemKey(t) !== key || OPEN.has(t.status));
-            if (!state.named.some((t) => itemKey(t) === key))
+            if (!state.named.some((t) => itemKey(t) === key)) {
               addNamed(phase, content, ticket);
+              if (!state.plan.local)
+                await plan.reopenTicketStatus(job, ticket, cwd).catch(debug);
+            }
           } else if (state.plan.local) {
             reread = true;
             const existing = state.plan.tasks.filter((t) => itemKey(t) === key);
@@ -15404,7 +15920,7 @@ ${unmade}` : report);
         break;
       }
       case "block": {
-        change.pr = parkedPr(change.evidence);
+        change.prs = parkedPrs(change.evidence);
         change.reason ??= change.message;
         if (call.reasonInTask && params.task) {
           const split = await splitReason(job, params.task);
@@ -15448,7 +15964,7 @@ ${unmade}` : report);
         name: p.name,
         tasks: p.tasks.map((t) => {
           const held = t.ticket ? liveHolderOf(t) : undefined;
-          return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...t.ticket ? { ticket: true } : {}, ...t.blocker ? { blocker: t.blocker } : {}, ...t.pr ? { pr: t.pr } : {}, ...t.reopened ? { reopened: true } : {}, ...held ? { held } : {}, ...OPEN.has(t.status) && delegatedTask(t) ? { delegated: true } : {}, ...t.owner ? { owner: t.owner } : {}, ...waitsOnPr(t) ? { waits: true } : {}, ...t.handedBack && t.status === "pending" ? { handedBack: true } : {}, ...t.prUrl && !t.ticket ? { prUrl: t.prUrl } : {} };
+          return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...t.ticket ? { ticket: true } : {}, ...t.blocker ? { blocker: t.blocker } : {}, ...t.pr ? { pr: t.pr } : {}, ...t.prs ? { prs: t.prs } : {}, ...t.reopened ? { reopened: true } : {}, ...held ? { held } : {}, ...OPEN.has(t.status) && delegatedTask(t) ? { delegated: true } : {}, ...t.owner ? { owner: t.owner } : {}, ...waitsOnPr(t) ? { waits: true } : {}, ...t.handedBack && t.status === "pending" ? { handedBack: true } : {}, ...t.prUrl && !t.ticket ? { prUrl: t.prUrl } : {} };
         })
       }))
     };
@@ -15926,8 +16442,11 @@ ${planText}` : planText;
       const note = claiming && isRef && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
       if (note)
         mem.claimNotes.set(key, note);
+      const ttl = claiming && isRef && !!found.ttl;
+      if (ttl)
+        mem.ttlClaims.add(ref);
       const savedHinted = pinning && !!found.proven && isRef && hintedRef(ref);
-      const savedEntry = savedHinted ? { ref, workspace, hinted: true } : undefined;
+      const savedEntry = savedHinted ? { ref, workspace, hinted: true, ...ttl ? { ttl: true } : {} } : undefined;
       if (savedEntry) {
         mem.unqualified.set(key, savedEntry);
         mem.stepping.set(key, savedEntry);
@@ -15978,6 +16497,8 @@ ${planText}` : planText;
           touched.claimed.delete(placeholder);
           touched.claimed.add(pinned);
           target = pinned;
+          if (memory.ttlClaims.delete(ref))
+            memory.ttlClaims.add(pinned);
           if (note && memory.claimNotes.get(key) === note) {
             memory.claimNotes.delete(key);
             if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) {
@@ -16108,6 +16629,120 @@ ${planText}` : planText;
     }
     return !!refreshed && !signal?.aborted;
   }
+  async function claimMoveLine(ctx, deadline) {
+    if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent && !mem.unqualified.size && !mem.moved && ![...mem.claimNotes.values()].some((n) => n.deciding))
+      return;
+    const session = currentId;
+    if (mem.unqualified.size || [...mem.claimNotes.values()].some((n) => n.qualifying || n.deciding))
+      await bounded(serial(async () => {
+        return;
+      }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
+    if (currentId !== session)
+      return;
+    const moved = mem.moved;
+    if (moved) {
+      mem.moved = undefined;
+      persist(NO_JOB);
+      return moved;
+    }
+    const stillQualifying = (entry) => [...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
+    const pinSaved = async (key, entry) => {
+      const left = untilDeadline(LIMITS.pinWaitMs, deadline);
+      if (left < LIMITS.savedClaimMinMs)
+        return;
+      if (mem.unqualified.get(key) !== entry)
+        return;
+      let pinError;
+      const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace).catch((error) => {
+        debug(error);
+        pinError = error;
+        return;
+      }), left);
+      if (currentId !== session)
+        return;
+      if (pinned) {
+        if (entry.ttl)
+          mem.ttlClaims.add(pinned);
+        return pinned;
+      }
+      const folderGone = await platform.realpath(entry.workspace).then(() => false, () => true);
+      settle(mem, key, entry, folderGone || isKataCode(pinError, "issue_not_found") ? "finish" : "retry");
+      return;
+    };
+    const keepSaved = async (key, entry, pinned, plan) => {
+      const left = untilDeadline(LIMITS.pinWaitMs, deadline);
+      const kept = await bounded(serial((job) => keepOwnClaim(job, pinned, entry.workspace, true, plan)), left).catch(debug) ?? "failed";
+      if (currentId !== session)
+        return "retry";
+      if (kept === "kept")
+        return "kept";
+      if (kept === "refused") {
+        settle(mem, key, entry, "finish");
+        return "finish";
+      }
+      if (left >= LIMITS.savedKeepMinMs)
+        settle(mem, key, entry, "retry");
+      return "retry";
+    };
+    for (const [key, entry] of [...mem.unqualified]) {
+      if (!entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
+        continue;
+      const pinned = await pinSaved(key, entry);
+      if (!pinned || currentId !== session)
+        continue;
+      const next = savedNext(pinned, true);
+      if (next.how === "finish" || await keepSaved(key, entry, pinned, !!(next.how === "keep" && next.plan)) === "kept")
+        settle(mem, key, entry, "finish");
+    }
+    if (currentId !== session || !state.plan.parent)
+      return;
+    const parent = state.plan.parent;
+    let saved = false;
+    for (const [key, note] of mem.claimNotes) {
+      if (!note.qualifying || !note.workspace || !note.proven || mem.unqualified.has(key))
+        continue;
+      const next = savedNext(note.ref, false, parent, false);
+      if (next.how === "finish" && !next.tell)
+        continue;
+      mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace, ...mem.ttlClaims.has(note.ref) ? { ttl: true } : {} });
+      saved = true;
+    }
+    if (saved)
+      persist(NO_JOB);
+    for (const [key, entry] of [...mem.unqualified]) {
+      if (entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
+        continue;
+      const pinned = await pinSaved(key, entry);
+      if (!pinned || currentId !== session || state.plan.parent !== parent)
+        continue;
+      const kept = planKeeps();
+      const next = savedNext(pinned, false, parent, mem.lead.has(keptKey(pinned, kept)));
+      if (next.how === "keep" && await keepSaved(key, entry, pinned, !!next.plan) !== "kept")
+        continue;
+      const why = next.tell;
+      settle(mem, key, entry, "finish");
+      if (!why)
+        continue;
+      if (!mem.lead.once(why === "kept" ? keptKey(pinned, kept) : `kept-claim:${pinned}`))
+        continue;
+      mem.toldClaims.add(toldKey(pinned, why));
+      persist(NO_JOB);
+      return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording, kept);
+    }
+    for (const note of mem.claimNotes.values()) {
+      if (note.failed || note.qualifying || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
+        continue;
+      const kept = note.kept ?? planKeeps(), key = configuredRef() ? `kept-claim:${note.ref}` : keptKey(note.ref, kept);
+      const why = savedNext(note.ref, false, parent, configuredRef() ? undefined : mem.lead.has(key), note.hadPlan || note.outcome === "kept").tell;
+      if (!why || !mem.lead.once(key))
+        continue;
+      mem.toldClaims.add(toldKey(note.ref, why));
+      note.told = true;
+      persist(NO_JOB);
+      return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording, kept);
+    }
+    return;
+  }
   async function remind(messages, ctx, { signal, plain = false, waiting = false } = {}) {
     if (!await settleTurn(ctx, signal) || state.plan.error)
       return;
@@ -16115,7 +16750,7 @@ ${planText}` : planText;
       return;
     const waited = options.workflow?.waited() ?? new Set;
     const ordered = state.native.order.length ? phasesOf(state.plan.tasks, state.native.order).flatMap((p) => p.tasks) : state.plan.tasks;
-    const open = ordered.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && leads(t) && !waited.has(t.ref) && !closing(t.ref));
+    const open = ordered.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && !waited.has(t.ref) && !closing(t.ref));
     if (open.length === 0 || ledger.reminders >= LIMITS.maxReminders || !ledger.progressed)
       return;
     const last = [...messages].reverse().find((m) => m?.role === "assistant");
@@ -16192,6 +16827,9 @@ ${planText}` : planText;
     const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
     if (forking && reason.kind === "fork")
       reason.leave(forking);
+    const kept = main(ctx) && reason.keepAttention ? attention.handOver() : undefined;
+    if (kept)
+      reason.keepAttention(kept);
     attention.detachStarted();
     if (reason.kind === "reload" && reason.quiet)
       return;
@@ -16391,6 +17029,8 @@ ${planText}` : planText;
           return lead();
         }
         see(ctx);
+        if (begin.attended)
+          attention.takeOver(begin.attended);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
         const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
@@ -16542,6 +17182,11 @@ ${planText}` : planText;
         };
         await bounded(settled(), ms);
       },
+      async prsChecked(ms) {
+        await bounded(serial(async () => {
+          return;
+        }).then(() => Promise.all(sweeping)), ms);
+      },
       learn: learnResult,
       unboundClaim(ctx) {
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local)
@@ -16560,115 +17205,13 @@ ${planText}` : planText;
         return;
       },
       async keptClaim(ctx, deadline) {
-        if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent && !mem.unqualified.size && !mem.moved && ![...mem.claimNotes.values()].some((n) => n.deciding))
-          return;
-        const session = currentId;
-        if (mem.unqualified.size || [...mem.claimNotes.values()].some((n) => n.qualifying || n.deciding))
-          await bounded(serial(async () => {
-            return;
-          }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
-        if (currentId !== session)
-          return;
-        const moved = mem.moved;
-        if (moved) {
-          mem.moved = undefined;
-          persist(NO_JOB);
-          return moved;
-        }
-        const stillQualifying = (entry) => [...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
-        const pinSaved = async (key, entry) => {
-          const left = untilDeadline(LIMITS.pinWaitMs, deadline);
-          if (left < LIMITS.savedClaimMinMs)
-            return;
-          if (mem.unqualified.get(key) !== entry)
-            return;
-          let pinError;
-          const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace).catch((error) => {
-            debug(error);
-            pinError = error;
-            return;
-          }), left);
-          if (currentId !== session)
-            return;
-          if (pinned)
-            return pinned;
-          const folderGone = await platform.realpath(entry.workspace).then(() => false, () => true);
-          settle(mem, key, entry, folderGone || isKataCode(pinError, "issue_not_found") ? "finish" : "retry");
-          return;
-        };
-        const keepSaved = async (key, entry, pinned, plan) => {
-          const left = untilDeadline(LIMITS.pinWaitMs, deadline);
-          const kept = await bounded(serial((job) => keepOwnClaim(job, pinned, entry.workspace, true, plan)), left).catch(debug) ?? "failed";
-          if (currentId !== session)
-            return "retry";
-          if (kept === "kept")
-            return "kept";
-          if (kept === "refused") {
-            settle(mem, key, entry, "finish");
-            return "finish";
-          }
-          if (left >= LIMITS.savedKeepMinMs)
-            settle(mem, key, entry, "retry");
-          return "retry";
-        };
-        for (const [key, entry] of [...mem.unqualified]) {
-          if (!entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
-            continue;
-          const pinned = await pinSaved(key, entry);
-          if (!pinned || currentId !== session)
-            continue;
-          const next = savedNext(pinned, true);
-          if (next.how === "finish" || await keepSaved(key, entry, pinned, !!(next.how === "keep" && next.plan)) === "kept")
-            settle(mem, key, entry, "finish");
-        }
-        if (currentId !== session || !state.plan.parent)
-          return;
-        const parent = state.plan.parent;
-        let saved = false;
-        for (const [key, note] of mem.claimNotes) {
-          if (!note.qualifying || !note.workspace || !note.proven || mem.unqualified.has(key))
-            continue;
-          const next = savedNext(note.ref, false, parent, false);
-          if (next.how === "finish" && !next.tell)
-            continue;
-          mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace });
-          saved = true;
-        }
-        if (saved)
-          persist(NO_JOB);
-        for (const [key, entry] of [...mem.unqualified]) {
-          if (entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
-            continue;
-          const pinned = await pinSaved(key, entry);
-          if (!pinned || currentId !== session || state.plan.parent !== parent)
-            continue;
-          const kept = planKeeps();
-          const next = savedNext(pinned, false, parent, mem.lead.has(keptKey(pinned, kept)));
-          if (next.how === "keep" && await keepSaved(key, entry, pinned, !!next.plan) !== "kept")
-            continue;
-          const why = next.tell;
-          settle(mem, key, entry, "finish");
-          if (!why)
-            continue;
-          if (!mem.lead.once(why === "kept" ? keptKey(pinned, kept) : `kept-claim:${pinned}`))
-            continue;
-          mem.toldClaims.add(toldKey(pinned, why));
-          persist(NO_JOB);
-          return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording, kept);
-        }
-        for (const note of mem.claimNotes.values()) {
-          if (note.failed || note.qualifying || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
-            continue;
-          const kept = note.kept ?? planKeeps(), key = configuredRef() ? `kept-claim:${note.ref}` : keptKey(note.ref, kept);
-          const why = savedNext(note.ref, false, parent, configuredRef() ? undefined : mem.lead.has(key), note.hadPlan || note.outcome === "kept").tell;
-          if (!why || !mem.lead.once(key))
-            continue;
-          mem.toldClaims.add(toldKey(note.ref, why));
-          note.told = true;
-          persist(NO_JOB);
-          return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording, kept);
-        }
-        return;
+        const kept = await claimMoveLine(ctx, deadline);
+        if (!main(ctx) || sessionIdOf(ctx) !== currentId || !mem.unexpired.size)
+          return kept;
+        const lines = [...kept ? [kept] : [], ...[...mem.unexpired].map(expiryDroppedLine)];
+        mem.unexpired.clear();
+        return lines.join(`
+`);
       },
       refGuard: async (ctx, call, also) => {
         const refused = await refGuard(ctx, call, also);
@@ -16708,7 +17251,7 @@ ${planText}` : planText;
         await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
         const rows = todos.filter((todo) => todo.status === "pending" || todo.status === "in_progress").flatMap((todo) => {
           const task = state.plan.tasks.find((t) => t.content === todo.content && OPEN.has(t.status));
-          return task && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
+          return task && !task.asks && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
         });
         return rows.length ? reminderRefs(rows) : undefined;
       },
@@ -17316,6 +17859,7 @@ var WORDING = {
     doneAgain: "Then mark the item completed again.",
     unresolved: "Keep the item in the todo_list or replace it with an open ticket of yours; mark an item cancelled before rewording it into another issue.",
     reminderNext: `Continue working, keep the items in the todo_list, close with ${closeCommand("<ref>")}, or mark an item cancelled. To record a wait, comment on the issue with kata comment <ref> --body-stdin.`,
+    reminderTicket: "Ticket action: finish it and mark its item completed; the ticket stays open for its review, so do not close it.",
     reminderStop: "If the user asked you to stop or pause, keep the remaining items pending and stop.",
     tasks: "todo_list items",
     nextCall: "todo_list call"

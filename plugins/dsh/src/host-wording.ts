@@ -24,10 +24,11 @@ export const WORDING: ToolWording = {
 		dropFirst: KEEP_OR_WONTFIX,
 		appendFirst: KEEP_OR_WONTFIX,
 		// dsh items carry no evidence, so the confirmed close is made in the shell and the list sent after it.
-		mergedConfirmed: (ref, url) => `Close it in your shell with kata close ${shellRef(ref)} --done --message '<what changed and how it was verified>' --pr ${url} --confirmed c:<claim>, then send the list with todo_write again.`,
+		mergedConfirmed: (ref, urls) => `Close it in your shell with kata close ${shellRef(ref)} --done --message '<what changed and how it was verified>' ${urls.map(url => `--pr ${url}`).join(" ")} --confirmed c:<claim>, then send the list with todo_write again.`,
 		doneAgain: "Then send the list with todo_write again.",
 		unresolved: `Keep the item in the list or replace it with an open ticket of yours; close an existing issue with ${wontfixCommand("<ref>")} before rewording it.`,
 		reminderNext: `Continue working, keep the items in the list, close with kata close and evidence, or close with ${wontfixCommand("<ref>")}; record a wait with kata comment <ref> --body-stdin.`,
+		reminderTicket: "Ticket action: finish that action and leave the ticket for its review: send its item completed only once the ticket is closed, and record the wait with kata comment <ref> --body-stdin.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining items in the list and stop.",
 		tasks: "todo_write items",
 		nextCall: "todo_write call",

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { codexReal, E, POLLED, hook, planFixture, contextOf, orderedLead } from "./codex-host";
 
@@ -40,8 +41,26 @@ async function prLead(session: string, steps: string[]) {
   const show = async (ref: string) => JSON.parse((await real.run(["show", ref, "--json"], root, undefined, env)).stdout).issue;
   const setUrl = async (ref: string, url: string) => expect((await real.run(["meta", "set", ref, "work.pr_url", url], root, undefined, env)).code).toBe(0);
   const stop = () => run(E.stop({ last_assistant_message: "Waiting on review." }));
-  return { run, send, refOf, show, setUrl, stop, start: () => run(E.start()) };
+  return { run, send, refOf, show, setUrl, stop, env, start: () => run(E.start()) };
 }
+
+test("a resumed Codex session asks gh about a waiting step before its hook ends, and a compaction asks nothing", { timeout: 90000 }, async () => {
+  const f = await prLead("pr-check-real", ["Await the merge"]);
+  f.start();
+  await f.setUrl(f.refOf("Await the merge"), "https://github.com/acme/demo/pull/11");
+  f.send(["completed"]);
+  // A `gh` first on the hook's PATH: it logs its arguments and says the PR merged.
+  const bin = path.join(real.scratch, "fake-gh-codex"), log = path.join(bin, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho "$@" >> "${log}"\necho '{"state":"MERGED"}'\n`);
+  chmodSync(path.join(bin, "gh"), 0o755);
+  f.env.PATH = `${bin}${path.delimiter}${f.env.PATH}`;
+  const calls = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+  for (const source of ["compact", "clear"]) f.run(E.start({ source }));
+  expect(calls()).toEqual([]);
+  f.run(E.resume());
+  expect(calls()).toEqual(["pr view https://github.com/acme/demo/pull/11 --json state"]);
+});
 
 test("Codex's rules say that a regular step waiting only on review or merge gets its PR URL saved first and is then sent completed, with the issue left open", () => {
   const f = planFixture("pr-rules");

@@ -256,11 +256,12 @@ describe("diffTodoList over item state and sent status", () => {
 		expect(ops(plan, [{ content: "a", status: "in_progress", blocker, ...(evidence ? { evidence } : {}) }])).toEqual(expected);
 	});
 
-	test("a malformed or doubled pr: refuses the whole list before any op, naming the item", () => {
-		for (const evidence of [["pr:not-a-url"], [`pr:${URL}`, `pr:${OTHER}`]]) {
+	test("a malformed pr: refuses the whole list before any op, naming the item; two PRs block on both", () => {
+		for (const evidence of [["pr:not-a-url"], [`pr:${URL}`, "pr:x"]]) {
 			const result = refusal([{ content: "a", status: "pending" }], [{ content: "a", status: "cancelled", reason: "not needed" }, { content: "b", status: "in_progress", blocker: "review", evidence }]);
-			refusedWith(result.problems, '"b"', "at most one pr:");
+			refusedWith(result.problems, '"b"', "pr:<https URL>");
 		}
+		expect(ops([{ content: "a", status: "pending" }], [{ content: "a", status: "in_progress", blocker: "review", evidence: [`pr:${URL}`, `pr:${OTHER}`] }])).toEqual([{ op: "block", task: "a", reason: "review", evidence: [`pr:${URL}`, `pr:${OTHER}`] }]);
 	});
 
 	test("an item marked to wait on its PR is parked, also without proof", () => {

@@ -1,11 +1,11 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { digest, editedSince, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { digest, editedSince, endedParentAttention, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, oursToChange, reviewLabelArgs, SESSION_KEY, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
 import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
-import { endedEmptyParent, endedParentAttention, endedParentComment } from "./wording";
+import { endedEmptyParent, endedParentComment } from "./wording";
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on plan items, held closes waiting on children (see held-close.ts) and the automatic
@@ -37,6 +37,8 @@ interface SettlementDeps {
 	namespace: string;
 	held: HeldCloses;
 	kata: Pick<Kata, "run" | "show" | "projects" | "fresh">;
+	// The parent as it may be closed; undefined: it stays open (see `releaseToClose` in plan-ops).
+	releaseToClose(job: Job, ref: string, cwd: string, shown: KataIssue, options: OwnedOptions): Promise<KataIssue | undefined>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clock(): number;
@@ -302,15 +304,17 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		if (!again) {
 			if (!labelled) marks.push("label");
 			const attention = meta[META.attention];
-			if (attention === undefined || attention === "ok") marks.push("attention");
+			if ((attention === undefined || attention === "ok") && oursToChange(meta)) marks.push("attention");
 		}
 		issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
 		issue = await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
 		if (!labelled) await kata.run(job, reviewLabelArgs(parent), workspace);
-		if (marks.includes("attention") && issue.metadata?.[META.attentionMsg] !== endedParentAttention) {
-			issue = (await kata.show(kata.fresh(job), parent, workspace)).issue;
-			issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
+		if (marks.includes("attention")) issue = (await kata.show(kata.fresh(job), parent, workspace)).issue;
+		const now = issue.metadata ?? {};
+		if (marks.includes("attention") && oursToChange(now) && now[META.attention] !== "stuck" && !(now[META.attention] === "needs-human" && now[META.attentionMsg] === endedParentAttention)) {
+			// The message first: a flag without it, left by a write cut short, would read as someone else's.
 			issue = await deps.work(job, parent, META.attentionMsg, endedParentAttention, workspace, issue);
+			issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
 		}
 		const names = open.map(c => ({ ref: qualifiedRef(c, parent), title: c.title }));
 		await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-session-end:${digest(shown.issue.uid, sessionId, ...names.map(n => n.ref).sort())}`, "--body", endedParentComment(namespace, sessionId, names)], workspace);
@@ -347,7 +351,14 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if ((!children.length && !ending) || open.length) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				const proven = provenWork(children);
-				decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true, who: { parent: true } });
+				decision = await deps.releaseToClose(job, parent, workspace, initial.issue, { silent: true, who: { parent: true } });
+				if (!decision) { parentDone.add(parent); continue; }
+				// Releasing it wrote on it: read it again.
+				if (decision.revision !== initial.issue.revision) {
+					initial = await kata.show(kata.fresh(job), parent, workspace);
+					// Written meanwhile: the next audit reads it again.
+					if (initial.issue.revision !== decision.revision) { schedule(); continue; }
+				}
 				revision = initial.issue.revision;
 				const closedTimes = proven.map(c => Date.parse(c.closed_at ?? ""));
 				if (closedTimes.some((time: number) => !Number.isFinite(time))) throw new Error("Kata child close time unavailable");

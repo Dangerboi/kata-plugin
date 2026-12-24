@@ -405,6 +405,8 @@ async function run() {
       owed.done();
       context(name, [prompt.text, owed.text, notice.text, gap.line].filter(Boolean).join("\n\n"));
       if (name === "SessionStart" && !agentId) await sweepEnds(root, ctx);
+      // The check of the PRs the plan waits on ends with this process, so the hook waits for it.
+      if (name === "SessionStart" && !agentId) await core.tools.prsChecked(hookLeft(name, 2_500));
     }, (state, ledger) => { if (name === "SessionStart" && RESET_SOURCES.includes(String(event.source))) resetRecipient(state, ledger); });
     return;
   }
