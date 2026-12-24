@@ -14,8 +14,6 @@ export const WORDING: ToolWording = {
 	retryTakeover: "ask the user to run `kata meta unset <ref> todo.session`, then send the list again",
 	takeOverFirst: "ask the user to run `kata meta unset <ref> todo.session`, then send the list again",
 	list: "the todo_write list",
-	// The lead's `kata claim` in its shell is not read as the plan parent here: KATA_REF names it.
-	feedsClaims: false,
 	planUnder: ticket => `start a dsh session with KATA_REF=${ticket}`,
 	planIn: folder => `start the next dsh session in ${folder}`,
 	// todo_write has no done, block or drop: an item is closed in the shell first, or kept in the list.

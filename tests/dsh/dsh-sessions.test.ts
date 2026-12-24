@@ -370,6 +370,25 @@ test("a plugin that loads again under live sessions takes them up and does not e
 	expect(parent.status).toBe("open");
 });
 
+test("a session that took another's place after a rewind is a lead, at its start and when the plugin loads again", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	const rewound = `rewind-${unique()}`;
+	await first.host.createRewind(rewound, first.id);
+	expect(first.host.system(rewound)).toContain("kata quickstart");
+	await first.host.callTool(rewound, "todo_write", todos(["Planned after the rewind", "pending"]));
+	expect((await planOf(rewound)).children.map((child: { title: string }) => child.title)).toEqual(["Planned after the rewind"]);
+	await first.host.reload();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	second.live(rewound, first.id, "rewind");
+	await second.start(dsh);
+	expect(await until(() => second.system(rewound).includes("kata quickstart"))).toBe(true);
+	expect((await second.callTool(rewound, "todo_write", todos(["Planned after the rewind", "in_progress"]))).denied).toBeUndefined();
+	expect((await planOf(rewound)).children.map((child: { metadata?: Record<string, unknown> }) => child.metadata?.["todo.status"])).toEqual(["in_progress"]);
+});
+
 test("a plugin that loads again takes up the running subagents of a live lead", async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);

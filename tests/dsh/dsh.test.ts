@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonWhoami, MESSAGE, finishes, inboxChildren, unique, until, poll } from "../support/kata-fixture";
 import { internalFailure } from "../support/kata-errors";
@@ -74,7 +74,7 @@ test("the package dsh installs loads under Node from its built entry", () => {
 	expect(build.exitCode, build.stderr.toString()).toBe(0);
 	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply }))`], { stderr: "pipe" });
 	expect(load.exitCode, load.stderr.toString()).toBe(0);
-	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"], apply: "function" });
+	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands", "agents", "tools"], apply: "function" });
 	// The dsh packages are type-only imports of the source (pinned in the root package.json); dsh provides the services at run time.
 	expect(readFileSync(`${out}/kata.js`, "utf8")).not.toMatch(/(?:from|import|require)\s*\(?\s*["']@deepseek-ai\//);
 });
@@ -278,13 +278,49 @@ test("a claim the plan keeps its parent against is told with the claim's own res
 	await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
 	const claim = `kata claim ${other} --agent`;
 	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
-	const told = await host.callTool(id, "bash", { command: claim, cwd }, ran);
+	const told = await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran);
 	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+: `));
 	expect(told.text).toContain(`claim ${other} again`);
-	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).not.toContain("still adds");
+	expect((await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran)).text).not.toContain("still adds");
 	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]));
 	expect(next.text).not.toContain("not the plan parent");
 	expect(next.text).not.toContain("still adds");
+});
+
+test("a claim run in another folder with workdir is read in that folder's project and becomes the plan parent", async () => {
+	const other = path.join(store.scratch, "other-folder");
+	mkdirSync(other);
+	await kata(["init", "--project", "dshother", "--json"], other);
+	const { issue } = await kata(["create", "Work of the other folder", "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	const claim = `kata claim ${issue.short_id} --agent`;
+	const claimed = await kata(["claim", issue.short_id, "--json"], other);
+	expect(claimed.issue.owner).toBe(AUTHOR);
+	// Relative, as the model may write it.
+	await host.callTool(id, "bash", { command: claim, workdir: path.relative(cwd, other) });
+	const planned = await host.callTool(id, "todo_write", todos(["Step in the other folder", "pending"]));
+	expect(planned.text).toContain(`dshother#${issue.short_id}`);
+});
+
+test("a plan parent nobody owns is told with the claim command", async () => {
+	const ref = `${PROJECT}#${await store.issue("Unowned plan parent")}`;
+	const { host, id } = await startLead({ ref, liveInbox: false });
+	expect((await host.callTool(id, "todo_write", todos(["Under it", "pending"]))).text).toContain(`run \`kata claim ${ref}\` to own it`);
+});
+
+test("a lead without todo_write gets neither the plan nor the reminder, and both once a preset offers it, in program mode too", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Work it cannot reach", "pending"]));
+	await host.compact(id);
+	host.offers("web_search", "web_fetch");
+	expect((await host.step(id)).join("\n")).not.toContain("Work it cannot reach");
+	await host.turnStopping(id);
+	expect(host.steers).toEqual([]);
+	host.offers("run_code");
+	expect((await host.step(id, 1, 2)).join("\n")).toContain("Work it cannot reach");
+	host.offers("todo_write", "bash");
+	await host.turnStopping(id);
+	expect(host.steers).toHaveLength(1);
 });
 
 test("a started item cannot regress to pending and names a comment instead of a blocker", async () => {
@@ -604,7 +640,7 @@ test("a claim moves a finished plan: the whole list resent keeps its finished it
 	await kata(["close", qref(old), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
 	const claim = `kata claim ${next} --agent`;
 	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
-	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).toContain(`go under ${next}`);
+	expect((await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran)).text).toContain(`go under ${next}`);
 	const moved = await host.callTool(id, "todo_write", todos(["Old step", "completed"], ["New step", "pending"]));
 	expect(moved.denied).toBeUndefined();
 	expect(((await show(next)).children ?? []).map((c: any) => c.title)).toEqual(["New step"]);
@@ -649,7 +685,7 @@ test("a ticket dsh cannot use is named, and the rest of the list is written", as
 
 test("a claim whose ref the plugin cannot read is said with the next todo_write result, once", async () => {
 	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "bash", { command: `kata claim "$ref"`, cwd }, async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: "" }));
+	await host.callTool(id, "bash", { command: `kata claim "$ref"`, workdir: cwd }, async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: "" }));
 	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
 	expect(next.text).toContain("could not read which ticket `kata claim $ref` claimed");
 	expect((await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]))).text).not.toContain("kata claim $ref");
