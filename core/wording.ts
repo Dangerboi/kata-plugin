@@ -86,6 +86,9 @@ export const TODO_ADVICE: ToolAdvice = {
 	nextCall: "todo call",
 };
 
+// The `prException` of a list whose items carry no proof (see `ToolAdvice`). `item`: its name for one; `tick`: how it marks one done.
+export const prException = (item: string, tick: string) => (ref: string) => `Exception: for a regular ${item} where only review or merge remains, first run \`kata meta set ${shellRef(ref)} work.pr_url <url>\` for its PR, then ${tick}; its issue stays open until the PR merges.`;
+
 // The clause a host whose delegates read a `Kata task: <title>` line in the spawn text gives a spawn whose item is held.
 const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line, with a title no item has and with no issue ref in it, in place of any "task:" line`;
 
@@ -796,13 +799,15 @@ export const replayFlagComment = (reason: string, list: string) => `${reason}\nT
 
 // A call of several core ops that failed part way.
 export const earlierChangesLine = "Earlier changes of this call may have been applied.";
+export const nothingChangedLine = "Nothing was changed.";
 
 // A whole list (OpenCode's `todowrite`, dsh's `todo_write`) refused against the Kata plan.
 export const listRefusal = (problems: readonly string[], tail: string) => ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), tail].join("\n");
 // What a list's start says when the item stays pending: its ticket is held by the host's agent (`agent`: its name for one), or was and awaits the lead's review.
 export const listStays = (agent: string) => ({
 	held: (task: string, held: { ref: string; delegate: string }) => `"${task}" stays pending: its ticket ${held.ref} is held by your ${agent} ${held.delegate}. Once the ${agent} lets go, send the item pending, then in_progress, to start it.`,
-	unstarted: (task: string) => `"${task}" stays pending: its ticket was held by your ${agent}, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
+	unstarted: (task: string) => `"${task}" stays pending: your ${agent} had it, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
+	skipped: "The rest of the list was written. Point each item above at an open ticket of yours, drop its ref to make it a plain item, or leave it out.",
 });
 export const listPlanTail = (plan: string) => `The current Kata plan is below. Send it again with your changes applied on top:\n${plan}`;
 export const LIST_BLANK_ITEM = "an item has blank content";

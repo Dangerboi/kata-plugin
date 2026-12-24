@@ -1275,7 +1275,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	return {
 		// What a snapshot keeps for a host that mirrors no list.
 		pastOf: (snapshot: Snapshot | undefined) => ({ ...nativeMemory(undefined), past: nativeMemory(snapshot?.native).past }),
-		moved, recovery, mirror, mirrorFailed, todoResult, listRefusal, listed, flagCompleted, nativeFromBranch,
+		moved, recovery, mirror, mirrorFailed, todoResult, listRefusal, listed, flagCompleted, parkOnPr, nativeFromBranch,
 		// The session's mirror memory as a bind finds it: read again from the branch's snapshot, with every entry of the session counted as read.
 		resume(ctx: HostContext, snapshot: Snapshot | undefined, branch: readonly any[]) { seenIds.clear(); state.native = loadNative(ctx, snapshot, branch); },
 		forget: (session: string) => lists.forget(session),

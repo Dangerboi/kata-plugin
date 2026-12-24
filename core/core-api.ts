@@ -29,13 +29,13 @@ export type ChildLead = { sessionId: string; workspace: string; teammate: string
 // `error`: the plan could not be read; `phases` is then empty and `error` is the line a widget shows instead.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true; error?: string;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; pr?: string; reopened?: true; held?: string; owner?: string; waits?: true; ticket?: true; handedBack?: true; prUrl?: string }[] }[];
 };
 // What one `todo` call answers. `text` is what the model reads: `body` (the notice and the plan), then each of `told`, the one-time `Kata:` lines the call owed, one per line.
 // `notice` is the lines before the plan. `failed`: the call did
 // not do what it asked (refused or failed: "error"), or came from another agent than the one the plan is bound for ("identity"). `pending`: a close Kata
 // deferred, which is no failure. `outage`: the failure is Kata being out of reach. `view`: the plan after the call, none for an input refused at the door.
-export interface TodoResult { text: string; body: string; told: string[]; notice: string; failed?: "error" | "identity"; pending?: true; outage?: true; view?: PlanView }
+export interface TodoResult { text: string; body: string; told: string[]; notice: string; failed?: "error" | "identity"; pending?: true; outage?: true; view?: PlanView; /** A failed call that changed nothing in Kata. */ unchanged?: true; /** The ticket items that failed an `init` or `append`: none of its items was added. */ unresolved?: readonly { content: string }[] }
 // What a prompt gets from the core, as text: the host formats each section for its prompt.
 // inbox is omitted when unknown or not requested, empty when known empty or disabled, otherwise rendered trusted inbox text.
 // plan (a host with its own todo tracker): omitted while the session's plan is not known yet (a rebind still running, Kata unreachable), empty when known empty.
@@ -165,6 +165,8 @@ export interface TodoApi {
 	seen(content: string): string | undefined;
 	// Whether `key` was not told yet in this session, which now counts as told; saved with the session.
 	once(key: string): boolean;
+	// Parks the plan task `task` (a content or ref) on the merge of the PR its issue names (`work.pr_url`): for a list host, whose items cite no proof.
+	park(ctx: HostContext, task: string, options: { within: Job }): Promise<TodoResult>;
 	// What the plan held before it moved to another parent, by content; `true`: left open there. A whole-list host's diff leaves these out (see `diffTodoList`).
 	past(): ReadonlyMap<string, boolean>;
 	// Runs `fn` as one job of this session: the todo calls and delegate checks `fn` makes run in it one after another, share its Kata reads until a write, and no delegate event,

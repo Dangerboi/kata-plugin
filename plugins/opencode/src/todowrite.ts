@@ -62,6 +62,7 @@ function coreOp(op: ListOp, init: { ref?: string; workspace?: string } | undefin
 		case "drop": return ["drop", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
 		case "block": return ["block", { task: op.task, reason: op.reason, ...(op.evidence ? { evidence: op.evidence } : {}), ...taken }];
 		case "unblock": return ["unblock", { task: op.task, ...taken }];
+		case "park": return ["park", { task: op.task }];
 	}
 }
 

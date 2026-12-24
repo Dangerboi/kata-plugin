@@ -1,4 +1,4 @@
-import { listRules, OWN_LIST_WORDING, RULES, wontfixCommand, type ToolWording } from "../core/wording";
+import { listRules, OWN_LIST_WORDING, prException, RULES, wontfixCommand, type ToolWording } from "../core/wording";
 import { shellRef } from "../core/refs";
 
 // `todo_write` takes the whole list, items `{content, status}`, and no other parameter, so the advice names Kata commands for a ref, a takeover, a drop.
@@ -20,6 +20,7 @@ export const WORDING: ToolWording = {
 	planIn: folder => `start the next dsh session in ${folder}`,
 	// todo_write has no done, block or drop: an item is closed in the shell first, or kept in the list.
 	advice: {
+		prException: prException("item", "send the item completed"),
 		dropFirst: KEEP_OR_WONTFIX,
 		appendFirst: KEEP_OR_WONTFIX,
 		// dsh items carry no evidence, so the confirmed close is made in the shell and the list sent after it.

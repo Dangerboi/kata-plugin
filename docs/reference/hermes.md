@@ -97,7 +97,7 @@ The lead's `todo_list` is its plan. Each item is a plan task under one plan pare
 
 `pre_tool_call` checks a write against Kata before Hermes runs it, and refuses (Hermes's `block`, whose message the model reads as the result):
 
-- `completed` on an item whose issue is still open: close it with `kata close` first;
+- `completed` on an item whose issue is still open: close it with `kata close` first, or, when only review or merge of its PR remains, record the PR with `kata meta set <ref> work.pr_url <url>` and mark the item completed (the issue stays open until the merge);
 - a write that leaves out an item still open in Kata (one [somebody else holds](closing-rules.md) may be left out): keep it, or mark it `cancelled`, which closes its issue as wontfix (a ticket item only gets a comment);
 - subtasks under an open task, which would turn it into a heading and close its issue;
 - an item added as `completed`.

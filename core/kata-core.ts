@@ -30,7 +30,7 @@ import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { itemTitle } from "./spawn-match";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, recordedLinks, savedPhases, scheduledAhead, submittedPhases } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, nextRevision, parkedPr, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, recordedLinks, savedPhases, scheduledAhead, submittedPhases, NEEDS_REVIEW } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type Names, type Reading } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -39,6 +39,7 @@ import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
 import { mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine } from "./wording";
+import { handedBackBy } from "./delegate-text";
 import { keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergedCloseUrl, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -647,6 +648,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				for (const task of state.named) if (task.ticket === ticket) { task.url = url; task.owner = owner; }
 				if (shown.status !== "closed") {
 					reopenNamed(ticket);
+					const by = hasLabel({ labels: read.labels ?? shown.labels }, NEEDS_REVIEW) ? handedBackBy(shown.metadata?.[META.attentionMsg]) : undefined;
+					for (const task of state.named) if (task.ticket === ticket) task.handedBack = task.status === "pending" ? by : undefined;
 					if (!state.named.some(t => t.ticket === ticket && OPEN.has(t.status))) state.tidied.add(ticket);
 					return;
 				}
@@ -2561,7 +2564,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (ticketRefOf(job, item)) throw new Error(BODY_TICKET_ITEM);
 		}
 		const change: Change = { message: params.message?.trim() || undefined, evidence: params.evidence?.filter((e: string) => e.trim()), reason: params.reason?.trim() || undefined };
-		const op = params.op as (typeof TODO_OPS)[number];
+		const op = params.op as PlanParams["op"];
 		if (op === "view") {
 			await load(job, cwd);
 			await drain(job);
@@ -2853,6 +2856,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				for (const task of await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true })) await transition(job, task, "blocked", change, cwd);
 				break;
 			}
+			case "park":
+				for (const task of await resolve(job, params.task, params.phase, { openCopy: true })) await nativeMirror.parkOnPr(job, task, cwd);
+				break;
 			case "unblock":
 				for (const task of await resolve(job, params.task, params.phase)) if (task.status === "blocked") await transition(job, task, "pending", change, cwd);
 				break;
@@ -2874,7 +2880,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			...(state.plan.error ? { error: render(state.plan, wording, delegation, isDelegated) } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks, state.native.order).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.ticket ? { ticket: true as const } : {}), ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.reopened ? { reopened: true as const } : {}), ...(held ? { held } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(waitsOnPr(t) ? { waits: true as const } : {}) }; }),
+				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.ticket ? { ticket: true as const } : {}), ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.reopened ? { reopened: true as const } : {}), ...(held ? { held } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(waitsOnPr(t) ? { waits: true as const } : {}), ...(t.handedBack && t.status === "pending" ? { handedBack: true as const } : {}), ...(t.prUrl && !t.ticket ? { prUrl: t.prUrl } : {}) }; }),
 			})),
 		};
 	}
@@ -2983,6 +2989,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const text = IDENTITY_CHANGED;
 				return { text, body: text, told: [], notice: text, failed: "identity" };
 			}
+			const changes = kata.changes();
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
 				const planText = await apply(job, params, ctx, call, force);
@@ -2997,6 +3004,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && call.wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), planText, [...option, ...call.lines, ...owed, ...notices.map(noticeLine), ...queued]);
 			} catch (err) {
+				// Read before the reload below, which may tidy.
+				const unchanged = kata.changes() === changes;
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
 				// Kata may have applied part of a batch. A failed reload marks the
@@ -3009,7 +3018,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// The user line suggests a `kata close` that cites no attachment, so the note that a retry reuses linked ones is the model's alone.
 				const said = err instanceof ConfirmationRequired ? (user ? confirmationRequiredUserLine(err.ref) : (err.note ? confirmationRequiredLine(err.ref).replace(/\.+$/, "") : confirmationRequiredLine(err.ref)) + err.note) : messageOf(err);
 				const notice = [deletionNotice(), said, isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join("\n\n");
-				return { ...withNotice(notice, planText, call.lines), ...(err instanceof ClosePending ? { pending: true as const } : { failed: "error" as const }), ...(outageOf(err) ? { outage: true as const } : {}) };
+				return { ...withNotice(notice, planText, call.lines), ...(err instanceof ClosePending ? { pending: true as const } : { failed: "error" as const }), ...(outageOf(err) ? { outage: true as const } : {}), ...(unchanged ? { unchanged: true as const } : {}), ...(err instanceof UnresolvedItem ? { unresolved: err.items } : {}) };
 			} finally {
 				persist(job);
 				refresh(ctx);
@@ -3884,6 +3893,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		},
 		todo: {
 			apply: (ctx, op, params, { within = NO_JOB, quiet = false, force = false } = {}) => execute({ ...params, op }, ctx, within, quiet, force),
+			park: (ctx, task, { within }) => todoCall({ op: "park", task }, ctx, within).then(outcome => ({ ...outcome, view: view() })),
 			tell: (ctx, key, line) => tellLead(key, line, ctx),
 			section: todoSection,
 			seen: content => {

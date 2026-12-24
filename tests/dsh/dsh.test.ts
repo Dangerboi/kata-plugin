@@ -610,3 +610,26 @@ test("a task waiting on a PR that no list ever held is named once when a list le
 	const second = await host.callTool(id, "todo_write", todos(["Mine", "pending"]));
 	expect(JSON.stringify(second)).not.toContain("stay open in Kata");
 });
+
+test("an item whose PR is not merged yet is sent completed and waits on the merge, with its issue open", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Under review", "in_progress"]));
+	const ref = qref((await planOf(id)).children[0]);
+	const refused = await host.callTool(id, "todo_write", todos(["Under review", "completed"]));
+	expect(refused.denied).toContain("work.pr_url");
+	await kata(["meta", "set", ref, "work.pr_url", "https://github.com/o/r/pull/9", "--json"]);
+	for (let turn = 0; turn < 2; turn++) expect((await host.callTool(id, "todo_write", todos(["Under review", "completed"]))).denied).toBeUndefined();
+	const { issue } = await show(ref);
+	expect(issue.status).toBe("open");
+	expect(issue.metadata["todo.status"]).toBe("completed");
+	expect(issue.metadata["work.attention"]).toBe("needs-human");
+});
+
+test("a ticket dsh cannot use is named, and the rest of the list is written", async () => {
+	const { host, id } = await startLead();
+	const run = await host.callTool(id, "todo_write", todos([`${PROJECT}#zzzz: missing`, "pending"], ["Usable", "in_progress"]));
+	expect(run.denied).toBeUndefined();
+	expect(run.text).toContain(`${PROJECT}#zzzz`);
+	const { children } = await planOf(id);
+	expect(children.map((c: any) => [c.title, c.metadata?.["todo.status"]])).toEqual([["Usable", "in_progress"]]);
+});

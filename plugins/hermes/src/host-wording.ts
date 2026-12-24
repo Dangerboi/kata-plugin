@@ -1,4 +1,4 @@
-import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, RULES, type ToolWording } from "../core/wording";
+import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, prException, RULES, type ToolWording } from "../core/wording";
 import { shellRef } from "../core/refs";
 
 // Hermes's plan is its own `todo_list` tool: items `{id, content, status, parent?}` (pending, in_progress, completed, cancelled), written whole or merged by id.
@@ -18,6 +18,7 @@ export const WORDING: ToolWording = {
 	bind: ref => `the bare \`kata claim ${shellRef(ref)}\``,
 	planIn: folder => `start the next session in ${folder}`,
 	advice: {
+		prException: prException("item", "mark the item completed"),
 		dropFirst: KEEP_OR_CANCEL,
 		appendFirst: KEEP_OR_CANCEL,
 		doneAgain: "Then mark the item completed again.",

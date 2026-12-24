@@ -12,6 +12,7 @@ import { WORDING } from "./host-wording";
 // dsh's `todo_write` is checked against the Kata plan before the native tool runs (`tools/pre-execute`, changing nothing); its
 // changes are made in Kata once the tool has stored the list (`tools/post-execute`).
 // dsh items carry no evidence, so an item is completed in Kata first (`kata close` in the shell, with its evidence) and only then sent completed.
+// One whose PR is not merged yet (`work.pr_url`) is sent completed as it is, and waits on the merge.
 
 const STATUSES = new Set(["pending", "in_progress", "completed"]);
 type Item = { content: string; status: "pending" | "in_progress" | "completed" };
@@ -34,14 +35,21 @@ export function listOfCall(args: unknown): Item[] | undefined {
 	return items;
 }
 
+// Parked on its PR's merge: done here, so dsh lists it as completed.
+const parked = (task: PlanItem) => !!task.waits && task.status !== "blocked";
+
 // dsh has no cancelled status and no blocker: a dropped task reads as completed.
-const planTail = (plan: readonly PlanItem[]) => planTailOf(plan, ({ content, status }) => ({ content, status: status === "cancelled" ? "completed" : status }));
+const planTail = (plan: readonly PlanItem[]) => {
+	const done = new Set([...groupsOf(plan).values()].map(representative).filter(parked).map(t => t.content));
+	return planTailOf(plan, ({ content, status }) => ({ content, status: status === "cancelled" || done.has(content) ? "completed" : status }));
+};
 
 function coreOp(op: ListOp, init: boolean): [string, Record<string, unknown>] {
 	switch (op.op) {
 		case "append": return [init ? "init" : "append", { items: op.items }];
 		case "start": return ["start", { task: op.task }];
 		case "unblock": return ["unblock", { task: op.task }];
+		case "park": return ["park", { task: op.task }];
 		// dsh's list carries no evidence, reason or blocker: the diff below never asks for a close, drop or block.
 		default: throw new Error(`todo_write cannot ${op.op} "${op.task}"`);
 	}
@@ -91,13 +99,17 @@ function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListIte
 	const groups = groupsOf(plan);
 	return items.map(item => {
 		const group = groups.get(item.content), task = group && representative(group);
+		if (item.status === "completed" && task && OPEN.has(task.status) && !itemTicket(item.content)) {
+			if (parked(task)) return { content: item.content, status: "pending" };
+			if (task.prUrl) return { content: item.content, status: "completed", onPr: true };
+		}
 		return item.status === "completed" && task?.status === "abandoned" ? { content: item.content, status: "cancelled" } : item.status === "in_progress" && task?.status === "blocked" ? { ...item, blocker: task.blocker || "blocked" } : item;
 	});
 }
 
 // `stage`: where Kata stopped it. `read`: the plan could not be read (`cause`, and `outage` when Kata was out of reach); `check`: the list
 // disagrees with the plan; `write`: Kata refused a change after earlier ones may have landed.
-export type Refusal = { refusal: string; stage: "read" | "check" | "write"; cause?: string; outage?: true };
+export type Refusal = { refusal: string; stage: "read" | "check" | "write"; cause?: string; outage?: true; unchanged?: true };
 export const firstLine = (text: string) => text.split("\n", 1)[0]!.trim();
 
 // What the result says when Kata stopped a list dsh already stored: what Kata did, why, and that the next call reconciles it.
@@ -105,6 +117,7 @@ export const storedButNotApplied = (stopped: Refusal): string => stopped.stage =
 	? `dsh stored this list, but ${stopped.outage ? "Kata could not be reached" : "Kata could not read its plan"}, so nothing was written to Kata (${firstLine(stopped.cause ?? "")}). The next todo_write reconciles it.`
 	: stopped.stage === "check"
 		? `dsh stored this list, but Kata took none of it: the plan no longer agrees with it. The next todo_write reconciles it.\n${stopped.refusal.split("\n").slice(1).join("\n")}`
+		: stopped.unchanged ? `dsh stored this list, but Kata took none of it. The next todo_write reconciles it. ${stopped.refusal}`
 		: `dsh stored this list, but Kata may have applied only part of it. The next todo_write reconciles it. ${stopped.refusal}`;
 
 type GateResult = Refusal | { text: string };
@@ -152,6 +165,6 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 			tail: planTail,
 			accept: contents => planner.accept(contents),
 		});
-		return written.ok ? { text: written.text } : { refusal: written.message, stage: "write" as const };
+		return written.ok ? { text: written.text } : { refusal: written.message, stage: "write" as const, ...(written.unchanged ? { unchanged: true as const } : {}) };
 	});
 }

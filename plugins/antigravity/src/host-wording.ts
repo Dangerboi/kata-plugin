@@ -1,4 +1,4 @@
-import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, RULES, wontfixCommand, type ToolWording } from "../core/wording";
+import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, prException, RULES, wontfixCommand, type ToolWording } from "../core/wording";
 import { shellRef } from "../core/refs";
 
 // A task.md line is `[ ]`, `[/]` or `[x]`, with no done, drop, block or ref operation, so the advice names Kata commands for a close, a wontfix, a wait.
@@ -17,6 +17,7 @@ export const WORDING: ToolWording = {
 	bind: ref => `the bare \`kata claim ${shellRef(ref)}\``,
 	planIn: folder => `start the next session in ${folder}`,
 	advice: {
+		prException: prException("item", "mark its task.md item [x]"),
 		dropFirst: KEEP_OR_WONTFIX,
 		appendFirst: KEEP_OR_WONTFIX,
 		doneAgain: "Then mark the task.md item [x] again.",

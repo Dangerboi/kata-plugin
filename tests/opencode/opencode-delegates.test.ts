@@ -671,6 +671,26 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	expect(statusOf((await show(ticket)).issue)).toBe("in_progress");
 });
 
+test("a plain item a subagent handed back stays unstarted after a resent in_progress, also across a restart, until the list sends it pending first", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const running = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	await host.context(running.child.id);
+	await useTool(host, running.child);
+	await finish(host, running.child, async () => "Left it open.");
+	await eventually(async () => (await item(id, "Implement parser module")).metadata["opencode.subagent_id"], undefined);
+	const working = todos(["Implement parser module", "in_progress"]);
+	const held = await write(host, id, working);
+	expect(held.text).toContain("the hand-back is for you to review");
+	expect((await item(id, "Implement parser module")).metadata["work.attention"]).toBe("needs-human");
+	const restarted = await restart(host);
+	expect((await write(restarted, id, working)).text).toContain("the hand-back is for you to review");
+	await write(restarted, id, todos(["Implement parser module", "pending"]));
+	const again = await restart(restarted);
+	expect((await write(again, id, working)).status).not.toBe("error");
+	expect(statusOf(await item(id, "Implement parser module"))).toBe("in_progress");
+});
+
 test("a spawn that would delegate a ticket other open items name is told the way out in todowrite's words", async () => {
 	const ticket = await ticketRef("Ticket two items work", { body: "Worked by two plan items." });
 	const { host, id } = await startLead();

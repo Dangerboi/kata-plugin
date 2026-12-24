@@ -17,7 +17,8 @@ import { BODY_NO_AUTO_PARENT, endedParentAttention, explicitParentKeepsLine, INI
 
 // What one `todo` op takes: the tool's input (`TODO_SCHEMA`), checked before it gets here.
 export type PlanParams = {
-	op: (typeof TODO_OPS)[number];
+	// `park` comes from a host's list (`TodoApi.park`), never from the tool.
+	op: (typeof TODO_OPS)[number] | "park";
 	task?: string; phase?: string; items?: string[]; list?: { phase: string; items: string[] }[];
 	reason?: string; ref?: string; workspace?: string; replace?: boolean; takeover?: boolean; message?: string; body?: string; evidence?: string[];
 };

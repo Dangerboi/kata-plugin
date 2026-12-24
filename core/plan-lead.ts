@@ -4,6 +4,7 @@ import { waitAtMost, type ExecResult, type Platform } from "./platform";
 import type { KataCore, TodoResult } from "./core-api";
 import { createKataCore } from "./kata-core";
 import { recordStore } from "./delegates";
+import { entryName } from "./saved-state";
 import type { StoredDelegate } from "./delegate-record";
 import type { HostSettings } from "./settings";
 import type { ToolWording } from "./wording";
@@ -17,6 +18,9 @@ export type KataExec = (file: string, args: string[], options: { cwd: string; ti
 
 // A session's own plan, as a host whose todo tool sends the whole list uses it: the core holds one session's plan, so a delegate has a core of its own and
 // never shares the lead's.
+// `held`: a resent in_progress starts nothing. `released`: the list sent a handed-back item pending, so its next in_progress starts it.
+export type ListHold = "held" | "released";
+
 export interface Planner {
 	readonly id: string;
 	// Runs `fn` as one job of the core (its `todo.batch`): the read, diff and writes of one tool call share their Kata reads, and
@@ -33,8 +37,9 @@ export interface Planner {
 	past(): ReadonlyMap<string, boolean>;
 	// The core's refusal of a change of this session's list (`todo.listRefusal`), run in the batch `job`.
 	refusal(previous: NativePhase[], next: NativePhase[], job: Job): Promise<string | undefined>;
-	// The items a list's start was held back for (see `applyList`); kept for the life of the lead, whichever call of the session asks.
-	readonly unstarted: Set<string>;
+	// The list items whose start is held, by content (see `applyList`); saved with the lead's entries, so a restart keeps them.
+	readonly holds: ReadonlyMap<string, ListHold>;
+	hold(content: string, state: ListHold | undefined): void;
 }
 
 // What a lead knows of one of its child sessions. `tracked`: the lead has a record of it as a delegate. `assignment` (ref, workspace,
@@ -123,15 +128,24 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		wording: init.wording,
 	});
 	const contextOf = (sessionID: string): HostContext => hostContext({ cwd: directory, id: sessionID, entries, delegate: sessionID === id ? undefined : sessionID });
-	const unstarted = new Map<string, Set<string>>();
+	const holdsEntry = entryName(init.settings.host, "list-holds");
+	const savedHolds = entries().findLast(entry => entry.customType === holdsEntry)?.data as Record<string, Record<string, ListHold>> | undefined;
+	const holds = new Map(Object.entries(savedHolds ?? {}).map(([session, items]) => [session, new Map(Object.entries(items))]));
+	const saveHolds = () => init.host.appendEntry(holdsEntry, Object.fromEntries([...holds].filter(([, items]) => items.size).map(([session, items]) => [session, Object.fromEntries(items)])));
 	const plannerOf = (of: KataCore, sessionID: string): Planner & P => {
 		const ctx = contextOf(sessionID);
-		if (!unstarted.has(sessionID)) unstarted.set(sessionID, new Set());
+		let mine = holds.get(sessionID);
+		if (!mine) holds.set(sessionID, mine = new Map());
 		return {
 			id: sessionID,
-			unstarted: unstarted.get(sessionID)!,
+			holds: mine,
+			hold(content, state) {
+				if (mine.get(content) === state) return;
+				if (state) mine.set(content, state); else mine.delete(content);
+				saveHolds();
+			},
 			batch: fn => of.todo.batch(ctx, fn),
-			todo: (op, params, job, quiet) => of.todo.apply(ctx, op, params, { within: job, quiet }),
+			todo: (op, params, job, quiet) => op === "park" ? of.todo.park(ctx, params.task as string, { within: job }) : of.todo.apply(ctx, op, params, { within: job, quiet }),
 			seen: content => of.todo.seen(content),
 			past: () => of.todo.past(),
 			once: key => of.todo.once(key),
@@ -154,7 +168,13 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), sessionID),
 		reserve: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, undefined, job)),
 		release: call => core.delegates.release(call),
-		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false }),
+		began: (sessionID, spawn) => {
+			// The new run may hand back an item released before it, which is then for the lead to review again.
+			let released = false;
+			for (const items of holds.values()) for (const [content, state] of items) if (state === "released") { items.delete(content); released = true; }
+			if (released) saveHolds();
+			return core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false });
+		},
 		async settle() {
 			core.delegates.releaseAll();
 			await bound;
