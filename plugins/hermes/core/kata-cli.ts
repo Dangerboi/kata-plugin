@@ -176,7 +176,7 @@ export function createKata(env: {
 	// The held list: `list` once its read answered.
 	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
 	let registered: Registered | undefined;
-	let forgotten = 0;
+	let forgotten = 0, listReads = 0, heardRead = 0;
 	// What the list reads of a session named (see `Names`).
 	let heard: Names & { id?: string } = { ...NO_NAMES };
 	// The read each operation made for a name the held list lacked: one, whatever its items.
@@ -272,10 +272,12 @@ export function createKata(env: {
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));
 
 	async function readProjects(job: Job, cwd: string, timeout?: number): Promise<Project[]> {
-		const id = env.session();
+		const id = env.session(), started = ++listReads;
 		const out = await run(job, ["projects", "list"], cwd, { timeout });
 		const list: Project[] = (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
-		if (id === env.session()) {
+		// A read that answers after a later one is older news.
+		if (id === env.session() && started > heardRead) {
+			heardRead = started;
 			const listed = new Set(list.map(p => p.name));
 			heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
 		}
@@ -288,7 +290,8 @@ export function createKata(env: {
 	}
 
 	function projects(job: Job, cwd: string, fresh = false): Promise<Project[]> {
-		if (fresh || registered?.id !== env.session()) registered = undefined;
+		if (fresh) forgetProjects();
+		else if (registered?.id !== env.session()) registered = undefined;
 		if (registered) return registered.pending;
 		const entry: Registered = registered = { id: env.session(), pending: readProjects(job, cwd) };
 		entry.pending.then(list => { entry.list = list; }, () => { if (registered === entry) registered = undefined; });

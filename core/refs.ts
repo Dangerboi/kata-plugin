@@ -38,30 +38,32 @@ export const NO_NAMES: Names = { listed: new Set(), earlier: new Set() };
 // How far the names go: Kata's list, a list it could not give while it answers, or no Kata at all.
 export type ListCheck = "read" | "failed" | "down";
 // `refused`: the text is meant as this ticket and its project cannot be had; no issue is made for it.
-export type Reading = { ref: string; action: string; refused?: true };
+// `unread`: Kata is down, so only a session-local plan may take the item; its replay reads it.
+export type Reading = { ref: string; action: string; refused?: true; unread?: true };
 
 const ITEM = new RegExp(`^([^\\n]*?)#(${ID_CHAR}{4,26}):\\s+(\\S[\\s\\S]*)$`, "u");
 const TRACKER_PREFIX = /^(?:pr|gh|issue|pull|mr)$/i;
 // Nothing but a name stands before the `#`: a few words and no sentence punctuation.
-const certain = (name: string) => name === name.trim() && name.split(/\s+/).length <= 4 && !/[,;:!?()[\]{}<>"`*]|\.(?:\s|$)/.test(name);
+const certain = (name: string) => !!name && name === name.trim() && name.split(/\s+/).length <= 4 && !/[,;:!?()[\]{}<>"`*]|\.(?:\s|$)/.test(name);
 
 // How a plan item's text reads: `<project>#<short_id>: <action>` names a ticket, anything else is a plain step. A listed project, or a
-// name the ref grammar reads, is a ticket (Kata answers for it). `PR#1234` is a tracker's number unless a project has that name. Any
-// other name Kata does not list is prose, except one that has the form of a ref and was a project before, or cannot be checked.
-// An item the plan holds keeps the reading it was saved with: only new text is read.
+// name the ref grammar reads, is a ticket (Kata answers for it). `PR#1234`, also after other words (`Fix PR#1234`), is a tracker's
+// number unless a project has that name. Any other name Kata does not list is prose, except one that was a project before, or has the
+// form of a ref and cannot be checked. An item the plan holds keeps the reading it was saved with: only new text is read.
 export function readItem(content: string, names: Names = NO_NAMES, check: ListCheck = "read"): Reading | undefined {
 	const match = ITEM.exec(content.trim());
 	if (!match) return undefined;
 	const name = match[1]!, found = { ref: `${name}#${match[2]}`, action: match[3]! };
-	const tracker = TRACKER_PREFIX.test(name);
-	if (names.listed.has(name) || (!tracker && readable(name))) return found;
-	if (check === "down" || !name || !certain(name)) return undefined;
+	if (names.listed.has(name) || (!TRACKER_PREFIX.test(name) && readable(name))) return found;
 	const had = names.earlier.has(name);
-	return (check === "failed" ? had || !tracker : had && !tracker) ? { ...found, refused: true } : undefined;
+	if (!had && !certain(name)) return undefined;
+	if (check === "down") return { ...found, unread: true };
+	const refused = had ? check === "failed" || !TRACKER_PREFIX.test(name) : check === "failed" && !TRACKER_PREFIX.test(name.split(/\s+/).at(-1)!);
+	return refused ? { ...found, refused: true } : undefined;
 }
 export function itemTicket(content: string, names?: Names): Reading | undefined {
 	const reading = readItem(content, names);
-	return reading?.refused ? undefined : reading;
+	return reading?.refused || reading?.unread ? undefined : reading;
 }
 
 // The `<project>#<short_id>` an item's text starts with in the form of a ticket item, whatever its name.

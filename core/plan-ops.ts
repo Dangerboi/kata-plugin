@@ -34,7 +34,7 @@ export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?
 
 export const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 // Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue, and a refused one gets none).
-export const needsParent = (contents: string[], readingOf: (content: string) => unknown) => contents.some(content => !readingOf(content));
+export const needsParent = (contents: string[], readingOf: (content: string) => Reading | undefined) => contents.some(content => { const reading = readingOf(content); return !reading || !!reading.unread; });
 export const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 // A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 export const TICKET: Who = { ticket: true };
@@ -59,7 +59,7 @@ export interface OwnPlanOps {
 	clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue>;
 	settleTicket(job: Job, task: Task, cwd: string, keepAttention?: boolean): Promise<void>;
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
-	parentTitle(request: ParentRequest, sessionId: string, sessionName?: string): string;
+	parentTitle(job: Job, request: ParentRequest, sessionId: string, sessionName?: string): string;
 	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
 	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean, request?: ParentRequest): Promise<void>;
 	ensureParent(job: Job, request: ParentRequest, ctx: HostContext): Promise<string | undefined>;
@@ -81,8 +81,10 @@ export interface EnginePlanOps {
 
 // What `createPlanOps` takes from the engine: its session state and the reads and writes its parent operations are made of.
 export interface PlanOpsDeps {
-	// The plan item's reading: the one it was saved with, else its text's.
-	readingOf(content: string): Reading | undefined;
+	// The plan item's reading: the one it was saved with, else what the operation read.
+	readingOf(job: Job, content: string): Reading | undefined;
+	// Throws when the operation holds a new item it could not read, which no issue may be made for.
+	refuseUnread(job: Job): void;
 	namespace: string;
 	state: SessionState;
 	memory(): Memory;
@@ -155,8 +157,10 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	}
 
 	// The lead's message, the host's session name, the first plan task, the first line of the first request, then the host and a short id of the session; never `tasks`.
-	const parentTitle = (request: ParentRequest, sessionId: string, sessionName?: string) =>
-		(request.message?.trim() || sessionName?.trim() || (firstTaskTitle(request, d.readingOf) && `Todo plan: ${firstTaskTitle(request, d.readingOf)}`) || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+	const parentTitle = (job: Job, request: ParentRequest, sessionId: string, sessionName?: string) => {
+		const first = firstTaskTitle(request, content => d.readingOf(job, content));
+		return (request.message?.trim() || sessionName?.trim() || (first && `Todo plan: ${first}`) || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+	};
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
@@ -191,7 +195,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			if (!hasLabel(decision, SESSION_PARENT_LABEL)) await kata.run(job, ["label", "add", ref, SESSION_PARENT_LABEL], cwd);
 			if (OLD_FALLBACK_TITLE.test(decision.title)) {
 				const id = d.currentId();
-				const better = id ? parentTitle({ ...request, list: [...(request?.list ?? []), { phase: "", items: state.plan.tasks.filter(t => !t.ticket).map(t => t.content) }], message: undefined }, id, d.sessionName()) : undefined;
+				const better = id ? parentTitle(job, { ...request, list: [...(request?.list ?? []), { phase: "", items: state.plan.tasks.filter(t => !t.ticket).map(t => t.content) }], message: undefined }, id, d.sessionName()) : undefined;
 				if (better && better !== decision.title) await kata.run(job, ["edit", ref, "--title", better], cwd);
 			}
 		} catch (error) { debug(error); }
@@ -227,6 +231,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			catch (error) { state.bound = false; throw error; }
 		}
 		if (choice.provenance === "down") { d.goLocal(ctx); return; }
+		d.refuseUnread(job);
 		if (!state.plan.parent && choice.provenance === "session") { d.setParent({ ...choice.saved!, parent: choice.parent!, workspace: choice.workspace }); await d.load(job, choice.workspace); }
 		if (state.plan.parent) {
 			const ref = state.plan.parent;
@@ -248,7 +253,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	async function newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined> {
 		const sessionId = sessionIdOf(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error(noSessionIdLine());
-		const title = parentTitle(request, sessionId, d.sessionName());
+		const title = parentTitle(job, request, sessionId, d.sessionName());
 		const cwd = moved?.folder ?? path.resolve(ctx.cwd);
 		let where: Awaited<ReturnType<PlanOpsDeps["destination"]>>, created: Created;
 		try {

@@ -18,6 +18,24 @@ const list = (statuses: Record<string, NativePhase["tasks"][number]["status"]>):
 const title = (name: string) => `${name} ${unique()}`;
 const issueOf = async (name: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === name);
 
+test("a failed read of the project list makes no parent for a step that can only be a ticket", async () => {
+  const { core, ctx } = session(real => async (file, args, opts) => args[0] === "projects" && args[1] === "list" ? internalFailure("boom") : real(file, args, opts));
+  const count = async () => (await kata(["list", "--all", "--status", "all", "--json"])).issues.length;
+  const before = await count();
+  await core.todo.mirror(ctx, list({ "Claim App#ab12: fix it": "pending" }));
+  expect(await count()).toBe(before);
+});
+
+test("a step the plan already holds does not read the project list again", async () => {
+  let reads = 0;
+  const { core, ctx } = session(real => async (file, args, opts) => { if (args[0] === "projects" && args[1] === "list") reads++; return real(file, args, opts); });
+  const held = list({ [`Fix PR#1234: ${title("tests")}`]: "pending" });
+  await core.todo.mirror(ctx, held);
+  const after = reads;
+  await core.todo.mirror(ctx, held);
+  expect(reads).toBe(after);
+});
+
 test("a step the list moves from completed back to pending reopens its closed issue, with a record of the update kept", async () => {
   const { core, ctx } = session();
   const a = title("Parse");

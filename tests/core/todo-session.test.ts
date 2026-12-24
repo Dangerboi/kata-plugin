@@ -435,7 +435,7 @@ test("a ticket in a project registered mid-session is worked, not copied, and ke
   await a.plan(["Before the project"]);
   await kata(["projects", "create", "Late App", "--json"]);
   const ref = await ticketRef("Fix the late bug", { project: "Late App" });
-  await ok(a, "append", { items: [`${ref}: fix it`] });
+  await ok(a, "append", { items: [`${ref}: fix it (${ref})`] });
   await ok(a, "start", { task: `${ref} fix it` });
   expect((await show(ref)).issue.status).toBe("open");
   expect((await show(ref)).issue.metadata["todo.status"]).toBeDefined();
@@ -468,6 +468,29 @@ test("an item whose project name cannot be checked is refused by name and create
   expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Listed first"]);
 });
 
+test("Kata answering again within the call makes no issue of a step it could not read", async () => {
+  const a = lead();
+  await a.core.session.start(a.ctx);
+  let probes = 0;
+  // The list read and the one question that follows it fail; the next probe answers.
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" || args[0] === "list" && args[args.indexOf("--limit") + 1] === "1" && !probes++ ? daemonUnavailable() : undefined;
+  const result = await call(a, "init", { items: ["Claim App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("Claim App#ab12");
+  fault.refuse = undefined;
+  expect((await a.view()).view?.parent).toBeUndefined();
+});
+
+test("a claim kept beside the plan is a ref the guard knows", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  await kata(["projects", "create", "Claim App", "--json"]);
+  const ref = await ticketRef("Claimed beside", { project: "Claim App" });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim '${ref}'`, cwd: a.ctx.cwd }, content: `OK claim ${ref}`, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(await a.core.tools.refGuard(a.ctx, { shell: { command: `git commit -m "fix ${ref}"`, cwd: a.ctx.cwd } })).toContain(ref);
+});
+
 test("a step taken as plain while Kata was down is its ticket at the replay", async () => {
   // The project takes its name only after the local plan is made, so nothing in this process can have listed it.
   await kata(["projects", "create", "Replay Source", "--json"]);
@@ -481,4 +504,17 @@ test("a step taken as plain while Kata was down is its ticket at the replay", as
   const view = await a.view();
   expect((await show(view.view!.parent!)).children.map((c: any) => c.title)).toEqual(["Plain step"]);
   expect((view.view?.phases ?? []).flatMap(p => p.tasks).map(task => task.content)).toContain(`${ref}: fix it`);
+});
+
+test("a resumed session refuses a project name it listed before and Kata no longer does", async () => {
+  await kata(["projects", "create", "Late App", "--json"]);
+  const a = lead();
+  await a.plan(["Before the rename"]);
+  // An unknown name reads the list, which lists the project no item of the plan uses.
+  await ok(a, "append", { items: ["Unchecked App#ab12: note it"] });
+  await kata(["projects", "rename", "Late App", "Replay Source", "--json"]);
+  const b = await resume(a);
+  const result = await call(b, "append", { items: ["Late App#ab12: fix it"] });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain('Kata lists no project "Late App"');
 });

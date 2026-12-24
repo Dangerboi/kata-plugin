@@ -112,6 +112,8 @@ export type Memory = {
 	moved?: string;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
+	// Project names listed before this process that only Kata's list can tell from prose (see `asksList`). Saved in the snapshot.
+	names: Set<string>;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.
 	lead: LeadNotices;
 	// The newest Kata event id read for the lead's verdicts (see `./verdicts`); undefined until its first delegate began. Saved in the snapshot.
@@ -135,7 +137,7 @@ export type Memory = {
 
 export const newMemory = (): Memory => ({
 	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), unqualified: new Map(), stepping: new Map(),
-	planned: false, lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
+	planned: false, names: new Set(), lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	closes: 0, stopOps: 0, deferredDone: new Map(),
 });
 

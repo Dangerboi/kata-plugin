@@ -489,8 +489,8 @@ test("the refusal of a held item offers a Kata task line only where a delegate's
 
 // What a core knows: the list as read, and the names it listed earlier or its plan holds.
 const known = (listed: string[], earlier: string[] = []): Names => ({ listed: new Set(listed), earlier: new Set([...listed, ...earlier]) });
-// The ticket's ref, `refused <ref>`, or nothing for a plain step.
-const read = (text: string, names: Names, check?: ListCheck) => { const found = readItem(text, names, check); return found && `${found.refused ? "refused " : ""}${found.ref}`; };
+// The ticket's ref, `refused <ref>`, `unread <ref>`, or nothing for a plain step.
+const read = (text: string, names: Names, check?: ListCheck) => { const found = readItem(text, names, check); return found && `${found.refused ? "refused " : found.unread ? "unread " : ""}${found.ref}`; };
 
 test("an item reads as its ticket, as plain text or as refused, by what the list said and whether it could be read", () => {
   const listed = known(["My App", "日本 アプリ", "issue", "C# App"]);
@@ -517,9 +517,17 @@ test("an item reads as its ticket, as plain text or as refused, by what the list
     ["My App#bc7q: fix it", gone, "failed", "refused My App#bc7q"],
     ["PR#1234: review", known([]), "failed", undefined],
     ["PR#1234: review", gone, "failed", "refused PR#1234"],
-    // Kata down: nothing unchecked is refused.
-    ["Other App#bc7q: fix it", known([]), "down", undefined],
-    ["My App#bc7q: fix it", gone, "down", undefined],
+    // A name that was listed is refused however it looks.
+    ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), "read", "refused Acme (EU)#bc7q"],
+    ["Acme (EU)#bc7q: fix it", known([], ["Acme (EU)"]), "failed", "refused Acme (EU)#bc7q"],
+    ["Acme (EU)#bc7q: fix it", known([]), "failed", undefined],
+    // A tracker word after other words, never listed, is prose.
+    ["Fix PR#1234: tests", known([]), "failed", undefined],
+    ["Follow up on PR#1234: x", known([]), "failed", undefined],
+    ["Fix PR#1234: tests", known([], ["Fix PR"]), "failed", "refused Fix PR#1234"],
+    // Kata down: nothing unchecked is refused, and only a local plan may take it.
+    ["Other App#bc7q: fix it", known([]), "down", "unread Other App#bc7q"],
+    ["My App#bc7q: fix it", gone, "down", "unread My App#bc7q"],
     // Prose with refs in it is refused in no state.
     ...(["read", "failed", "down"] as const).flatMap(check => ["See issue #4567: tests", "Fix the parser in PR#1234: tests", "Follow up (My App#bc7q: the fix)", "Read notes. Then My App#bc7q: fix", "Check w, then My App#bc7q: fix"]
       .map((text): [string, Names, ListCheck, undefined] => [text, gone, check, undefined])),

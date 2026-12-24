@@ -147,6 +147,29 @@ test("a name the held list lacks reads it again once per operation, and a droppe
   await expect(kata.learnNames(NO_JOB, ["Other App"], "/w")).rejects.toThrow("list refused");
 });
 
+test("a read of the list that answers after a later one is not held", async () => {
+  const answers: ((names: string[]) => void)[] = [];
+  const exec: Exec = async (_file, args) => {
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
+    const { promise, resolve } = Promise.withResolvers<string[]>();
+    answers.push(resolve);
+    const names = await promise;
+    return { code: 0, stdout: JSON.stringify({ projects: names.map((name, id) => ({ id, name })) }) };
+  };
+  const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => undefined, session: () => "session", debug() {} });
+  const started = async (count: number) => { while (answers.length < count) await Promise.resolve(); };
+  const older = kata.learnNames(NO_JOB, ["Late App"], "/w");
+  await started(1);
+  const newer = kata.projects(NO_JOB, "/w", true);
+  await started(2);
+  answers[1]!(["Renamed App"]);
+  await newer;
+  answers[0]!(["Late App"]);
+  await older;
+  expect((await kata.projects(NO_JOB, "/w")).map(p => p.name)).toEqual(["Renamed App"]);
+  expect([...kata.names().listed]).toEqual(["Renamed App"]);
+});
+
 test("two clients in one process keep the names each listed", async () => {
   const one = listing("Late App"), two = listing("Claim App");
   await one.kata.learnNames(NO_JOB, ["Late App"], "/w");
