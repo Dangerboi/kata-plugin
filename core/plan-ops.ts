@@ -8,12 +8,12 @@ import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
-import { digest, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, SESSION_PARENT_LABEL, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
+import { digest, SESSION_ENDED, endedParentAttention, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, oursToChange, SESSION_PARENT_LABEL, sessionParentKeys, standingQuestion, waitFlag, wroteMarks, TITLE_MAX, type Binding, type Change, type KataIssue, type OwnedOptions, type Task, type Wait, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
 import { hasRef, projectOf, type Reading } from "./refs";
 import { WORKING, type Status } from "./status";
 import type { TODO_OPS } from "./todo-tool";
-import { BODY_NO_AUTO_PARENT, endedParentAttention, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, planParentBody, replacedByPlanMessage, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine } from "./wording";
+import { BODY_NO_AUTO_PARENT, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, parentQuestionLine, planParentBody, replacedByPlanMessage, blockNoteBody, questionStandsLine, replacedNoteBody, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine } from "./wording";
 
 // What one `todo` op takes: the tool's input (`TODO_SCHEMA`), checked before it gets here.
 export type PlanParams = {
@@ -62,8 +62,18 @@ export interface OwnPlanOps {
 	unflag(task: Task): void;
 	inPlan(ref: string): boolean;
 	localTask(phase: string, content: string): Task;
+	// The one clear of the plugin's own flag and message, on the read that supplies the revision; anybody else's stay.
 	clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue>;
-	settleTicket(job: Job, task: Task, cwd: string, keepAttention?: boolean): Promise<void>;
+	// A wait that ends: the clear above, and its record.
+	endWait(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue>;
+	// The one write of a wait or a block: record, message, flag. `quiet`: what waits has been said, so no comment is added.
+	writeWait(job: Job, ref: string, cwd: string, decision: KataIssue, wait: Wait, quiet?: boolean, status?: "blocked" | "completed"): Promise<KataIssue>;
+	sayStands(ref: string, issue: Pick<KataIssue, "metadata">): void;
+	// Answers the issue after its `todo.status` write; undefined when nothing was written.
+	settleTicket(job: Job, task: Task, cwd: string, keepAttention?: boolean): Promise<KataIssue | undefined>;
+	// A new pending step: an open ticket whose `todo.status` reads `completed` goes back to `pending`.
+	reopenTicketStatus(job: Job, ticket: string, cwd: string): Promise<void>;
+	releaseToClose(job: Job, ref: string, cwd: string, shown: KataIssue, options: OwnedOptions): Promise<KataIssue | undefined>;
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
 	parentTitle(job: Job, request: ParentRequest, sessionId: string, sessionName?: string): string;
 	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
@@ -143,19 +153,101 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	const inPlan = (ref: string) => state.plan.tasks.some(t => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref)));
 	const localTask = (phase: string, content: string): Task => ({ phase, content, ref: `local-${digest(phase, content)}`, status: "pending", at: d.nextStamp() });
 
+	async function commented(job: Job, ref: string, cwd: string, kind: string, text: string, body: string): Promise<KataIssue> {
+		await kata.run(job, ["comment", ref, "--idempotency-key", `${namespace}-${kind}:${digest(ref, text)}`, "--body", body], cwd);
+		return (await kata.show(kata.fresh(job), ref, cwd)).issue;
+	}
+
+	// A message the plugin did not write (a note beside `ok`, a blocked task's `stuck` text) is kept as a comment before it is replaced or
+	// cleared, and read again after it, so that the write which follows is guarded by the revision of the read whose text was kept.
+	async function keepText(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
+		for (let kept: unknown; ;) {
+			const meta = decision.metadata ?? {}, message = meta[META.attentionMsg];
+			if (typeof message !== "string" || message === kept || standingQuestion(meta) || wroteMarks(meta)) return decision;
+			kept = message;
+			decision = await commented(job, ref, cwd, "note", message, replacedNoteBody(message));
+		}
+	}
+
 	async function clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
+		if (!oursToChange(decision.metadata ?? {})) return decision;
+		decision = await keepText(job, ref, cwd, decision);
+		if (!oursToChange(decision.metadata ?? {})) return decision;
 		decision = await work(job, ref, META.attention, "ok", cwd, decision);
 		return work(job, ref, META.attentionMsg, undefined, cwd, decision);
 	}
 
-	// An unowned-by-us or closed ticket is left alone. `keepAttention`: a done leaves the ticket's attention as it is; a start or pause clears it.
-	async function settleTicket(job: Job, task: Task, cwd: string, keepAttention = false): Promise<void> {
+	// The record goes after the marks: it is what tells a half-cleared wait as the plugin's.
+	async function endWait(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
+		return work(job, ref, META.wait, undefined, cwd, await clearAttention(job, ref, cwd, decision));
+	}
+
+	function sayStands(ref: string, issue: Pick<KataIssue, "metadata">, noted = false): void {
+		const meta = issue.metadata ?? {};
+		if (standingQuestion(meta)) d.tellLead(`question-stands:${ref}:${digest(String(meta[META.attentionMsg]))}`, questionStandsLine(ref, noted));
+	}
+
+	// The record first, then the status and the PR: a write cut short anywhere after the record is finished by the next plan read.
+	// A wait written again from its record moves `work.pr_url` only from what that record replaced.
+	async function writeWait(job: Job, ref: string, cwd: string, decision: KataIssue, { was, ...wait }: Wait, quiet = false, status?: "blocked" | "completed"): Promise<KataIssue> {
+		const flag = waitFlag(wait.kind), record = (value: Wait) => work(job, ref, META.wait, JSON.stringify(value), cwd, decision);
+		decision = await keepText(job, ref, cwd, decision);
+		const meta = decision.metadata ?? {}, held = meta[META.attention], message = meta[META.attentionMsg];
+		const url = typeof meta[META.prUrl] === "string" ? meta[META.prUrl] as string : undefined;
+		const place = async () => {
+			if (status) decision = await work(job, ref, META.status, status, cwd, decision);
+			// A saved record spells an absent URL `null`.
+			if (wait.prs[0] && (!was || url === (was[2] ?? undefined))) decision = await work(job, ref, META.prUrl, wait.prs[0], cwd, decision);
+		};
+		if (standingQuestion(meta)) {
+			// The record alone: the plan read that finds the question gone writes the rest.
+			decision = await record({ ...wait, was: ["ok", null, url] });
+			await place();
+			if (!quiet) decision = await commented(job, ref, cwd, "block-note", wait.message, blockNoteBody(wait.message));
+			sayStands(ref, decision, !quiet);
+			return decision;
+		}
+		// What it replaces marks a record the issue does not show yet.
+		if (held !== flag || message !== wait.message) decision = await record({ ...wait, was: [typeof held === "string" ? held : "ok", typeof message === "string" ? message : null, url] });
+		await place();
+		// The message before the flag: a flag without it would read as someone else's.
+		decision = await work(job, ref, META.attentionMsg, wait.message, cwd, decision);
+		decision = await work(job, ref, META.attention, flag, cwd, decision);
+		decision = await record(wait);
+		// An earlier release's copy of a PR block would tell the message apart from this one; that release reads this wait by its opening.
+		return work(job, ref, META.prWait, undefined, cwd, decision);
+	}
+
+	// An unowned-by-us or closed ticket is left alone. `keepAttention`: a done leaves the ticket's attention as it is; a start or pause clears the plugin's own.
+	async function settleTicket(job: Job, task: Task, cwd: string, keepAttention = false): Promise<KataIssue | undefined> {
 		const ticket = task.ticket!;
 		if (state.named.some(other => other !== task && other.ticket === ticket && WORKING.has(other.status))) return;
 		let decision: KataIssue;
 		try { decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
 		catch (error) { debug(error); return; }
-		await work(job, ticket, META.status, "pending", cwd, keepAttention ? decision : await clearAttention(job, ticket, cwd, decision));
+		if (!keepAttention) decision = await endWait(job, ticket, cwd, decision);
+		return work(job, ticket, META.status, "pending", cwd, decision);
+	}
+
+	async function reopenTicketStatus(job: Job, ticket: string, cwd: string): Promise<void> {
+		const shown = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
+		if (shown.status !== "open" || shown.metadata?.[META.status] !== "completed") return;
+		await work(job, ticket, META.status, "pending", cwd, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
+	}
+
+	// A parent the plugin is about to close: a question somebody else left on it holds it open (undefined), and the plugin's own end marks go first.
+	async function releaseToClose(job: Job, ref: string, cwd: string, shown: KataIssue, options: OwnedOptions): Promise<KataIssue | undefined> {
+		if (standingQuestion(shown.metadata ?? {})) {
+			d.tellLead(`parent-question:${ref}:${digest(String(shown.metadata?.[META.attentionMsg]))}`, parentQuestionLine(ref));
+			return undefined;
+		}
+		let decision = await owned(job, ref, cwd, { ...options, revision: shown.revision });
+		// A clean-up that fails throws, so the close and its retry wait for it.
+		if (decision.metadata?.[keys.ended] !== undefined) decision = await takeBackEnd(job, ref, cwd, decision);
+		if (standingQuestion(decision.metadata ?? {})) return undefined;
+		// Another session's end, of this plugin or of Kata's attention, leaves no record to take back.
+		const message = decision.metadata?.[META.attentionMsg];
+		return decision.metadata?.[META.attention] === "needs-human" && (message === SESSION_ENDED || message === endedParentAttention) ? clearAttention(job, ref, cwd, decision) : decision;
 	}
 
 	function parentSources(ctx: HostContext, initRef?: string, assigned: ParentSources["assigned"] = { ref: state.assignedRef, workspace: state.plan.workspace }): ParentSources {
@@ -195,7 +287,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	async function markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention = true, request?: ParentRequest): Promise<void> {
 		if (decision.metadata?.[keys.auto] === undefined) decision = await work(job, ref, keys.auto, true, cwd, decision);
 		if (attention && decision.metadata?.[META.attention] === undefined) decision = await work(job, ref, META.attention, "ok", cwd, decision);
-		if (attention && decision.metadata?.[keys.ended] !== undefined && decision.metadata[keys.ended] === d.currentId()) decision = await takeBackEnd(job, ref, cwd, decision);
+		if (attention && decision.metadata?.[keys.ended] !== undefined && decision.metadata[keys.ended] === d.currentId()) decision = await takeBackEnd(job, ref, cwd, decision).catch(error => { debug(error); return decision; });
 		// Labels and the title are tidying, never worth failing the call that touched the parent.
 		try {
 			if (!hasLabel(decision, SESSION_PARENT_LABEL)) await kata.run(job, ["label", "add", ref, SESSION_PARENT_LABEL], cwd);
@@ -207,20 +299,20 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		} catch (error) { debug(error); }
 	}
 
-	// The session that ended on the parent is live again: what the end put on it goes, and only what is still the plugin's: the label when the end added it,
-	// the attention while its message is still the end's. The label goes first, so a failure leaves the record that names it for the next try.
+	// What the end put on the parent goes, and only what is still the plugin's: the attention while its message is still the end's, and the label the end
+	// added only while that attention is still the plugin's too. The label goes first, so a failure leaves the record that names it for the next try.
 	async function takeBackEnd(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
-		try {
-			const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
-			if (marks.includes("label") && hasLabel(decision, NEEDS_REVIEW)) {
-				await kata.run(job, ["label", "rm", ref, NEEDS_REVIEW], cwd);
-				decision = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-			}
-			if (marks.includes("attention") && decision.metadata?.[META.attention] === "needs-human" && decision.metadata?.[META.attentionMsg] === endedParentAttention) decision = await clearAttention(job, ref, cwd, decision);
-			decision = await work(job, ref, keys.ended, undefined, cwd, decision);
-			decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
-		} catch (error) { debug(error); }
-		return decision;
+		const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
+		const meta = decision.metadata ?? {}, message = meta[META.attentionMsg];
+		// An end cut off before its attention write left nothing there.
+		const still = marks.includes("attention") ? oursToChange(meta) && (message === undefined || message === endedParentAttention) : !standingQuestion(meta);
+		if (still && marks.includes("label") && hasLabel(decision, NEEDS_REVIEW)) {
+			await kata.run(job, ["label", "rm", ref, NEEDS_REVIEW], cwd);
+			decision = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+		}
+		if (marks.includes("attention") && decision.metadata?.[META.attentionMsg] === endedParentAttention) decision = await clearAttention(job, ref, cwd, decision);
+		decision = await work(job, ref, keys.ended, undefined, cwd, decision);
+		return work(job, ref, keys.endedMarks, undefined, cwd, decision);
 	}
 
 	// Establishes the plan parent and leaves a closed automatic parent closed: a caller that is about to create a child issue reopens it (`reopenForChild`).
@@ -330,12 +422,13 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	async function retireLeft(job: Job, old: string, workspace: string, by: string): Promise<void> {
 		const shown = await kata.show(job, old, workspace);
 		if (shown.issue.status !== "open" || (shown.children ?? []).some(c => c.status !== "closed" || !NO_PROOF_REASONS.has(c.closed_reason ?? ""))) return;
-		const decision = await owned(job, old, workspace, { revision: shown.issue.revision, who: { parent: true } });
+		const decision = await releaseToClose(job, old, workspace, shown.issue, { who: { parent: true } });
+		if (!decision) return;
 		await kata.run(job, ["close", old, "--if-match", String(decision.revision), "--wontfix", "--message", movedPlanClose(by)], workspace);
 		d.dropAutoParent(old);
 	}
 
-	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
+	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, endWait, writeWait, sayStands, settleTicket, reopenTicketStatus, releaseToClose, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
 }
 
 // Everything the mirror and the engine call a plan primitive through.

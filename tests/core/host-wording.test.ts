@@ -13,7 +13,7 @@ const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (
 
 test("a host with a list of its own is never told to call the todo tool's ops, in any advice line or reminder", () => {
   for (const [name, wording] of HOSTS) {
-    for (const [field, text] of Object.entries(wording.advice)) expect(typeof text === "function" ? text("p#1") : text, `${name} ${field}`).not.toMatch(TODO_OPS);
+    for (const [field, text] of Object.entries(wording.advice)) expect(typeof text === "function" ? (text as (...args: unknown[]) => string)("p#1", ["https://github.com/o/r/pull/1"], "item") : text, `${name} ${field}`).not.toMatch(TODO_OPS);
     expect(wording.todoRules(true), name).not.toMatch(TODO_OPS);
     const open = [{ ref: "p#2", content: "Fix todo drop handling", phase: "Tasks", status: "pending" as const }];
     for (const plain of [false, true]) {
@@ -115,4 +115,15 @@ test("Codex with its own items for spawns off tells the lead that an unmatched s
   const off = codexWording(() => false).todoRules(true);
   expect(off).not.toContain("new plan item");
   expect(off).toContain("has no issue");
+});
+
+test("every host's reminder says of a ticket action that the ticket is left for its review", () => {
+  const open = [{ ref: "p#2", content: "Review the change", ticket: "p#9", phase: "Tasks", status: "pending" as const }];
+  for (const [name, wording] of HOSTS) {
+    const text = reminderText("p#1", 1, open, false, wording.advice);
+    expect(text, name).toContain("pending, ticket action");
+    expect(text, name).toContain(wording.advice.reminderTicket);
+    expect(text, name).not.toContain(wording.advice.reminderNext);
+    expect(wording.advice.reminderTicket, name).toMatch(/review/);
+  }
 });

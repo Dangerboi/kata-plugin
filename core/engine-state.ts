@@ -4,7 +4,7 @@
 //  - `ShellMemory`: the refs the lead's shell touched. A rebind keeps it, and so does a fork of the session in the same process.
 import { createLeadNotices, type LeadNotices } from "./lead-notices";
 import { KataError, type Job } from "./kata-cli";
-import type { Binding, Plan, Task } from "./model";
+import type { Binding, KataIssue, Plan, Task } from "./model";
 import { nativeMemory, type NativeMemory } from "./native-mirror";
 import { createSeen, type Seen } from "./seen";
 import type { Outage } from "./session-status";
@@ -113,6 +113,9 @@ export type Memory = {
 	unqualified: Map<string, SavedClaim>;
 	// The record of each key of `unqualified` whose claim step is queued or running in this process: the step finishes its own record, and a hook's keep leaves it alone. Never saved.
 	stepping: Map<string, SavedClaim>;
+	// Refs the agent claimed with `--ttl` whose expiry stands, and those the plugin removed it from, until `keptClaim` tells it. Memory only.
+	ttlClaims: Set<string>;
+	unexpired: Set<string>;
 	// The claim result's line about the plan's move, until `keptClaim` or a todo result takes it; saved, so it outlives the hook that made the move.
 	moved?: string;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
@@ -123,6 +126,8 @@ export type Memory = {
 	lead: LeadNotices;
 	// The newest Kata event id read for the lead's verdicts (see `./verdicts`); undefined until its first delegate began. Saved in the snapshot.
 	verdictCursor?: number;
+	// The waiting tasks the last session start asked `gh` about, in order, when it did not reach all of them. Saved in the snapshot.
+	swept?: string[];
 	// Plan items made since the last result whose text cites a ticket: the next result tells them in one line.
 	cited: Map<string, { item: string; cited: string; ref: string }>;
 	// Ticket items whose done the mirror flagged, and the item keys a result already told as `ticket-done`; whether the plugin last read a ticket as closed.
@@ -143,7 +148,7 @@ export type Memory = {
 };
 
 export const newMemory = (): Memory => ({
-	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), linkNotes: new Set(), linkRefused: new Set(), unqualified: new Map(), stepping: new Map(),
+	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), linkNotes: new Set(), linkRefused: new Set(), ttlClaims: new Set(), unexpired: new Set(), unqualified: new Map(), stepping: new Map(),
 	planned: false, names: new Set(), lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	closes: 0, stopOps: 0, deferredDone: new Map(),
 });
@@ -164,7 +169,7 @@ export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new S
 // deferred as wontfix (a drop or rm that did, says what else a close can cite).
 // `reasonInTask`: `task` is `/todo block`'s argument, with the reason still in it.
 // `lines`: `Kata:` lines this call's own result carries.
-export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number; lines: string[]; reasonInTask?: boolean; user?: boolean };
+export type Call = { /** A dropped or removed ticket item's ticket as written, when the plugin set its `todo.status`. */ settled?: KataIssue; tickets: string[]; wontfixClosed: number; wontfixDeferred: number; lines: string[]; reasonInTask?: boolean; user?: boolean };
 export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0, lines: [] });
 
 // A close Kata deferred (its throttle) or the plugin holds: the call that made it is no failure, and the plugin closes the item later.
@@ -178,7 +183,7 @@ export class ConfirmationRequired extends KataError {
 export class ChildrenHeld extends ClosePending {}
 
 // A saved claim of a bare id (see `Memory.unqualified`); `tries` counts the hooks that asked Kata for it (a pin, or a keep with time to run) and failed, `hinted` marks a ticket the lead was told to claim.
-export type SavedClaim = { ref: string; workspace: string; tries?: number; hinted?: true };
+export type SavedClaim = { ref: string; workspace: string; tries?: number; hinted?: true; ttl?: true };
 
 // What `kata list --limit 1`, the one question the engine asks to learn whether Kata answers and whether a folder has a project, came to.
 export type Asked = { kind: "ok" } | { kind: "unbound"; refusal: Record<string, unknown> } | { kind: "down"; error: unknown } | { kind: "other"; error: unknown };

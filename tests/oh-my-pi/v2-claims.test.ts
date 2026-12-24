@@ -56,7 +56,7 @@ test("an issue the session holds without a TTL gets no assign", async () => {
   expect(calls.filter(args => args[0] === "assign")).toEqual([]);
 });
 
-test("a paused ticket item whose claim expired is claimed again, back to ok with no expiry message", async () => {
+test("a ticket item paused after its claim expired stays unclaimed, back to ok with no expiry message", async () => {
   const app = await begin();
   const [first, second] = [await issue("Expiring ticket"), await issue("Next ticket")];
   const init = await app.call({ op: "init", items: [`v2test#${first}: write the greeting`, `v2test#${second}: bump the version`] });
@@ -66,7 +66,7 @@ test("a paused ticket item whose claim expired is claimed again, back to ok with
   expect(started.isError, started.content[0].text).toBeUndefined();
   const paused = (await show(first)).issue;
   expect(paused.metadata["todo.status"]).toBe("pending");
-  expect(paused.owner).toBe("v2-builder");
+  expect(paused.owner ?? null).toBeNull();
   expect(paused.metadata["work.attention"]).toBe("ok");
   expect(paused.metadata["work.attention_msg"]).toBeUndefined();
 });

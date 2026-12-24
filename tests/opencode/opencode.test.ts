@@ -145,6 +145,18 @@ test("a later list starts, completes and cancels items; the closes carry the evi
 	expect(process.env.KATA_TRANSCRIPT_SESSION_ID).toBeUndefined();
 });
 
+test("a list that resends an old blocker over a person's changed message leaves that message", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Wait for the vendor", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	const blocked = todos({ content: "Wait for the vendor", status: "in_progress", blocker: "The vendor is down" });
+	await write(host, id, blocked);
+	const item = qref((await childrenOf(ref))[0]);
+	await kata(["meta", "set", item, "work.attention_msg", "Ask legal first", "--json"]);
+	await write(host, id, blocked);
+	expect((await show(item)).issue.metadata).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "Ask legal first" });
+});
+
 test("a blocker pauses an item and its removal resumes it; the list shows the blocked item as in_progress with its blocker", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Wait for the review", "in_progress"]));

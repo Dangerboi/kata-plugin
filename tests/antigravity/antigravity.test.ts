@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, injected, firstTurn, shell, withBound } from "./antigravity-host";
+import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, injected, firstTurn, shell, withBound, later } from "./antigravity-host";
 
 // The Antigravity hook against a real Kata: task.md mirrored into a plan and gated, what the lead is told about it, and the claims that pick its parent.
 
@@ -31,6 +32,28 @@ test("task.md lines become phases and native statuses", async () => {
   expect(items.map(item => item.title).sort()).toEqual(["Count files", "Ship", "Write summary"]);
   // `[/]` is the one in progress: claimed by the session; plain text is no item.
   expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Write summary"]);
+});
+
+test("a conversation taken up after an idle gap asks gh about a waiting step, and the next event does not", async () => {
+  const c = await planned("- [ ] Await the merge\n");
+  await kata(["meta", "set", await planRef(c.id, "Await the merge"), "work.pr_url", "https://github.com/o/r/pull/12", "--json"]);
+  await written(c, writeTask(c, "- [x] Await the merge\n"), "- [x] Await the merge\n", "Updated file.");
+  const bin = mkdtempSync(path.join(tmpdir(), "fake-gh-")), log = path.join(bin, "calls.log"), before = process.env.PATH;
+  writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho "$@" >> "${log}"\necho '{"state":"MERGED"}'\n`);
+  chmodSync(path.join(bin, "gh"), 0o755);
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  const calls = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+  try {
+    await firstTurn(c);
+    expect(calls()).toEqual([]);
+    await later(11 * 60_000, () => firstTurn(c));
+    expect(calls()).toEqual(["pr view https://github.com/o/r/pull/12 --json state"]);
+    await later(11 * 60_000, () => firstTurn(c, 1));
+    expect(calls()).toHaveLength(1);
+  } finally {
+    process.env.PATH = before;
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 test("a numbered checklist is mirrored like a bulleted one", async () => {

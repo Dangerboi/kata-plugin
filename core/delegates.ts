@@ -1,9 +1,9 @@
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
-import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
+import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf, qualifiedRef } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
@@ -13,7 +13,7 @@ import { namesPlanParent } from "./plan-parent";
 import { slotAddress, slotOf } from "./inbox";
 import { claimWait, kataWait, LIMITS } from "./limits";
 import { messageOf } from "./platform";
-import type { KataShell } from "./shell";
+import type { KataCall, KataShell } from "./shell";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
 // Assignment, Untracked delegate, Hand back, Report). Adapters translate host events into DelegateEvents; everything Kata-side that follows lives here.
@@ -366,6 +366,8 @@ export interface Delegates {
 	markLeadToldLeft(id: string, ref: string, told?: boolean, entry?: object): void;
 	// The record of the delegate running in `ctx`, to hand back to the core (`noteLeftTicket`); a host that holds records by something other than id keeps the one it means.
 	recordOf(ctx: unknown): StoredDelegate | undefined;
+	// A delegate's own command set `work.attention` or its message on its issue.
+	noteFlagSet(ctx: unknown, id: string, flagged: NonNullable<KataCall["flagged"]>): void;
 	// Notes on `record` that its delegate marked `ticket` done without being assigned it; `told`: that delegate was already told.
 	noteLeftTicket(record: StoredDelegate, ticket: string, content: string, told?: boolean): void;
 	// The lines this lead is owed about its delegates, each told once (a finding, a failure before any tool ran, a run that named nothing, an item a `Kata task:` line made); `tasks`: the plan as it is now.
@@ -903,7 +905,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, "--", String(restore.meta[key])];
 		const mine = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		let current = mine ?? issue;
-		if (mine) {
+		if (mine && !standingQuestion(mine.metadata ?? {})) {
 			// A value Kata 0.24 refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
 			const saved = restore.meta[META.attention];
 			current = await env.guard.work(job, ref, META.attention, typeof saved === "string" && ATTENTION_VALUES.includes(saved) ? saved : undefined, cwd, mine);
@@ -1053,13 +1055,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		});
 	}
 
-	// A later run that works takes off what was there when it began: the review label, the flag and its message, and the lead's notify
-	// slot of a hand back. A flag the run has set itself since stays.
+	// A later run that works takes off what was there when it began: the review label, the flag this agent or its hand back left, with its
+	// message, and the lead's notify slot of a hand back. A person's flag stays, and so does one the run has set itself since.
 	async function clearHandBack(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
 		const meta = issue.metadata ?? {}, before = r.restore?.meta;
 		const flag = meta[META.attention], message = meta[META.attentionMsg];
 		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
-		const flagged = earlier && (flag === "needs-human" || flag === "stuck");
+		const own = isPluginAttention(message, runName(r)) || (!!r.leftFlag && r.leftFlag.attention === flag && r.leftFlag.message === message);
+		const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
 		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
 		if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW)) return;
 		// Kata after 0.24 bumps the revision on a label write, so the flag writes below are guarded by the revision the label write shows.
@@ -1068,6 +1071,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		current = await env.guard.work(job, ref, META.handedBack, undefined, cwd, current);
 		if (flagged) current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
 		if (flagged || marked) await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
+		r.leftFlag = undefined;
 		for (const { to, from } of notices) await clearSlot(job, ref, cwd, to, from);
 	}
 
@@ -1085,7 +1089,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const status = metadata?.[META.status];
 		if (status === "blocked") return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
 		// A condition someone added after the wait's message keeps it a wait; a task reopened after its merge, whatever its flag then says, is open work.
-		return status === "completed" && metadata?.[META.attention] === "needs-human" && opensAsPrWait(metadata);
+		return status === "completed" && !!metadata && (mergeWaiting(metadata) || (metadata[META.attention] === "needs-human" && opensAsPrWait(metadata)));
 	}
 
 	// A flag someone asked for a person with: not one the plugin wrote, the wait for a PR or the claim-expiry sweep's mark.
@@ -1095,7 +1099,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// What an issue's close makes untrue of what the plugin wrote while it was open, cleared in one pass, in an order a retry can finish
-	// from any point: a stuck or hand-back flag and its message (a flag a person or Kata set stays) before the item's final status, which
+	// from any point: the plugin's flag and message (one a person or Kata set stays) before the item's final status, which
 	// is what shows an older version's block (`blocked` with `stuck`); then the final status (from the close reason alone); the delegate's
 	// `running` that becomes `ended` (the delegate's outcome, `outcome`, replaces it; the outcome itself stays as the record of the run);
 	// the `kata notify` a hand-back sent; and with `release` the delegate's subagent keys last, so a partial failure leaves the issue marked
@@ -1109,17 +1113,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const writes: string[][] = [], set = (key: string, value: string) => { if (meta[key] !== value) writes.push(["meta", "set", ref, key, value]); };
 		const unset = (key: string) => { if (meta[key] !== undefined) writes.push(["meta", "unset", ref, key]); };
 		const flagged = meta[META.attention] === "needs-human" || meta[META.attention] === "stuck";
-		if (isPluginAttention(meta[META.attentionMsg])) {
+		// A PR wait is among these: left on after the agent's own `kata close`, a reopened issue would still read as waiting on the merge.
+		// Kata's own flags stay on a closed issue.
+		const said = meta[META.attentionMsg];
+		if (oursToChange(meta) && said !== CLAIM_EXPIRED && said !== SESSION_ENDED && (flagged || said !== undefined)) {
+			// A blocked task's `stuck` text the plugin did not write is kept before it goes.
+			if (typeof said === "string" && !wroteMarks(meta)) {
+				await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-note:${digest(ref, said)}`, "--body", replacedNoteBody(said)], cwd);
+				const fresh = (await env.kata.show(job, ref, cwd)).issue;
+				// Edited while the comment was made: that text is kept in turn.
+				if (fresh.metadata?.[META.attentionMsg] !== said) return clearMarks(job, ref, cwd, fresh, { outcome, release });
+				revision = fresh.revision;
+			}
 			if (flagged) set(META.attention, "ok");
 			unset(META.attentionMsg);
-		} else if (ownPrWait(meta)) {
-			// A PR wait that outlived its close (a `kata close` of the agent's own): left on, a reopened issue would still read as waiting on the merge.
-			set(META.attention, "ok");
-			unset(META.attentionMsg);
-		} else if (meta[META.status] === "blocked" && meta[META.attention] === "stuck") {
-			unset(META.attentionMsg);
-			set(META.attention, "ok");
 		}
+		unset(META.wait);
 		if (typeof meta[META.phase] === "string" || meta[META.status] !== undefined || heldBy(meta)) set(META.status, closedTaskStatus(issue.closed_reason));
 		if (statusKey) {
 			if (outcome) set(statusKey, outcome);
@@ -1741,6 +1750,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			env.store.put(r);
 		},
 		recordOf: ctx => env.store.of(ctx),
+		noteFlagSet(ctx, id, { ref, key, value }) {
+			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : env.store.get(id);
+			if (!r?.ref || !sameRef(r.ref, ref)) return;
+			r.leftFlag = { ...r.leftFlag, [key]: value };
+			env.store.put(r);
+		},
 		noteLeftTicket(record, ticket, content, told) {
 			const r = record as DelegateRecord;
 			if (r.ref && sameRef(r.ref, ticket)) return;

@@ -187,7 +187,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       state,
       save: async entries => { state.entries = entries; await lock.save(() => captured()); },
       settings,
-      options: { closeParent: "shutdown", mirror: true, wholeList: true, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true } },
+      options: { closeParent: "shutdown", perEventProcess: true, mirror: true, wholeList: true, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true } },
       pendingKeepMs: CALL_KEEP_MS,
     });
     const { root } = file;
@@ -281,7 +281,10 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
     let bindsAfter = false;
     inStage("session start");
-    await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    // The PR check's `gh` calls end early enough for a close and the save after them; with no time left the start makes none.
+    // A compaction or a clear opens no session, so it checks nothing.
+    const opens = name === "SessionStart" && !agent && event.source !== "compact" && event.source !== "clear";
+    await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs, ...opens ? { parkedPrMs: () => Math.min(LIMITS.parkedPrHookMs, hookLeft(name, 4_500)) } : {} }).catch(file.debug);
     inStage("inbox");
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
     // A child that ran a tool after a start that stopped at its deadline is assigned now, as the other hosts do at a child's next event.

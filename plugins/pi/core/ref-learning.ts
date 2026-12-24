@@ -8,7 +8,7 @@ import { sessionIdOf as sid, type HostContext } from "./host-types";
 import { LIMITS } from "./limits";
 import { delegateFolderLine, refGuardRefusal, testNotRunLine, workFolderLine, type ToolWording } from "./wording";
 import { findKataToml, projectOfToml } from "./kata-toml";
-import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
+import { asksTtl, mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { outputRefs, textOf } from "./model";
 import type { Platform } from "./platform";
 import { offendingRefs, writtenPlaces, type GuardCall } from "./ref-guard";
@@ -98,31 +98,32 @@ export function createRefLearning(e: RefLearningEngine) {
 	// form of one. Never a delegate's, and never a failed result (the caller checks). The folder of an MCP call is the session's, and its refs are qualified by the result.
 	function mcpCalls(ctx: HostContext, event: ToolResult): { call: KataCall; outcome: McpOutcome }[] {
 		if (!main(ctx)) return [];
-		const found: { outcome: McpOutcome; proven: boolean }[] = [];
+		const found: { outcome: McpOutcome; proven: boolean; ttl?: boolean }[] = [];
 		const verb = event.mcp ? mcpVerb(event.mcp) : undefined, command = event.shell?.command;
 		if (verb) {
 			const outcome = mcpOutcome(verb, event);
-			if (outcome) found.push({ outcome, proven: true });
+			if (outcome) found.push({ outcome, proven: true, ttl: asksTtl(event.input) });
 		} else if (command !== undefined) {
 			const text = textOf(event.content), used = new Set<McpOutcome>();
 			// A result that lists the builtin calls omp ran has them proven, each naming its issue; one without the list has the command text read for them.
 			const ran = mcpToolCommands(event.details);
 			// Each block answers one call: the blocks of a verb are read once, so a taken one stays taken.
 			const blocks = new Map<McpOutcome["verb"], McpOutcome[]>();
-			for (const named of ran ? ran.map(call => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true })) : shell.mcpCommands(command)) {
+			for (const named of ran ? ran.map(call => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true, ttl: call.ttl })) : shell.mcpCommands(command)) {
 				// The builtin prints one block per successful call, so a call that failed names no block: its operands must fit the block it takes.
 				let printed = blocks.get(named.verb);
 				if (!printed) blocks.set(named.verb, printed = mcpBlocks(named.verb, text));
 				const outcome = printed.find(block => !used.has(block) && (!named.words.length || !block.issue || named.words.some(word => sameRef(word, block.issue!))));
-				if (outcome) { used.add(outcome); found.push({ outcome, proven: named.proven }); }
+				if (outcome) { used.add(outcome); found.push({ outcome, proven: named.proven, ttl: named.ttl }); }
 			}
 		}
-		return found.map(({ outcome, proven }) => ({
+		return found.map(({ outcome, proven, ttl }) => ({
 			outcome,
 			call: {
 				kind: outcome.verb, refs: outcome.issues, project: outcome.projects.length === 1 ? outcome.projects[0] : undefined, folder: [ctx.cwd], proven, as: false,
 				target: outcome.verb === "claim" ? outcome.issue : undefined,
 				closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined,
+				ttl: outcome.verb === "claim" && !!ttl,
 			},
 		}));
 	}

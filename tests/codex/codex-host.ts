@@ -356,7 +356,7 @@ export async function claimedTwice(real: Real, session: string, { wrapMs = 0, fi
   const claim = async (ref: string, answer?: string, bare = false, ttl = false) => {
     const claimed = await real.run(["claim", ref, ...ttl ? ["--ttl", "1h"] : []], root, undefined, env);
     expect(claimed.code).toBe(0);
-    const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${bare ? ref.split("#")[1] : ref}` } };
+    const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${bare ? ref.split("#")[1] : ref}${ttl ? " --ttl 1h" : ""}` } };
     run(E.bashPre(call));
     return contextOf(run(E.bashPost({ ...call, tool_response: answer ?? claimed.stdout })).stdout);
   };

@@ -357,6 +357,9 @@ for (const [value, message] of [["needs-human", "Which API do I keep?"], ["stuck
   await worked(a, "own", text, "I need an answer first.", async () => {
     await kata(["meta", "set", ref, "work.attention", value, "--json"]);
     if (message) await kata(["meta", "set", ref, "work.attention_msg", message, "--json"]);
+    const own = a.delegate("own");
+    await own.shell(`kata meta set ${ref} work.attention ${value}`);
+    if (message) await own.shell(`kata meta set ${ref} work.attention_msg "${message}"`);
   });
   const view = await show(ref);
   expect(view.issue.metadata["work.attention"]).toBe(value);
@@ -379,6 +382,45 @@ for (const [value, message] of [["needs-human", "Which API do I keep?"], ["stuck
   await a.delegates.apply({ type: "ranTool", id: "own" });
   await a.delegates.apply({ type: "exited", id: "own", outcome: "completed" });
   expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe("A second question.");
+});
+
+// Claude Code, OpenCode and dsh report no result of a subagent's command to the core: the route before it is all they share.
+test("a flag a subagent's routed command sets is its own, so its follow-up takes it off", async () => {
+  const text = "Build the routed-flag widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "routed", text, "I need an answer first.", async () => {
+    await a.delegate("routed").route(`kata meta set ${ref} work.attention needs-human`);
+    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  });
+  await a.delegates.apply(a.started("routed", text));
+  await a.delegates.apply({ type: "ranTool", id: "routed" });
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
+});
+
+test("a follow-up takes up an item whose merge wait somebody cleared by hand", async () => {
+  const text = "Build the withdrawn-merge widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "withdrawn", text, "First pass.");
+  const record = JSON.stringify({ kind: "merge", prs: ["https://example.test/pr/3"], message: "Waiting on merge of https://example.test/pr/3" });
+  for (const [key, value] of [["todo.status", "completed"], ["todo.wait", record], ["work.attention", "ok"], ["work.pr_url", "https://example.test/pr/3"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
+  await a.delegates.apply(a.started("withdrawn", text));
+  await a.delegates.apply({ type: "ranTool", id: "withdrawn" });
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a question a person asked while the subagent was running survives its follow-up", async () => {
+  const text = "Build the asked-during widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "asked", text, "Done for now.", async () => {
+    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+    await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
+  });
+  await a.delegates.apply(a.started("asked", text));
+  await a.delegates.apply({ type: "ranTool", id: "asked" });
+  expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" });
 });
 
 for (const [state, metadata] of [

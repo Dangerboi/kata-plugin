@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
+import type { KeptAttention } from "../core/attention";
 import type { Lead, Leaving, ShutdownReason, TodoResult } from "../core/core-api";
 import { entryName } from "../core/saved-state";
 import { hasConversation } from "../core/host-session";
@@ -36,6 +37,8 @@ const TODO = TODO_WORDING.tool;
 const PI_WORDING = { ...TODO_WORDING, ownItem: undefined };
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 const SELF = fileURLToPath(import.meta.url);
+// The attention a /reload or /fork left open, for the instance pi starts next in this process.
+const keptAttention = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.pi.attention")] ??= {}) as { value?: KeptAttention };
 // The tasks a /fork's source instance left for the fork, by source session id: pi starts the fork in a new instance of this plugin in the same process.
 const forkSources = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.pi.forkSources")] ??= new Map<string, Leaving>()) as Map<string, Leaving>;
 
@@ -469,6 +472,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (forkOf) forkSources.delete(forkOf);
 		liveCwd = role.kind === "main" && (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeSupplies(ctx.cwd) ? ctx.cwd : undefined;
 		liveCtx = ctx;
+		const attended = event?.reason === "reload" || forked ? keptAttention.value : undefined;
+		if (attended) keptAttention.value = undefined;
 		const started = childParent();
 		// Only a /new, or a startup on a session with no conversation yet, begins empty; a resume, a fork, a reload and `--continue` carry runs this process never saw.
 		const resumed = !(event?.reason === "new" || event?.reason === "startup" && !hasConversation(ctx.sessionManager.getBranch()));
@@ -476,12 +481,12 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			// A child replaces the session its lead exported.
 			transcript: () => exportTranscript(instanceEnv, NAMESPACE, ctx.sessionManager.getSessionId()),
 			async start() {
-				const first = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked, source, resumed, attention: attentionFor(ctx) });
+				const first = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked, source, attended, resumed, attention: attentionFor(ctx) });
 				if (first) return first;
 				// Kata does not answer from the child's workspace: this is a main session now, but KATA_INBOX_USER is still the lead's address; dropping it keeps this process off the lead's inbox. Its own children set theirs when they join.
 				role = { kind: "fell-back" };
 				instanceEnv.set("KATA_INBOX_USER", undefined);
-				return await core.session.start(ctx, { forked, source, resumed, attention: attentionFor(ctx) }) as Lead;
+				return await core.session.start(ctx, { forked, source, attended, resumed, attention: attentionFor(ctx) }) as Lead;
 			},
 			// One notice per process, from the startup of an interactive main session.
 			startup: () => role.kind === "main" && ctx.hasUI && event?.reason === "startup",
@@ -536,6 +541,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			if (event?.reason === "reload") { if (report) await core.delegates.apply({ type: "reported", id: record!.id, text: report }); }
 			else await core.delegates.exit(record!.id, { outcome: "ended", report });
 		};
+		// pi goes on with both in this process, so neither ends the attention; a fork it cannot hand tasks to keeps it too.
+		if (event?.reason === "reload" || event?.reason === "fork") closing.keepAttention = kept => { keptAttention.value = kept; };
 		await core.session.shutdown(ctx, record ? { kind: "end", delegate: { settle } } : closing);
 	});
 }

@@ -31,7 +31,7 @@ interface ShellRouteDeps {
 	transcript(ctx: HostContext | undefined): string | undefined;
 	// A host Kata has no transcript reader for: its commands carry no transcript pair at all.
 	noTranscript: boolean;
-	delegates(): Pick<Delegates, "agent" | "agentOf" | "teammateOf">;
+	delegates(): Pick<Delegates, "agent" | "agentOf" | "teammateOf" | "noteFlagSet">;
 	// The actor Kata resolves for `ref` in `cwd`, and the one the settings name when Kata does not answer.
 	actor(cwd: string, ref?: string): Promise<string>;
 	localActor(): string | undefined;
@@ -86,6 +86,8 @@ export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 		const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead);
 		const base = ctx?.cwd ?? platform.cwd();
 		const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
+		// Every host routes a subagent's command through here, so here is where a flag it sets on its own issue is learned.
+		for (const { flagged, proven } of shell.call(command, cwd).calls) if (flagged && proven) delegates.noteFlagSet(ctx, id, flagged);
 		const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
 		const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
 		// A host that gives the delegate an address of its own in `env` needs no flag.

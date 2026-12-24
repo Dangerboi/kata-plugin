@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { kataWrapper } from "../support/kata-wrapper";
 import path from "node:path";
-import { codexReal, E, hook, contextOf, claimedTwice } from "./codex-host";
+import { codexReal, E, hook, contextOf, claimedTwice, POLLED } from "./codex-host";
 
 // Adopting a lead's shell claim, and a second claim beside the plan parent.
 
@@ -105,4 +105,44 @@ test("Codex tells the model when a closed parent refuses a step", { timeout: 900
   await finishStep(s, "Step under first");
   expect((await real.run(["close", s.first, "--wontfix", "--message", "Closed by the test so that every new step is refused under this closed parent."], s.root, undefined, s.env)).code).toBe(0);
   expect(s.plan("Step after close")).toContain("Kata refused the latest change");
+});
+
+test("Codex says with the claim's own result, once, that the expiry of a --ttl claim is gone", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "ttl-line");
+  s.plan(`${s.first}: review the change`);
+  expect(await s.claim(s.first, undefined, false, true)).toContain(`removed the ttl expiry of your claim on ${s.first}`);
+  expect(JSON.parse((await real.run(["show", s.first, "--json"], s.root, undefined, s.env)).stdout).issue.assignment_expires_on ?? null).toBeNull();
+  expect(await s.claim(s.first)).not.toContain("removed the ttl expiry");
+});
+
+type Claimed = Awaited<ReturnType<typeof claimedTwice>>;
+function listed(s: Claimed, id: string, ...steps: [string, string][]) {
+  const call = { tool_input: { plan: steps.map(([step, status]) => ({ step, status })) }, tool_use_id: id };
+  s.run(E.planPre(call));
+  return contextOf(s.run(E.planPost(call)).stdout);
+}
+const askPerson = async (s: Claimed, ref: string) => expect((await real.run(["meta", "set", ref, "work.attention", "needs-human"], s.root, undefined, s.env)).code).toBe(0);
+const stopped = (s: Claimed) => s.run(E.stop({ last_assistant_message: "Done for now." })).stdout;
+
+test("Codex's Stop leaves out what asks for a person, tells a ticket action apart, and stays silent when nothing else is open", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "stop-person");
+  const context = listed(s, "exec-plan", ["Wait for sign-off", "pending"], [`${s.first}: review the change`, "pending"]);
+  await askPerson(s, /Wait for sign-off \((codextest#\w+)\)/.exec(context)![1]!);
+  const reason = JSON.parse(stopped(s)).reason;
+  expect(reason).not.toContain("Wait for sign-off");
+  expect(reason).toContain("pending, ticket action");
+  expect(reason).toContain("the ticket stays open for its review");
+  expect(reason).not.toContain("close with");
+  await askPerson(s, s.first);
+  s.run(POLLED);
+  expect(stopped(s)).toBe("");
+});
+
+test("Codex says what dropping a ticket step in progress left on its ticket", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "drop-ticket");
+  listed(s, "exec-plan-1", [`${s.first}: review the change`, "in_progress"], ["Other work", "pending"]);
+  expect(listed(s, "exec-plan-2", ["Other work", "pending"])).toContain("stays open and claimed; dropping its item commented on it and set its todo.status to pending");
+  const issue = JSON.parse((await real.run(["show", s.first, "--json"], s.root, undefined, s.env)).stdout).issue;
+  expect(issue.owner).toBeTruthy();
+  expect(issue.metadata["todo.status"]).toBe("pending");
 });

@@ -1,6 +1,6 @@
 import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
-import { mcpTakesTeammate, mcpVerb, schemaDeclaresTeammate, SINCE_VERBS, type McpVerb } from "./mcp";
+import { asksTtl, mcpTakesTeammate, mcpVerb, schemaDeclaresTeammate, SINCE_VERBS, type McpVerb } from "./mcp";
 import { isRefValue, projectOf, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
 
@@ -66,7 +66,8 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // commands set, and `--workspace`), or undefined when a `cd` left it unknown. `project`: an explicit `--project`. `target`: the issue
 // a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` other than a dry run names. `as`: the call passes `--as`.
 // `projects`: the call makes, renames or merges a project.
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true };
+// `flagged`: what a `meta set` of `work.attention` or its message writes.
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; flagged?: { ref: string; key: "attention" | "message"; value: string } };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -165,11 +166,14 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		const calls = commands(command, cwd).map(invocation => {
 			const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
+			const key = kind === "meta" && first === "set" ? third === "work.attention" ? "attention" as const : third === "work.attention_msg" ? "message" as const : undefined : undefined;
 			return {
+				...(key && second && fourth !== undefined ? { flagged: { ref: second, key, value: fourth } } : {}),
 				kind, refs: callRefs(invocation.words, names?.()), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
 				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
 				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
+				ttl: kind === "claim" && parsed.options.has("--ttl"),
 			};
 		});
 		return { calls, lone: loneCommand(command) };
@@ -275,14 +279,15 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`. omp runs the builtin wherever a command
 	// word stands, so assignments, `!`, `time`, `command` and reserved words (`if`, `for`, `{`, `(`) in front do not hide it; `env`, `nohup`, `exec` and `timeout` start a program, which does not find it. `words`: every
 	// word the command could name the issue by (operands, `--ref`, `ref` of `-j` JSON); empty behind `@FILE`, whose content is not read.
-	function mcpCommands(command: string): { verb: McpVerb; words: string[]; proven: boolean }[] {
-		const found: { verb: McpVerb; words: string[]; proven: boolean }[] = [];
+	function mcpCommands(command: string): { verb: McpVerb; words: string[]; proven: boolean; ttl: boolean }[] {
+		const found: { verb: McpVerb; words: string[]; proven: boolean; ttl: boolean }[] = [];
 		for (const { words, context, proven } of provenSegments(command)) {
 			const verb = builtinVerb(words, context.index);
 			if (!verb) continue;
 			const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter(arg => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
-			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); } catch { /* not JSON */ } }
-			found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven });
+			let ttl = parsed.options.has("--ttl-seconds");
+			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); ttl ||= asksTtl(input); } catch { /* not JSON */ } }
+			found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven, ttl });
 		}
 		return found;
 	}

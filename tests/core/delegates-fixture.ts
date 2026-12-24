@@ -61,6 +61,10 @@ export function delegatesFixture(options: { launch?: KataLaunch } = {}) {
         assignment: async () => (await own.session.beforePrompt(delegateCtx, { contract: false, inbox: false })).sections.assignment,
         unassigned: async () => (await own.todo.apply(delegateCtx, "view", {})).text as string,
         todo: (op: string, params: Record<string, unknown>) => own.todo.apply(delegateCtx, op as any, params),
+      // What every host does before a command of the delegate's shell runs.
+      route: (command: string) => own.shell.route(delegateCtx, command, { delegate: name, lead: id, cwd }),
+      // A command of the delegate's shell that succeeded: routed, then reported.
+      shell: async (command: string) => { await own.shell.route(delegateCtx, command, { delegate: name, lead: id, cwd }); await own.tools.result(delegateCtx, { shell: { command, cwd }, isError: false, details: { exitCode: 0 } }); },
       };
     };
     const started = (name: string, text: string, extra: Partial<Extract<DelegateEvent, { type: "started" }>> = {}): DelegateEvent => ({

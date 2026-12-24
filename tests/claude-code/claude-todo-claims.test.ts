@@ -106,7 +106,8 @@ test("a Bash kata claim --ttl of a held ticket loses the TTL, by its qualified r
 	const init = await h.todo({ op: "init", items: [`${PROJECT}#${first}: write the greeting`, `${PROJECT}#${second}: bump the version`] });
 	expect(init.isError, init.result).toBeUndefined();
 	for (const [ref, command] of [[first, `kata claim ${PROJECT}#${first} --ttl 2m`], [second, `kata claim ${second} --ttl 2m`]]) {
-		await bash(h, command, runs(command));
+		const told = await bash(h, command, runs(command));
+		expect((told.context ?? []).join("\n")).toContain("removed the ttl expiry of your claim on");
 		expect((await show(ref)).issue.owner).toBe("claude-builder");
 		expect(await expiry(ref)).toBeNull();
 	}

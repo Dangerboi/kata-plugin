@@ -40,6 +40,8 @@ interface IssueGuardDeps {
 	isLead(job: Job): boolean;
 	// A claim hint was given for this ticket (its qualified id).
 	hinted(ref: string): void;
+	// The plugin removed `ref`'s claim expiry.
+	dropped(ref: string): void;
 	retryTakeover: string;
 	delegates(): {
 		heldBy(metadata: KataIssue["metadata"]): boolean;
@@ -233,6 +235,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
 		if (out.issue.status !== "open" || !ownWriteLanded(out.issue, me, issue)) throw new OwnershipRefused(ownership.claimChanged(ref));
 		deps.delegates().renewed(job, ref, issue.assignment_expires_on);
+		deps.dropped(ref);
 		return out.issue;
 	}
 
