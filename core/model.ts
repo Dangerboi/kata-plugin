@@ -98,7 +98,8 @@ export type KataShow = { issue: KataIssue; parent?: { qualified_id?: string }; l
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // `teammateOf` spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s.
-export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
+// `links`, on a plan task: the phase blockers the plugin itself linked (comma-separated, `none` for none; `-<ref>` for one someone removed). `phases`, on the plan parent: the phase order last submitted.
+export const META = { links: "todo.blocked_by", phases: "todo.phases", phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
@@ -152,6 +153,41 @@ export function parkedPr(evidence?: readonly string[]): string | undefined {
 
 // A task whose PR is not merged yet, as the plan last read it: marked done and waiting on the merge, or blocked on the review.
 export const waitsOnPr = (t: Pick<Task, "waiting" | "status" | "pr">): boolean => !!t.waiting || (t.status === "blocked" && !!t.pr);
+
+// The plugin's record of the phase links on an issue; a link outside it is someone else's. Undefined: the issue was made without one.
+export function recordedLinks(issue: Pick<KataIssue, "metadata"> | undefined): string[] | undefined {
+	const value = issue?.metadata?.[META.links];
+	return typeof value === "string" ? value.split(",").filter(ref => ref && ref !== "none") : undefined;
+}
+export function savedPhases(value: unknown): string[] {
+	try {
+		const names: unknown = typeof value === "string" ? JSON.parse(value) : value;
+		return Array.isArray(names) ? names.filter(name => typeof name === "string") : [];
+	} catch { return []; }
+}
+// The phase order after `submitted` was sent: it wins, and a known phase it leaves out stays behind the one it followed.
+export function submittedPhases(known: readonly string[], submitted: readonly string[]): string[] {
+	const order = [...new Set(submitted)];
+	let previous: string | undefined;
+	for (const phase of known) {
+		if (!order.includes(phase)) order.splice(previous === undefined ? 0 : order.indexOf(previous) + 1, 0, phase);
+		previous = phase;
+	}
+	return order;
+}
+// Stable: phases `order` does not name follow it, and tasks of one phase keep their places.
+export function byPhase(tasks: Task[], order: readonly string[]): Task[] {
+	if (!order.length) return tasks;
+	const rank = (task: Task) => { const at = order.indexOf(task.phase); return at < 0 ? order.length : at; };
+	return [...tasks].sort((a, b) => rank(a) - rank(b));
+}
+// Kata's `scheduled_on` while it is still ahead: a date, a local time or an instant, with an optional `[Zone]`; a date or local time is read in this machine's zone.
+export function scheduledAhead(issue: Pick<KataIssue, "metadata"> | undefined, now: number): string | undefined {
+	const on = issue?.metadata?.scheduled_on;
+	if (typeof on !== "string") return undefined;
+	const text = on.replace(/\[.*$/, "");
+	return Date.parse(text.length === 10 ? `${text}T00:00` : text) > now ? on : undefined;
+}
 
 // Which children are plan tasks is the caller's choice (a lead's plan holds those with a phase; a pi child may also name any other
 // open child). What only the asker knows is its own: whether a delegate of another teammate holds a task, and which session started it.

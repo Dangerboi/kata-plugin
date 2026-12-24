@@ -71,13 +71,12 @@ test("a ticket item is neither blocked nor a blocker, and a phase of only ticket
   expect(await ready()).toContain((await show(ticket)).issue.title);
 });
 
-test("an appended task is blocked by the phase before its own, none when that phase is closed, and the tasks already in later phases are left alone; a blocked task of the earlier phase still blocks", async () => {
+test("an appended task is blocked by the phase before its own, none when that phase is closed, and later phases wait on it too; a blocked task of the earlier phase still blocks", async () => {
   const a = lead();
   await ok(a, "init", phases(["A", ["Early a1", "Early a2"]], ["B", ["Early b"]]));
-  const before = await blockers("Early b");
   await ok(a, "append", { phase: "A", items: ["Early a3"] });
   expect(await blockers("Early a3")).toEqual([]);
-  expect(await blockers("Early b")).toEqual(before);
+  expect(await blockers("Early b")).toEqual(await refs("Early a1", "Early a2", "Early a3"));
   await ok(a, "block", { task: "Early a1", reason: "Waiting on a vendor reply" });
   await ok(a, "append", { phase: "B", items: ["Early b2"] });
   expect(await blockers("Early b2")).toEqual(await refs("Early a1", "Early a2", "Early a3"));
@@ -106,16 +105,13 @@ test("completing the whole first phase frees the next with no link edit from the
   expect(linkWrites(calls)).toEqual([]);
 });
 
-test("rm of a task whose close lands writes no link edit and its dependants are free", async () => {
+test("rm of a phase's only task links the next phase to the one before it", async () => {
   const a = lead();
   await ok(a, "init", phases(["A", ["Rm a"]], ["B", ["Rm b"]], ["C", ["Rm c"]]));
   const held = (await refs("Rm b"))[0]!;
-  const calls = recordCalls();
   await ok(a, "rm", { task: "Rm b" });
-  expect(linkWrites(calls)).toEqual([]);
   expect(await statusOf(held)).toBe("closed");
-  const [blocker] = await blockers("Rm c");
-  expect(blocker ? await statusOf(blocker) : "closed").toBe("closed");
+  expect(await blockers("Rm c")).toEqual(expect.arrayContaining(await refs("Rm a")));
 });
 
 test("rm whose close Kata defers removes the dependants' links to the removed task", async () => {
@@ -125,8 +121,7 @@ test("rm whose close Kata defers removes the dependants' links to the removed ta
   expect(await blockers("Held c")).toEqual([held]);
   fault.throttled = args => args[0] === "close";
   await ok(a, "rm", { task: "Held b" });
-  expect(await blockers("Held c")).toEqual([]);
-  expect(await ready()).toContain("Held c");
+  expect(await blockers("Held c")).not.toContain(held);
 });
 
 // Kata after 0.24 bumps both ends of a link write. On a Kata that does not, the harness bumps the target of each link the core writes, as that Kata does;
@@ -158,7 +153,7 @@ test("a rm whose close Kata defers still closes the task once the throttle clear
   await ok(a, "init", phases(["A", ["Bumped a"]], ["B", ["Bumped b"]], ["C", ["Bumped c"]]));
   const held = (await refs("Bumped b"))[0]!;
   await ok(a, "rm", { task: "Bumped b" });
-  expect(await blockers("Bumped c")).toEqual([]);
+  expect(await blockers("Bumped c")).not.toContain(held);
   expect(await statusOf(held)).toBe("open");
   lift();
   await later(async () => { retry(); await a.core.tools.idle(IDLE_MS); });
@@ -251,7 +246,7 @@ test("a reopened task keeps its link in Kata and the core writes none", async ()
   expect(await blockers("Reopen b")).toEqual(stored);
 });
 
-test("the phase order a host's list shows does not change which phase blocks a new task: Kata's first-seen order wins", async () => {
+test("a new phase the host's list does not hold goes last, and a reorder of the list alone changes no link", async () => {
   const { core, ctx } = native();
   await core.todo.mirror(ctx, list(["First", { "Order first": "pending" }], ["Second", { "Order second": "pending" }]));
   await core.todo.mirror(ctx, list(["Second", { "Order second": "pending" }], ["First", { "Order first": "pending" }]));
@@ -269,4 +264,115 @@ test("a create that failed mid-init is retried by the next change with its block
   await core.todo.mirror(ctx, list(["A", { "Midway a": "pending" }], ["B", { "Midway b": "pending", "Midway c": "pending" }]));
   expect(await blockers("Midway b")).toEqual(await refs("Midway a"));
   expect(await blockers("Midway c")).toEqual(await refs("Midway a"));
+});
+
+const statusKey = async (title: string) => (await show(refOf((await taskOf(title)).short_id))).issue.metadata["todo.status"];
+
+test("an inserted phase and a reordered plan relink the recorded links, the next task follows the submitted order, and a hand-added link survives", async () => {
+  const hand = await ticketRef("Hand-added blocker");
+  const a = lead();
+  await ok(a, "init", phases(["A", ["Move a"]], ["C", ["Move c"]]));
+  await kata(["edit", (await refs("Move c"))[0]!, "--blocked-by", hand, "--json"]);
+  await ok(a, "init", phases(["A", ["Move a"]], ["B", ["Move b"]], ["C", ["Move c"]]));
+  expect(await blockers("Move b")).toEqual(await refs("Move a"));
+  expect(await blockers("Move c")).toEqual([...await refs("Move b"), hand].sort());
+  await done(a, "Move a");
+  expect(await statusKey("Move b")).toBe("in_progress");
+  expect(await statusKey("Move c")).toBe("pending");
+
+  await ok(a, "init", phases(["C", ["Move c"]], ["B", ["Move b"]]));
+  expect(await blockers("Move c")).toEqual([hand]);
+  expect(await blockers("Move b")).toEqual(expect.arrayContaining(await refs("Move c")));
+  await ok(a, "append", { phase: "D", items: ["Move d"] });
+  expect(await blockers("Move d")).toEqual(await refs("Move b"));
+});
+
+test("a recorded link removed in Kata stays removed, until the order makes another link due", async () => {
+  const a = lead();
+  await ok(a, "init", phases(["A", ["Cut a"]], ["B", ["Cut b"]]));
+  const [first] = await refs("Cut a");
+  await kata(["edit", (await refs("Cut b"))[0]!, "--remove-blocked-by", first!, "--json"]);
+  for (let n = 0; n < 2; n++) await ok(a, "init", phases(["A", ["Cut a"]], ["B", ["Cut b"]]));
+  expect(await blockers("Cut b")).toEqual([]);
+  await ok(a, "append", { phase: "A", items: ["Cut a2"] });
+  expect(await blockers("Cut b")).toEqual(await refs("Cut a2"));
+});
+
+test("a plan saved without link records keeps its links through a reorder", async () => {
+  const a = lead();
+  await ok(a, "init", phases(["A", ["Kept a"]], ["B", ["Kept b"]]));
+  for (const ref of await refs("Kept a", "Kept b")) await kata(["meta", "unset", ref, "todo.blocked_by", "--json"]);
+  const stored = await blockers("Kept b");
+  const calls = recordCalls();
+  await ok(a, "init", phases(["B", ["Kept b"]], ["A", ["Kept a"]]));
+  expect(linkWrites(calls)).toEqual([]);
+  expect(await blockers("Kept b")).toEqual(stored);
+  expect(await blockers("Kept a")).toEqual([]);
+});
+
+test("a done does not start a task with an open blocker, one marked someday or one scheduled later, and says which waits on what", async () => {
+  const a = lead();
+  await ok(a, "init", phases(["A", ["Gate design", "Gate notes"]], ["B", ["Gate build"]]));
+  await ok(a, "block", { task: "Gate design", reason: "Waiting on a vendor reply" });
+  await ok(a, "start", { task: "Gate notes" });
+  const blocked = await done(a, "Gate notes");
+  expect(blocked.text).toContain(`"Gate build" waits on "Gate design"`);
+  expect(await statusKey("Gate build")).toBe("pending");
+
+  const b = lead();
+  await ok(b, "init", { items: ["Later one", "Later two", "Later three"] });
+  const [two, three] = [(await refs("Later two"))[0]!, (await refs("Later three"))[0]!];
+  await kata(["meta", "set", two, "someday", "true", "--json-value", "--json"]);
+  await kata(["schedule", three, "2099-01-01", "--json"]);
+  const parked = await done(b, "Later one");
+  expect(parked.text).toContain(`"Later two" is marked someday`);
+  expect([await statusKey("Later two"), await statusKey("Later three")]).toEqual(["pending", "pending"]);
+  await kata(["meta", "unset", two, "someday", "--json"]);
+  await kata(["meta", "set", two, "scheduled_on", "2099-01-01", "--json"]);
+  expect((await ok(b, "init", { items: ["Later one", "Later two", "Later three"], replace: true })).text).toContain(`"Later two" is scheduled for 2099-01-01`);
+});
+
+test("a done that changes nothing starts nothing, also for an item closed outside the plan", async () => {
+  const a = lead();
+  await ok(a, "init", { items: ["Once one", "Once two", "Once three"] });
+  await done(a, "Once one");
+  await ok(a, "block", { task: "Once two", reason: "Waiting on a vendor reply" });
+  await done(a, "Once one");
+  expect(await statusKey("Once three")).toBe("pending");
+
+  const b = lead();
+  await ok(b, "init", { items: ["Outside one", "Outside two"] });
+  await kata(["close", (await refs("Outside one"))[0]!, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--json"]);
+  await done(b, "Outside one");
+  expect(await statusKey("Outside two")).toBe("pending");
+});
+
+test("a task whose close is only deferred does not stop the next one starting", async () => {
+  const a = lead();
+  await ok(a, "init", { items: ["Owed one", "Owed two"] });
+  fault.throttled = args => args[0] === "close";
+  await call(a, "done", { task: "Owed one", message: MESSAGE, evidence: EVIDENCE });
+  await ok(a, "init", { items: ["Owed one", "Owed two"] });
+  expect(await statusKey("Owed two")).toBe("in_progress");
+});
+
+test("a refused automatic start is a line in the result of the done that succeeded", async () => {
+  const a = lead();
+  await ok(a, "init", { items: ["Refuse one", "Refuse two"] });
+  const two = (await refs("Refuse two"))[0]!;
+  fault.failing = args => args[0] === "claim" && args[1] === two;
+  const result = await done(a, "Refuse one");
+  expect(result.text).toContain(`"Refuse two" was not started`);
+  expect(await statusOf((await refs("Refuse one"))[0]!)).toBe("closed");
+});
+
+test("a start of a closed or reassigned ticket is refused before the task in progress goes back to pending", async () => {
+  for (const [title, spoil] of [["closed", (ref: string) => kata(["close", ref, "--wontfix", "--message", "This ticket is no longer wanted by anybody, so it is closed unplanned", "--json"])], ["reassigned", (ref: string) => kata(["assign", ref, "somebody-else", "--json"])]] as const) {
+    const ticket = await ticketRef(`Unstartable ${title}`);
+    const a = lead();
+    await ok(a, "init", { items: [`Busy ${title}`, `${ticket}: ${title} step`] });
+    await spoil(ticket);
+    expect((await call(a, "start", { task: ticket })).failed).toBeTruthy();
+    expect(await statusKey(`Busy ${title}`)).toBe("in_progress");
+  }
 });

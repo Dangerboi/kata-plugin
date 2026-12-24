@@ -695,6 +695,8 @@ export const TAKEOVER_NEEDS_TASK = "takeover needs the task it takes over; nothi
 export const bodyNotForOpLine = (op: string) => `body is for init or append, not ${op}, so nothing changed.`;
 export const INIT_NEEDS_LIST = "init needs list (phases with items) or items.";
 export const APPEND_NEEDS_ITEMS = "append needs items.";
+export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
+export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
 export const blockedFirstLine = (content: string) => `"${content}" is blocked; unblock it first.`;
 export const sentBackLine = (names: string) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
 
