@@ -1561,7 +1561,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const r of [...unfinished(), ...(env.store.left?.().filter(r => r.run === undefined && !FINAL.has(r.state)) ?? [])]) {
 			if (!r.exited && !r.owedFlag) continue;
 			// A write-back that fails here never stops the exit's settle: what is still owed is then the settle's own flag write.
-			try { await giveBack(job, r).catch(env.debug); while (r.exited && await settleOne(job, r)); }
+			try {
+				await giveBack(job, r).catch(env.debug);
+				while (r.exited && await settleOne(job, r));
+				// The debt is the run's: it ends with the run's settle, or a later run would get an answered question back.
+				if (r.owedFlag && FINAL.has(r.state)) { r.owedFlag = undefined; save(job, r); }
+			}
 			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}
 	}

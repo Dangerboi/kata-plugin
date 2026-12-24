@@ -533,8 +533,8 @@ test("a write-back of a value Kata refuses puts back the flag the clear lowered,
   expect((await metadata())["work.attention"]).toBe("ok");
 });
 
-for (const [code, lasting] of [["validation", true], ["access_unavailable", false]] as const) test(`a write-back refused with ${code} is ${lasting ? "dropped" : "made by a later settle"}`, async () => {
-  const { a, name, ask, metadata } = await askedAndResumed(code.replace("_", "-"));
+for (const [code, lasting] of [["invalid_metadata_value", true], ["access_unavailable", false]] as const) test(`a write-back refused with ${code} is ${lasting ? "dropped" : "made by a later settle"}`, async () => {
+  const { a, name, ask, metadata } = await askedAndResumed(code.replaceAll("_", "-"));
   askDuringClear(() => ask("work.attention_msg", "Which API do I keep?"));
   fault.refuse = args => args[0] === "meta" && args[1] === "set" && args[3] === META.attention && args[4]?.includes("needs-human") ? { code: lasting ? 3 : 1, stdout: "", stderr: JSON.stringify({ error: { code, message: "refused" } }) } : undefined;
   await a.delegates.apply({ type: "ranTool", id: name });
@@ -556,6 +556,26 @@ for (const [key, value, tail] of [
   await a.delegates.apply({ type: "ranTool", id: name });
   await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
   expect(await metadata()).toMatchObject(asked);
+});
+
+test("a question answered after the hand-back is not put back when the agent goes on", async () => {
+  const { a, name, ref, ask, metadata } = await askedAndResumed("answered");
+  askDuringClear(() => ask("work.attention_msg", "Which API do I keep?"));
+  let answered = false;
+  // The write-back lands, and its answer and the settle's read are lost.
+  fault.rewrite = (args, out) => { if (!answered && args[0] === "meta" && args[1] === "set" && args[3] === META.attentionMsg && !!args[4]?.includes("Which API")) { answered = true; return { code: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"gone","exit_code":7}}' }; } return out; };
+  await a.delegates.apply({ type: "ranTool", id: name });
+  fault.holding = fault.rewrite = undefined;
+  expect(await metadata()).toMatchObject(asked);
+  let reads = 1;
+  fault.unreachable = args => args[0] === "show" && reads-- > 0;
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+  fault.unreachable = undefined;
+  await kata(["meta", "set", ref, "work.attention", "ok", "--json"]);
+  await kata(["meta", "unset", ref, "work.attention_msg", "--json"]);
+  await a.delegates.apply(a.started(name, "Build the owed-answered widget"));
+  await a.core.session.settle(a.ctx);
+  expect((await metadata())["work.attention"]).toBe("ok");
 });
 
 test("an exit posts its report while the write-back it still owes keeps failing", async () => {

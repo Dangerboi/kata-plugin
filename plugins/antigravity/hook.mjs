@@ -2779,8 +2779,10 @@ var isKataCode = (error, code) => error instanceof KataError && error.code === c
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
 var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-var LASTING = new Set(["validation", "issue_not_found", "project_not_found"]);
-var lastingRefusal = (error) => LASTING.has(kataErrorOf(error)?.code ?? "");
+var lastingRefusal = (error) => {
+  const found = kataErrorOf(error);
+  return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found");
+};
 var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
 var reasonOf = (error, max = 200, text = messageOf(error)) => {
   const check = kataErrorOf(error)?.info.check ?? "";
@@ -8182,6 +8184,10 @@ ${newer}` : cut(r.held);
         await giveBack(job, r).catch(env.debug);
         while (r.exited && await settleOne(job, r))
           ;
+        if (r.owedFlag && FINAL.has(r.state)) {
+          r.owedFlag = undefined;
+          save(job, r);
+        }
       } catch (error) {
         env.debug(error);
         if (isKataCode(error, "sibling_throttle"))
