@@ -2,7 +2,7 @@
 type: Guide
 title: Work a Kata ready queue under the plugin
 description: What the plugin adds when a lead works through kata ready, such as skipping plan tasks and automatic parents, leaving held tasks alone and resuming a delegate's hand-back.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:04:19Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:05:35Z" }
 ---
 
 # Work a ready queue under the plugin

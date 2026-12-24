@@ -2,7 +2,7 @@
 type: Reference
 title: Claude Code plugin settings and behavior
 description: Reference for the kata-cc Claude Code mod, covering settings, the todo tool, delegates, shell handling, Kata refs in repository content, session settling, display, the live inbox and AgentsView labels.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:04:19Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:05:35Z" }
 ---
 
 # Claude Code reference
