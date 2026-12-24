@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { codexReal, E, POLLED, hook, planFixture, contextOf, orderedLead } from "./codex-host";
 
 // The order of the plan, and steps waiting on a PR.
