@@ -892,7 +892,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// A new item with no phase goes beside the others that have none, under the placeholder. A list that names no phase at all puts it in the
 		// plan's last one where nothing open or listed stands under the placeholder: the phases are another host's.
 		const last = lastPhase(), named = items.some(item => !item.unnamed), listTitles = new Set(items.map(item => item.content));
-		const inPlan = new Set(state.plan.tasks.filter(t => OPEN.has(t.status) || listTitles.has(t.content)).map(t => t.phase));
+		const inPlan = new Set(listedTasks().filter(t => OPEN.has(t.status) || listTitles.has(t.content)).map(t => t.phase));
 		if (!named && last !== undefined) for (const item of items) if (!inPlan.has(item.phase)) item.phase = last;
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
@@ -1132,8 +1132,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (interrupted && step.step === "append" && kata.refused() > refusedBefore && kata.started() === startedBefore) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
 		} } finally { releaseLinks(); }
 		// Read by ref: a step Kata renamed is still listed.
-		const contents = new Set(items.map(item => item.content));
-		await followList(job, listPhases, () => new Set(listedTasks().filter(t => contents.has(t.content)).map(t => t.ref)), steps.length > 0).catch(debug);
+		await followList(job, listPhases, () => new Set(listedTasks().filter(t => listTitles.has(t.content)).map(t => t.ref)), steps.length > 0).catch(debug);
 		// A pass that changed which plain tasks are open (one closed in Kata, completed, dropped, appended or set back to pending) may finish or reopen the plan parent's ticket.
 		// What changed is measured against the end of this session's previous pass: other reads of the plan (a refusal check) see a close first.
 		// A pass the freeze cut (a write refused) leaves the earlier set as it was, so a later pass in this process measures the change and settles it. `plainOpen` is not saved:
@@ -1145,8 +1144,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 		// A ticket item that is no longer open, that omp's list no longer holds and whose ticket was read closed has left the plan: a finished plan stops showing in later ones.
 		// An item whose ticket is still open stays, so its follow-up reads (and the plan parent's settle) still see it. A failed step keeps its task, and an item a delegate holds is not the lead's to drop.
-		const listed = new Set(items.map(item => item.content));
-		const gone = state.named.filter(t => !OPEN.has(t.status) && !listed.has(t.content) && !failed.has(t.content) && leads(t) && memory().ticketClosed.get(t.ticket!) === true);
+		const gone = state.named.filter(t => !OPEN.has(t.status) && !listTitles.has(t.content) && !failed.has(t.content) && leads(t) && memory().ticketClosed.get(t.ticket!) === true);
 		if (gone.length) {
 			state.named = state.named.filter(t => !gone.includes(t));
 			state.plan.tasks = state.plan.tasks.filter(t => !gone.includes(t));

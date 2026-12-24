@@ -120,7 +120,7 @@ test("items above the first heading keep their phase, and a `# Tasks` heading be
   expect(phaseOf).toEqual({ "Mixed loose": "Design", "Mixed headed": "Tasks", "Mixed build": "Build", "Mixed more": "Tasks" });
 });
 
-// The phases of `next`'s items, and the plan's order, after a first list whose items were all closed in Kata.
+// All items, and the phases of the open ones, after `next` follows a first list whose items were all closed in Kata.
 async function afterFinished(first: string, next: string) {
   const c = await planned(first);
   for (const item of await childrenOf(c.id)) await kata(["close", item.short_id, "--done", "--message", "Closed by the test so that the whole first list is finished work.", "--test", "true", "--json"]);

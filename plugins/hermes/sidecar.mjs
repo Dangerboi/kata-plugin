@@ -11414,7 +11414,7 @@ function createNativeMirror(e) {
     await load(job, state.plan.workspace);
     bindRecord();
     const last = lastPhase(), named = items.some((item) => !item.unnamed), listTitles = new Set(items.map((item) => item.content));
-    const inPlan = new Set(state.plan.tasks.filter((t) => OPEN.has(t.status) || listTitles.has(t.content)).map((t) => t.phase));
+    const inPlan = new Set(listedTasks().filter((t) => OPEN.has(t.status) || listTitles.has(t.content)).map((t) => t.phase));
     if (!named && last !== undefined) {
       for (const item of items)
         if (!inPlan.has(item.phase))
@@ -11722,8 +11722,7 @@ function createNativeMirror(e) {
     } finally {
       releaseLinks();
     }
-    const contents = new Set(items.map((item) => item.content));
-    await followList(job, listPhases, () => new Set(listedTasks().filter((t) => contents.has(t.content)).map((t) => t.ref)), steps.length > 0).catch(debug);
+    await followList(job, listPhases, () => new Set(listedTasks().filter((t) => listTitles.has(t.content)).map((t) => t.ref)), steps.length > 0).catch(debug);
     const plainNow = plainOpenRefs(), plainBefore = memory().plainOpen;
     if (kata.refused() === refusedAtStart)
       memory().plainOpen = plainNow;
@@ -11733,8 +11732,7 @@ function createNativeMirror(e) {
         failures.push(statusFailure(error));
       });
     }
-    const listed = new Set(items.map((item) => item.content));
-    const gone = state.named.filter((t) => !OPEN.has(t.status) && !listed.has(t.content) && !failed.has(t.content) && leads(t) && memory().ticketClosed.get(t.ticket) === true);
+    const gone = state.named.filter((t) => !OPEN.has(t.status) && !listTitles.has(t.content) && !failed.has(t.content) && leads(t) && memory().ticketClosed.get(t.ticket) === true);
     if (gone.length) {
       state.named = state.named.filter((t) => !gone.includes(t));
       state.plan.tasks = state.plan.tasks.filter((t) => !gone.includes(t));
