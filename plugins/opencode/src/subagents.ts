@@ -75,6 +75,8 @@ export function install(seam: Seam): void {
 		lead.release(call.id);
 	};
 	const runs = new Map<string, Run>();
+	// The spawn call each child began with, none for a child nothing told apart between calls; kept after its run ended.
+	const took = new Map<string, string | undefined>();
 	// A run ends once, with its report: by its foreground call's result or by the child's own end, whichever comes first.
 	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string, synthetic = false) {
 		if (run.over) return;
@@ -167,6 +169,7 @@ export function install(seam: Seam): void {
 			const run: Run = { childID: event.sessionID, startedAt: Date.now(), request: [...event.messages ?? []].reverse().find((message: { role?: string }) => message.role === "user")?.id, over: false, ...(before && !before.over ? { earlier: before } : {}) };
 			runs.set(event.sessionID, run);
 			if (call) call.run = run;
+			if (spawned) took.set(event.sessionID, call?.id);
 			await lead.began(event.sessionID, call
 				? { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, call: call.id, untracked: !!call.followUp }
 				// A child that may come from several calls runs untracked and takes no call's reservation.
@@ -194,9 +197,10 @@ export function install(seam: Seam): void {
 			if (call.followUp) return;
 			const child: unknown = event.result?.metadata?.sessionID ?? event.result?.output?.sessionID;
 			if (typeof child !== "string") return;
-			call.child = child;
-			// Its child already began without it (tied calls): no other child is this call's.
-			if (runs.has(child)) drop(role.lead, call);
+			if (!took.has(child)) call.child = child;
+			// Its child began without a call (tied calls): no other child is this call's. A child that took another call, one with
+			// the same words, leaves this one to that call's child.
+			else if (!took.get(child)) drop(role.lead, call);
 			return;
 		}
 		drop(role.lead, call);

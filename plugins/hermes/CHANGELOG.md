@@ -20,7 +20,7 @@
 
 #### Plans
 
-- A project name from `.kata.toml` is used exactly as written, spaces and letters outside Latin included (only one that starts with a dash is made readable). Where a plan of the folder is still open in the project an earlier version named (`My-Project` for `My Project`), the agent is told once how to rename that project, or how to move the plans when others use it. Under `KATA_DEFAULT_PROJECT`, a folder or repository name that would lose letters in its label, or has none, gets a short digest (`café` was `caf`, now `caf-1a2b3c4d`), so a filter on the old label misses new plans. Thanks to @salmonumbrella ([#792](https://github.com/Dangerboi/kata-plugin/issues/792)).
+- A project name from `.kata.toml` is used exactly as written, spaces included (unless it starts with a dash). Open plans left in the project an earlier version named (`My-Project` for `My Project`) are told once, with the `kata move` commands. Under `KATA_DEFAULT_PROJECT`, a folder or repository name that would lose letters in its label, or has none, gets a short digest (`café` was `caf`, now `caf-1a2b3c4d`), so a filter on the old label misses new plans. Thanks to @salmonumbrella ([#792](https://github.com/Dangerboi/kata-plugin/issues/792)).
 - A plan that repeats a finished step (`Run the tests`) gets a new issue for it; the finished one stays closed with its proof. A step that was dropped is still reopened. Thanks to @salmonumbrella ([#706](https://github.com/Dangerboi/kata-plugin/issues/706), [#571](https://github.com/Dangerboi/kata-plugin/issues/571)).
 - Claiming another issue once the plan is finished moves the plan there, in the same session. While something is open, waits on a pull request or runs in a subagent, the plan stays and the agent is told what keeps it. Thanks to @salmonumbrella ([#758](https://github.com/Dangerboi/kata-plugin/issues/758), [#759](https://github.com/Dangerboi/kata-plugin/issues/759), [#496](https://github.com/Dangerboi/kata-plugin/issues/496)).
 - An item that somebody else owns stays in the plan with its owner's name, out of the reminders and automatic starts. The agent can start others, may leave it out of its list, and is not told to close it. The plan's parent stays open until it is closed, and such an item does not keep the plan from moving on. Thanks to @salmonumbrella ([#743](https://github.com/Dangerboi/kata-plugin/issues/743), [#812](https://github.com/Dangerboi/kata-plugin/issues/812)).
@@ -85,15 +85,16 @@
 - Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
 - An item whose issue was deleted in Kata leaves the plan with one line. Thanks to @salmonumbrella ([#770](https://github.com/Dangerboi/kata-plugin/issues/770)).
 - A plan goes on working after its Kata project was renamed. Thanks to @salmonumbrella ([#771](https://github.com/Dangerboi/kata-plugin/issues/771)).
-- A removed task that somebody reopens in Kata, or reopens and finishes, is in the plan again, and a task that was dropped, reopened and then finished reads as done at once. Thanks to @salmonumbrella ([#833](https://github.com/Dangerboi/kata-plugin/issues/833), [#844](https://github.com/Dangerboi/kata-plugin/issues/844)).
+- A removed task that somebody reopens in Kata is in the plan again, and a task that was dropped, reopened and then finished reads as done at once. Thanks to @salmonumbrella ([#833](https://github.com/Dangerboi/kata-plugin/issues/833), [#844](https://github.com/Dangerboi/kata-plugin/issues/844)).
 - When a finished or dropped item is reopened in Kata while the list still shows it ticked or dropped, the agent is told once, with the ref and what to do. Thanks to @salmonumbrella ([#838](https://github.com/Dangerboi/kata-plugin/issues/838)).
-- Renaming a phase in the list renames it in Kata too, so its items stay together and a new one waits only on the phase before it; a dropped item set back to open keeps its issue. A rename Kata refuses is told. Thanks to @salmonumbrella ([#843](https://github.com/Dangerboi/kata-plugin/issues/843)).
+- Renaming a phase in the list renames it in Kata too, so its items stay together and a new one waits only on the phase before it. A dropped item set back to open after that keeps its issue. Thanks to @salmonumbrella ([#843](https://github.com/Dangerboi/kata-plugin/issues/843)).
 - When the list deletes or drops an item that a subagent, another person or another session works, the agent is told once that its issue stays open and how to drop it later. Thanks to @salmonumbrella ([#846](https://github.com/Dangerboi/kata-plugin/issues/846)).
 - A plan parent named after the first request skips code fences and rules, and leaves out heading, list, task and quote marks and emphasis around the whole line. Thanks to @salmonumbrella ([#851](https://github.com/Dangerboi/kata-plugin/issues/851)).
-- A long title, name or report is no longer cut inside a character, which left a broken one at its end. Thanks to @salmonumbrella ([#859](https://github.com/Dangerboi/kata-plugin/issues/859)).
+- A long title, name or report no longer ends in a broken character when the cut falls on an emoji. Thanks to @salmonumbrella ([#859](https://github.com/Dangerboi/kata-plugin/issues/859)).
 - A plan too long for one prompt is cut to fit, open items first, and says how many items are left out, instead of going over the size at which Hermes moves the context to a file. Thanks to @salmonumbrella ([#853](https://github.com/Dangerboi/kata-plugin/issues/853)).
 - The refusal of an item another session holds names the command that frees it when that session is gone, `kata meta unset <ref> todo.session`. Thanks to @salmonumbrella ([#839](https://github.com/Dangerboi/kata-plugin/issues/839)).
 - A step that names a ticket somebody else holds, or one that is missing or closed, is no longer answered with advice to close an issue. Thanks to @salmonumbrella ([#848](https://github.com/Dangerboi/kata-plugin/issues/848)).
+- A plan another host gave phases keeps them when a list without headings takes it over, and a new item goes in its last phase.
 
 #### Delegates
 
@@ -117,8 +118,8 @@
 - Two tasks of one call for the same item are refused as that, not with "wait for the agent that holds it". Thanks to @salmonumbrella ([#735](https://github.com/Dangerboi/kata-plugin/issues/735)).
 - Under `KATA_DEFAULT_PROJECT`, the items a subagent plans for itself carry the repository's label. Thanks to @salmonumbrella ([#827](https://github.com/Dangerboi/kata-plugin/issues/827)).
 - A subagent's report that holds a NUL byte is posted without it, instead of being lost. Thanks to @salmonumbrella ([#857](https://github.com/Dangerboi/kata-plugin/issues/857)).
-- A question a subagent asks again while its earlier one is being cleared stays.
-- A flag a subagent sets through Kata's MCP tools counts as its own, as one set in the shell does.
+- A question a subagent asks again from the shell while its earlier one is being cleared stays.
+- A flag a subagent sets through Kata's MCP tools counts as its own once Kata accepted it, as one set in the shell does.
 
 #### Inbox and attention
 

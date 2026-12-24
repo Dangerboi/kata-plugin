@@ -495,6 +495,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	pi.on("tool_result", async (event, ctx) => {
 		released(event);
 		if (event.toolName === "subagent" || event.toolName === "subagent_launch") recordEnds(ctx);
+		if (childParent() && current) core.mcp.learn(event.toolName, toolResultOf(event), { ctx, delegate: current.id });
 		const next = await core.tools.result(ctx, { ...toolResultOf(event), details: undefined });
 		if (role.kind !== "child") lead = next;
 		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.

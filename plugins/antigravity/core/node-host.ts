@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { InboxStream } from "./inbox";
-import { appendFileSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { constants } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -51,24 +51,28 @@ export function processAlive(pid: number): boolean {
 	try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-// The host process a subagent runs in, as recorded to tell later whether it is gone: its pid, its start time where /proc gives it, and the machine.
-export type HostRun = { pid: number; start?: string; host: string };
-export type ProcessInfo = { ppid: number; command: string; start?: string };
+// The host process a subagent runs in, as recorded to tell later whether it is gone: its pid, its start time and pid namespace where /proc gives them, and the machine.
+export type HostRun = { pid: number; start?: string; ns?: string; host: string };
+export type ProcessInfo = { ppid: number; command: string; start?: string; ended?: true };
 export type ProcessTable = (pid: number) => ProcessInfo | undefined;
+
+// `/proc/<pid>/stat`: `pid (command) state ppid …`, the command holding any character; the start time is the 22nd field. A zombie (`Z`) or dead (`X`) process has ended.
+export function statRow(stat: string): ProcessInfo {
+	const end = stat.lastIndexOf(")"), fields = stat.slice(end + 2).split(" ");
+	return { command: stat.slice(stat.indexOf("(") + 1, end), ppid: Number(fields[1]), start: fields[19], ...fields[0] === "Z" || fields[0] === "X" ? { ended: true as const } : {} };
+}
 
 // /proc on Linux; one `ps` call for the whole table elsewhere on POSIX; nothing on Windows.
 function processTable(): ProcessTable {
 	if (process.platform === "linux") return pid => {
-		try {
-			// `pid (command) state ppid …`, the command holding any character; the start time is the 22nd field.
-			const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), end = stat.lastIndexOf(")"), fields = stat.slice(end + 2).split(" ");
-			return { command: stat.slice(stat.indexOf("(") + 1, end), ppid: Number(fields[1]), start: fields[19] };
-		} catch { return undefined; }
+		try { return statRow(readFileSync(`/proc/${pid}/stat`, "utf8")); }
+		catch { return undefined; }
 	};
 	if (process.platform === "win32") return () => undefined;
 	const rows = new Map<number, ProcessInfo>();
 	try {
-		for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 1_000 }).split("\n")) {
+		// `-ww`: without a terminal `ps` may cut each line, and with it the path its command name is read from.
+		for (const line of execFileSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 1_000 }).split("\n")) {
 			const row = /^\s*(\d+)\s+(\d+)\s+(.*\S)/.exec(line);
 			if (row) rows.set(Number(row[1]), { ppid: Number(row[2]), command: path.basename(row[3]) });
 		}
@@ -76,8 +80,13 @@ function processTable(): ProcessTable {
 	return pid => rows.get(pid);
 }
 
+// The pid namespace this process's pids are numbered in; undefined off Linux.
+function pidNamespace(): string | undefined {
+	try { return readlinkSync("/proc/self/ns/pid"); } catch { return undefined; }
+}
+
 // What the process lookups read: a test replaces these, so it judges no real process.
-export const processes = { platform: process.platform as string, hostname, parent: () => process.ppid, table: processTable, alive: processAlive };
+export const processes = { platform: process.platform as string, hostname, namespace: pidNamespace, parent: () => process.ppid, table: processTable, alive: processAlive };
 
 // The nearest of `from` and its ancestors whose command is `command`, at most `steps` of them: a host may run its hooks through a shell, so the direct parent is not taken for it.
 export function ancestorNamed(command: string, from: number, table: ProcessTable, steps = 4): { pid: number; start?: string } | undefined {
@@ -93,8 +102,8 @@ export function ancestorNamed(command: string, from: number, table: ProcessTable
 // The host process this hook runs under.
 export function hostRun(command: string): HostRun | undefined {
 	if (processes.platform === "win32") return undefined;
-	const found = ancestorNamed(command, processes.parent(), processes.table());
-	return found && { ...found, host: processes.hostname() };
+	const found = ancestorNamed(command, processes.parent(), processes.table()), ns = processes.namespace();
+	return found && { ...found, ...ns ? { ns } : {}, host: processes.hostname() };
 }
 
 // Notes where `id` runs now. A host process that cannot be found drops what was noted, so the run is never judged by an old one.
@@ -104,15 +113,22 @@ export function recordRun(state: { runs?: Record<string, HostRun> }, id: string,
 	else delete state.runs?.[id];
 }
 
-export const sameRun = (a: HostRun | undefined, b: HostRun): boolean => !!a && a.pid === b.pid && a.start === b.start && a.host === b.host;
+export const sameRun = (a: HostRun | undefined, b: HostRun): boolean => !!a && a.pid === b.pid && a.start === b.start && a.ns === b.ns && a.host === b.host;
 
-// Gone only when recorded on this machine and that process has ended, or its pid now names a process started at another time. Data folders may be shared between
-// machines and pid namespaces, and Windows shares its name with its WSL, where it records nothing and judges nothing.
+// Gone only when recorded on this machine, in this pid namespace, and that process has ended, or its pid now names a process started at another time. Data folders may be
+// shared between machines and containers, and Windows shares its name with its WSL, where it records nothing and judges nothing.
 export function hostRunGone(run: HostRun): boolean {
-	if (processes.platform === "win32" || run.host !== processes.hostname()) return false;
+	const { platform } = processes;
+	if (platform === "win32" || run.host !== processes.hostname() || run.ns !== processes.namespace() || (platform === "linux" && !run.ns)) return false;
 	if (!processes.alive(run.pid)) return true;
-	const start = run.start && processes.table()(run.pid)?.start;
-	return !!start && start !== run.start;
+	if (!run.start) return false;
+	const now = processes.table()(run.pid);
+	return !!now && (!!now.ended || (!!now.start && now.start !== run.start));
+}
+
+// A finished delegate's run is judged no more.
+export function dropFinishedRuns(delegates: { agent(id: string): { finished: boolean } | undefined }, state: { runs?: Record<string, HostRun> }): void {
+	for (const id in state.runs) if (delegates.agent(id)?.finished) delete state.runs[id];
 }
 
 // Loses the runs `gone` answers for; true when one was, for the caller to settle.

@@ -23,7 +23,6 @@ export const WORDING: ToolWording = {
 		appendFirst: KEEP_OR_CANCEL,
 		doneAgain: "Then mark the item completed again.",
 		unresolved: "Keep or reword the item in the todo_list, or name an open ticket of yours in it.",
-		closeFirst: "This item has its own issue: mark it cancelled before rewording it into another one.",
 		reminderNext: `Continue working, keep the items in the todo_list, close with ${closeCommand("<ref>")}, or mark an item cancelled. To record a wait, comment on the issue with kata comment <ref> --body-stdin.`,
 		reminderTicket: "Ticket action: finish it and mark its item completed; the ticket stays open for its review, so do not close it.",
 		reminderStop: "If the user asked you to stop or pause, keep the remaining items pending and stop.",

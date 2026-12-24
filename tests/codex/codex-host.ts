@@ -121,6 +121,7 @@ echo "$@" >> "${root}/log"
 [ ! -f "${root}/daemon-down" ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
 [ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
 [ ! -f "${root}/fail-comment" ] || [ "$1" != comment ] || { echo 'error: boom' >&2; exit 1; }
+[ ! -f "${root}/slow-comment" ] || [ "$1" != comment ] || { n=0; while [ -f "${root}/slow-comment" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/slow-show" ] || [ "$1" != show ] || { n=0; while [ -f "${root}/slow-show" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/slow-ticket" ] || [ "$1 $2" != "show demo#zz77" ] || { n=0; while [ -f "${root}/slow-ticket" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/brief-show" ] || [ "$1" != show ] || sleep 0.7

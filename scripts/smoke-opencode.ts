@@ -217,6 +217,36 @@ SCENARIOS.push({
 		];
 	},
 });
+// Two calls in one turn with one prompt: only the title OpenCode gives each child session, its call's description, says which
+// child is which call's. The n-th result names the child of the n-th call.
+const twin = (description: string): SmokeBlock => ({ tool: "subagent", args: { agent: "general", description, background: true, prompt: "[smoke:tw-child] Look at your assigned item and report back." } });
+SCENARIOS.push({
+	name: "delegate-same-prompt",
+	prompt: "[smoke:tw-lead] Plan the parser work and start both items in the background.",
+	scripts: {
+		"[smoke:tw-lead]": [
+			planOf(DELEGATE_PLAN),
+			DELEGATE_PLAN.map(twin),
+			["started both in the background"],
+		],
+		"[smoke:tw-child]": delegateChild("TW-REPORT looked at it, not closed."),
+	},
+	async check(store) {
+		const issues = await store.issues();
+		const results = store.requests().filter(r => r.agent === "[smoke:tw-lead]").map(r => r.results.filter(result => result.tool === "subagent")).find(found => found.length === 2) ?? [];
+		const sessions = results.map(result => childOf([result.text]));
+		return [
+			{ name: "both calls of the turn returned a child session", ok: !!sessions[0] && !!sessions[1] && sessions[0] !== sessions[1], detail: JSON.stringify(results) },
+			...DELEGATE_PLAN.flatMap((title, n) => {
+				const item = issues.find(i => i.title.includes(title));
+				return [
+					{ name: `the child of the call described "${title}" worked that item`, ok: !!sessions[n] && JSON.stringify(item?.events ?? []).includes(sessions[n]!), detail: JSON.stringify([sessions, item?.events]) },
+					{ name: `a report is a comment on "${title}"`, ok: commentsOn(item).some(c => c.includes("TW-REPORT")), detail: JSON.stringify(commentsOn(item)) },
+				];
+			}),
+		];
+	},
+});
 // The lead's turns after a subagent call, for an action that needs the child's end: on 2.4.2 the lead says `wait` and acts on the wake;
 // on 2.2.7 it acts at once. The last turn ends the lead.
 const afterChildEnds = (wait: string, act: (texts: string[]) => SmokeBlock[]): Turn[] => [

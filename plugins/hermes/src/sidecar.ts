@@ -427,7 +427,7 @@ export function createSidecar(init: Init) {
 		const learned = queued(root, async () => {
 			const { ctx, core } = pick();
 			if (!route.child) root.saved.ran = true;
-			if (event && "mcp" in event) root.core.mcp.learn(tool, event);
+			if (event && "mcp" in event) root.core.mcp.learn(tool, event, route.child ? { ctx, delegate: route.child } : undefined);
 			await core.tools.result(ctx, event);
 		}).catch(debug);
 		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.

@@ -93,7 +93,7 @@ A lead is a session no other session started. The plugin tells a lead's surface 
 
 ## The plan
 
-The lead's `todo_list` is its plan. Each item is a plan task under one plan parent, except an item other items name as their `parent`: that one is a phase heading, not an issue, and its children are the phase's tasks. A heading stays one after its last child is gone, while its content is unchanged. Items with no heading go under the phase `Plan`. An item whose content starts with `<project>#<id>: ` works that existing ticket. The plan parent is `KATA_REF`, a ticket the lead claims with `kata claim <ref>` before its first `todo_list`, or else an automatic parent.
+The lead's `todo_list` is its plan. Each item is a plan task under one plan parent, except an item other items name as their `parent`: that one is a phase heading, not an issue, and its children are the phase's tasks. A heading stays one after its last child is gone, while its content is unchanged. New items with no heading go under the phase `Plan` (see [a step changed in Kata](closing-rules.md) for a plan another host made). An item whose content starts with `<project>#<id>: ` works that existing ticket. The plan parent is `KATA_REF`, a ticket the lead claims with `kata claim <ref>` before its first `todo_list`, or else an automatic parent.
 
 `pre_tool_call` checks a write against Kata before Hermes runs it, and refuses (Hermes's `block`, whose message the model reads as the result):
 

@@ -204,9 +204,13 @@ export const records = {
 		for (const arrived of arrivals.get(sessionId) ?? []) arrived();
 		arrivals.delete(sessionId);
 		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
-		const { left, flag } = describe(record);
-		if (!isMainThread && flag) channel.postMessage({ kind: "leftFlag", key: sessionId, id: record.id, flag } satisfies Wire);
+		const { left } = describe(record);
 		if (!isMainThread && left.length) channel.postMessage({ kind: "doneTickets", key: sessionId, id: record.id, doneTickets: left } satisfies Wire);
+	},
+	/** A worker sends the lead the flag its delegate just set. Only then: the lead takes an arriving flag as the question asked again. */
+	flagSet(record: StoredDelegate) {
+		const { sessionId, flag } = describe(record);
+		if (!isMainThread && flag) channel.postMessage({ kind: "leftFlag", key: sessionId, id: record.id, flag } satisfies Wire);
 	},
 };
 

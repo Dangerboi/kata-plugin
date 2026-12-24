@@ -15,7 +15,8 @@ import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
 import { kataShell, READ_VERBS } from "../core/shell";
-import { hostRun, hostRunGone, loseHostRuns, recordRun, sameRun, type HostRun } from "../core/node-host";
+import { dropFinishedRuns, hostRun, hostRunGone, loseHostRuns, recordRun, sameRun, type HostRun } from "../core/node-host";
+import { SPAWN_PHASE } from "../core/model";
 
 export type CodexState = FileState & {
   plans: NativePhase[];
@@ -116,8 +117,6 @@ export const PLAN_UPDATED = "Plan updated";
 // Whether a spawn whose task_name names no plan item gets an item of its own (`KATA_CODEX_DELEGATES=off`, `0`, `false` or `no` leaves it untracked).
 export const trackFreeSpawns = (): boolean => settings.on("delegates");
 
-export const SPAWN_PHASE = "Codex subagents";
-
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
 // What the lead's hooks said to the user in this process: the core's warnings not yet delivered.
@@ -176,6 +175,14 @@ async function missedStops(session: string): Promise<{ names: string[]; stops: {
   return { names, stops };
 }
 
+// Whether a kept stop is still to apply: not one this session took in already.
+const unapplied = (state: CodexState) => ({ stop, file }: { stop: MissedStop; file: string }): boolean =>
+  !state.spilled?.includes(path.basename(file)) && !(stop.turn && state.turns?.[stop.agent]?.stops?.includes(stop.turn));
+// The subagents with a kept stop still to apply, read without applying it: their runs ended by that stop, so none is judged lost.
+export async function keptStopAgents(session: string, state: CodexState): Promise<Set<string>> {
+  return new Set((await missedStops(session))?.stops.filter(unapplied(state)).map(({ stop }) => stop.agent));
+}
+
 // An accepted update_plan whose hook never got the lock, or was cut off, is written beside the session with the time its hook started: `<session>.plan/<time>-<pid>.json`.
 const plansDir = (session: string) => `${safeId(session)}.plan`;
 export async function keepPlan(session: string, list: NativePhase[]): Promise<void> {
@@ -229,6 +236,12 @@ export type RecoverText = (root: KataCore, lead: () => HostContext, agentId: str
 export const recovery: { child?: RecoverChild; text?: RecoverText } = {};
 
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
+
+// update_plan names no phase, and a list an earlier version saved does not say so.
+const unnamed = (list: NativePhase[] = []): NativePhase[] => {
+  for (const phase of list) phase.unnamed = true;
+  return list;
+};
 
 // A session's rollout exists when its hooks run; its first line (`session_meta`) names its own id, the spawn that made a child and its parent, and the session a fork was made from. Unreadable: nothing.
 type RolloutMeta = { id?: string; parent?: string; path?: string; forkOf?: string; sessionMeta: boolean };
@@ -349,6 +362,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     if (loaded.moved) notes.push(`kata-codex: the saved state of session ${id} could not be read; it was moved to ${loaded.moved} and the session starts again.\n`);
     const agent = typeof event.agent_id === "string" ? event.agent_id : undefined;
     const state: CodexState = { ...fresh(), ...loaded.value ?? (agent ? {} : await forkedState(store, event.transcript_path)) };
+    unnamed(state.plans);
+    unnamed(state.interrupted?.list);
     const cwd = event.cwd || process.cwd();
     const file = fileCore({
       state,
@@ -369,7 +384,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const source = !loaded.value && state.forkOf ? (await keptPlans(state.forkOf)).newest : undefined;
     const newest = source && !(plans.newest && plans.newest.at >= source.at) ? source : plans.newest;
     if (newest && newest.at > planAt(state)) {
-      state.plans = newest.list;
+      state.plans = unnamed(newest.list);
       state.planAt = newest.at;
       root.todo.recovery.begin(newest.list);
     }
@@ -406,7 +421,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const found = taking ? await missedStops(id) : undefined, spilled = found?.stops ?? [];
     // A name whose file is gone is forgotten; one whose file is still there was taken in by a hook that did not get to remove it, and is only removed.
     if (found && state.spilled) { state.spilled = state.spilled.filter(file => found.names.includes(file)); if (!state.spilled.length) delete state.spilled; }
-    const pending = spilled.filter(({ stop, file }) => !state.spilled?.includes(path.basename(file)) && !(stop.turn && state.turns?.[stop.agent]?.stops?.includes(stop.turn)));
+    const pending = spilled.filter(unapplied(state));
     // A tool call that neither touches the plan nor names Kata works from the saved state and asks Kata nothing, unless that state says otherwise. Deferred closes and parent checks wait for the next event that does ask.
     const command = event.tool_input?.command;
     // A result that adopts nothing (`fast`) needs no bind either: nothing it could start would outlive the hook.
@@ -416,9 +431,14 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     if (plain && !agent) plain = await root.session.restore(ctx).catch(error => { file.debug(error); return false; });
     // A child's own events say which Codex process runs it. A plain command looks nothing up.
     if (agent && !plain && !quiet && name !== "SubagentStop") recordRun(state, agent, "codex");
-    // Before the lead's bind on a session start, a prompt or a spawn: the runs of a Codex process that is gone ended with it. A child whose kept stop is still to apply ends by that.
-    const lost = !agent && (name === "SessionStart" || name === "UserPromptSubmit" || (name === "PreToolUse" && tool === "collaborationspawn_agent"))
-      && loseHostRuns(root.delegates, state, (run, who) => !pending.some(({ stop }) => stop.agent === who) && hostRunGone(run));
+    // On a session start, a prompt or a spawn of the lead, the runs of a Codex process that is gone ended with it. A child whose kept stop is still to apply ends by that.
+    const spawning = name === "PreToolUse" && tool === "collaborationspawn_agent";
+    const judges = !agent && (spawning || name === "SessionStart" || name === "UserPromptSubmit");
+    const handBackLost = async () => {
+      const kept = await keptStopAgents(id, state);
+      if (loseHostRuns(root.delegates, state, (run, who) => !kept.has(who) && hostRunGone(run)))
+        await core.session.settle(ctx, AbortSignal.timeout(Math.min(LIMITS.lostSettleMs, hookLeft(name, 1_200)))).catch(file.debug);
+    };
     if (agent && (name === "SubagentStart" || unknown || again || pending.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     const markStart = (who: string, at: string | undefined) => noteTurn(state, who, "start", at);
     // A finished record that can resume goes on with what it holds; one with nothing to resume starts over, on the text its spawn gave, read again from its rollout.
@@ -443,13 +463,15 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       // A turn whose start was taken, other than the latest: it ended after a later turn began. A turn whose start was never seen, other than the latest, is a later one whose start was missed.
       const older = !!at && !!turns?.starts?.includes(at) && at !== began;
       const next = !!at && !!began && at !== began && !older;
-      if (older) {
+      // The run's own stop, after the run was judged lost and handed back: its report is posted on the finished record.
+      const late = !!view?.finished && view.lost && !older && !next;
+      if (older || late) {
         // Its report is that run's own: posted at once if the record finished (a failed post leaves the stop unapplied, for its spill to retry), else kept to go ahead of the run that is going on. Nothing resumes or ends.
         if (view?.finished) {
           // A record with no item posts on the lead's plan parent, which the lead's bind finds.
           if (!view.binding && !view.reported) { inStage("session start"); await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug); inStage("bind"); }
           let posted = false;
-          try { posted = await root.delegates.lateReport(who, text); }
+          try { posted = await root.delegates.lateReport(who, text, undefined, late); }
           catch (error) { file.debug(error); return "failed"; }
           if (!posted) return "waiting";
         }
@@ -506,9 +528,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       // Marked taken in only once the stop was applied: a hook cut off while it waits leaves the file to be read again.
       (state.spilled ??= []).push(path.basename(spill));
     }
-    if (lost) await core.session.settle(ctx, hookSignal(name)).catch(file.debug);
+    // A spawn may ask for a lost run's item, so it is handed back first. Elsewhere the hook's own work and answer come first: a hung hand back would hold the queue they wait in.
+    if (judges && spawning) await handBackLost();
     inStage("hook");
     const result = await fn(core, ctx, state, persist, root, stopped, end);
+    if (judges && !spawning) await handBackLost();
     if (bindsAfter) {
       inStage("bind");
       await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
@@ -520,6 +544,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       owed.mark();
       outgoing.warnings.push(...owed.messages);
     }
+    dropFinishedRuns(root.delegates, state);
     inStage("save");
     // The hook ends with this save: the Kata client starts no write from here (a plan step, a post, a status), so none lands in Kata without being in what is saved.
     let landed = await end();

@@ -312,6 +312,9 @@ export function savedPhases(value: unknown): string[] {
 		return Array.isArray(names) ? names.filter(name => typeof name === "string") : [];
 	} catch { return []; }
 }
+// The phases made for the items of subagents: Codex's spawns, and each Claude Code Workflow run's. Any host can take over a plan that has them.
+export const SPAWN_PHASE = "Codex subagents", RUN_PHASE_PREFIX = "Workflow: ";
+export const isSubagentPhase = (phase: string) => phase === SPAWN_PHASE || phase.startsWith(RUN_PHASE_PREFIX);
 // The phase order after `submitted` was sent: it wins, and a known phase it leaves out stays behind the one it followed.
 export function submittedPhases(known: readonly string[], submitted: readonly string[]): string[] {
 	const order = [...new Set(submitted)];

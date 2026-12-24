@@ -3,11 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { internalFailure } from "../support/kata-errors";
 import { processes, type ProcessInfo } from "../../plugins/antigravity/core/node-host";
-import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn, teammateOf, shell, later, type Conversation } from "./antigravity-host";
+import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn, teammateOf, shell, later, writeTask, type Conversation } from "./antigravity-host";
 
 // Subagents under the Antigravity hook: binding a spawn to its plan item, resuming, handing back and the report of a child with no item.
 
-const { show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, spawning, wrapKata, withKata } = antigravityHost();
+const { kata, show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, spawning, wrapKata, withKata } = antigravityHost();
 
 test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
   const lead = await planned("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n");
@@ -192,6 +192,15 @@ test("a pending spawn refuses a second subagent for the same item, however long 
   expect(injected(await firstTurn(alpha))).toContain(ref);
 });
 
+test("a task.md step on an item another session holds is refused with the command that frees it", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  const ref = await planRef(lead.id, "Alpha");
+  await kata(["meta", "set", ref, "todo.session", "dead-session", "--json"]);
+  const refused = await writeTask(lead, "- [/] Alpha\n").pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(`kata meta unset ${ref} todo.session`);
+});
+
 test("a spawn agy never ran stops reserving its item at the lead's next turn or stop", async () => {
   const lead = await planned("- [ ] Alpha\n");
   await spawning(lead, 'Run "Alpha"', "First");
@@ -295,6 +304,27 @@ for (const { name, later } of [
   expect(await holder()).toBeUndefined();
   expect((await show(ref)).labels.map((l: { label: string }) => l.label)).toContain("needs-review");
   expect(await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre()).toEqual({ decision: "ask" });
+});
+
+test("an item of a dead process's subagent that never used a tool is only freed", async () => {
+  underAgy(500);
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  await (await spawning(lead, COUNT_FILES)).bind(child);
+  await firstTurn(child);
+  underAgy(600);
+  await firstTurn(lead);
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  expect((await show(ref)).labels.map((l: { label: string }) => l.label)).not.toContain("needs-review");
+});
+
+test("a finished subagent leaves no run record", async () => {
+  const { lead, child, ref } = await heldByChild();
+  await close(ref);
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect(JSON.parse(readFileSync(path.join(data, `${lead.id}.json`), "utf8")).runs ?? {}).toEqual({});
 });
 
 test("a spawn frees the item of a dead process's subagent it asks for", async () => {

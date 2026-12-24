@@ -3,6 +3,7 @@ import { delegateCommand } from "../core/delegate-context";
 import { spawnText } from "../core/delegates";
 import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
+import { mcpVerb } from "../core/mcp";
 import { quote } from "../core/shell-lex";
 import { PLUGIN_SETS, PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
@@ -432,6 +433,14 @@ function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result
 	}
 }
 
+// A subagent's flag set through Kata's MCP tools is its own once the call's result shows it was set.
+async function noteFlag<T extends ToolCallResult>($: EngineInterface, { rt, record, session }: Found, e: Parameters<Hook<"tool.call">>[1], call: T | Promise<T>): Promise<T> {
+	const done = await call, delegate = record?.id ?? e.agentId!;
+	if (mcpVerb(String(e.tool)) !== "set_metadata") return done;
+	rt.core.mcp.learn(String(e.tool), { input: e, result: done?.result, content: done?.text, isError: done?.isError === true || done?.deny !== undefined }, { ctx: contextOf($, rt, session, delegate), delegate });
+	return done;
+}
+
 async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>[1], next: Parameters<Hook<"tool.call">>[2]) {
 	if (e.agentId === undefined) return next(e);
 	let found: Found | undefined;
@@ -449,9 +458,9 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
 		const { tool, tool_use_id, agentId, ...input } = mcpCall.input;
 		const exact = `Kata subagents write their issues (create, comment, notify and, on Kata 0.27.0 and later, claim, close and the other issue writes) under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
-		return runChanged(next, mcpCall.input as typeof e, exact, record !== undefined && session.autoMode.has(record.id));
+		return noteFlag($, found, e, runChanged(next, mcpCall.input as typeof e, exact, record !== undefined && session.autoMode.has(record.id)));
 	}
-	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string") return next(e);
+	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string") return noteFlag($, found, e, next(e));
 	const view = record && rt.core.delegates.agent(record);
 	const indirect = rt.core.shell.variableCommand(e.command);
 	if (indirect) {

@@ -20,7 +20,8 @@ export const LEAD = "lead";
 // `teammate`: the teammate of the agent whose own close this is, which the close is recorded under; absent, it is the plugin's or the lead's.
 // `cleared`: the attention (and message) the first attempt cleared from the item just before its close and a retry may clear again; see `clearedBy` in kata-core.ts.
 export type Cleared = { attention?: string; message?: string };
-export type HeldClose = { key: string; args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared; failures?: number };
+// `open`: the item's open children as the last review of the hold read them.
+export type HeldClose = { key: string; args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared; failures?: number; open?: string[] };
 
 type HeldReview =
 	| { kind: "gone" }
@@ -57,6 +58,7 @@ export interface HeldCloses {
 	hold(ref: string, cwd: string, request: { args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cleared?: Cleared }): void;
 	has(ref: string): boolean;
 	heldBy(ref: string): string | undefined;
+	openAt(ref: string): readonly string[] | undefined;
 	entries(): [string, HeldClose][];
 	cancel(ref: string): boolean;
 	// A project was renamed in Kata: the held closes follow their refs.
@@ -104,6 +106,7 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		},
 		has: (ref: string) => holds.has(ref),
 		heldBy: (ref: string) => holds.get(ref)?.holder,
+		openAt: (ref: string) => holds.get(ref)?.open,
 		entries: () => [...holds.entries()],
 		cancel: (ref: string) => holds.delete(ref),
 		rename(moved) {
@@ -122,10 +125,11 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		},
 		review(view: KataShow, ref: string, held: HeldClose): HeldReview {
 			if (view.issue.status !== "open") return { kind: "gone" };
+			held.open = openChildren(view, ref);
 			if (deps.agentHolds(ref)) return { kind: "wait" };
 			const reason = changed(view.issue, held.mark);
 			if (reason) return { kind: "dropped", reason };
-			if (!openChildren(view, ref).length) return { kind: "ready" };
+			if (!held.open.length) return { kind: "ready" };
 			const others = held.holder === LEAD ? [] : stranded(view, ref, held.run);
 			return others.length ? { kind: "stuck", others } : { kind: "wait" };
 		},

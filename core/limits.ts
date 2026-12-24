@@ -29,6 +29,8 @@ export const LIMITS = {
 	// How long a hook waits for its session's first binding to its plan before it carries on without the plan.
 	fileStartWaitAntigravityMs: 2_000,
 	fileStartWaitCodexMs: 1_500,
+	// What a Codex or Antigravity hook waits for the hand back of lost subagents: its own work and answer come first, and a later hook finishes the rest.
+	lostSettleMs: 1_500,
 	fileStartWaitHermesMs: 2_000,
 	// omp stops waiting for the shutdown handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
 	// waits for it with no limit of its own.
