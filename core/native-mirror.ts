@@ -236,6 +236,8 @@ interface NativeMirrorEngine {
 	closing(ref: string): boolean;
 	// Holds each op's phase-link rebuild until the returned call; `followList` then does it once, after the list's phase order and left-out tasks.
 	holdLinks(): () => void;
+	// The plan's last phase, where an item with no phase goes; undefined for a plan with none yet.
+	lastPhase(): string | undefined;
 	// Puts the list's items whose phase it no longer has (`names`: its phases) under the one `listedAs` answers.
 	movePhases(job: Job, cwd: string, names: ReadonlySet<string>, listedAs: (task: Task) => string | undefined): Promise<void>;
 	followList(job: Job, listed: readonly string[] | undefined, held: () => ReadonlySet<string>, stale: boolean): Promise<void>;
@@ -265,7 +267,7 @@ const nothingFollowed = (): Followed => ({ renamed: new Map(), away: new Map(), 
 
 export function createNativeMirror(e: NativeMirrorEngine) {
 	const { state, memory, currentId, currentCtx, namespace, wording, listName, advice, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown, probe, isLeadCall, delegates,
-		leads, delegatedTask, closing, holdLinks, movePhases, followList, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon, issues, plan, readingOf, ticketOf, readItems } = e;
+		leads, delegatedTask, closing, holdLinks, movePhases, followList, lastPhase, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon, issues, plan, readingOf, ticketOf, readItems } = e;
 	const { owned, work, markReview, flagForReview } = issues;
 	const { settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
 	const parentKeys = sessionParentKeys(namespace);
@@ -875,8 +877,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if (state.plan.local) await replayLocal(job, ctx).catch(debug);
 		const items = nativeItems(phases).filter(item => item.content.trim());
 		await readItems(job, items.map(item => item.content), ctx.cwd);
-		const named = phases.some(phase => !phase.unnamed);
-		const listPhases = memory().listPhases = named ? [...new Set(items.map(item => item.phase))] : undefined;
+		// Only a named phase says where an item stands, and has a place in the plan's order.
+		const namedPhases = [...new Set(items.flatMap(item => item.unnamed ? [] : [item.phase]))];
+		const listPhases = memory().listPhases = namedPhases.length ? namedPhases : undefined;
 		// Forgotten before Kata is read, so a pass an outage stops has forgotten it too.
 		for (const { from, to } of renames) {
 			if (to !== undefined || items.some(item => item.content === from)) continue;
@@ -888,6 +891,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		for (const key of memory().toldUnresolved) if (!items.some(item => item.content === key.split("\0")[1])) memory().toldUnresolved.delete(key);
 		await load(job, state.plan.workspace);
 		bindRecord();
+		// A new item with no phase goes in the plan's last one. A plan with none yet takes the list's placeholder.
+		const last = lastPhase();
+		if (last !== undefined) for (const item of items) if (item.unnamed) item.phase = last;
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
 			const open = items.filter(item => nativeOpen(item.status) || (item.status === "completed" && state.native.owed.has(item.content)));
@@ -982,10 +988,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const line = sameIssueLine(from, title, ref);
 			if (isLeadCall(job)) memory().lead.push({ key: `twin:${ref}:${from}`, line });
 		}
-		const phaseNow = new Map<string, string>();
-		for (const item of items) if (!phaseNow.has(item.content)) phaseNow.set(item.content, item.phase);
+		const phaseNow = new Map<string, string | undefined>();
+		for (const item of items) if (!phaseNow.has(item.content)) phaseNow.set(item.content, item.unnamed ? undefined : item.phase);
 		const held = listedTasks(), copies = groupsOf(held), titles = new Map(held.map(t => [t.ref, t.content]));
-		if (named) await movePhases(job, state.plan.workspace, new Set(phases.map(phase => phase.name || "Tasks")), task => {
+		await movePhases(job, state.plan.workspace, new Set(phases.flatMap(phase => phase.unnamed ? [] : [phase.name || "Tasks"])), task => {
 			const title = titles.get(task.ref) ?? task.content, runs = copies.get(title);
 			// A closed issue is the list's item only as the newest run of its title, with none open and no new plan listing the title anew.
 			if (!OPEN.has(task.status) && (state.native.fresh.has(title) || runs?.some(t => OPEN.has(t.status)) || runs?.at(-1)?.ref !== task.ref)) return undefined;
@@ -1109,12 +1115,12 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (reopen) next.reopen = true;
 				else if (step.step === "append" && !(error instanceof UnresolvedItem) && !next.status && !next.landed) {
 					if (!next.outage) { unmade.add(step.content); next.unmade = true; }
-					state.native.owed.set(step.content, next.outage ? "outage" : lastClosed(step.content)?.status === "abandoned" ? "restore" : "create");
+					state.native.owed.set(step.content, next.outage ? "outage" : step.reopen ? "restore" : "create");
 					// A refused create made no issue: a later pass must not take one to exist.
 					if (!next.outage && interrupted) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
 				} else if (restarts && !next.status && !next.landed) {
-					// The dropped issue stays closed, so the step has none open, as after a failed restore.
-					if (!next.outage) unmade.add(task.content);
+					// The dropped issue stays closed, so the step has none open: it is told and asked for again as a failed restore is.
+					if (!next.outage) { unmade.add(task.content); next.unmade = true; next.task = { content: task.content }; }
 					state.native.owed.set(task.content, next.outage ? "outage" : "restore");
 				}
 				// A close Kata delayed did not fail: the plugin makes it, and the result says so.

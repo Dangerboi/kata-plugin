@@ -207,30 +207,45 @@ test("Codex carries the rendered plan after an accepted update_plan, and again a
   expect(run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
 });
 
-test("a Codex list, which names no phases, leaves a plan it takes over in the phases it has", { timeout: 60000 }, async () => {
-  const root = real.cwd, data = path.join(real.scratch, "plugin-phased");
+// `saved`: the list reaches Kata from the file a hook kept it in, as an earlier version wrote it, with no word on its phase.
+for (const saved of [false, true]) test(`a Codex list${saved ? " an earlier version saved" : ""}, which names no phases, leaves a plan it takes over in the phases it has and puts a new step in the last`, { timeout: 60000 }, async () => {
+  const root = real.cwd, session = saved ? "phased-saved" : "phased-real", data = path.join(real.scratch, `plugin-${session}`);
   const base = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
   const json = async (...args: string[]) => JSON.parse((await real.run([...args, "--json"], root, undefined, base)).stdout);
   const made = async (...args: string[]) => `codextest#${(await json("create", ...args, "--force-new")).issue.short_id}`;
   const parent = await made("Phased elsewhere");
-  const steps = { "Sketch the phased design": "Design", "Raise the phased build": "Build" };
+  const steps = { [`Sketch the ${session} design`]: "Design", [`Raise the ${session} build`]: "Build" }, added = `Polish the ${session} build`;
   const refs: string[] = [];
   for (const [title, phase] of Object.entries(steps)) {
     const ref = await made(title, "--parent", parent);
     await json("meta", "set", ref, "todo.phase", phase);
     refs.push(ref);
   }
-  await json("meta", "set", parent, "todo.phases", JSON.stringify(Object.values(steps)));
+  // The item of a subagent's spawn has a phase of its own, last in the plan, which is none for a step.
+  const spawned = `Check the ${session} parts`, phases = [...Object.values(steps), "Codex subagents"];
+  const spawn = await made(spawned, "--parent", parent);
+  await json("meta", "set", spawn, "todo.phase", "Codex subagents");
+  await json("close", spawn, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]));
+  await json("meta", "set", parent, "todo.phases", JSON.stringify(phases));
   const env = { ...base, KATA_REF: parent };
-  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "phased-real", cwd: root });
-  const call = { tool_input: { plan: Object.keys(steps).map((step, i) => ({ step, status: i ? "pending" : "in_progress" })) }, tool_use_id: "exec-1" };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  const plan = [...Object.keys(steps), added].map((step, i) => ({ step, status: i ? "pending" : "in_progress" }));
   run(E.start());
-  expect(run(E.planPre(call)).stdout).toBe("");
-  run(E.planPost(call));
+  if (saved) {
+    const dir = path.join(data, "session", `${session}.plan`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "1.json"), JSON.stringify({ at: Date.now(), list: [{ name: "Tasks", tasks: plan.map(item => ({ content: item.step, status: item.status })) }] }));
+    run(E.prompt({ prompt: "Continue" }));
+  } else {
+    const call = { tool_input: { plan }, tool_use_id: "exec-1" };
+    expect(run(E.planPre(call)).stdout).toBe("");
+    run(E.planPost(call));
+  }
   // The list was mirrored into this parent: the step it starts is started there.
   expect((await json("show", refs[0]!)).issue.metadata["todo.status"]).toBe("in_progress");
-  expect(await Promise.all(refs.map(async ref => (await json("show", ref)).issue.metadata["todo.phase"]))).toEqual(Object.values(steps));
-  expect(JSON.parse((await json("show", parent)).issue.metadata["todo.phases"])).toEqual(Object.values(steps));
+  const children = (await json("show", parent)).children as { title: string; metadata: Record<string, string> }[];
+  expect(Object.fromEntries(children.map(child => [child.title, child.metadata["todo.phase"]]))).toEqual({ ...steps, [spawned]: "Codex subagents", [added]: "Build" });
+  expect(JSON.parse((await json("show", parent)).issue.metadata["todo.phases"])).toEqual(phases);
 });
 
 test("a forked Codex session, and a fork of that fork, work on the source's plan: a finished step sent again is not refused or made again", { timeout: 90000 }, async () => {

@@ -107,6 +107,39 @@ test("a delegated item deleted with its phase is not put behind the later phases
   expect(await blockers("Kept build")).toEqual(await refs("Kept design"));
 });
 
+// `cut`: Kata goes away right after the rename's one phase write, so only a later pass can finish the order.
+for (const cut of [false, true]) test(`a rename beside a deleted phase keeps that phase behind the renamed one${cut ? ", also after an outage cuts the pass" : ""}`, async () => {
+  let armed = false, away = false;
+  const app = host({ before: (args: string[]) => {
+    if (away) return down();
+    if (armed && args.includes("set") && args.includes("todo.phase")) { armed = false; away = true; }
+    return undefined;
+  } });
+  await app.event("session_start");
+  const name = (title: string) => `${title}${cut ? " cut" : ""}`;
+  const [build, review, ship] = [name("Beside build"), name("Beside review"), name("Beside ship")];
+  await app.call(phases(["Build", [build]], ["Ship", [ship]]));
+  // A phase added between two is one the plan has to save the order of: it differs from the order the tasks were made in.
+  const [first, last] = app.list();
+  await app.edit([first!, { name: "Review", tasks: [{ content: review, status: "pending" }] }, last!]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "beside", input: { task: `Finish "${review}"` } });
+  await app.emit("task:subagent:lifecycle", { id: "beside", status: "started", sessionFile: `${scratch}/${name("beside")}.jsonl`, parentToolCallId: "beside", index: 0 });
+  await eventually(async () => (await taskOf(review)).metadata[OMP_KEYS.subagent], "beside");
+  const list = app.list().filter(phase => phase.name !== "Review");
+  list[0]!.name = "Implementation";
+  armed = cut;
+  await app.edit(list);
+  if (cut) {
+    away = false;
+    // omp sends a list only when it changed.
+    list[1]!.tasks.push({ content: name("Beside later"), status: "pending" });
+    await app.edit(list);
+  }
+  expect(await savedOrder(ship)).toEqual(["Implementation", "Review", "Ship"]);
+  expect(await blockers(build)).toEqual([]);
+  expect(await blockers(review)).toEqual(await refs(build));
+});
+
 test("a second plan's phase follows the finished one's", async () => {
   const app = host(); await app.event("session_start");
   await app.call(phases(["Build", ["First plan"]]));

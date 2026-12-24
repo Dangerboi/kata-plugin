@@ -109,7 +109,28 @@ test("a task.md without headings leaves the items in the phases they have", asyn
   const next = "- [ ] Bare design\n- [ ] Bare build\n- [ ] Bare more\n";
   await written(c, writeTask(c, next), next, "Updated file.");
   const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
-  expect(phaseOf).toEqual({ "Bare design": "Design", "Bare build": "Build", "Bare more": "Tasks" });
+  expect(phaseOf).toEqual({ "Bare design": "Design", "Bare build": "Build", "Bare more": "Build" });
+});
+
+test("items above the first heading keep their phase, and a `# Tasks` heading below them moves its own", async () => {
+  const c = await planned("# Design\n- [ ] Mixed loose\n- [ ] Mixed headed\n# Build\n- [ ] Mixed build\n");
+  const next = "- [ ] Mixed loose\n- [ ] Mixed more\n# Tasks\n- [ ] Mixed headed\n# Build\n- [ ] Mixed build\n";
+  await written(c, writeTask(c, next), next, "Updated file.");
+  const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
+  expect(phaseOf).toEqual({ "Mixed loose": "Design", "Mixed headed": "Tasks", "Mixed build": "Build", "Mixed more": "Build" });
+});
+
+test("a list an earlier version saved, a lone unmarked `Tasks` phase, moves nothing when it is replayed", async () => {
+  const c = await planned("# Design\n- [ ] Saved design\n# Build\n- [ ] Saved build\n");
+  const file = path.join(data, `${c.id}.json`), state = JSON.parse(readFileSync(file, "utf8"));
+  state.mirrored = [{ name: "Tasks", tasks: [{ content: "Saved design", status: "in_progress" }, { content: "Saved build", status: "pending" }] }];
+  writeFileSync(file, JSON.stringify(state));
+  const next = "- [/] Saved design\n- [ ] Saved build\n";
+  expect(await writeTask(c, next).pre()).toEqual({ decision: "ask" });
+  const items = await childrenOf(c.id);
+  // The replay ran: the item it starts is claimed.
+  expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Saved design"]);
+  expect(Object.fromEntries(items.map(item => [item.title, item.metadata["todo.phase"]]))).toEqual({ "Saved design": "Design", "Saved build": "Build" });
 });
 
 test("task.md rejects duplicate titles within or across headings", async () => {

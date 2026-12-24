@@ -108,6 +108,8 @@ interface CoreOptions {
 	perEventProcess?: true;
 	// A mirrored host whose list comes without the op that changed it (every one but omp's `todo`).
 	wholeList?: true;
+	// The phase the host puts the items of its subagents' spawns in; an item with no phase does not go there.
+	spawnPhase?: string;
 	// The core's clock, in milliseconds since the epoch. Default: the system clock.
 	clock?: () => number;
 	// The host's own metadata on its delegates' issues: observed run state and parent agent. Default: none.
@@ -603,9 +605,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		saveParent({ parent: state.plan.parent, workspace: state.plan.workspace, sessionId: state.plan.sessionId, auto: state.plan.auto, label: state.plan.label });
 	}
 
-	// The phase an item with none goes in: the plan's last, leaving out the phases Workflow runs made for their agents' items.
+	// The phase an item with none goes in: the plan's last, leaving out the phases made for subagents' items.
 	const runMade = (t: Pick<Task, "phase">) => !!options.workflow?.owns(t.phase);
-	const defaultPhase = () => [...state.plan.tasks].reverse().find(t => !runMade(t))?.phase ?? "Tasks";
+	const lastPhase = () => [...state.plan.tasks].reverse().find(t => !runMade(t) && t.phase !== options.spawnPhase)?.phase;
+	const defaultPhase = () => lastPhase() ?? "Tasks";
 	// A removed child is left out only while closed: reopened, it is open work again.
 	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
 		delegated: c => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
@@ -2531,12 +2534,21 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// what somebody else or another session holds, a closed task somebody else owns, and a Workflow run's items. A local plan waits for its replay, whose create keys hold the phase.
 	async function movePhases(job: Job, cwd: string, names: ReadonlySet<string>, listedAs: (task: Task) => string | undefined): Promise<void> {
 		if (state.plan.local) return;
-		let wrote = false;
+		const moves: [Task, string][] = [];
 		for (const task of [...state.plan.tasks.filter(t => !t.ticket), ...state.named]) {
-			const from = task.phase, key = `phase-stays:${task.ref}`;
-			if (names.has(from)) { mem.lead.untell(key); continue; }
+			if (names.has(task.phase)) { mem.lead.untell(`phase-stays:${task.ref}`); continue; }
 			const to = listedAs(task);
 			if (to === undefined || runMade(task) || (OPEN.has(task.status) ? task.owner || task.holder : !task.ticket && await closedElsewhere(job, task, cwd))) continue;
+			moves.push([task, to]);
+		}
+		if (!moves.length) return;
+		// A new name takes its place behind the old one in the saved order before any item moves: what followed the old name stays
+		// behind the new one, also after a pass an outage or a refusal cut short. `followList` drops the old name once nothing uses it.
+		const order = lastOrder();
+		await keepShape(job, cwd, [...new Set(order.flatMap(phase => [phase, ...moves.flatMap(([task, to]) => task.phase === phase && !order.includes(to) ? [to] : [])]))]);
+		let wrote = false;
+		for (const [task, to] of moves) {
+			const from = task.phase, key = `phase-stays:${task.ref}`;
 			if (task.ticket) {
 				// The keys of an item's done and notices name its phase: they move with it, or it is done and told a second time.
 				const flag = ownPlanOps.flagKey(task), told = noteKey(task, "native-done");
@@ -4487,7 +4499,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const nativeMirror = createNativeMirror({
 		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, perEventProcess: !!options.perEventProcess, issuesTitled: content => loaded.filter(c => c.title === content).map(c => c.uid), wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
-		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, movePhases, followList, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly, probe,
+		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, movePhases, followList, lastPhase, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly, probe,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon,
 		readingOf, ticketOf: ticketRefOf, readItems,
 	});
