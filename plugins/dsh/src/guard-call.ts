@@ -3,14 +3,13 @@ import type { GuardCall, GuardChange } from "../core/ref-guard";
 
 const text = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 
-// The folder a `bash` call runs in when that is not `home`, the one its session started in: its `workdir`, set against `here`, the folder dsh has the session in now.
-export function shellFolder(input: unknown, here: string, home: string): string | undefined {
+// The folder a `bash` call names: its `workdir`, set against `here`, the folder dsh has the session in now.
+export function shellFolder(input: unknown, here: string): string | undefined {
 	const workdir = text((input as { workdir?: unknown } | null | undefined)?.workdir);
-	if (workdir !== undefined) return path.resolve(here, workdir);
-	return here === home ? undefined : here;
+	return workdir === undefined ? undefined : path.resolve(here, workdir);
 }
 
-// `folder`: the one a `bash` call runs in (`shellFolder`).
+// `folder`: the one a `bash` call names (`shellFolder`).
 export function guardCall(tool: string, input: unknown, folder?: string): GuardCall | undefined {
 	const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
 	const file = text(args.path) ?? text(args.file_path);

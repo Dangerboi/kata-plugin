@@ -313,6 +313,31 @@ test("a commit message with a Kata ref is refused in the session's folder and pa
 	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
 	expect((await host.callTool(id, "bash", { command, workdir: outside })).denied).toBeUndefined();
 	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+	// Moved by dsh, the session's repository is the new folder, and the plan's workspace stays guarded.
+	host.moveTo(id, outside);
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+});
+
+for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) test(`a claim dsh runs on another machine (${Object.keys(target)[0]}) is not read in the local folder its workdir happens to name`, async () => {
+	const other = mkdtempSync(path.join(store.scratch, "remote-"));
+	await kata(["init", "--project", "dshremote", "--json"], other);
+	const { issue } = await kata(["create", `Same path on another machine (${Object.keys(target)[0]})`, "--json"], other);
+	await kata(["claim", issue.short_id, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, workdir: other }, undefined, target);
+	expect((await host.callTool(id, "todo_write", todos(["Local step", "pending"]))).text).not.toContain("dshremote#");
+});
+
+test("a claim is read in the folder its result names, though dsh moved the session while it ran", async () => {
+	const other = mkdtempSync(path.join(store.scratch, "ran-in-"));
+	await kata(["init", "--project", "dshran", "--json"], other);
+	const { issue } = await kata(["create", "Claimed before the move", "--json"], other);
+	await kata(["claim", issue.short_id, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	host.moveTo(id, other);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` }, () => { host.moveTo(id, cwd); return { value: { kind: "foreground", exitCode: 0, cwd: other }, text: "" }; });
+	expect((await host.callTool(id, "todo_write", todos(["Step where it ran", "pending"]))).text).toContain(`dshran#${issue.short_id}`);
 });
 
 test("a plan parent nobody owns is told with the claim command", async () => {

@@ -152,17 +152,18 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		agents: { list: () => { listed.resolve(); return [...agents.values()].filter(live => !gone.has(live.id)); } },
 	};
 
-	// `origin`: a subagent's unless told; `none` is a fork of an older dsh, which names its source and nothing else.
+	// `origin`: a subagent's unless told; `none` is a fork of an older dsh, which names its source and has no origin (dsh stores its depth as 0).
 	function agent(id: string, parent?: string, origin: SessionOrigin | "none" = "subagent"): Agent {
-		const lineage = parent ? { parentSession: parent, ...(origin === "none" ? {} : { origin }), ...(origin === "subagent" ? { delegationDepth: 1 } : {}) } : {};
+		const lineage = parent ? { parentSession: parent, ...(origin === "none" ? {} : { origin }), delegationDepth: origin === "subagent" ? 1 : 0 } : {};
 		const made: Agent = { id: brand<DshAgent["id"]>(id), steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...lineage } } };
 		agents.set(id, made);
 		return made;
 	}
 	const agentOf = (id: string) => { const found = agents.get(id); if (!found) throw new Error(`no agent ${id}`); return found; };
 
-	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
-		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: new AbortController().signal };
+	// `target`: the machine dsh runs the call on, under the field name of its version.
+	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody, target: { host?: unknown; environment?: unknown } = {}): Promise<ToolRun> {
+		const exec = { ...target, callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: new AbortController().signal };
 		// The model's call is in the session log before any plugin sees it.
 		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
 		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);

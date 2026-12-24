@@ -9,10 +9,9 @@ test("dsh's bash, write, edit and str_replace_editor calls map to the core's cal
   expect(guardCall("read", { path: "a.ts" }, "/lead")).toBeUndefined();
 });
 
-test("a bash call's folder is its workdir, set against the folder dsh has the session in now, and named only when it differs from the first one", () => {
-  expect(shellFolder({ workdir: "/work" }, "/lead", "/lead")).toBe("/work");
-  expect(shellFolder({ workdir: "../b" }, "/trees/a", "/lead")).toBe("/trees/b");
-  expect(shellFolder({ workdir: "" }, "/trees/a", "/lead")).toBe("/trees/a");
-  expect(shellFolder({}, "/trees/a", "/lead")).toBe("/trees/a");
-  expect(shellFolder({}, "/lead", "/lead")).toBeUndefined();
+test("the folder a bash call names is its workdir, set against the folder dsh has the session in now", () => {
+  expect(shellFolder({ workdir: "/work" }, "/lead")).toBe("/work");
+  expect(shellFolder({ workdir: "../b" }, "/trees/a")).toBe("/trees/b");
+  expect(shellFolder({ workdir: "" }, "/trees/a")).toBe("/trees/a");
+  expect(shellFolder({}, "/trees/a")).toBeUndefined();
 });

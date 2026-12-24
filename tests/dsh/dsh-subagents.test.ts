@@ -115,6 +115,8 @@ test("a subagent's Kata command with a workdir in another project's folder is ro
 	const elsewhere = await wanted({ workdir: other });
 	expect(elsewhere).toContain("--teammate");
 	expect(elsewhere).not.toContain("--project");
+	host.moveTo(childId!, other);
+	expect(await wanted({})).toBe(elsewhere);
 });
 
 test("a spawn the plan refuses is denied before dsh starts a child", async () => {
