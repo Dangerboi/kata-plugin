@@ -159,17 +159,15 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		try { return !!(ctx.tools.get(TOOLS.todo, agent) ?? ctx.tools.get(PROGRAM, agent)); } catch (error) { debug(error); return true; }
 	};
 	const folderOf = (agent: Agent) => agent.session.header.cwd ?? process.cwd();
-	// dsh can move a session (`workspace-root/change`): its header keeps the first folder, and the working-directory service knows the one its calls run in.
-	const hereOf = (agent: Agent) => ctx.get("workingDirectory")?.get(agent.session) ?? folderOf(agent);
-	// A call dsh runs on another machine (`host`, `environment` in 0.2.3-alpha.4): its folders are that machine's, so it is judged as one that names none.
-	const isRemote = (exec: Execution & { environment?: unknown }) => exec.host !== undefined || exec.environment !== undefined;
-	const namedFolder = (exec: Execution, here: string) => exec.name === TOOLS.shell && !isRemote(exec) ? shellFolder(exec.arguments, here) : undefined;
-	// The ref guard covers the folder the session is in now beside its plan's workspace.
-	async function refRefusal(lead: Lead, exec: Execution): Promise<string | undefined> {
-		const agent = exec.agent!, here = isRemote(exec) ? folderOf(agent) : hereOf(agent);
-		const call = guardCall(exec.name, exec.arguments, namedFolder(exec, here));
-		return call && await lead.core.tools.refGuard({ ...lead.contextOf(agent.id), cwd: here }, call);
-	}
+	// Where a call runs: `here` is the folder dsh has the session in, `named` the one a `bash` call names. dsh can move a session (`workspace-root/change`): its header
+	// keeps the first folder and the working-directory service knows the current one. A call dsh runs on another machine (`host`, `environment` in 0.2.3-alpha.4) names
+	// folders of that machine, so it is judged in the lead's first folder, as a call that names none.
+	const placeOf = (lead: Lead, exec: Execution & { environment?: unknown }): { here: string; named?: string; remote: boolean } => {
+		if (exec.host !== undefined || exec.environment !== undefined) return { here: lead.directory, remote: true };
+		let here = folderOf(exec.agent!);
+		try { here = ctx.get("workingDirectory")?.get(exec.agent!.session) ?? here; } catch (error) { debug(error); }
+		return { here, named: exec.name === TOOLS.shell ? shellFolder(exec.arguments, here) : undefined, remote: false };
+	};
 	type Role = { kind: "lead"; lead: Lead } | { kind: "child"; lead: Lead; child: Child } | { kind: "other" };
 	const roleOf = (id: string | undefined): Role => {
 		const lead = id ? leads.get(id) : undefined;
@@ -363,7 +361,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			spawns.set(exec.callId, spawn);
 			return;
 		}
-		if (exec.name === TOOLS.shell && role.kind === "child") return shellRefusal(lead, id, (exec.arguments as { command?: unknown } | null)?.command, isRemote(exec) ? lead.directory : namedFolder(exec, hereOf(exec.agent!)) ?? hereOf(exec.agent!));
+		if (exec.name === TOOLS.shell && role.kind === "child") {
+			const { here, named } = placeOf(lead, exec);
+			return shellRefusal(lead, id, (exec.arguments as { command?: unknown } | null)?.command, named ?? here);
+		}
 	}
 
 	// dsh freezes a call's arguments before any plugin sees them, so a subagent's Kata command cannot be rewritten to carry its
@@ -381,7 +382,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (decision.kind === "deny" || decision.kind === "cancel") return decision;
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "other") {
-			const reason = await refRefusal(role.lead, exec).catch(error => { debug(error); return undefined; });
+			const { lead } = role, { here, named } = placeOf(lead, exec), call = guardCall(exec.name, exec.arguments, named);
+			// The lead's first folder stays guarded when dsh moved the session and the plan with it.
+			const reason = call && await lead.core.tools.refGuard({ ...lead.contextOf(exec.agent!.id), cwd: here }, call, undefined, [lead.directory]).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
 		}
 		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see checkList).
@@ -418,7 +421,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const { failed, exitCode } = shellOutcome(result);
 			const { command } = (exec.arguments ?? {}) as { command?: unknown };
 			// dsh's result names the folder the command ran in, which a move of the session meanwhile does not change; a call that failed has none.
-			const ranIn = isRemote(exec) ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? namedFolder(exec, hereOf(exec.agent!)) ?? hereOf(exec.agent!);
+			const { here, named, remote } = placeOf(lead, exec);
+			const ranIn = (remote ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd)) ?? named ?? here;
 			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));

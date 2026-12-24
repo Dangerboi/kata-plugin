@@ -4779,8 +4779,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			// Before the command runs: the lead's own shell reply to a comment comes back from Kata with no teammate, as a user's does, and the inbox follower may read it before the result arrives,
 			// so it is remembered now to keep it from being read as a verdict; a call the guard refuses never runs and is not remembered.
-			refGuard: async (ctx, call, also) => {
-				const refused = await refGuard(ctx, call, also);
+			refGuard: async (ctx, call, also, folders) => {
+				const refused = await refGuard(ctx, call, also, folders);
 				if (refused === undefined && leadCore && main(ctx) && "shell" in call && typeof call.shell.command === "string") for (const found of shell.call(call.shell.command, call.shell.cwd ?? ctx.cwd ?? platform.cwd()).calls) if (found.reply) verdicts.ownReply(found.reply, call.shell.command);
 				return refused;
 			},

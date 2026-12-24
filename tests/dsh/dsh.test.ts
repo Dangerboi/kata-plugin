@@ -314,9 +314,36 @@ test("a commit message with a Kata ref is refused in the session's folder and pa
 	expect((await host.callTool(id, "bash", { command, workdir: outside })).denied).toBeUndefined();
 	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
 	// Moved by dsh, the session's repository is the new folder, and the plan's workspace stays guarded.
+	const text = command.slice(command.indexOf('"'));
+	expect((await host.callTool(id, "write", { path: path.join(outside, "a.txt"), content: text })).denied).toBeUndefined();
 	host.moveTo(id, outside);
 	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
 	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+	expect((await host.callTool(id, "write", { path: "a.txt", content: text })).denied).toBeTruthy();
+});
+
+test("the first folder stays guarded after a claim in the folder dsh moved the session to takes the plan there", async () => {
+	const other = mkdtempSync(path.join(store.scratch, "moved-"));
+	await kata(["init", "--project", "dshmoved", "--json"], other);
+	const { issue } = await kata(["create", "Moved work", "--json"], other);
+	await kata(["claim", issue.short_id, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	host.moveTo(id, other);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` });
+	expect((await host.callTool(id, "todo_write", todos(["Step", "pending"]))).text).toContain(`dshmoved#${issue.short_id}`);
+	const command = `git commit -m "work on dshmoved#${issue.short_id}"`;
+	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+	// A commit dsh runs on another machine is judged as one in the first folder.
+	expect((await host.callTool(id, "bash", { command, workdir: "/srv/app" }, undefined, { host: { id: "box" } })).denied).toBeTruthy();
+});
+
+test("a session whose folder dsh cannot look up is judged in its first one", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["No folder", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	host.ctx.get = () => ({ get: () => { throw new Error("the projection failed"); } });
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command: "true" })).denied).toBeUndefined();
 });
 
 for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) test(`a claim dsh runs on another machine (${Object.keys(target)[0]}) is not read in the local folder its workdir happens to name`, async () => {
