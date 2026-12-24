@@ -299,6 +299,14 @@ test("a turn with nothing to tell still records the inbox address, so a later mo
   expect(turn("", "me/b")).toBeUndefined();
 });
 
+test("an inbox switched off and on again still withdraws what the model was told before", () => {
+  const branch: any[] = [{ type: "custom_message", customType: "kata-prompt", details: { inbox: "request-a", plan: "", apart: true, at: "me/a" } }];
+  const replay = promptReplay({ delivered: () => {} }, (customType, data) => branch.push({ type: "custom", customType, data }));
+  const turn = (inbox: string, inboxAt: string) => replay.build({ systemPrompt: ["base"] }, { sessionManager: { getBranch: () => branch } }, { inbox, inboxAt }, false)?.message;
+  expect(turn("", "")).toBeUndefined();
+  expect(turn("", "me/a")?.content).toContain("No request delivered to you as a separate message stands either");
+});
+
 test("once the last request delivered as a separate message clears, the model is told none stands", () => {
   const branch: any[] = [];
   const replay = promptReplay({ delivered: () => {} }, () => {});

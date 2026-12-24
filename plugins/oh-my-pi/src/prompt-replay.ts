@@ -80,6 +80,8 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">, append
 			if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
 
 			const { previous, crossed } = told(ctx);
+			// Switched off for now, what the model still holds stays on record, so that switching on again can withdraw it.
+			if (sections.inboxAt === "" && !crossed) sections = { ...sections, inbox: undefined, inboxAt: undefined, inboxTold: undefined };
 			const inbox = sections.inbox ?? previous.inbox, at = sections.inboxAt ?? previous.at;
 			// Switched off, or another address's: what the model holds of the earlier inbox is neither withdrawn nor replaced.
 			const moved = sections.inboxAt !== undefined && (sections.inboxAt === "" || (previous.at !== undefined && previous.at !== sections.inboxAt));
