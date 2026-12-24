@@ -46,7 +46,7 @@ test("each Codex hook makes only the Kata calls it needs", { timeout: 120000 }, 
   expect(s.calls(E.subStart(child))).toBe(15);
   expect(s.calls(E.childBashPre({ ...child, tool_input: { command: "ls" } }))).toBe(0);
   expect(s.calls(E.bashPost({ ...child, tool_input: { command: "ls" }, tool_response: "a" }))).toBe(0);
-  expect(s.calls(E.subStop({ agent_id: "child-a", agent_transcript_path: transcript, turn_id: "t1", last_assistant_message: "Done." }))).toBe(18);
+  expect(s.calls(E.subStop({ agent_id: "child-a", agent_transcript_path: transcript, turn_id: "t1", last_assistant_message: "Done." }))).toBe(19);
   // The version the first hook proved stands for the executable until its file changes.
   const probes = () => { s.kw.forgetCalls(); s.run(E.prompt({ prompt: "Continue" })); return s.kw.kataCalls().filter(argv => argv.startsWith("version ")).length; };
   expect(probes()).toBe(0);

@@ -79,6 +79,7 @@
 - Taking an epic with open sub-issues as the plan parent names them once, so that they are not made again. Thanks to @salmonumbrella ([#755](https://github.com/Dangerboi/kata-plugin/issues/755)).
 - An item whose issue was deleted in Kata leaves the plan with one line. Thanks to @salmonumbrella ([#770](https://github.com/Dangerboi/kata-plugin/issues/770)).
 - A plan goes on working after its Kata project was renamed. Thanks to @salmonumbrella ([#771](https://github.com/Dangerboi/kata-plugin/issues/771)).
+- A shell command that has nothing to do with Kata makes no Kata call, and a claim or plan update makes fewer. Thanks to @salmonumbrella ([#747](https://github.com/Dangerboi/kata-plugin/issues/747)).
 
 #### Delegates
 
