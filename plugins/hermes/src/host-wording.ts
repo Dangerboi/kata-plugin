@@ -34,7 +34,7 @@ export const WORDING: ToolWording = {
 		list: "todo_list", item: "item", done: "completed", tick: "mark its item completed",
 		intro: () => "Your todo_list is mirrored into Kata: each item that no other item names as its parent is a Kata issue under one parent issue; an item other items name as parent is a phase heading, not an issue, so give subtasks to a heading item, never to an open task.",
 		delegateNote: ", even though delegate_task says children cannot close tracked work",
-		hold: "leave the task and its issue open",
+		hold: "leave the task and its issue open", holdNote: lead => lead ? " With work.pr_url set, a regular item may be marked completed; it stays open until the PR merges; close it then." : "",
 		drop: "Mark an item cancelled to drop it: cancelled closes the issue as wontfix; a ticket item only gets a comment. Removing an item from the todo_list is refused while its issue is open.",
 		parent: `before the first todo_list, run \`kata claim <ref>\` (${CLAIM_SHAPE}) for`,
 		delegate: () => RULES.delegate({ list: "todo_list", where: "the delegate_task goal", title: "content", agent: "subagent" }),

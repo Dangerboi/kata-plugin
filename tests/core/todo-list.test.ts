@@ -268,6 +268,19 @@ describe("diffTodoList over item state and sent status", () => {
 	});
 });
 
+describe("what the plan already shows is refused before the first write", () => {
+	test("a change of a task a subagent holds", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "in_progress", ref: "p#a", delegated: true }];
+		for (const item of [{ content: "a", status: "completed", message: LONG, evidence: ["e"] }, { content: "a", status: "cancelled", reason: "why" }, { content: "a", status: "in_progress", blocker: "w" }] satisfies ListItem[])
+			refusedWith(refusal(plan, [item, { content: "new", status: "pending" }]).problems, "delegated as p#a");
+		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([]);
+	});
+	test("a ticket item cancelled with a close reason", () => {
+		const content = "p#abcd: ship it";
+		refusedWith(refusal([{ content, status: "pending", ref: "p#abcd" }], [{ content, status: "cancelled", reason: "why", evidence: ["superseded-by:p#efgh"] }]).problems, content, "p#abcd");
+	});
+});
+
 describe("a content that appears in several plan tasks", () => {
 	const twice = (a: PlanItem["status"], b: PlanItem["status"]): PlanItem[] => [{ content: "t", ref: "p#1", status: a }, { content: "t", ref: "p#2", status: b }];
 

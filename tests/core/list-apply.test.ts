@@ -9,11 +9,11 @@ const result = (body: string, held?: string, failed = false, told: string[] = []
 const planner = (answers: TodoResult[]): Planner & { calls: string[] } => {
   const calls: string[] = [];
   const holds = new Map<string, ListHold>();
-  return { id: "s", calls, holds, hold: (content, state) => { if (state) holds.set(content, state); else holds.delete(content); }, batch: fn => fn(NO_JOB), seen: () => undefined, past: () => new Map(), once: () => true, refusal: async () => undefined, todo: async name => { calls.push(name); return answers.shift() ?? result("view"); } };
+  return { id: "s", calls, holds, hold: (ref, state) => { if (state) holds.set(ref, state); else holds.delete(ref); }, batch: fn => fn(NO_JOB), seen: () => undefined, past: () => new Map(), once: () => true, refusal: async () => undefined, todo: async name => { calls.push(name); return answers.shift() ?? result("view"); } };
 };
 const write = (over: Partial<ListWrite<true>> & Pick<ListWrite<true>, "planner" | "result" | "ops">): ListWrite<true> => ({
   job: NO_JOB, items: [{ content: "A", status: "in_progress" }], accepted: new Set(), init: undefined,
-  coreOp: op => [op.op, {}], stay: { held: (task, held) => `${task} held by ${held.delegate}`, unstarted: task => `${task} unstarted`, skipped: "SKIPPED" },
+  coreOp: op => [op.op, {}], stay: { held: (task, held) => `${task} held by ${held.delegate}`, unstarted: task => `${task} unstarted`, skipped: wrote => wrote ? "REST WRITTEN" : "SKIPPED" },
   tail: () => "TAIL", accept: async () => undefined, ...over,
 });
 
@@ -43,12 +43,12 @@ test("a handed-back item starts only once the list sent it pending, and a refuse
   expect(p.calls).toEqual(["view"]);
   const refused = await applyList(write({ planner: p, items: [{ content: "A", status: "cancelled" }], result: handedBack, ops: [{ op: "drop", task: "A", message: "no" }] }));
   expect(refused.ok).toBe(false);
-  expect(p.holds.get("A")).toBe("held");
+  expect(p.holds.get("demo#a")).toBe("held");
   await applyList(write({ planner: p, items: [{ content: "A", status: "pending" }], result: handedBack, ops: [] }));
-  expect(p.holds.get("A")).toBe("released");
+  expect(p.holds.get("demo#a")).toBe("released");
   await applyList(write({ planner: p, result: handedBack, ops: start }));
   expect(p.calls.filter(name => name === "start")).toHaveLength(1);
-  expect(p.holds.has("A")).toBe(false);
+  expect(p.holds.has("demo#a")).toBe(false);
 });
 
 test("an append that names unusable tickets runs again without them and keeps the first op's init", async () => {
@@ -58,7 +58,25 @@ test("an append that names unusable tickets runs again without them and keeps th
   const done = await applyList(write({ planner: p, result: result("plan"), init: true, items: [{ content: "A", status: "in_progress" }, { content: "B", status: "in_progress" }], ops: [{ op: "append", items: ["A", "B"] }, ...start, { op: "start", task: "B" }], coreOp: (op, init) => { params.push([op, init]); return [op.op, {}]; } }));
   expect(params).toEqual([[{ op: "append", items: ["A", "B"] }, true], [{ op: "append", items: ["A"] }, true], [{ op: "start", task: "A" }, undefined]]);
   expect(done.ok && done.text).toContain("\"B\" names a closed ticket.");
-  expect(done.ok && done.text).toContain("SKIPPED");
+  expect(done.ok && done.text).toContain("REST WRITTEN");
+});
+
+test("the rest is said to be written only when something was and nothing failed", async () => {
+  const unusable = { ...result("unusable", undefined, true), notice: "unusable", unresolved: [{ content: "B" }] };
+  const only = await applyList(write({ planner: planner([unusable]), result: result("plan"), items: [{ content: "B", status: "pending" }], ops: [{ op: "append", items: ["B"] }] }));
+  expect(only.ok && only.text).toContain("SKIPPED");
+  const failing = await applyList(write({ planner: planner([unusable, result("made"), result("refused", undefined, true)]), result: result("plan"), ops: [{ op: "append", items: ["B", "C"] }, ...start] }));
+  expect(failing.ok === false && failing.message).toContain("SKIPPED");
+  expect(failing.ok === false && failing.message).not.toContain("REST WRITTEN");
+});
+
+test("a hold is its issue's: it ends once the issue leaves the plan, so a new item of that title starts", async () => {
+  const p = planner([]);
+  await applyList(write({ planner: p, result: handedBack, ops: start }));
+  const replaced = { ...result("plain"), view: { phases: [{ name: "Plan", tasks: [{ content: "A", status: "pending", ref: "demo#new" }] }] } } as unknown as TodoResult;
+  await applyList(write({ planner: p, result: replaced, ops: start }));
+  expect(p.calls).toContain("start");
+  expect(p.holds.size).toBe(0);
 });
 
 test("a list refused on its first change says nothing was changed, and one that failed later does not", async () => {

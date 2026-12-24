@@ -1244,3 +1244,96 @@ test("a ticket item's done comment is written with its close, and a restarted it
   expect((await comments(second)).at(-1)).toContain("test:bun test second run");
   expect(await comments(second)).toHaveLength(2);
 });
+
+on028("an owed ticket close that is dropped posts its done comment and opens the item again, and a new done closes the ticket", async () => {
+  const ticket = await issue("Dropped owed close");
+  const closes = throttled();
+  const a = app({ before: closes.before });
+  const item = `reliability-test#${ticket}: finish it`;
+  await init(a, [item]);
+  const ref = `reliability-test#${ticket}`;
+  const comments = async () => ((await show(ref)).comments ?? []).map((c: { body: string }) => c.body).filter((body: string) => body.startsWith("Todo item done"));
+  expect((await a.call({ ...done, task: item })).text).toContain("delayed closing");
+  expect(await comments()).toEqual([]);
+  await kata(["edit", ref, "--body", "The requirement changed.", "--json"]);
+  closes.release();
+  const told = await a.call({ op: "view" });
+  expect(told.text).toContain("is open again");
+  expect(await comments()).toHaveLength(1);
+  expect(tasksOf(told).map(t => t.status)).toEqual(["pending"]);
+  await later(async () => { expect((await a.call({ ...done, task: item, evidence: ["test:bun test again"] })).failed).toBeUndefined(); });
+  expect((await issueOf(ref)).status).toBe("closed");
+});
+
+test("an owed ticket close somebody else's close overtakes still leaves the done comment on the ticket", async () => {
+  const ticket = await issue("Overtaken owed close");
+  const a = app({ before: throttled().before });
+  const item = `reliability-test#${ticket}: finish it`, ref = `reliability-test#${ticket}`;
+  await init(a, [item]);
+  await a.call({ ...done, task: item });
+  await kata(["close", ref, "--wontfix", "--message", "Somebody else retired this ticket after reviewing the outstanding work on it.", "--json"]);
+  await a.call({ op: "view" });
+  expect(((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Todo item done"))).toHaveLength(1);
+});
+
+for (const [name, fail] of [["refusal", () => internalFailure("close rejected")], ["outage", daemonUnavailable]] as const) test(`an ${name} in the middle of a phase done says what closed and what is left`, async () => {
+  let third = "";
+  const a = app({ before: (args: string[]) => args[0] === "close" && args[1] === third ? fail() : undefined });
+  const { refs } = await four(a);
+  third = refs[2]!;
+  const result = await a.call(phaseCall("done"));
+  expect(result.failed).toBeDefined();
+  expect(result.text).toContain(name === "outage" ? `Done: "One", "Two".` : `Done: "One", "Two", "Four".`);
+  expect(result.text).toContain(name === "outage" ? `Not tried: "Four".` : `Refused "Three"`);
+  if (name === "refusal") expect((await issueOf(refs[3]!)).status).toBe("closed");
+});
+
+test("a replace a refusal stops part way says the new plan was not made", async () => {
+  let third = "";
+  const a = app({ before: (args: string[]) => args[0] === "close" && args[1] === third ? internalFailure("close rejected") : undefined });
+  const { parent, refs } = await four(a);
+  third = refs[2]!;
+  const result = await a.call(phaseCall("replace"));
+  expect(result.failed).toBeDefined();
+  expect(result.text).toContain("The new plan was not made.");
+  expect((await show(parent)).children.map((c: { title: string }) => c.title)).not.toContain("Fresh");
+});
+
+on028("a done whose delayed close is edited before it lands is not closed, and is told", async () => {
+  const closes = throttled();
+  const a = app({ before: closes.before });
+  const ref = await child(await init(a), "First");
+  await a.call({ ...done, task: "First" });
+  await kata(["edit", ref, "--body", "The requirement changed.", "--json"]);
+  closes.release();
+  let text = "";
+  await later(async () => { text = (await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" })).text; });
+  expect((await issueOf(ref)).status).toBe("open");
+  expect(text).toContain("was dropped because");
+});
+
+test("a restarted ticket item's drop takes a new reason", async () => {
+  const ticket = await issue("Dropped twice");
+  const a = app();
+  const item = `reliability-test#${ticket}: try it`, ref = `reliability-test#${ticket}`;
+  await init(a, [item]);
+  expect((await a.call({ op: "drop", task: item, message: "First reason to leave it." })).failed).toBeUndefined();
+  expect((await a.call({ op: "start", task: item })).failed).toBeUndefined();
+  expect((await a.call({ op: "drop", task: item, message: "Second, different reason." })).failed).toBeUndefined();
+  expect(JSON.stringify((await show(ref)).comments)).toContain("Second, different reason.");
+});
+
+test("a delayed ticket done that lands starts the next task", async () => {
+  const ticket = await issue("Delayed then next");
+  const closes = throttled();
+  const a = app({ before: closes.before });
+  const item = `reliability-test#${ticket}: finish it`;
+  await init(a, [item, "After it"]);
+  expect((await a.call({ op: "start", task: item })).failed).toBeUndefined();
+  expect((await a.call({ ...done, task: item })).text).toContain("delayed closing");
+  closes.release();
+  let view: TodoResult | undefined;
+  await later(async () => { view = await a.call({ op: "view" }); });
+  expect((await issueOf(`reliability-test#${ticket}`)).status).toBe("closed");
+  expect(tasksOf(view!).find(t => t.content === "After it")!.status).toBe("in_progress");
+});

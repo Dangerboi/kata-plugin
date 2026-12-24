@@ -43,7 +43,7 @@ What the core remembers of what a session's model already holds: the prompt sect
 _Avoid_: told state, sent record, told ledger
 
 **Hand back**:
-Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" (or "every", "any" or "all" for "the", singular or plural) and the delegate exited normally: then only its comment stays. A `needs-human` or `stuck` flag the delegate or a person set keeps its value and message. OpenCode and dsh start a handed-back item again only once the list has sent it `pending`, then `in_progress`.
+Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" (or "every", "any" or "all" for "the", singular or plural) and the delegate exited normally: then only its comment stays. A `needs-human` or `stuck` flag the delegate or a person set keeps its value and message. OpenCode and dsh start a handed-back item again only once the list has sent it `pending`, then `in_progress`. A question the delegate left is then kept in a comment.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)
 
 **Return**:

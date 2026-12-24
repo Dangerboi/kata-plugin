@@ -134,6 +134,8 @@ export type Memory = {
 	closes: number;
 	stopOps: number;
 	deferredDone: Map<string, number>;
+	// The phases of the list a mirrored host last sent, in its order.
+	listPhases?: string[];
 };
 
 export const newMemory = (): Memory => ({

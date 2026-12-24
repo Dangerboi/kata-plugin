@@ -13,7 +13,7 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `released`: started in Kata but marked by no session (its session released it).
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession). `owner`: who else holds the open item, another actor or a teammate this session may not take over from (see IssueGuard.elsewhere); it has no `holder` then, as no takeover gets past them.
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+export type Task = { uid?: string; ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
@@ -54,7 +54,7 @@ export const SESSION_PARENT_LABEL = "kata-session-parent";
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; owner?: string; assignment_expires_on?: string | null; blocked_by?: { uid?: string; qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 	// Kata 0.27 names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
 	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };
@@ -99,13 +99,19 @@ export type KataShow = { issue: KataIssue; parent?: { qualified_id?: string }; l
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // `teammateOf` spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s.
-// `links`, on a plan task: the phase blockers the plugin itself linked (comma-separated, `none` for none; `-<ref>` for one someone removed). `phases`, on the plan parent: the phase order last submitted.
-export const META = { links: "todo.blocked_by", phases: "todo.phases", phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
+// `links`, on a plan task: the phase blockers the plugin linked, by issue uid, which a project rename or a move does not change (see `settledLinks`). `phases`, on the plan parent: the phase order last submitted.
+export const META = { links: "todo.blocked_by", phases: "todo.phases", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
 export const isSessionAddress = (address: string) => /^[^/]+\/[^/]/.test(address);
 export const NEEDS_REVIEW = "needs-review";
+// The subagent whose end left this item for review: the label with the hand back's own mark, or its sentence (a hand back written without the mark), whatever message stands on the issue otherwise.
+export const handedBackOf = (issue: Pick<KataIssue, "labels" | "metadata">): string | undefined => {
+	if (!hasLabel(issue, NEEDS_REVIEW)) return;
+	const marked = issue.metadata?.[META.handedBack];
+	return typeof marked === "string" && marked ? marked : handedBackBy(issue.metadata?.[META.attentionMsg]);
+};
 export const reviewLabelArgs = (ref: string, on = true) => ["label", on ? "add" : "rm", ref, NEEDS_REVIEW];
 export function heldBySession(issue: Pick<KataIssue, "status" | "metadata">, own: readonly string[]): string | undefined {
 	const meta = issue.metadata, session = meta?.[SESSION_KEY];
@@ -155,10 +161,24 @@ export function parkedPr(evidence?: readonly string[]): string | undefined {
 // A task whose PR is not merged yet, as the plan last read it: marked done and waiting on the merge, or blocked on the review.
 export const waitsOnPr = (t: Pick<Task, "waiting" | "status" | "pr">): boolean => !!t.waiting || (t.status === "blocked" && !!t.pr);
 
-// The plugin's record of the phase links on an issue; a link outside it is someone else's. Undefined: the issue was made without one.
-export function recordedLinks(issue: Pick<KataIssue, "metadata"> | undefined): string[] | undefined {
+// The plugin's record of the phase links of an issue, read against the blockers Kata shows; a link outside it is someone else's.
+// Comma-separated, `none` for none: `<uid>` was linked; `+<uid>@<rev>` was about to be added, and `~<uid>@<rev>` removed, by the write that followed the record,
+// `rev` being the revision the record left the issue at, so an issue still at it never got that write; `-<uid>` is a link a person removed.
+// Undefined: the issue was made without a record.
+export function settledLinks(issue: Pick<KataIssue, "metadata" | "blocked_by" | "revision"> | undefined): { ours: string[]; removed: string[]; noted: string[] } | undefined {
 	const value = issue?.metadata?.[META.links];
-	return typeof value === "string" ? value.split(",").filter(ref => ref && ref !== "none") : undefined;
+	if (typeof value !== "string") return undefined;
+	const present = new Set(issue!.blocked_by?.map(b => b.uid));
+	const ours: string[] = [], removed: string[] = [], noted: string[] = [];
+	for (const entry of value.split(",")) {
+		const [, mark, uid, at] = /^([+~-]?)([^@]+)(?:@(\d+))?$/.exec(entry) ?? [];
+		if (!uid || uid === "none") continue;
+		if (mark === "-") noted.push(uid);
+		const untouched = Number(at) === issue!.revision;
+		if (present.has(uid)) { if (mark === "" || mark === "+" || (mark === "~" && untouched)) ours.push(uid); }
+		else if (mark === "-" || mark === "" || (mark === "+" && !untouched)) removed.push(uid);
+	}
+	return { ours, removed, noted };
 }
 export function savedPhases(value: unknown): string[] {
 	try {
@@ -205,6 +225,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 			const ref = qualifiedRef(c, parent), owner = rule.owner?.(c, ref);
 			return {
 				ref,
+				uid: c.uid,
 				url: webUrl(c.web_url),
 				content: c.title,
 				phase: typeof phase === "string" ? phase : "",
@@ -216,7 +237,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				marked: typeof meta[SESSION_KEY] === "string" && meta[SESSION_KEY] !== "",
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
 				review: hasLabel(c, NEEDS_REVIEW),
-				handedBack: status === "pending" && hasLabel(c, NEEDS_REVIEW) ? handedBackBy(meta[META.attentionMsg]) : undefined,
+				handedBack: status === "pending" ? handedBackOf(c) : undefined,
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
 				pr: status === "blocked" ? parkedOn(meta) : undefined,
@@ -235,7 +256,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
-	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
+	teammates: `${namespace}.delegate_teammates`, status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`, workflowName: `${namespace}.workflow_name`,
 });
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).

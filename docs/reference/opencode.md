@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/gpt-6.3-astra, at: "2026-12-24T01:15:00Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-24T02:00:00Z" }
 ---
 
 # OpenCode reference
@@ -69,7 +69,7 @@ Nothing starts on its own, and several items may be `in_progress` at once; the l
 
 A call is refused, with nothing changed, when any item disagrees with Kata. The error starts with `Refused: this list disagrees with the Kata plan. Nothing was changed.`, lists each problem, and ends with `The current Kata plan is below. Send it again with your changes applied on top:` and the current list as JSON (`{"todos":[…]}`). Refusals:
 
-- A blocked item whose `pr:` entries are not one `https` URL, or a `cancelled` item citing both `superseded-by:` and `duplicate-of:`.
+- A blocked item whose `pr:` entries are not one `https` URL, a `cancelled` item citing both `superseded-by:` and `duplicate-of:`, a `cancelled` ticket item citing either, and a change to an item a subagent holds.
 - A new item that is `cancelled`, a duplicate or blank `content`, a `completed` item without enough message or evidence, a `cancelled` item without a reason.
 - A started item sent back as `pending`. To pause it, keep it `in_progress` and set `blocker`.
 - An open item missing from the list, unless [somebody else holds it](closing-rules.md) or it waits on a PR; either may be left out, and one waiting on a PR stays open and is named. If it was in the session's last accepted list, the model dropped it: keep it, or cancel it with a reason. If it was not, it was added outside the session (by the user or a teammate, in Kata) and counts as requested work: the refusal asks for it back unchanged and does not offer cancelling.

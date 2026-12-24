@@ -19,7 +19,7 @@ export const LEAD = "lead";
 // `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
 // `cleared`: the attention (and message) the first attempt cleared from the item just before its close and a retry may clear again; see `clearedBy` in kata-core.ts.
 export type Cleared = { attention?: string; message?: string };
-export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared };
+export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string; cleared?: Cleared; failures?: number };
 
 type HeldReview =
 	| { kind: "gone" }

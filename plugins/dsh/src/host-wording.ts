@@ -40,7 +40,7 @@ export const WORDING: ToolWording = {
 			: "Your todo_write list is mirrored into Kata: each item is a Kata issue under the issue you were assigned.",
 		// dsh's list carries no evidence: a ticket item is completed once its ticket is closed.
 		ticket: () => "is completed once its ticket is closed.",
-		hold: "keep the item in_progress and its issue open",
+		hold: "keep the item in_progress and its issue open", holdNote: lead => lead ? " With work.pr_url set, a regular item may be sent completed; it stays open until the PR merges; close it then." : "",
 		drop: `To drop an item, run ${wontfixCommand("<ref>")}, then send the list without it.`,
 		delegate: lead => lead ? RULES.delegate({ list: "list", where: "the subagent's prompt", title: "text", agent: "subagent" }) : undefined,
 	}, lead),

@@ -799,7 +799,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			catch (error) { r.restore = restoreBefore; throw error; }
 		}
 		// The open sub-items an earlier agent on this item made are this one's to finish: nobody else's plan closes them.
-		const earlier = new Set(env.store.records().filter(o => o !== r && !!refOf(o) && sameRef(refOf(o)!, ref)).map(o => o.teammate));
+		// Their teammates come from the item (see `handBack`), as the earlier agent may have run in another process.
+		const earlier = new Set(String(issue.metadata?.[keys.teammates] ?? "").split(",").filter(Boolean));
 		const inherited = (shown.children ?? []).filter(c => c.status !== "closed" && teammateOf(c) !== r.teammate && earlier.has(teammateOf(c)) && !heldBy(c.metadata))
 			.map(c => ({ child: c, ref: qualifiedRef(c, ref) }));
 		if (inherited.length) r.restore = { ...before, children: [...(before.children ?? []).filter(old => !inherited.some(c => c.ref === old.ref)), ...inherited.map(c => ({ ref: c.ref, teammate: teammateOf(c.child) }))] };
@@ -909,9 +910,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		current = (await env.kata.show(job, ref, cwd)).issue;
 		const { [META.teammate]: teammate, [META.status]: status } = restore.meta;
 		await releaseTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
+		// Each sub-item on its own: one deleted or changed meanwhile never keeps the item held.
 		for (const child of restore.children ?? []) {
-			const moved: KataIssue = (await env.kata.show(job, child.ref, cwd)).issue;
-			if (moved.status === "open") await releaseTeammate(job, child.ref, cwd, moved, { from: r.teammate, to: child.teammate });
+			try {
+				const moved: KataIssue = (await env.kata.show(job, child.ref, cwd)).issue;
+				if (moved.status === "open") await releaseTeammate(job, child.ref, cwd, moved, { from: r.teammate, to: child.teammate });
+			} catch (error) { env.debug(error); }
 		}
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.guard.actor(job, cwd, ref);
@@ -1000,14 +1004,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// `rebase`: the delegate's own held close stands on this item, and what the hand back wrote is what it now stands on.
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean, rebase: boolean, status = "pending") {
 		const lead = r.leadTeammate;
-		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
+		const shown: KataShow = await env.kata.show(job, ref, cwd), issue = shown.issue;
 		// The lead closed it meanwhile: nothing to hand back, and what the delegate marks is returned.
 		if (issue.status === "closed") { env.plan.patchItem(ref, issue); if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
 		const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status });
+		// The sub-items this agent leaves open: whoever takes the item up next takes them over (see `decide`).
+		const teammates = String(issue.metadata?.[keys.teammates] ?? "").split(",").filter(Boolean);
+		if (!teammates.includes(r.teammate) && (shown.children ?? []).some(c => c.status !== "closed" && teammateOf(c) === r.teammate))
+			await env.kata.run(job, ["meta", "set", ref, keys.teammates, "--", [...teammates, r.teammate].join(",")], cwd);
 		if (wrote.status === "pending") env.plan.patchItem(ref);
 		else if (wrote.status) env.plan.patchItem(ref, (await env.kata.show(job, ref, cwd)).issue);
 		if (rebase) { env.held.rebase(ref, wrote); env.persist(job); }
 		if (!quiet) {
+			// Before the label, so a cut between the two leaves no labelled item that reads as anyone else's flag.
+			await env.kata.run(job, ["meta", "set", ref, META.handedBack, "--", nameOf(r)], cwd);
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
 			// The derived address is the live session's, which a left session's delegate is not to write to.
 			const to = env.inbox.kept(r.leadInbox) ?? (env.store.left?.().includes(r) ? undefined : env.inbox.derived()) ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
@@ -1055,6 +1065,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Kata after 0.24 bumps the revision on a label write, so the flag writes below are guarded by the revision the label write shows.
 		let current = issue;
 		if (hasLabel(issue, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
+		current = await env.guard.work(job, ref, META.handedBack, undefined, cwd, current);
 		if (flagged) current = await env.guard.work(job, ref, META.attention, "ok", cwd, current);
 		if (flagged || marked) await env.guard.work(job, ref, META.attentionMsg, undefined, cwd, current);
 		for (const { to, from } of notices) await clearSlot(job, ref, cwd, to, from);

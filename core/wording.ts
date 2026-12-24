@@ -86,6 +86,7 @@ export const TODO_ADVICE: ToolAdvice = {
 	nextCall: "todo call",
 };
 
+export const handBackQuestionComment = (asked: string) => `Started again after its hand-back. The flag it carried: ${asked}`;
 // The `prException` of a list whose items carry no proof (see `ToolAdvice`). `item`: its name for one; `tick`: how it marks one done.
 export const prException = (item: string, tick: string) => (ref: string) => `Exception: for a regular ${item} where only review or merge remains, first run \`kata meta set ${shellRef(ref)} work.pr_url <url>\` for its PR, then ${tick}; its issue stays open until the PR merges.`;
 
@@ -238,7 +239,7 @@ export type TodoNotice =
 	| { kind: "failed"; ref: string; content: string; ticket: boolean; reason: string }
 	| { kind: "auto-parent"; ref: string; closed: boolean }
 	// A ticket item the mirror left out of Kata: `why` it was not tracked.
-	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held"; successor?: Successor; hint?: string }
+	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held" | "planned"; successor?: Successor; hint?: string }
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
@@ -356,7 +357,7 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
-		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} is held by another actor, teammate or session${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
+		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} ${n.why === "planned" ? "is already a task of this plan" : "is held by another actor, teammate or session"}${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
 		case "finding": return n.report
 			? `Kata: ${n.name} ${n.outcome === "failed" ? "failed and " : n.outcome === "aborted" ? "was aborted and " : ""}reported on ${n.ref}; its finding is ${n.handle}`
 			: `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
@@ -640,6 +641,11 @@ export const doneRefusedLine = (content: string, ref: string, open: string[]) =>
 export const NOTHING_CHANGED = "Nothing was changed.";
 // The report of a done, drop or removal of several items that Kata delayed or refused some of: what closed, then each delay, then each refusal.
 export const closeReport = (verb: "Done" | "Dropped" | "Removed", closed: string[], delayed: string[], refused: string[]) => [...(closed.length ? [`${verb}: ${closed.join(", ")}.`] : []), ...delayed, ...refused].join("\n");
+export const closeFailedLine = (content: string, ref: string, why: string) => `Failed "${content}" (${ref}): ${why}`;
+export const notTriedLine = (contents: string[]) => `Not tried: ${contents.map(c => `"${c}"`).join(", ")}.`;
+export const PLAN_NOT_MADE = "The new plan was not made.";
+// `item`: the todo item whose close was owed, open again unless the ticket is closed.
+export const ticketDroppedLine = (ticket: string, reason: string, closed: boolean, item?: string) => `Kata: the close owed for ${ticket} was dropped because ${reason}. Its done note is on the ticket${closed ? ", which is closed." : item ? `, and "${item}" is open again: mark it done again.` : "."}`;
 export const closeRefusedLine = (content: string, ref: string, why: string) => `Refused "${content}" (${ref}): ${why}`;
 export const ticketDelayedLine = (content: string, ticket: string) => `Done for "${content}": Kata's sibling throttle delayed closing ${ticket}. It remains open, and the plugin retries until the throttle window clears.`;
 export const ticketStaysOpenLine = (content: string, ticket: string, open: string[]) => `Kata: "${content}" is done, but ${ticket} stays open: ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open and not in this todo plan. Close the ticket yourself once ${open.length === 1 ? "it is" : "they are"} done.`;
@@ -707,6 +713,7 @@ export const INIT_NEEDS_LIST = "init needs list (phases with items) or items.";
 export const APPEND_NEEDS_ITEMS = "append needs items.";
 export const notStartedLine = (content: string, why: string) => `"${content}" was not started: ${why.replace(/\.+$/, "")}.`;
 export const nothingStartedLine = (content: string, why: string) => `Nothing was started: "${content}" ${why}.`;
+export const phaseOrderUnsavedLine = (why: string) => `The new phase order was not saved (${why.replace(/\.+$/, "")}), so phase links were not rebuilt; send the list again.`;
 export const blockedFirstLine = (content: string) => `"${content}" is blocked; unblock it first.`;
 export const sentBackLine = (names: string) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
 
@@ -807,7 +814,7 @@ export const listRefusal = (problems: readonly string[], tail: string) => ["Refu
 export const listStays = (agent: string) => ({
 	held: (task: string, held: { ref: string; delegate: string }) => `"${task}" stays pending: its ticket ${held.ref} is held by your ${agent} ${held.delegate}. Once the ${agent} lets go, send the item pending, then in_progress, to start it.`,
 	unstarted: (task: string) => `"${task}" stays pending: your ${agent} had it, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
-	skipped: "The rest of the list was written. Point each item above at an open ticket of yours, drop its ref to make it a plain item, or leave it out.",
+	skipped: (wrote: boolean) => `${wrote ? "The rest of the list was written. " : ""}Point each item above at an open ticket of yours, drop its ref to make it a plain item, or leave it out.`,
 });
 export const listPlanTail = (plan: string) => `The current Kata plan is below. Send it again with your changes applied on top:\n${plan}`;
 export const LIST_BLANK_ITEM = "an item has blank content";

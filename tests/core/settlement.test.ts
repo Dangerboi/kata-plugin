@@ -63,6 +63,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
     dropped: (ref, reason) => { dropped.push([ref, reason]); },
+    ticketDropped: async (_job, ticket, _pending, reason) => { dropped.push([ticket, reason]); },
   });
   return { settlement, held, timers, delays, calls, flagged, dropped, performed, handlers, itemsOpen, closeOrPend,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
@@ -227,6 +228,42 @@ test("the failure count of an owed close survives a restart", async () => {
     await s.settlement.drain(NO_JOB);
   }
   expect(s.flagged).toEqual([{ ref: child, error: refusal }]);
+});
+
+test("a delayed ticket close still backing off when another lands keeps the retry timer", async () => {
+  const first = await create("Early ticket"), second = await create("Late ticket");
+  let refuse = true;
+  const s = build({ fail: args => args[0] === "close" && refuse ? throttled() : undefined });
+  const delay = async (ticket: string) => {
+    await expect(s.settlement.close(NO_JOB, ["close", ticket, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd)).rejects.toThrow();
+    s.settlement.pendTicketClose(ticket, request, cwd);
+  };
+  await delay(first);
+  s.advance(LIMITS.retryMs / 2);
+  await delay(second);
+  refuse = false;
+  s.handlers.ticket = async ticket => { s.performed.push(ticket); await s.settlement.close(NO_JOB, ["close", ticket, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd); };
+  s.advance(LIMITS.retryMs / 2 + 1);
+  s.fire();
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([first]);
+  expect(s.timers.size).toBe(1);
+});
+
+test("a held close that was cancelled starts its failure count over", async () => {
+  const ticket = await create("Held again");
+  const s = build();
+  const refusal = Object.assign(new Error("kata close failed"), { code: "validation" });
+  const hold = async () => s.held.hold(ticket, cwd, { args: ["close", ticket, "--done"], holder: "lead", mark: s.held.markOf((await show(ticket)).issue) });
+  const failing = build({ fail: args => args[0] === "show" ? refusal : undefined });
+  await hold();
+  const fail = async () => { failing.settlement.restore(s.settlement.snapshot()); await failing.settlement.drain(NO_JOB); s.settlement.restore(failing.settlement.snapshot()); };
+  for (let i = 1; i < MAX_FAILURES; i++) await fail();
+  s.held.cancel(ticket);
+  await hold();
+  await fail();
+  expect(failing.flagged).toEqual([]);
+  expect(failing.held.has(ticket)).toBe(true);
 });
 
 // `content_revision` is what tells an edit of the text from a metadata write.

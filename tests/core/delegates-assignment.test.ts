@@ -612,10 +612,28 @@ test("a second delegate on an item takes over the open sub-items the first one m
   const made = await teammates();
   expect(made["Tau a"]).toBe("mate-tau-one");
   const moved = Object.fromEntries(Object.entries(made).map(([title, mate]) => [title, mate === "mate-tau-one" ? "mate-tau-two" : mate]));
+  // A pi child is a process of its own: it holds no record of the first one.
+  a.store.drop("tau-one");
   await a.delegates.apply(a.started("tau-two", "Build the tau widget"));
   expect(await teammates()).toEqual(moved);
   await a.delegates.apply({ type: "exited", id: "tau-two", outcome: "completed" });
   expect(await teammates()).toEqual(made);
+});
+
+test("a rollback releases the item though a sub-item it took over was deleted meanwhile", async () => {
+  const a = lead(); const parent = await a.plan(["Build the rho widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the rho widget");
+  const first = a.delegate("rho-one");
+  await a.delegates.apply(a.started("rho-one", "Build the rho widget"));
+  await first.assignment();
+  expect((await first.todo("init", { items: ["Rho a", "Rho b"] })).failed).toBeUndefined();
+  await a.delegates.apply({ type: "ranTool", id: "rho-one" });
+  await a.delegates.apply({ type: "exited", id: "rho-one", outcome: "completed" });
+  await a.delegates.apply(a.started("rho-two", "Build the rho widget"));
+  await deleteIssue((await childRef(ref, "Rho a")));
+  await a.delegates.apply({ type: "exited", id: "rho-two", outcome: "completed" });
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  expect((await show(await childRef(ref, "Rho b"))).issue.metadata.teammate).toBe("mate-rho-one");
 });
 
 test("a spawn's Kata task line makes a plan item under its phase and binds it; the same run and title make no second item", async () => {

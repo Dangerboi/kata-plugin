@@ -38,9 +38,9 @@ export interface Planner {
 	past(): ReadonlyMap<string, boolean>;
 	// The core's refusal of a change of this session's list (`todo.listRefusal`), run in the batch `job`.
 	refusal(previous: NativePhase[], next: NativePhase[], job: Job): Promise<string | undefined>;
-	// The list items whose start is held, by content (see `applyList`); saved with the lead's entries, so a restart keeps them.
+	// The list items whose start is held, by issue ref (see `applyList`); saved with the lead's entries, so a restart keeps them.
 	readonly holds: ReadonlyMap<string, ListHold>;
-	hold(content: string, state: ListHold | undefined): void;
+	hold(ref: string, state: ListHold | undefined): void;
 }
 
 // What a lead knows of one of its child sessions. `tracked`: the lead has a record of it as a delegate. `assignment` (ref, workspace,
@@ -140,9 +140,9 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		return {
 			id: sessionID,
 			holds: mine,
-			hold(content, state) {
-				if (mine.get(content) === state) return;
-				if (state) mine.set(content, state); else mine.delete(content);
+			hold(ref, state) {
+				if (mine.get(ref) === state) return;
+				if (state) mine.set(ref, state); else mine.delete(ref);
 				saveHolds();
 			},
 			batch: fn => of.todo.batch(ctx, fn),
@@ -169,12 +169,13 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), sessionID),
 		reserve: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, undefined, job)),
 		release: call => core.delegates.release(call),
-		began: (sessionID, spawn) => {
-			// The new run may hand back an item released before it, which is then for the lead to review again.
-			let released = false;
-			for (const items of holds.values()) for (const [content, state] of items) if (state === "released") { items.delete(content); released = true; }
-			if (released) saveHolds();
-			return core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false });
+		async began(sessionID, spawn) {
+			await core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false });
+			// The run may hand its item back again, which is then for the lead to review again: an earlier release of that item ends.
+			const ref = core.delegates.agent(sessionID)?.ref;
+			let ended = false;
+			if (ref) for (const items of holds.values()) ended = items.delete(ref) || ended;
+			if (ended) saveHolds();
 		},
 		async settle() {
 			core.delegates.releaseAll();

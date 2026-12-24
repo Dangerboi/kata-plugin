@@ -8,7 +8,7 @@ import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 import { dshFixture, todos } from "./dsh-fixture";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
-const { cwd, show, commentsOf, binary, qref, wrapper, hosts, startLead, planOf } = dshFixture();
+const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf } = dshFixture();
 
 test("a subagent binds through dsh's catalog, gets its assignment, and is handed back from subagent/end", async () => {
 	const { host, id } = await startLead();
@@ -322,3 +322,27 @@ test("a child that ran a tool before the lead's exit gets its assignment again w
 	await second.continueChild(first.id, childId!);
 	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
 }, 60_000);
+
+test("an item a subagent handed back with a question stays unstarted until the list sends it pending first, also across another spawn", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"], ["Other work", "pending"]));
+	const ref = qref((await planOf(id)).children.find((c: any) => c.title === "Count the files"));
+	const { childId } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name: "counter" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "ls" });
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which folder do you mean?", "--json"]);
+	await host.endSubagent(id, childId!, "completed", "Asked.");
+	await host.turnStopping(id);
+	const list = (status: string) => todos(["Count the files", status], ["Other work", "pending"]);
+	expect((await host.callTool(id, "todo_write", list("in_progress"))).text).toContain("the hand-back is for you to review");
+	expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe("Which folder do you mean?");
+	await host.callTool(id, "todo_write", list("pending"));
+	// A spawn on another item leaves the release in place.
+	await host.spawnSubagent(id, { prompt: "Plan item Other work: report.", description: "Other work", name: "other" });
+	// The spawn started the other item, which cannot go back to pending.
+	const started = await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"], ["Other work", "in_progress"]));
+	expect(started.denied).toBeUndefined();
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+	expect((await commentsOf(ref)).join("\n")).toContain("Which folder do you mean?");
+});

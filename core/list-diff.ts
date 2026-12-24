@@ -3,7 +3,7 @@ import { proofProblem, citedClose, docbankSelector, parkedPr, waitingOnReviewRea
 import { isStructuredRef } from "./refs";
 import { messageOf } from "./platform";
 import { OPEN, type Status } from "./status";
-import { EMPTY_DOCBANK, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
+import { delegatedDoneLine, delegatedTicketLine, EMPTY_DOCBANK, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -59,8 +59,12 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	};
 	const cancel = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
 		if (!item.reason?.trim()) { problems.push(listCancelNeedsReason(item.content)); return; }
-		try { citedClose(item.evidence); }
+		let cited: ReturnType<typeof citedClose>;
+		try { cited = citedClose(item.evidence); }
 		catch (error) { problems.push(`"${item.content}": ${messageOf(error)}`); return; }
+		// A ticket item's drop only comments on its ticket, so a close reason it cites cannot take effect.
+		const ticket = itemTicket(item.content);
+		if (cited && ticket) { problems.push(`"${item.content}": ${ticketDropCitedLine(ticket.ref, cited, cited.ref)}`); return; }
 		for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
 	};
 	// The PR a blocked item's evidence cites; false: its `pr:` entries are malformed, which is a problem of the list.
@@ -160,6 +164,17 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner || t.waits) continue;
 		reported.add(t.content);
 		problems.push(listItemMissing(t.content, accepted.has(t.content)));
+	}
+
+	// What the core would refuse part way through: a change of a task a subagent holds. A ticket item's start stays pending instead (see `applyList`).
+	for (const op of [...closes, ...unblocks, ...blocks, ...starts]) {
+		if (op.op === "append") continue;
+		const task = plan.find(t => t.delegated && (t.ref === op.task || t.content === op.task));
+		if (!task) continue;
+		const ticket = itemTicket(task.content);
+		if (ticket && op.op === "start") continue;
+		const problem = ticket ? delegatedTicketLine(task.content, ticket.ref) : delegatedDoneLine(task.content, task.ref!);
+		if (!problems.includes(problem)) problems.push(problem);
 	}
 
 	if (problems.length) {

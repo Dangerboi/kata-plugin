@@ -30,7 +30,7 @@ export const WORDING: ToolWording = {
 	// Injected once per conversation, to the lead only: a subagent's own task.md is not mirrored.
 	todoRules: lead => listRules({
 		list: "task.md checklist", item: "task", done: "done", tick: "mark its task.md item [x]",
-		hold: "leave the task and its issue open",
+		hold: "leave the task and its issue open", holdNote: lead => lead ? " With work.pr_url set, a regular task may be ticked; it stays open until the PR merges; close it then." : "",
 		drop: `Remove an item from task.md only once its issue is closed: run \`${wontfixCommand("<ref>")}\` for one you drop; a ticket item only gets a comment.`,
 		parent: `before the first task.md, run \`kata claim <ref>\` (${CLAIM_SHAPE}) for`,
 		delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" }),
