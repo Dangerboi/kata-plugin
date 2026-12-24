@@ -63,8 +63,8 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		try { cited = citedClose(item.evidence); }
 		catch (error) { problems.push(`"${item.content}": ${messageOf(error)}`); return; }
 		// A ticket item's drop only comments on its ticket, so a close reason it cites cannot take effect.
-		const ticket = itemTicket(item.content);
-		if (cited && ticket) { problems.push(`"${item.content}": ${ticketDropCitedLine(ticket.ref, cited, cited.ref)}`); return; }
+		const ticket = copies.find(t => t.ticket);
+		if (cited && ticket) { problems.push(`"${item.content}": ${ticketDropCitedLine(ticket.ref!, cited, cited.ref)}`); return; }
 		for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
 	};
 	// The PR a blocked item's evidence cites; false: its `pr:` entries are malformed, which is a problem of the list.
@@ -171,9 +171,8 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (op.op === "append") continue;
 		const task = plan.find(t => t.delegated && (t.ref === op.task || t.content === op.task));
 		if (!task) continue;
-		const ticket = itemTicket(task.content);
-		if (ticket && op.op === "start") continue;
-		const problem = ticket ? delegatedTicketLine(task.content, ticket.ref) : delegatedDoneLine(task.content, task.ref!);
+		if (task.ticket && op.op === "start") continue;
+		const problem = task.ticket ? delegatedTicketLine(task.content, task.ref!) : delegatedDoneLine(task.content, task.ref!);
 		if (!problems.includes(problem)) problems.push(problem);
 	}
 

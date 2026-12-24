@@ -277,7 +277,7 @@ describe("what the plan already shows is refused before the first write", () => 
 	});
 	test("a ticket item cancelled with a close reason", () => {
 		const content = "p#abcd: ship it";
-		refusedWith(refusal([{ content, status: "pending", ref: "p#abcd" }], [{ content, status: "cancelled", reason: "why", evidence: ["superseded-by:p#efgh"] }]).problems, content, "p#abcd");
+		refusedWith(refusal([{ content, status: "pending", ref: "p#abcd", ticket: true }], [{ content, status: "cancelled", reason: "why", evidence: ["superseded-by:p#efgh"] }]).problems, content, "p#abcd");
 	});
 });
 

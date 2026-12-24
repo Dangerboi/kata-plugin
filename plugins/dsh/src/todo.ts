@@ -99,7 +99,7 @@ function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListIte
 	const groups = groupsOf(plan);
 	return items.map(item => {
 		const group = groups.get(item.content), task = group && representative(group);
-		if (item.status === "completed" && task && OPEN.has(task.status) && !itemTicket(item.content)) {
+		if (item.status === "completed" && task && OPEN.has(task.status) && !task.ticket) {
 			if (parked(task)) return { content: item.content, status: "pending" };
 			if (task.prUrl) return { content: item.content, status: "completed", onPr: true };
 		}
