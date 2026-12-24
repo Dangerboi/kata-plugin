@@ -29,7 +29,7 @@ export KATA_TEAMMATE=<name>   # optional; replies to the lead's comments go to <
 | Claude Code | Follows the stream live and carries the inbox in each prompt, whatever the `contract` option says | Reads at spawn, then on its tool results (not `todo`) ([Claude Code](../reference/claude-code.md#live-inbox)) |
 | OpenCode | Kata's hook supplies the lead's inbox | None: the plugin gives a delegate no inbox |
 | Codex | Reads at session start and each prompt, and on tool results every `KATA_INBOX_POLL_SECONDS` ([Codex](../reference/codex.md)) | Reads when it starts, then on its `Bash`, `apply_patch` and Kata MCP results every `KATA_INBOX_POLL_SECONDS` |
-| dsh | Follows the stream live and carries the inbox at each step ([dsh](../reference/dsh.md)) | None: the plugin gives a subagent no inbox |
+| dsh | Follows the stream live, and a step carries the inbox when it changed ([dsh](../reference/dsh.md)) | None: the plugin gives a subagent no inbox |
 | Antigravity | The plugin injects the inbox at each model invocation ([Antigravity](../reference/antigravity.md#prompts-and-stops)) | Its assignment and inbox are injected the same way, at its own invocations |
 | Hermes | Reads at each prompt and on its tool results every `KATA_INBOX_POLL_SECONDS` ([Hermes](../reference/hermes.md#subagents)) | Reads at its prompt and on its tool results every `KATA_INBOX_POLL_SECONDS` |
 

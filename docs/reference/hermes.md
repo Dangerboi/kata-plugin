@@ -65,7 +65,7 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 |  | shared | none | `KATA_TEAMMATE` | — | Optional lead teammate. |
 |  | shared | none | `KATA_AUTHOR` | — | Existing actor. |
 |  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
-|  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract the plugin supplies. Empty: Kata's built-in contract. Read only when the plugin gives the contract: without Kata's contract hook, when Hermes runs outside a Kata workspace, or after a context compression. |
+|  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract the plugin supplies. Empty: Kata's built-in contract, which is also used, and reported by `/kata status`, when the file does not exist. Read only when the plugin gives the contract: without Kata's contract hook, when Hermes runs outside a Kata workspace, or after a context compression. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on Hermes: the plugin puts no labels on its AgentsView sessions. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
@@ -98,7 +98,8 @@ The lead's `todo_list` is its plan. Each item is a plan task under one plan pare
 `pre_tool_call` checks a write against Kata before Hermes runs it, and refuses (Hermes's `block`, whose message the model reads as the result):
 
 - `completed` on an item whose issue is still open: close it with `kata close` first, or, when only review or merge of its PR remains, record the PR with `kata meta set <ref> work.pr_url <url>` and mark the item completed (the issue stays open until the merge);
-- a write that leaves out an item still open in Kata (one [somebody else holds](closing-rules.md) may be left out): keep it, or mark it `cancelled`, which closes its issue as wontfix (a ticket item only gets a comment);
+- a write that leaves out an item still open in Kata (one [somebody else holds](closing-rules.md), or one that waits on a PR, may be left out and stays open): keep it, or mark it `cancelled`, which closes its issue as wontfix (a ticket item only gets a comment);
+- a write that cancels or leaves out an item a subagent works: keep it until the subagent finishes;
 - subtasks under an open task, which would turn it into a heading and close its issue;
 - an item added as `completed`.
 
