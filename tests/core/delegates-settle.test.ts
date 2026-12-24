@@ -558,6 +558,24 @@ for (const [key, value, tail] of [
   expect(await metadata()).toMatchObject(asked);
 });
 
+test("a follow-up that runs on across a restart takes off the flag its earlier run set", async () => {
+  const text = "Build the reloaded-flag widget", name = "reloaded";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  await a.delegate(name).route(`kata meta set ${ref} work.attention needs-human`);
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  // The exit is saved, and nothing settles it before the process ends.
+  fault.unreachable = () => true;
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+  fault.unreachable = undefined;
+  const b = await resume(a, { live: [name] });
+  await b.core.session.settle(b.ctx);
+  await b.delegates.apply({ type: "ranTool", id: name });
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
+});
+
 test("a question asked while the follow-up's wake is still queued stands", async () => {
   const text = "Build the early-flag widget", name = "early";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);

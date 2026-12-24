@@ -9169,6 +9169,7 @@ ${newer}` : cut(r.held);
           env.store.put({ ...r, text: "" });
       for (const end of replays) {
         const r = env.store.get(end.id);
+        beginsRun(r);
         track(waking, r, env.serial(async (job) => {
           if (FINAL.has(r.state) || r.exited)
             await wake(job, startedOf(r, ""), r);
@@ -9189,6 +9190,7 @@ ${newer}` : cut(r.held);
             env.store.put(r);
           if (!r.exited || idleTeammate(r))
             continue;
+          beginsRun(r);
           track(waking, r, env.serial(async (job) => {
             if (!FINAL.has(r.state))
               await env.plan.drain(job);

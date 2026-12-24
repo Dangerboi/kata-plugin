@@ -1182,7 +1182,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unmark(job: Job, r: DelegateRecord) {
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
-			// As it was when the run's first tool was noted: a flag set while this waited its turn counts as set since.
+			// Only a flag an earlier run left is taken off: one set since this run began stays.
 			const left = r.leftFlag?.since ? undefined : r.leftFlag;
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
 			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue, left);
@@ -2123,6 +2123,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			for (const r of lost) if (replayed.has(r.id) && !FINAL.has(r.state)) env.store.put({ ...r, text: "" });
 			for (const end of replays) {
 				const r = env.store.get(end.id)!;
+				beginsRun(r);
 				void track(waking, r, env.serial(async job => {
 					// An exit the record holds is an earlier run's: it is taken back, or a finished record woken, as for the run that ended.
 					if (FINAL.has(r.state) || r.exited) await wake(job, startedOf(r, ""), r);
@@ -2140,6 +2141,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const r = FINAL.has(saved.state) ? env.store.get(saved.id) as DelegateRecord : back(saved);
 				if (!FINAL.has(r.state)) env.store.put(r);
 				if (!r.exited || idleTeammate(r)) continue;
+				beginsRun(r);
 				void track(waking, r, env.serial(async job => {
 					if (!FINAL.has(r.state)) await env.plan.drain(job);
 					await wake(job, startedOf(r, ""), r);
