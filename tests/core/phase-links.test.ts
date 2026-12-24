@@ -412,6 +412,7 @@ test("the record holds uids, and a crash between it and the link is told apart f
   await ok(a, "init", reordered);
   expect(await blockers("Crash a")).toEqual(await refs("Crash b"));
   expect(await blockers("Crash b")).toEqual([]);
+  await ok(a, "init", reordered);
   await kata(["edit", (await refs("Crash a"))[0]!, "--remove-blocked-by", (await refs("Crash b"))[0]!, "--json"]);
   await ok(a, "init", reordered);
   expect(await blockers("Crash a")).toEqual([]);
@@ -476,4 +477,72 @@ test("a delegate's marker item has a link record", async () => {
   await ok(a, "init", { items: ["Marker base"] });
   await a.core.delegates.apply(a.started("marker-scout", "Kata task: Marker made item"));
   expect(await recordOf("Marker made item")).toBe("none");
+});
+
+test("a rebuild cut off between two link edits is finished, though the first one moved every revision", async () => {
+  const a = lead();
+  await ok(a, "init", phases(["A", ["Cutoff a"]], ["B", ["Cutoff b"]], ["C", ["Cutoff c"]]));
+  const reordered = phases(["B", ["Cutoff b"]], ["A", ["Cutoff a"]], ["C", ["Cutoff c"]]);
+  let edits = 0;
+  fault.failing = args => args[0] === "edit" && ++edits === 2;
+  await ok(a, "init", reordered);
+  fault.failing = undefined;
+  await ok(a, "init", reordered);
+  expect(await blockers("Cutoff a")).toEqual(await refs("Cutoff b"));
+  expect(await blockers("Cutoff b")).toEqual([]);
+  expect(await blockers("Cutoff c")).toEqual(await refs("Cutoff a"));
+});
+
+test("a task left waiting on a PR stays out of later rebuilds, though the new plan repeats its phase", async () => {
+  const a = lead();
+  await ok(a, "init", phases(["Build", ["Left x"]]));
+  await ok(a, "block", { task: "Left x", evidence: ["pr:https://github.com/o/r/pull/2"] });
+  await ok(a, "init", phases(["Design", ["Left y"]], ["Build", ["Left z"]]));
+  await ok(a, "append", { phase: "Build", items: ["Left z2"] });
+  expect(await blockers("Left x")).toEqual([]);
+  expect(await blockers("Left z2")).toEqual(await refs("Left y"));
+});
+
+test("a removed link stays noted while its blocker's close is only owed", async () => {
+  const a = lead();
+  await ok(a, "init", phases(["A", ["Noted a"]], ["B", ["Noted b"]]));
+  await kata(["edit", (await refs("Noted b"))[0]!, "--remove-blocked-by", (await refs("Noted a"))[0]!, "--json"]);
+  await ok(a, "append", { phase: "B", items: ["Noted b2"] });
+  fault.throttled = args => args[0] === "close";
+  await call(a, "drop", { task: "Noted a" });
+  await ok(a, "append", { phase: "B", items: ["Noted b3"] });
+  expect(await recordOf("Noted b")).toContain(`-${await uidOf("Noted a")}`);
+});
+
+test("a ticket the plugin closed and somebody reopened holds the task that waits on it", async () => {
+  const ticket = await ticketRef("Reopened gate");
+  const a = lead();
+  await ok(a, "init", { items: [`${ticket}: reopened step`] });
+  await ok(a, "append", { items: ["Gate before", "Gate after"] });
+  await kata(["edit", (await refs("Gate after"))[0]!, "--blocked-by", ticket, "--json"]);
+  await done(a, ticket);
+  await ok(a, "rm", { task: ticket });
+  await kata(["reopen", ticket, "--json"]);
+  await done(a, "Gate before");
+  expect(await statusKey("Gate after")).toBe("pending");
+});
+
+test("a mirrored list whose new order could not be saved is rebuilt when it is sent again", async () => {
+  const { core, ctx } = native();
+  await core.todo.mirror(ctx, list(["A", { "Resent a": "pending" }], ["B", { "Resent b": "pending" }]));
+  const swapped = list(["B", { "Resent b": "pending" }], ["A", { "Resent a": "pending" }]);
+  fault.failing = args => args[0] === "meta" && args.includes("todo.phases");
+  await core.todo.mirror(ctx, swapped);
+  fault.failing = undefined;
+  await core.todo.mirror(ctx, swapped);
+  expect(await blockers("Resent a")).toEqual(await refs("Resent b"));
+});
+
+test("several items of one mirrored pass rebuild the links once", async () => {
+  const { core, ctx } = native();
+  await core.todo.mirror(ctx, list(["A", { "Once a": "pending" }], ["B", { "Once b1": "pending", "Once b2": "pending" }]));
+  const calls = recordCalls();
+  await core.todo.mirror(ctx, list(["A", { "Once a": "pending", "Once a2": "pending", "Once a3": "pending" }], ["B", { "Once b1": "pending", "Once b2": "pending" }]));
+  expect(calls.filter(c => c[0] === "meta" && c.includes("todo.blocked_by"))).toHaveLength(2);
+  expect(await blockers("Once b2")).toEqual(await refs("Once a", "Once a2", "Once a3"));
 });

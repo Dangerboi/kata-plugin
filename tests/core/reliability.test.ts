@@ -1337,3 +1337,36 @@ test("a delayed ticket done that lands starts the next task", async () => {
   expect((await issueOf(`reliability-test#${ticket}`)).status).toBe("closed");
   expect(tasksOf(view!).find(t => t.content === "After it")!.status).toBe("in_progress");
 });
+
+on028("a dropped ticket close whose comment landed unanswered still opens the item again", async () => {
+  const ticket = await issue("Unanswered done comment");
+  const closes = throttled();
+  let lost = true;
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] === "comment" && lost && args.some(arg => arg.startsWith("Todo item done"))) { lost = false; await run(args); return internalFailure("no answer"); }
+    return closes.before(args);
+  } });
+  const item = `reliability-test#${ticket}: finish it`, ref = `reliability-test#${ticket}`;
+  await init(a, [item]);
+  await a.call({ ...done, task: item });
+  await kata(["edit", ref, "--body", "The requirement changed.", "--json"]);
+  await a.call({ op: "view" });
+  const told = await a.call({ op: "view" });
+  expect(tasksOf(told).map(t => t.status)).toEqual(["pending"]);
+  expect(((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Todo item done"))).toHaveLength(1);
+});
+
+test("a step added to a ticket whose close is owed leaves the done step done, and its own done closes the ticket", async () => {
+  const ticket = await issue("Step added late");
+  const closes = throttled();
+  const a = app({ before: closes.before });
+  const first = `reliability-test#${ticket}: first step`, second = `reliability-test#${ticket}: second step`, ref = `reliability-test#${ticket}`;
+  await init(a, [first]);
+  await a.call({ ...done, task: first });
+  const added = await a.call({ op: "append", items: [second] });
+  expect(added.text).toContain("closes with its last open item");
+  expect(tasksOf(added).map(t => t.status)).toEqual(["completed", "pending"]);
+  closes.release();
+  expect((await a.call({ ...done, task: second })).failed).toBeUndefined();
+  expect((await issueOf(ref)).status).toBe("closed");
+});

@@ -70,6 +70,16 @@ test("the rest is said to be written only when something was and nothing failed"
   expect(failing.ok === false && failing.message).not.toContain("REST WRITTEN");
 });
 
+test("a handed-back ticket with two items is released by either title sent pending", async () => {
+  const rows = [{ content: "A", status: "pending", ref: "demo#t", handedBack: true }, { content: "B", status: "completed", ref: "demo#t" }];
+  const two = { ...result("plain"), view: { phases: [{ name: "Plan", tasks: rows }] } } as unknown as TodoResult;
+  const p = planner([]);
+  const items = (a: string) => [{ content: "A", status: a }, { content: "B", status: "completed" }];
+  await applyList(write({ planner: p, items: items("pending"), result: two, ops: [] }));
+  await applyList(write({ planner: p, items: items("in_progress"), result: two, ops: start }));
+  expect(p.calls).toContain("start");
+});
+
 test("a hold is its issue's: it ends once the issue leaves the plan, so a new item of that title starts", async () => {
   const p = planner([]);
   await applyList(write({ planner: p, result: handedBack, ops: start }));

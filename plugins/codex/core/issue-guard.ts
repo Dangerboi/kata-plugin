@@ -246,7 +246,11 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	async function markReview(job: Job, task: Reviewed, on: boolean, cwd: string, revision?: number): Promise<void> {
-		if (!on) await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision });
+		if (!on) {
+			const issue = await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision });
+			// The hand-back's mark goes wherever its label does.
+			if (issue.metadata?.[META.handedBack] !== undefined) await kata.run(job, ["meta", "unset", task.ref, META.handedBack], cwd);
+		}
 		await kata.run(job, reviewLabelArgs(task.ref, on), cwd);
 		task.review = on;
 	}

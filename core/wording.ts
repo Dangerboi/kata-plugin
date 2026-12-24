@@ -86,7 +86,7 @@ export const TODO_ADVICE: ToolAdvice = {
 	nextCall: "todo call",
 };
 
-export const handBackQuestionComment = (asked: string) => `Started again after its hand-back. The flag it carried: ${asked}`;
+export const handBackQuestionComment = (asked: string) => `The flag this handed-back item carried before the lead took it up: ${asked}`;
 // The `prException` of a list whose items carry no proof (see `ToolAdvice`). `item`: its name for one; `tick`: how it marks one done.
 export const prException = (item: string, tick: string) => (ref: string) => `Exception: for a regular ${item} where only review or merge remains, first run \`kata meta set ${shellRef(ref)} work.pr_url <url>\` for its PR, then ${tick}; its issue stays open until the PR merges.`;
 
@@ -644,8 +644,8 @@ export const closeReport = (verb: "Done" | "Dropped" | "Removed", closed: string
 export const closeFailedLine = (content: string, ref: string, why: string) => `Failed "${content}" (${ref}): ${why}`;
 export const notTriedLine = (contents: string[]) => `Not tried: ${contents.map(c => `"${c}"`).join(", ")}.`;
 export const PLAN_NOT_MADE = "The new plan was not made.";
-// `item`: the todo item whose close was owed, open again unless the ticket is closed.
-export const ticketDroppedLine = (ticket: string, reason: string, closed: boolean, item?: string) => `Kata: the close owed for ${ticket} was dropped because ${reason}. Its done note is on the ticket${closed ? ", which is closed." : item ? `, and "${item}" is open again: mark it done again.` : "."}`;
+// `item`: the todo item whose close was owed. It is open again unless the ticket is closed or `waits` on another of its items.
+export const ticketDroppedLine = (ticket: string, reason: string, closed: boolean, item?: string, waits?: boolean) => `Kata: the close owed for ${ticket} was dropped because ${reason}. Its done note is on the ticket${closed ? ", which is closed." : waits ? ", which closes with its last open item." : item ? `, and "${item}" is open again: mark it done again.` : "."}`;
 export const closeRefusedLine = (content: string, ref: string, why: string) => `Refused "${content}" (${ref}): ${why}`;
 export const ticketDelayedLine = (content: string, ticket: string) => `Done for "${content}": Kata's sibling throttle delayed closing ${ticket}. It remains open, and the plugin retries until the throttle window clears.`;
 export const ticketStaysOpenLine = (content: string, ticket: string, open: string[]) => `Kata: "${content}" is done, but ${ticket} stays open: ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open and not in this todo plan. Close the ticket yourself once ${open.length === 1 ? "it is" : "they are"} done.`;

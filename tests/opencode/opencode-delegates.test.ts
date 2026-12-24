@@ -28,7 +28,7 @@ const fixture = openCodeKata("opencode-delegates");
 const mcp = kataMcp(fixture);
 const {
 	show, qref, startLead, restart, parentOf, ticketRef, itemsOf, labelsOf, commentsOf, closeAs,
-	kataCalls, holdCalls, releaseCalls, kataDown,
+	kata, kataCalls, holdCalls, releaseCalls, kataDown,
 } = fixture;
 
 async function item(id: string, title: string): Promise<any> {
@@ -689,6 +689,22 @@ test("a plain item a subagent handed back stays unstarted after a resent in_prog
 	const again = await restart(restarted);
 	expect((await write(again, id, working)).status).not.toBe("error");
 	expect(statusOf(await item(id, "Implement parser module"))).toBe("in_progress");
+});
+
+test("a block on a handed-back item keeps the subagent's question in a comment before writing its reason", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const running = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	await host.context(running.child.id);
+	await useTool(host, running.child);
+	const ref = qref(await item(id, "Implement parser module"));
+	await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Which grammar do you mean?", "--json"]);
+	await finish(host, running.child, async () => "Asked.");
+	await eventually(async () => (await item(id, "Implement parser module")).metadata["opencode.subagent_id"], undefined);
+	await write(host, id, todos({ content: "Implement parser module", status: "in_progress", blocker: "waiting on the spec" }));
+	expect((await item(id, "Implement parser module")).metadata["work.attention_msg"]).toBe("waiting on the spec");
+	expect((await commentsOf(ref)).join("\n")).toContain("Which grammar do you mean?");
 });
 
 test("a spawn that would delegate a ticket other open items name is told the way out in todowrite's words", async () => {

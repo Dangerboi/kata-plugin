@@ -185,19 +185,20 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
 	function halt() { halted = true; clearTimer(); }
 
-	// Counts a failed attempt of an owed close, on `record` when the close keeps its own count (a held one: a new hold starts over). True once given up.
-	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void, record?: HeldClose): Promise<boolean> {
+	// Counts a failed attempt of an owed close, on `record` when the close keeps its own count (a held one: a new hold starts over).
+	// The last one gives it up: a `drop` that throws leaves the close owed and its count, so the next failure drops it again.
+	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void | Promise<void>, record?: HeldClose) {
 		debug(error);
-		if (isUnusable(error)) return false;
+		if (isUnusable(error)) return;
 		const count = ((record ? record.failures : failures.get(key)) ?? 0) + 1;
 		if (count < MAX_FAILURES) {
 			if (record) record.failures = count; else failures.set(key, count);
-			return false;
+			return;
 		}
+		try { await drop(); }
+		catch (dropError) { debug(dropError); return; }
 		failures.delete(key);
-		drop();
 		await deps.flag(job, ref, cwd, error).catch(debug);
-		return true;
 	}
 
 	function forgetTicket(ticket: string) {
@@ -229,7 +230,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			} catch (error) {
 				// A throttled close was pended anew by `performTask`: it is not a failure.
 				if (retries.get(ref) !== pending) { if (pending.parent) refusedParents.add(pending.parent); continue; }
-				await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => retries.delete(ref));
+				await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => { retries.delete(ref); });
 			}
 		}
 	}
@@ -255,7 +256,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
 				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
-				if (await failed(job, ticketKey(ticket), ticket, pending.cwd, error, () => pendingCloses.delete(ticket))) await deps.ticketDropped(job, ticket, pending, "Kata kept refusing it").catch(debug);
+				await failed(job, ticketKey(ticket), ticket, pending.cwd, error, async () => {
+					await deps.ticketDropped(job, ticket, pending, "Kata kept refusing it");
+					forgetTicket(ticket);
+				});
 			}
 		}
 	}
@@ -278,7 +282,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				throttled.delete(ref);
 			} catch (error) {
 				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
-				await failed(job, ref, ref, held.cwd, error, () => deps.held.cancel(ref), held);
+				await failed(job, ref, ref, held.cwd, error, () => { deps.held.cancel(ref); }, held);
 			}
 		}
 	}

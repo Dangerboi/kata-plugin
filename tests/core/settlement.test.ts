@@ -34,7 +34,8 @@ const expectArmedFor = (delay: number | undefined, due: number) => { expect(dela
 function build(options: { fail?: (args: string[]) => Error | undefined; running?: () => boolean } = {}) {
   let now = 1_000_000, due = 0;
   const timers = new Set<() => void>(), delays: number[] = [], calls: string[][] = [], flagged: { ref: string; error: unknown }[] = [], performed: string[] = [], itemsOpen = new Set<string>(), dropped: [string, string][] = [];
-  const handlers: { task: (pending: TaskClose) => Promise<void>; ticket: (ticket: string) => Promise<void> } = {
+  const handlers: { task: (pending: TaskClose) => Promise<void>; ticket: (ticket: string) => Promise<void>; ticketDropped: (ticket: string, reason: string) => Promise<void> } = {
+    ticketDropped: async (ticket, reason) => { dropped.push([ticket, reason]); },
     task: async pending => { performed.push(pending.task.ref); await closeDone(pending.task.ref); },
     ticket: async ticket => { performed.push(ticket); await closeDone(ticket); },
   };
@@ -63,7 +64,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
     dropped: (ref, reason) => { dropped.push([ref, reason]); },
-    ticketDropped: async (_job, ticket, _pending, reason) => { dropped.push([ticket, reason]); },
+    ticketDropped: (_job, ticket, _pending, reason) => handlers.ticketDropped(ticket, reason),
   });
   return { settlement, held, timers, delays, calls, flagged, dropped, performed, handlers, itemsOpen, closeOrPend,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
@@ -264,6 +265,23 @@ test("a held close that was cancelled starts its failure count over", async () =
   await fail();
   expect(failing.flagged).toEqual([]);
   expect(failing.held.has(ticket)).toBe(true);
+});
+
+test("a ticket close given up on stays owed until its done comment is posted", async () => {
+  const ticket = await create("Unposted give-up");
+  const s = build();
+  let down = true;
+  s.handlers.ticket = async () => { throw Object.assign(new Error("kata close failed"), { code: "validation" }); };
+  s.handlers.ticketDropped = async (ref, reason) => { if (down) throw new Error("comment failed"); s.dropped.push([ref, reason]); };
+  s.settlement.pendTicketClose(ticket, request, cwd);
+  for (let i = 0; i < MAX_FAILURES; i++) await s.settlement.drain(NO_JOB);
+  expect(s.settlement.owesClose()).toBe(true);
+  expect(s.flagged).toEqual([]);
+  down = false;
+  await s.settlement.drain(NO_JOB);
+  expect(s.dropped).toEqual([[ticket, "Kata kept refusing it"]]);
+  expect(s.settlement.owesClose()).toBe(false);
+  expect(s.flagged.map(f => f.ref)).toEqual([ticket]);
 });
 
 // `content_revision` is what tells an edit of the text from a metadata write.

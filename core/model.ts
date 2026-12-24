@@ -98,8 +98,8 @@ export type KataShow = { issue: KataIssue; parent?: { qualified_id?: string }; l
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // `teammateOf` spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s.
-// `links`, on a plan task: the phase blockers the plugin linked, by issue uid, which a project rename or a move does not change (see `settledLinks`). `phases`, on the plan parent: the phase order last submitted.
-export const META = { links: "todo.blocked_by", phases: "todo.phases", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
+// `links`, on a plan task: the phase blockers the plugin linked, by issue uid, which a project rename or a move does not change (see `settledLinks`). `phases`, on the plan parent: the phase order last submitted. `leftOut`, there too: the uids of open tasks the submitted plan does not hold.
+export const META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prWait: "todo.pr_wait", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
@@ -161,23 +161,20 @@ export function parkedPr(evidence?: readonly string[]): string | undefined {
 export const waitsOnPr = (t: Pick<Task, "waiting" | "status" | "pr">): boolean => !!t.waiting || (t.status === "blocked" && !!t.pr);
 
 // The plugin's record of the phase links of an issue, read against the blockers Kata shows; a link outside it is someone else's.
-// Comma-separated, `none` for none: `<uid>` was linked; `+<uid>@<rev>` was about to be added, and `~<uid>@<rev>` removed, by the write that followed the record,
-// `rev` being the revision the record left the issue at, so an issue still at it never got that write; `-<uid>` is a link a person removed.
+// Comma-separated, `none` for none: `<uid>` is linked; `+<uid>` is to be added and `~<uid>` to be removed by the write that follows the record, and stays so
+// until a rebuild sees the result; `-<uid>` is a link a person removed, which only a `<uid>` gone missing shows.
 // Undefined: the issue was made without a record.
-export function settledLinks(issue: Pick<KataIssue, "metadata" | "blocked_by" | "revision"> | undefined): { ours: string[]; removed: string[]; noted: string[] } | undefined {
+export function settledLinks(issue: Pick<KataIssue, "metadata" | "blocked_by"> | undefined): { ours: string[]; removed: string[]; stored: string[] } | undefined {
 	const value = issue?.metadata?.[META.links];
 	if (typeof value !== "string") return undefined;
 	const present = new Set(issue!.blocked_by?.map(b => b.uid));
-	const ours: string[] = [], removed: string[] = [], noted: string[] = [];
-	for (const entry of value.split(",")) {
-		const [, mark, uid, at] = /^([+~-]?)([^@]+)(?:@(\d+))?$/.exec(entry) ?? [];
-		if (!uid || uid === "none") continue;
-		if (mark === "-") noted.push(uid);
-		const untouched = Number(at) === issue!.revision;
-		if (present.has(uid)) { if (mark === "" || mark === "+" || (mark === "~" && untouched)) ours.push(uid); }
-		else if (mark === "-" || mark === "" || (mark === "+" && !untouched)) removed.push(uid);
+	const ours: string[] = [], removed: string[] = [], stored = value.split(",").filter(entry => entry && entry !== "none");
+	for (const entry of stored) {
+		const [, mark, uid] = /^([+~-]?)(.+)$/.exec(entry)!;
+		if (present.has(uid!)) { if (mark !== "-") ours.push(uid!); }
+		else if (mark === "" || mark === "-") removed.push(uid!);
 	}
-	return { ours, removed, noted };
+	return { ours, removed, stored };
 }
 export function savedPhases(value: unknown): string[] {
 	try {

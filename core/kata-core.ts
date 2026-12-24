@@ -680,6 +680,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	let loaded: KataIssue[] = [];
 	// The phase order the parent of `loaded` saves.
 	let loadedPhases: string[] = [];
+	// The open tasks that parent says the submitted plan does not hold: no phase link is made to or from them.
+	let loadedLeftOut: string[] = [];
+	// Tickets the plugin closed after the plan's rows were last read, which may still show them open.
+	const closedSinceLoad = new Set<string>();
+	// A mirrored pass rebuilds the phase links once, at its end: while it holds them, `relink` only notes that one is due.
+	let heldLinks: { due: boolean } | undefined;
 	const windowKey = (task: Task) => task.ticket ? `${task.ticket}\n${task.content}` : task.ref || task.content;
 	const noteAppeared = () => touched.seen.appear(state.plan.tasks.map(windowKey));
 	const markPlanRead = () => { if (state.bound) state.planRead = true; };
@@ -704,6 +710,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const children = shown.children ?? [];
 			loaded = children;
 			loadedPhases = savedPhases(shown.issue.metadata?.[META.phases]);
+			loadedLeftOut = savedPhases(shown.issue.metadata?.[META.leftOut]);
+			closedSinceLoad.clear();
 			await learnActor(job, cwd, state.plan.parent!, children);
 			const done = new Set<string>();
 			const followed = await followTickets(job, cwd, children, done);
@@ -1387,7 +1395,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [], since = 0, order = loadedPhases }: NewTask): Promise<KataIssue | undefined> {
 		refuseUnread([[content, itemRead(job, content)]]);
 		const parent = state.plan.parent;
-		const due = blockersFor(phase, pool.filter(t => !settlement.owesRemoval(t.ref)), order), blockers = due.map(t => t.ref);
+		const due = blockersFor(phase, pool.filter(t => !settlement.owesRemoval(t.ref) && !loadedLeftOut.includes(t.uid!)), order), blockers = due.map(t => t.ref);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || tickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
@@ -1458,6 +1466,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (alike.length) tellLead(`lookalike:${ref}:${alike.map(a => a.ref).join(",")}`, lookalikeLine({ ref, content }, alike));
 	}
 
+	// The lead's write replaces or clears the flag of a handed-back item: what the subagent asked is kept in a comment first.
+	async function keepQuestion(job: Job, ref: string, issue: KataIssue, cwd: string): Promise<void> {
+		const asked = issue.metadata?.[META.attentionMsg];
+		if (issue.metadata?.[META.handedBack] === undefined || typeof asked !== "string" || !asked || isPluginAttention(asked)) return;
+		await kata.run(job, ["comment", ref, "--idempotency-key", `${namespace}-handback-question:${digest(ref, asked)}`, "--body", handBackQuestionComment(asked)], cwd);
+	}
+
 	async function mark(job: Job, ref: string, task: Task, from: Status, to: "in_progress" | "pending" | "blocked", change: Change, cwd: string, decision: KataIssue): Promise<KataIssue> {
 		// A started or blocked plan task is this session's: another session's lead may not rework it without a takeover.
 		const session = markingSession(job);
@@ -1471,6 +1486,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				decision = await work(job, ref, META.prUrl, undefined, cwd, decision);
 				task.prUrl = undefined;
 			}
+			// A blocked item's message is an earlier block's own.
+			if (from !== "blocked") await keepQuestion(job, ref, decision, cwd);
 			// A block that cites a PR parks the task on its review: the PR is recorded and attention asks for it, until a session start finds the PR merged (see `sweepParked`).
 			const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
 			if (change.pr) {
@@ -1482,10 +1499,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			task.blocker = reason;
 			task.pr = change.pr;
 		} else if (to === "in_progress" || from === "blocked") {
-			// Starting a handed-back item ends its review: what the subagent asked is kept in a comment before the flag is cleared.
-			const asked = decision.metadata?.[META.attentionMsg];
+			// Starting a handed-back item ends its review.
 			if (to === "in_progress" && decision.metadata?.[META.handedBack] !== undefined) {
-				if (typeof asked === "string" && asked && !isPluginAttention(asked)) await kata.run(job, ["comment", ref, "--idempotency-key", `${namespace}-handback-question:${digest(ref, asked)}`, "--body", handBackQuestionComment(asked)], cwd);
+				if (from !== "blocked") await keepQuestion(job, ref, decision, cwd);
 				decision = await work(job, ref, META.handedBack, undefined, cwd, decision);
 			}
 			decision = await clearAttention(job, ref, cwd, decision);
@@ -1892,28 +1908,30 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// An owed ticket close that will not be made (see settlement.ts): the done comment it was to carry goes on the ticket now, and the item opens again
-	// unless the ticket is closed, so a new done works.
+	// unless the ticket is closed or another of its items is open (that one's done closes the ticket).
 	async function ticketDropped(job: Job, ticket: string, { comment, done, cwd }: PendingClose, reason: string) {
 		const shown: KataShow = await kata.show(kata.fresh(job), ticket, cwd);
-		// A close that did land carried the comment: nothing is lost, and nothing to say.
-		if (comment && shown.comments?.some(c => c.body === comment)) return;
+		const closed = shown.issue.status !== "open";
+		// A close that did land carried the comment: nothing is lost, and nothing to say. On an open ticket the comment's key keeps it from going twice.
+		if (closed && comment && shown.comments?.some(c => c.body === comment)) return;
 		if (comment && done) await kata.run(job, ["comment", ticket, "--idempotency-key", done.key, "--body", comment], cwd)
 			.catch(error => { if (!isKataCode(error, "idempotency_mismatch")) throw error; });
-		const closed = shown.issue.status !== "open";
 		const item = closed ? undefined : state.named.find(t => t.ref === done?.item);
-		if (item?.status === "completed") {
+		const waits = !!item && state.named.some(t => t !== item && t.ticket === ticket && OPEN.has(t.status));
+		if (!waits && item?.status === "completed") {
 			item.status = "pending";
 			item.again = nextStamp();
 			unflag(item);
 			state.tidied.delete(ticket);
 		}
-		tellLead(`close-dropped:${ticket}`, ticketDroppedLine(ticket, reason, closed, item?.content), undefined, { keep: true, repeat: true });
+		tellLead(`close-dropped:${ticket}`, ticketDroppedLine(ticket, reason, closed, item?.content, waits), undefined, { keep: true, repeat: true });
 	}
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
 		await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key, comment: request.comment }), request.cwd);
 		mem.closes++;
 		mem.ticketClosed.set(ticket, true);
+		closedSinceLoad.add(ticket);
 		for (const task of state.named) if (task.ticket === ticket && task.status !== "abandoned") task.shut = true;
 		if (request.label) labelLead(ticket);
 		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
@@ -2008,26 +2026,40 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The saved order; a plan that never saved one has the order its tasks were made in.
 	const knownPhases = () => loadedPhases.length ? loadedPhases : [...new Set(state.plan.tasks.map(t => t.phase))];
-	// Saves the submitted phase order on the plan parent, once it differs from `knownPhases`. Answers the line of an order that could not be saved.
-	async function keepPhaseOrder(job: Job, cwd: string, order: string[]): Promise<string | undefined> {
-		if (state.plan.local || !state.plan.parent) return;
-		const current = knownPhases(), next = loadedPhases.length ? order : order.filter(phase => current.includes(phase));
-		if (next.join("\0") === current.join("\0")) return;
-		try { await kata.run(job, ["meta", "set", state.plan.parent, META.phases, JSON.stringify(order)], cwd); }
-		catch (error) { debug(error); return phaseOrderUnsavedLine(messageOf(error)); }
-		loadedPhases = order;
-		state.plan.tasks = byPhase(state.plan.tasks, order);
-	}
-
-	// Rebuilds the recorded phase links from the phase order, among the tasks of its phases that this session or its subagents work: none that is somebody else's,
-	// a Workflow agent's item, or closing. `only` narrows them to what a submitted list holds. A link with no record, and a task with none, are left alone.
-	// Each record is written before the link it speaks of (see `settledLinks`); a write that fails is taken up by the next rebuild.
-	async function relink(job: Job, cwd: string, only?: (task: Task) => boolean): Promise<void> {
+	// Saves on the plan parent what the submitted plan changed: its phase order, once it differs from `knownPhases`, and the open tasks it does not hold.
+	// Answers the line of a save that failed.
+	async function keepShape(job: Job, cwd: string, order: string[], leftOut: string[]): Promise<string | undefined> {
 		if (state.plan.local || !state.plan.parent) return;
 		const parent = state.plan.parent;
+		const set = (key: string, value: string[]) => kata.run(job, ["meta", "set", parent, key, JSON.stringify(value)], cwd);
+		try {
+			const current = knownPhases(), next = loadedPhases.length ? order : order.filter(phase => current.includes(phase));
+			if (next.join("\0") !== current.join("\0")) {
+				await set(META.phases, order);
+				loadedPhases = order;
+				state.plan.tasks = byPhase(state.plan.tasks, order);
+			}
+			if ([...leftOut].sort().join() !== [...loadedLeftOut].sort().join()) {
+				await set(META.leftOut, leftOut);
+				loadedLeftOut = leftOut;
+			}
+		} catch (error) { debug(error); return phaseOrderUnsavedLine(messageOf(error)); }
+	}
+
+	// The open tasks a submitted plan does not hold: what it leaves waiting on a PR, or somebody else's. A subagent's work stays the plan's.
+	const leftBy = (held: (task: Task) => boolean) => state.plan.tasks.flatMap(t => !t.ticket && t.uid && OPEN.has(t.status) && !runMade(t) && !delegatedTask(t) && !held(t) ? [t.uid] : []);
+
+	// Rebuilds the recorded phase links from the phase order, among the submitted plan's tasks that this session or its subagents work: none it left out,
+	// somebody else's, a Workflow agent's item, or closing. A link with no record, and a task with none, are left alone.
+	// Each record is written before the link it speaks of (see `settledLinks`). Answers false when a write failed, which the next rebuild takes up.
+	async function relink(job: Job, cwd: string): Promise<boolean> {
+		if (state.plan.local || !state.plan.parent) return true;
+		if (heldLinks) { heldLinks.due = true; return true; }
+		let complete = true;
+		const failed = (error: unknown) => { complete = false; debug(error); };
+		const parent = state.plan.parent;
 		const rows = new Map(loaded.map(row => [qualifiedRef(row, parent), row]));
-		const pool = state.plan.tasks.filter(t => !t.ticket && !t.owner && !t.holder && !runMade(t) && !closing(t.ref)
-			&& (!loadedPhases.length || loadedPhases.includes(t.phase)) && (only?.(t) ?? true));
+		const pool = state.plan.tasks.filter(t => !t.ticket && !t.owner && !t.holder && !runMade(t) && !closing(t.ref) && !loadedLeftOut.includes(t.uid!));
 		const open = new Set(pool.filter(t => OPEN.has(t.status)).map(t => t.uid));
 		// The plan is newer than the rows for its own tasks.
 		const closed = new Set(state.plan.tasks.filter(t => !t.ticket && !OPEN.has(t.status)).map(t => t.uid));
@@ -2042,15 +2074,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const wanted = blockersFor(task.phase, pool, loadedPhases).map(t => t.uid!);
 			// A link to a closed task holds nothing back, and is the order again if that task is reopened.
 			const gone = settled.ours.filter(uid => !wanted.includes(uid) && current.get(uid) !== "closed" && !closed.has(uid) && (open.has(uid) || removals.has(uid)));
-			// A closed task is due no link, so what a person removed stays noted for its reopening.
-			const removed = settled.removed.filter(uid => wanted.includes(uid) || closed.has(uid));
+			// What a person removed stays noted unless its blocker is open and the order asks for another: it may be closed, or owed its close.
+			const removed = settled.removed.filter(uid => wanted.includes(uid) || !open.has(uid));
 			const added = wanted.filter(uid => !current.has(uid) && !removed.includes(uid));
-			if (!gone.length && !added.length && removed.every(uid => settled.noted.includes(uid)) && settled.noted.every(uid => removed.includes(uid))) continue;
-			const at = row.revision + 1;
-			records.push({ ref: task.ref, revision: row.revision, value: [...settled.ours.filter(uid => !gone.includes(uid)), ...added.map(uid => `+${uid}@${at}`), ...gone.map(uid => `~${uid}@${at}`), ...removed.map(uid => `-${uid}`)].join(",") || "none" });
+			const entries = [...settled.ours.filter(uid => !gone.includes(uid)), ...added.map(uid => `+${uid}`), ...gone.map(uid => `~${uid}`), ...removed.map(uid => `-${uid}`)];
+			if (!gone.length && !added.length && [...entries].sort().join() === [...settled.stored].sort().join()) continue;
+			records.push({ ref: task.ref, revision: row.revision, value: entries.join(",") || "none" });
 			links.push(...gone.map(blocker => ({ task: task.ref, blocker, add: false })), ...added.map(blocker => ({ task: task.ref, blocker, add: true })));
 		}
-		if (!records.length) return;
+		if (!records.length) return true;
 		// Kata bumps each issue of a link write once, and a metadata write its issue.
 		const bumps = new Map<string, number>();
 		const bump = (ref: string) => bumps.set(ref, (bumps.get(ref) ?? 0) + 1);
@@ -2058,7 +2090,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// Every record first, each guarded by the revision just read, which no link write has moved yet.
 		for (const { ref, revision, value } of records) {
 			try { await kata.run(job, ["meta", "set", ref, META.links, value, "--if-match", String(revision)], cwd); written.add(ref); bump(ref); }
-			catch (error) { debug(error); }
+			catch (error) { failed(error); }
 		}
 		// One edit per issue, from whichever end of the links takes fewer: many tasks waiting on one new task are one edit of it.
 		const due = links.filter(link => written.has(link.task));
@@ -2072,18 +2104,28 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			try {
 				await kata.run(job, ["edit", issue, ...args], cwd);
 				for (const ref of new Set(group.flatMap(link => [link.task, refOf.get(link.blocker)]))) if (ref) bump(ref);
-			} catch (error) { debug(error); }
+			} catch (error) { failed(error); }
 		}
 		for (const [ref, count] of bumps) await rebaseClose(job, ref, cwd, count);
 		await load(job, cwd);
+		return complete;
 	}
 
-	// A mirrored list whose phases moved, or gained one, without the change passing through `init` or `append`.
-	async function followPhases(job: Job, listed: readonly string[], contents: ReadonlySet<string>): Promise<void> {
+	const holdLinks = () => {
+		const held = heldLinks = { due: false };
+		return () => { heldLinks = undefined; return held.due; };
+	};
+
+	// What a mirrored list's pass leaves to do: `changed` says its links or phases moved. Answers false when the next pass is to do it again.
+	async function followList(job: Job, listed: readonly string[], contents: ReadonlySet<string>, changed: boolean): Promise<boolean> {
+		if (state.plan.local || !state.plan.parent) return true;
+		const leftOut = leftBy(t => contents.has(t.content));
+		if (!changed && [...leftOut].sort().join() === [...loadedLeftOut].sort().join()) return true;
 		await load(job, state.plan.workspace);
-		const unsaved = await keepPhaseOrder(job, state.plan.workspace, submittedPhases(knownPhases(), listed));
-		if (unsaved) tellLead("phase-order", `Kata: ${unsaved}`, undefined, { repeat: true });
-		else await relink(job, state.plan.workspace, t => contents.has(t.content) || delegatedTask(t));
+		const unsaved = await keepShape(job, state.plan.workspace, submittedPhases(knownPhases(), listed), leftOut);
+		if (!unsaved) return relink(job, state.plan.workspace);
+		tellLead("phase-order", `Kata: ${unsaved}`, undefined, { repeat: true });
+		return false;
 	}
 
 	// A task whose close the plugin still owes (throttled, or held for its children) is neither sent back to pending nor started again by the plugin: both would change the item the close stands on.
@@ -2106,7 +2148,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		for (const link of row?.blocked_by ?? []) {
 			// The plan is newer than the row for its own tasks: a done of this call closed one the row still shows open.
 			const blocker = state.plan.tasks.find(t => !t.ticket && t.ref === link.qualified_id);
-			if (blocker ? OPEN.has(blocker.status) : link.status !== "closed" && !mem.ticketClosed.get(link.qualified_id!)) return `waits on ${blocker ? `"${blocker.content}" (${blocker.ref})${waitsOnPr(blocker) ? ", whose PR is not merged" : ""}` : link.qualified_id}`;
+			if (blocker ? OPEN.has(blocker.status) : link.status !== "closed" && !closedSinceLoad.has(link.qualified_id!)) return `waits on ${blocker ? `"${blocker.content}" (${blocker.ref})${waitsOnPr(blocker) ? ", whose PR is not merged" : ""}` : link.qualified_id}`;
 		}
 	}
 
@@ -2739,9 +2781,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				have.add(itemKey(d));
 			}
 			await load(job, cwd);
-			const unsaved = await keepPhaseOrder(job, cwd, order);
+			const unsaved = await keepShape(job, cwd, order, leftBy(t => wanted.has(itemKey(t))));
 			if (unsaved) call.lines.push(`Kata: ${unsaved}`);
-			else await relink(job, cwd, t => wanted.has(itemKey(t)) || delegatedTask(t));
+			else await relink(job, cwd);
 			const unstarted = await advance(job, cwd);
 			return [render(state.plan, wording, delegation, isDelegated), unstarted].filter(Boolean).join("\n");
 		}
@@ -2837,7 +2879,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				if (reread || !made.length) await load(job, cwd);
 				else { loaded = [...loaded, ...made]; state.plan.tasks = byPhase(withNamed(planTasks(loaded, state.plan.parent!)), loadedPhases); noteAppeared(); }
-				const unsaved = await keepPhaseOrder(job, cwd, order);
+				// A task left out that this append names is the plan's again.
+				const back = new Set(state.plan.tasks.filter(t => items.some(content => itemKey(t) === itemKey({ phase, content }))).map(t => t.uid));
+				const unsaved = await keepShape(job, cwd, order, loadedLeftOut.filter(uid => !back.has(uid)));
 				if (unsaved) call.lines.push(`Kata: ${unsaved}`);
 				else await relink(job, cwd);
 				break;
@@ -3652,7 +3696,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const nativeMirror = createNativeMirror({
 		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
-		isLeadCall, delegates, leads, delegatedTask, closing, followPhases, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly,
+		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, followList, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, hintedRef, saveSoon,
 		readingOf, ticketOf: ticketRefOf, readItems, projectNames: () => names().earlier,
 	});

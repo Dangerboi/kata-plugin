@@ -604,7 +604,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	function capture(issue: KataIssue): Restore {
-		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, META.attentionMsg, keyArchive, ...MARKS.map(([key]) => key), ...IDENTITY_KEYS].map(key => [key, issue.metadata?.[key]]));
+		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, META.attentionMsg, META.handedBack, keyArchive, ...MARKS.map(([key]) => key), ...IDENTITY_KEYS].map(key => [key, issue.metadata?.[key]]));
 		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
 	}
 
@@ -817,6 +817,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
 			else if (issue.metadata?.[key] !== undefined) await env.kata.run(job, ["meta", "unset", ref, key], cwd);
 		}
+		// A new subagent's run is not the one an earlier hand-back asked the lead to review.
+		if (!r.followUp && issue.metadata?.[META.handedBack] !== undefined) await env.kata.run(job, ["meta", "unset", ref, META.handedBack], cwd);
 		// Best effort: a sub-item somebody else wrote since the read stays as it is.
 		for (const { child, ref: sub } of inherited) await env.kata.run(job, ["meta", "set", sub, META.teammate, r.teammate, "--if-match", String(child.revision)], cwd).catch(env.debug);
 		issue = await env.guard.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
@@ -906,6 +908,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			current = await env.guard.work(job, ref, META.attention, typeof saved === "string" && ATTENTION_VALUES.includes(saved) ? saved : undefined, cwd, mine);
 			current = await env.guard.work(job, ref, META.attentionMsg, restore.meta[META.attentionMsg] as string | undefined, cwd, current);
 		}
+		if (mine && restore.meta[META.handedBack] !== undefined) await env.kata.run(job, set(META.handedBack), cwd);
 		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would refuse the lead.
 		current = (await env.kata.show(job, ref, cwd)).issue;
 		const { [META.teammate]: teammate, [META.status]: status } = restore.meta;
@@ -1118,6 +1121,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			unset(META.attentionMsg);
 			set(META.attention, "ok");
 		}
+		unset(META.handedBack);
 		if (typeof meta[META.phase] === "string" || meta[META.status] !== undefined || heldBy(meta)) set(META.status, closedTaskStatus(issue.closed_reason));
 		if (statusKey) {
 			if (outcome) set(statusKey, outcome);

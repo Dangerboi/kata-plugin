@@ -8,7 +8,7 @@ import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 import { dshFixture, todos } from "./dsh-fixture";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
-const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf } = dshFixture();
+const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close } = dshFixture();
 
 test("a subagent binds through dsh's catalog, gets its assignment, and is handed back from subagent/end", async () => {
 	const { host, id } = await startLead();
@@ -345,4 +345,25 @@ test("an item a subagent handed back with a question stays unstarted until the l
 	expect(started.denied).toBeUndefined();
 	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
 	expect((await commentsOf(ref)).join("\n")).toContain("Which folder do you mean?");
+});
+
+test("the hand-back's mark goes with a new subagent's start on the item and with its close", async () => {
+	const { host, id } = await startLead();
+	const list = todos(["Count the files", "pending"]);
+	await host.callTool(id, "todo_write", list);
+	const ref = qref((await planOf(id)).children[0]);
+	const handBack = async (name: string) => {
+		const { childId } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name });
+		await host.step(childId!);
+		expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeUndefined();
+		await host.callTool(childId!, "bash", { command: "ls" });
+		await host.endSubagent(id, childId!, "completed", "Left it open.");
+		await host.turnStopping(id);
+		expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeDefined();
+	};
+	await handBack("first");
+	await handBack("second");
+	await close(ref);
+	await host.callTool(id, "todo_write", todos(["Count the files", "completed"]));
+	expect((await show(ref)).issue.metadata["todo.handed_back"]).toBeUndefined();
 });

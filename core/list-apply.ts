@@ -59,7 +59,8 @@ export async function applyList<I>(write: ListWrite<I>): Promise<ListWritten> {
 	// What releasing each held item waits for: the writes its own ops make.
 	const releasing = new Map<string, number>();
 	const sentPending = new Set(items.filter(i => i.status === "pending").map(i => i.content));
-	const release = (ref: string) => planner.hold(ref, handedBack.has(ref) && sentPending.has(contentOf(ref)) ? "released" : undefined);
+	// Ticket items share their issue's ref: any of their titles sent pending releases it.
+	const release = (ref: string) => planner.hold(ref, handedBack.has(ref) && before.some(t => t.ref === ref && sentPending.has(t.content)) ? "released" : undefined);
 	for (const item of items) {
 		if (item.status === "in_progress") continue;
 		for (const { ref } of groups.get(item.content) ?? []) {
