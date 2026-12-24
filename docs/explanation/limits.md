@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:09Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:23Z" }
 ---
 
 # Limits
@@ -90,6 +90,7 @@ The limits above that name no host apply to the Codex plugin too. These are its 
 - **Spawn message — host API.** Codex encrypts a spawn's `message` before any hook sees it, so the plugin cannot read a delegate's task text. Only the spawn's `task_name` can bind it to a plan item, and Codex offers one only with `multi_agent_v2`; a spawn without `task_name` (`multi_agent_v1`) reaches no hook, so its delegate runs untracked (the delegate's own `SubagentStart` and `SubagentStop` hooks still run) and its report is posted on the plan parent. With `multi_agent_v2` the lead writes the item's ref with every character other than a lowercase letter or digit as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`), and a spawn with any other `task_name` makes a plan item of that name when its child starts (in the phase "Codex subagents"; `KATA_CODEX_DELEGATES=off` leaves such a spawn untracked). There is no per-run cap on these items, and a second spawn of a name whose item its first child still holds gets no item of its own. A bound subagent's `LEAVE_OPEN` instruction cannot reach the plugin either.
 - **Hooks Kata's status cannot see — Kata CLI.** With `KATA_CODEX_CONTRACT` on, the plugin learns what Kata's hook supplies only from `kata agent-hook status codex`. A Kata hook Codex loads from a file that status does not report is invisible to it, so the plugin supplies that feature too and the session gets the contract twice, or two writers of `KATA_REF`'s attention. Remove that hook or leave the switch off. The Antigravity plugin has the same limit with `KATA_ANTIGRAVITY_CONTRACT` ([Antigravity reference](../reference/antigravity.md#limits)).
 - **Shell results — host API.** Codex's `PostToolUse` for `Bash` carries the command's output text and no exit code, so the plugin cannot tell a failed `kata` command from a successful one by its status. A `kata claim` that Kata refused is therefore never adopted as the plan parent on the strength of its output alone.
+- **The model's `kata` commands under the sandbox — host API.** Codex's `workspace-write` sandbox has no network access unless you allow it, which blocks the daemon's socket, so `kata close` and a subagent's `kata comment` fail there. The plugin's own calls run in hooks, outside the sandbox. Set `network_access = true`; see the [reference](../reference/codex.md#the-models-kata-commands-under-the-sandbox).
 
 ## dsh
 

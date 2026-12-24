@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:09Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T14:02:23Z" }
 ---
 
 # Codex reference
@@ -77,9 +77,11 @@ A tool reply that is plain text (an error, for one) is read as text and nothing 
 
 A subagent's Kata MCP write is refused, like its `Bash`, when the hook itself fails, since it could not be put under the subagent's teammate; the lead's call goes through.
 
-An allow from a hook does not lift Codex's sandbox: a rewritten command still runs inside it.
-
 When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core derives a session inbox; the plugin passes that address to bare `kata inbox` commands and delegates. An explicit `KATA_INBOX_USER` takes precedence.
+
+## The model's Kata commands under the sandbox
+
+The plugin's own Kata calls run in Codex's hooks, outside the sandbox. The model's own `kata` commands (the `kata close` a finished step needs, a subagent's `kata comment`) run inside it, and an allow from a hook does not lift it: a rewritten command still runs in the sandbox. `workspace-write` has no network access unless you allow it: the daemon's socket is then blocked and those commands fail with `operation not permitted` (reported on Codex 0.180.0). With `network_access = true` under `[sandbox_workspace_write]` in `config.toml` they work; the setting opens the network to every command in the sandbox.
 
 ## Kata's hook
 
