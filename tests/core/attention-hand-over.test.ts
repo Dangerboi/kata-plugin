@@ -108,6 +108,21 @@ for (const [form, taken] of [["start fails", { ref: "p#ref", hostRef: "p#ref" }]
   expect([...env.keys()]).toEqual([]);
 });
 
+for (const [form, prepare] of [
+  ["start fails", next => next.fails()],
+  ["starts belong to Kata's own hook", next => next.attention.use("pi", true)],
+  ["attention is off", next => next.attention.use(undefined)],
+] as [string, (next: ReturnType<typeof instance>) => void][]) test(`the host marker of a forked session is withdrawn by the end of the fork, though the fork's ${form}`, async () => {
+  const env = new Map<string, string>(), source = instance(env), fork = instance(env);
+  await source.enter("s", { ref: "p#ref", hostRef: "p#ref" });
+  expect([...env.keys()]).toEqual(["KATA_ATTENTION_HOST"]);
+  fork.attention.takeOver(over(source.attention.handOver(true)));
+  prepare(fork);
+  await fork.enter("f", { ref: "p#ref", hostRef: "p#ref" });
+  await fork.end();
+  expect([...env.keys()]).toEqual([]);
+});
+
 test("an instance that handed its session over publishes no host marker any more", async () => {
   const env = new Map<string, string>(), old = instance(env);
   const locate = old.holdLocate(), entering = old.enter("s", { ref: "p#ref", hostRef: "p#ref" });

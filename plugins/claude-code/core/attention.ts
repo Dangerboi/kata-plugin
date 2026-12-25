@@ -93,7 +93,7 @@ export function createAttention(deps: AttentionDeps) {
 	async function run(job: Job, mode: "start" | "end", session: Session) {
 		const ref = session.ref;
 		if (!ref || !session.harness || session.hookOwnsRef) {
-			// It may carry the marker of the instance before.
+			// It may carry the marker of the session it took over.
 			if (mode === "end") withdrawMarker(session);
 			return;
 		}
@@ -164,11 +164,11 @@ export function createAttention(deps: AttentionDeps) {
 			if (!harness) {
 				const forked = current;
 				current = undefined;
-				if (kept && forked && !leaving) await endAttended(job, forked);
+				if (kept && forked && !leaving) { withdrawMarker(forked); await endAttended(job, forked); }
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
-			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: same?.marker, attended: kept ?? new Map(), starting: new Map(), entering: true };
+			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map(), starting: new Map(), entering: true };
 			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
 			for (const ref of marked) starting(session, ref, 1);
 			await run(job, "start", session);
