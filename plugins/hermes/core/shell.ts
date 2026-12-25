@@ -84,7 +84,7 @@ const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"
 const FOLDER_COMMANDS = new Set(["init", "doctor"]);
 const OWN_STORE = new Set<string>(KATA_STORE_ENV);
 // Prefixes that start a program: the builtin is no program, so behind one of these `mcp__kata_<verb>` is not found.
-const PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
+const isProgramPrefix = oneOf("env", "/usr/bin/env", "nohup", "exec", "timeout");
 const isSetter = oneOf("export", "declare", "typeset", "readonly", "local");
 // The variables Kata takes its actor from, in its order.
 const ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
@@ -388,7 +388,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 
 	function builtinVerb(words: ShellWord[], index: number): McpVerb | undefined {
 		const name = words[index].value;
-		return /^mcp__/.test(name) && !words.slice(0, index).some(word => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
+		return /^mcp__/.test(name) && !words.slice(0, index).some(word => isProgramPrefix(word.value)) ? mcpVerb(name) : undefined;
 	}
 
 	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`. omp runs the builtin wherever a command

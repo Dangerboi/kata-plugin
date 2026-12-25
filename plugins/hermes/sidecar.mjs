@@ -4039,7 +4039,7 @@ function splice(command, edits) {
 var IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
 var FOLDER_COMMANDS = new Set(["init", "doctor"]);
 var OWN_STORE = new Set(KATA_STORE_ENV);
-var PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
+var isProgramPrefix = oneOf("env", "/usr/bin/env", "nohup", "exec", "timeout");
 var isSetter = oneOf("export", "declare", "typeset", "readonly", "local");
 var ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
 function movesActor(command) {
@@ -4411,7 +4411,7 @@ function kataShell({ basename, executable, vars, names }) {
   }
   function builtinVerb(words, index) {
     const name = words[index].value;
-    return /^mcp__/.test(name) && !words.slice(0, index).some((word) => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
+    return /^mcp__/.test(name) && !words.slice(0, index).some((word) => isProgramPrefix(word.value)) ? mcpVerb(name) : undefined;
   }
   function mcpCommands(command) {
     const found = [];
