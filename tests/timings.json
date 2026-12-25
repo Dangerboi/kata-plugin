@@ -209,5 +209,5 @@
  "tests/tooling/runner-leftovers.test.ts": 5.2,
  "tests/tooling/runner-selection.test.ts": 8.2,
  "tests/tooling/timings.test.ts": 0.0,
- "quiet": ["tests/oh-my-pi/omp-mcp.test.ts", "tests/oh-my-pi/omp-plan-lines.test.ts", "tests/oh-my-pi/v2-mirror-sessions.test.ts"]
+ "quiet": ["tests/core/ref-guard.test.ts", "tests/core/shell.test.ts", "tests/oh-my-pi/omp-mcp.test.ts", "tests/oh-my-pi/omp-plan-lines.test.ts", "tests/oh-my-pi/v2-mirror-sessions.test.ts"]
 }
