@@ -44,10 +44,13 @@ function ansiEscape(text: string, at: number): [string, number] {
 	if (octal) return [String.fromCharCode(parseInt(octal[0], 8) & 0xff), at + 1 + octal[0].length];
 	return ["\\" + next, at + 2];
 }
-export const RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
-const PREFIXES = new Set(["command", "env", "time", "nohup", "exec", "timeout"]);
-// Set lookups hash the whole string, and a word holding nested substitutions is as long as its text: longer words skip them.
-const KEYWORD_MAX = Math.max(...[...RESERVED, ...PREFIXES, "/usr/bin/env"].map(word => word.length));
+// Whether a word is one of `names`. A Set lookup hashes the whole string, and a word holding nested substitutions is as long as its text: longer words skip it.
+export function oneOf(...names: string[]): (word: string | undefined) => boolean {
+	const set = new Set(names), longest = Math.max(...names.map(name => name.length));
+	return word => word !== undefined && word.length <= longest && set.has(word);
+}
+export const isReserved = oneOf("if", "then", "elif", "do", "else", "while", "until", "!", "{");
+const isPrefix = oneOf("command", "env", "time", "nohup", "exec", "timeout");
 const PREFIX_VALUES: Record<string, Set<string>> = {
 	env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0", "--env0-from"]), exec: new Set(["-a"]),
 	timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
@@ -64,10 +67,9 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	while (at < words.length) {
 		const word = words[at].value;
 		if (ASSIGNMENT.test(word)) { assignments.set(assignedName(word), words[at++]); continue; }
-		const short = word.length <= KEYWORD_MAX;
-		if (short && RESERVED.has(word)) { at++; continue; }
+		if (isReserved(word)) { at++; continue; }
 		if (afterEnv) { envSlot = words[at].start; afterEnv = false; }
-		if (!(short && PREFIXES.has(word)) && word !== "/usr/bin/env") {
+		if (!isPrefix(word) && word !== "/usr/bin/env") {
 			const slot = envSlot ?? chainStart;
 			return { index: at, assignments: [...assignments.values()], directories, inject: slot !== undefined ? { at: slot, raw: true } : { at: words[at].start, raw: false } };
 		}
@@ -142,7 +144,7 @@ export function commandSegments(command: string): Segment[] {
 	const openCases = () => { const frame = frames.at(-1); return frame ? frame.cases ??= [] : rootCases; };
 	const caseWord = (value: string) => {
 		const cases = caseStack(), first = !started.has(cur);
-		if (!RESERVED.has(value)) started.add(cur);
+		if (!isReserved(value)) started.add(cur);
 		if (first && value === "case") openCases().push("head");
 		else if (value === "esac" && (first || cases.at(-1) === "pattern")) cases.pop();
 		else if (!first && value === "in" && cases.at(-1) === "head") cases[cases.length - 1] = "pattern";
@@ -525,7 +527,7 @@ export function provenSegments(command: string, callFolder?: string, subshells =
 		if (subshells) {
 			if (inside.length > depth + 1) inside.length = depth + 1;
 			// A `(` after anything but words like `time` starts an array or a function, and one right after `)` a function's body.
-			if (end === "(") inside[depth + 1] = !!(inside[depth] && own && before !== "(" && words.every(w => w.value === "time" || (w.value !== "!" && RESERVED.has(w.value))));
+			if (end === "(") inside[depth + 1] = !!(inside[depth] && own && before !== "(" && words.every(w => w.value === "time" || (w.value !== "!" && isReserved(w.value))));
 		}
 		const context = commandContext(words);
 		if (!context) continue;
