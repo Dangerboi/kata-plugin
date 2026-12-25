@@ -178,9 +178,12 @@ function ansiEscape(text, at) {
     return [String.fromCharCode(parseInt(octal[0], 8) & 255), at + 1 + octal[0].length];
   return ["\\" + next, at + 2];
 }
-var RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
-var PREFIXES = new Set(["command", "env", "time", "nohup", "exec", "timeout"]);
-var KEYWORD_MAX = Math.max(...[...RESERVED, ...PREFIXES, "/usr/bin/env"].map((word) => word.length));
+function oneOf(...names) {
+  const set = new Set(names), longest = Math.max(...names.map((name) => name.length));
+  return (word) => word !== undefined && word.length <= longest && set.has(word);
+}
+var isReserved = oneOf("if", "then", "elif", "do", "else", "while", "until", "!", "{");
+var isPrefix = oneOf("command", "env", "time", "nohup", "exec", "timeout");
 var PREFIX_VALUES = {
   env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0", "--env0-from"]),
   exec: new Set(["-a"]),
@@ -196,8 +199,7 @@ function commandContext(words) {
       assignments.set(assignedName(word), words[at++]);
       continue;
     }
-    const short = word.length <= KEYWORD_MAX;
-    if (short && RESERVED.has(word)) {
+    if (isReserved(word)) {
       at++;
       continue;
     }
@@ -205,7 +207,7 @@ function commandContext(words) {
       envSlot = words[at].start;
       afterEnv = false;
     }
-    if (!(short && PREFIXES.has(word)) && word !== "/usr/bin/env") {
+    if (!isPrefix(word) && word !== "/usr/bin/env") {
       const slot = envSlot ?? chainStart;
       return { index: at, assignments: [...assignments.values()], directories, inject: slot !== undefined ? { at: slot, raw: true } : { at: words[at].start, raw: false } };
     }
@@ -309,7 +311,7 @@ function commandSegments(command) {
   };
   const caseWord = (value) => {
     const cases = caseStack(), first = !started.has(cur);
-    if (!RESERVED.has(value))
+    if (!isReserved(value))
       started.add(cur);
     if (first && value === "case")
       openCases().push("head");
@@ -900,7 +902,7 @@ function provenSegments(command, callFolder, subshells = false) {
       if (inside.length > depth + 1)
         inside.length = depth + 1;
       if (end === "(")
-        inside[depth + 1] = !!(inside[depth] && own && before !== "(" && words.every((w) => w.value === "time" || w.value !== "!" && RESERVED.has(w.value)));
+        inside[depth + 1] = !!(inside[depth] && own && before !== "(" && words.every((w) => w.value === "time" || w.value !== "!" && isReserved(w.value)));
     }
     const context = commandContext(words);
     if (!context)
@@ -4038,7 +4040,7 @@ var IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"])
 var FOLDER_COMMANDS = new Set(["init", "doctor"]);
 var OWN_STORE = new Set(KATA_STORE_ENV);
 var PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
-var SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+var isSetter = oneOf("export", "declare", "typeset", "readonly", "local");
 var ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
 function movesActor(command) {
   const actorAssignment = (word) => ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value));
@@ -4047,7 +4049,7 @@ function movesActor(command) {
     if (!context)
       return words.some(actorAssignment);
     const head = words.slice(0, context.index), verb = words[context.index].value;
-    return context.assignments.some(actorAssignment) || head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true) || verb === "unset" || verb === "source" || verb === "." || SETTERS.has(verb) && words.slice(context.index + 1).some(actorAssignment);
+    return context.assignments.some(actorAssignment) || head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true) || verb === "unset" || verb === "source" || verb === "." || isSetter(verb) && words.slice(context.index + 1).some(actorAssignment);
   });
 }
 var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
@@ -4269,7 +4271,7 @@ function kataShell({ basename, executable, vars, names }) {
       if (words.slice(0, context?.index ?? words.length).some((word) => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value))))
         return false;
       if (!context) {
-        const plain = words.filter((word) => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+        const plain = words.filter((word) => !isReserved(word.value) && !ASSIGNMENT.test(word.value));
         return plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "") || !plain.some((word) => word.value.startsWith("-"));
       }
       const word = words[context.index].value, args = words.slice(context.index + 1);
@@ -4390,7 +4392,7 @@ function kataShell({ basename, executable, vars, names }) {
     for (let at = 0;at < segments.length; at++) {
       const { words, end } = segments[at];
       const context = commandContext(words);
-      const setter = SETTERS.has(words[0]?.value);
+      const setter = isSetter(words[0]?.value);
       if (context && !setter) {
         const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
         const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
@@ -4482,9 +4484,9 @@ function kataShell({ basename, executable, vars, names }) {
       }
     }
     for (const segment of commandSegments(command)) {
-      const words = segment.words.filter((word) => !RESERVED.has(word.value));
+      const words = segment.words.filter((word) => !isReserved(word.value));
       const first = words.findIndex((word) => !ASSIGNMENT.test(word.value));
-      const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+      const set = first < 0 ? words : isSetter(words[first].value) ? words.slice(first + 1) : [];
       for (const word of set) {
         const name = identity(word);
         if (name)

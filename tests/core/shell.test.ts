@@ -697,17 +697,17 @@ test("a variable set from nested forms is read in linear time", async () => {
   ];
   // Each shape is measured at the size below, not at its full size in the table, which the wall-clock check still builds once. Injecting
   // n^2/50 extra steps (a 1 ns loop, n the input's length in characters) read 1.53 to 1.92 at these sizes, 1.55 for `K=$(K=$(`, whose
-  // cost per character is the highest; at 1,500 levels it read 1.46 and at 1,000 only 1.2. Linear reads 0.8 to 1.2, and `K=$(K=$(` 1.37 to
-  // 1.40 on a machine at load 25.
+  // cost per character is the highest; at 1,500 levels it read 1.46 and at 1,000 only 1.2. Linear reads 0.8 to 1.2; `K=$(K=$(`
+  // read 1.09 to 1.27 beside 12 busy processes, and 1.30 to 1.36 without them while a Set lookup hashed the nested text at every level.
   const grown: Record<string, number> = {
     "K=$(K=$(": 2_000, "$(echo ": 3_000, "$(realpath ": 2_000, "${K:-": 2_000, "${K:-$(": 2_000,
     "| head": 1_500, "|| echo": 1_500, "A=$(x) ×": 2_000, "K=$(which git) ×": 1_500,
   };
   const measured = (shape: (typeof shapes)[number]): [string, () => Promise<number>] =>
     [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), grown[shape[0]])];
-  // These read 1.3 to 1.4 under heavy load though their CPU time is linear: `$(echo ` reads 1.30 to 1.32 on CI runners and 1.15 idle, and its cost
+  // This one reads 1.3 to 1.4 under heavy load though its CPU time is linear: 1.30 to 1.32 on CI runners and 1.15 idle, and its cost
   // per nesting level stays flat up to 64,000 levels. Quadratic work reads about 2.
-  const loose = ["K=$(K=$(", "$(echo "];
+  const loose = ["$(echo "];
   expect(await nonLinear(shapes.filter(shape => !loose.includes(shape[0])).map(measured))).toEqual([]);
   const slow: string[] = [];
   for (const shape of shapes.filter(shape => loose.includes(shape[0]))) {
