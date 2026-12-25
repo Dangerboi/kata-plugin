@@ -12970,8 +12970,11 @@ function createAttention(deps) {
   };
   async function run(job, mode, session) {
     const ref = session.ref;
-    if (!ref || !session.harness || session.hookOwnsRef)
+    if (!ref || !session.harness || session.hookOwnsRef) {
+      if (mode === "end")
+        withdrawMarker(session);
       return;
+    }
     try {
       session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
       if (mode === "start" && stopped)
@@ -12979,7 +12982,7 @@ function createAttention(deps) {
       await hook(job, mode, session.id, ref, session.cwd, session.harness);
       if (mode === "start" && session.hostRef && platform.pid > 0) {
         const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
-        if (daemon) {
+        if (daemon && !stopped) {
           const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
           platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
         }

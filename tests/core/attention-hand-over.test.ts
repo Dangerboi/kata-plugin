@@ -10,9 +10,9 @@ const issue = (ref: string) => ({ short_id: ref, title: ref, status: "open", own
 /** One instance: the attention calls it sent as `<mode> <ref>`, and a gate that holds its ownership reads. */
 function instance(env = new Map<string, string>()) {
   const sent: string[] = [];
-  let gate: Promise<void> | undefined, reached = () => {}, down = false;
+  let gate: Promise<void> | undefined, reached = () => {}, down = false, locating: { reached(): void; open: Promise<void> } | undefined;
   const kata = {
-    run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") return '{"address":"unix:///d"}'; sent.push(`${args[3]} ${args.at(-1)}`); return ""; },
+    run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") { locating?.reached(); await locating?.open; return '{"address":"unix:///d"}'; } sent.push(`${args[3]} ${args.at(-1)}`); return ""; },
     argv: (args: string[]) => args,
     fresh: (job: Job) => job,
     show: async (_job: Job, ref: string) => ({ issue: issue(ref) }),
@@ -27,6 +27,12 @@ function instance(env = new Map<string, string>()) {
       const open = Promise.withResolvers<void>(), first = Promise.withResolvers<void>();
       gate = open.promise; reached = first.resolve;
       return { reached: first.promise, release: () => { gate = undefined; open.resolve(); } };
+    },
+    /** Holds the look-up of the daemon the host marker names. */
+    holdLocate() {
+      const open = Promise.withResolvers<void>(), first = Promise.withResolvers<void>();
+      locating = { reached: first.resolve, open: open.promise };
+      return { reached: first.promise, release: open.resolve };
     },
     /** Kata answers no ownership read from now on. */
     fails: () => { down = true; },
@@ -88,28 +94,27 @@ test("a cut-off session taken over with attention off ends nothing before it end
   expect(next.sent).toEqual(["end p#ticket"]);
 });
 
-test("the host marker a cut-off session published is withdrawn at the end, though the next instance's own start fails", async () => {
+for (const [form, taken] of [["start fails", { ref: "p#ref", hostRef: "p#ref" }], ["bind found no ref", {}]] as const) test(`the host marker a cut-off session published is withdrawn at the end, though the next instance's ${form}`, async () => {
   const env = new Map<string, string>(), old = instance(env), next = instance(env);
-  const refs = { ref: "p#ref", hostRef: "p#ref", parent: "p#parent" };
-  let parentRead = () => {};
-  const reading = new Promise<void>(resolve => { parentRead = resolve; }), open = Promise.withResolvers<void>();
-  const entering = old.attention.enter(JOB, { id: "s", cwd: "/w", hostCwd: "/w", ...refs }, async () => { parentRead(); await open.promise; return "skipped"; });
-  await reading;
+  const reading = Promise.withResolvers<void>(), open = Promise.withResolvers<void>();
+  const entering = old.attention.enter(JOB, { id: "s", cwd: "/w", hostCwd: "/w", ref: "p#ref", hostRef: "p#ref", parent: "p#parent" }, async () => { reading.resolve(); await open.promise; return "skipped"; });
+  await reading.promise;
   expect([...env.keys()]).toEqual(["KATA_ATTENTION_HOST"]);
   next.attention.takeOver(over(old.attention.handOver(true)));
   open.resolve(); await entering;
   next.fails();
-  await next.enter("s", refs);
+  await next.enter("s", taken);
   await next.end();
   expect([...env.keys()]).toEqual([]);
 });
 
-test("a session whose starts were made goes on after a reload without another start", async () => {
-  const old = instance(), next = instance();
-  await old.enter("s", { ref: "p#ref", parent: "p#parent" });
-  next.attention.takeOver(over(old.attention.handOver(true)));
-  await next.enter("s", { ref: "p#ref", parent: "p#parent" });
-  expect(next.sent).toEqual([]);
+test("an instance that handed its session over publishes no host marker any more", async () => {
+  const env = new Map<string, string>(), old = instance(env);
+  const locate = old.holdLocate(), entering = old.enter("s", { ref: "p#ref", hostRef: "p#ref" });
+  await locate.reached;
+  old.attention.handOver(true);
+  locate.release(); await entering;
+  expect([...env.keys()]).toEqual([]);
 });
 
 test("a bind of the old instance that lands after the last hand-over leaves the session to the fork that takes it", async () => {

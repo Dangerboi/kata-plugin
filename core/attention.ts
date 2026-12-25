@@ -36,7 +36,7 @@ interface AttentionDeps {
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
-// `entering`: its own starts are not made yet; an instance that is handed it like that makes them.
+// `entering`: its own starts are not known to be all made; an instance that is handed it like that makes them.
 type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean; entering?: boolean };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
 export type KeptAttention = Session;
@@ -91,7 +91,11 @@ export function createAttention(deps: AttentionDeps) {
 	// A start with a host ref publishes the marker omp's bash tool passes on.
 	async function run(job: Job, mode: "start" | "end", session: Session) {
 		const ref = session.ref;
-		if (!ref || !session.harness || session.hookOwnsRef) return;
+		if (!ref || !session.harness || session.hookOwnsRef) {
+			// It may carry the marker of the instance before.
+			if (mode === "end") withdrawMarker(session);
+			return;
+		}
 		try {
 			// The native hook guards revisions, not the actor or teammate.
 			session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
@@ -99,7 +103,7 @@ export function createAttention(deps: AttentionDeps) {
 			await hook(job, mode, session.id, ref, session.cwd, session.harness);
 			if (mode === "start" && session.hostRef && platform.pid > 0) {
 				const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
-				if (daemon) {
+				if (daemon && !stopped) {
 					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
 					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
 				}
