@@ -3,7 +3,7 @@ import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
 import { asksTtl, mcpTakesTeammate, mcpVerb, schemaDeclaresTeammate, SINCE_VERBS, type McpVerb } from "./mcp";
 import { isRefValue, projectOf, SHORT_ID_ONLY } from "./refs";
-import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
+import { ASSIGNMENT, assignedName, commandContext, commandSegments, isReserved, loneCommand, oneOf, provenSegments, quote, type ShellWord } from "./shell-lex";
 
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
@@ -84,8 +84,8 @@ const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"
 const FOLDER_COMMANDS = new Set(["init", "doctor"]);
 const OWN_STORE = new Set<string>(KATA_STORE_ENV);
 // Prefixes that start a program: the builtin is no program, so behind one of these `mcp__kata_<verb>` is not found.
-const PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
-const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+const isProgramPrefix = oneOf("env", "/usr/bin/env", "nohup", "exec", "timeout");
+const isSetter = oneOf("export", "declare", "typeset", "readonly", "local");
 // The variables Kata takes its actor from, in its order.
 const ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
 
@@ -98,7 +98,7 @@ export function movesActor(command: string): boolean {
 		return context.assignments.some(actorAssignment)
 			|| head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true)
 			|| verb === "unset" || verb === "source" || verb === "."
-			|| (SETTERS.has(verb) && words.slice(context.index + 1).some(actorAssignment));
+			|| (isSetter(verb) && words.slice(context.index + 1).some(actorAssignment));
 	});
 }
 
@@ -284,7 +284,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			if (words.slice(0, context?.index ?? words.length).some(word => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value)))) return false;
 			if (!context) {
 				// `command -v` only looks a name up; `env -S` and `exec -c` leave no command to read.
-				const plain = words.filter(word => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+				const plain = words.filter(word => !isReserved(word.value) && !ASSIGNMENT.test(word.value));
 				return (plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "")) || !plain.some(word => word.value.startsWith("-"));
 			}
 			const word = words[context.index].value, args = words.slice(context.index + 1);
@@ -372,7 +372,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		for (let at = 0; at < segments.length; at++) {
 			const { words, end } = segments[at];
 			const context = commandContext(words);
-			const setter = SETTERS.has(words[0]?.value);
+			const setter = isSetter(words[0]?.value);
 			if (context && !setter) {
 				const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
 				const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
@@ -388,7 +388,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 
 	function builtinVerb(words: ShellWord[], index: number): McpVerb | undefined {
 		const name = words[index].value;
-		return /^mcp__/.test(name) && !words.slice(0, index).some(word => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
+		return /^mcp__/.test(name) && !words.slice(0, index).some(word => isProgramPrefix(word.value)) ? mcpVerb(name) : undefined;
 	}
 
 	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`. omp runs the builtin wherever a command
@@ -456,10 +456,10 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			for (const word of invocation.assignments) { const name = identity(word); if (name) return name; }
 		}
 		for (const segment of commandSegments(command)) {
-			const words = segment.words.filter(word => !RESERVED.has(word.value));
+			const words = segment.words.filter(word => !isReserved(word.value));
 			const first = words.findIndex(word => !ASSIGNMENT.test(word.value));
 			// Bare assignments persist; behind a setter builtin, its operands do. Anything else keeps them with that command.
-			const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+			const set = first < 0 ? words : isSetter(words[first].value) ? words.slice(first + 1) : [];
 			for (const word of set) { const name = identity(word); if (name) return name; }
 		}
 		return undefined;
