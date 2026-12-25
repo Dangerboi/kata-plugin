@@ -10,6 +10,7 @@
 // A spawned subagent's events come in the order the capture shows: `pre-execute` of the lead's `subagent` call, the child's
 // `agent/created`, `subagent/start`, the catalog event on the lead's session, then `post-execute` of the call.
 import { spawn } from "node:child_process";
+import path from "node:path";
 import type { Context, Events } from "@deepseek-ai/cordis";
 import type { Agent as DshAgent, PreStepDecision, SessionStartSource } from "@deepseek-ai/dsh-agent";
 import type { CommandDefinition, CommandInvocation } from "@deepseek-ai/dsh-commands";
@@ -191,7 +192,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			todoWrites.set(agentId, [...todoWrites.get(agentId) ?? [], todos]);
 			return { value: { todos }, text: `Updated todo list: ${todos.length} items.` };
 		};
-		if (name === "bash") return () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }, text: "(no output)" });
+		if (name === "bash") return args => ({ value: { kind: "foreground", cwd: path.resolve(moved.get(agentId) ?? options.cwd, args.workdir ?? ""), exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }, text: "(no output)" });
 		if (name === "send_message") return () => ({ value: { messageId: "m" }, text: "message delivered to agent lead" });
 		return () => ({ value: {}, text: "ok" });
 	}

@@ -161,7 +161,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const folderOf = (agent: Agent) => agent.session.header.cwd ?? process.cwd();
 	// Where a call runs: `here` is the folder dsh has the session in, `named` the one a `bash` call names. dsh can move a session (`workspace-root/change`): its header
 	// keeps the first folder and the working-directory service knows the current one. A call dsh runs on another machine (`host`, `environment` in 0.2.3-alpha.4) names
-	// folders of that machine, so it is judged in the lead's first folder, as a call that names none.
+	// folders of that machine, so it is judged in the lead's first folder.
 	const placeOf = (lead: Lead, exec: Execution & { environment?: unknown }): { here: string; named?: string; remote: boolean } => {
 		if (exec.host !== undefined || exec.environment !== undefined) return { here: lead.directory, remote: true };
 		let here = folderOf(exec.agent!);

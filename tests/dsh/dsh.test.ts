@@ -363,15 +363,21 @@ for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) 
 	expect((await host.callTool(id, "todo_write", todos(["Local step", "pending"]))).text).not.toContain("dshremote#");
 });
 
-test("a test run on another machine backs a close that cites it with that machine's folder", async () => {
+for (const [form, workdir, target, cited, told] of [
+	["another machine backs a close that cites it with that machine's folder", "/srv/app", { host: { id: "box" } }, "/srv/app", false],
+	["this machine backs a close that cites it with its folder", "/tmp", {}, "/tmp", false],
+	["this machine does not back a close that cites it with another folder", "/tmp", {}, "/srv/app", true],
+] as const) test(`a test run on ${form}`, async () => {
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "todo_write", todos(["Tested elsewhere", "pending"], ["Stays open", "pending"]));
 	const ref = qref((await planOf(id)).children[0]);
-	await host.callTool(id, "bash", { command: "bun test ./a.test.ts", workdir: "/srv/app" }, () => ({ value: { kind: "foreground", exitCode: 0, cwd: "/srv/app" }, text: "1 pass" }), { host: { id: "box" } });
-	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote("cd /srv/app && bun test ./a.test.ts")} --json`;
+	// Another run is known, so a run that was not recorded would be told.
+	await host.callTool(id, "bash", { command: "bun test ./other.test.ts" });
+	await host.callTool(id, "bash", { command: "bun test ./a.test.ts", workdir }, () => ({ value: { kind: "foreground", exitCode: 0, cwd: workdir }, text: "1 pass" }), target);
+	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote(`cd ${cited} && bun test ./a.test.ts`)} --json`;
 	await host.callTool(id, "bash", { command: closing }, async () => ({ value: { kind: "foreground", exitCode: 0, cwd }, text: (await sh(closing)).stdout }));
 	expect((await show(ref)).issue.status).toBe("closed");
-	expect((await host.callTool(id, "todo_write", todos(["Tested elsewhere", "completed"], ["Stays open", "pending"]))).text).not.toContain("saw no such");
+	expect((await host.callTool(id, "todo_write", todos(["Tested elsewhere", "completed"], ["Stays open", "pending"]))).text.includes("saw no such")).toBe(told);
 });
 
 test("a claim is read in the folder its result names, though dsh moved the session while it ran", async () => {
