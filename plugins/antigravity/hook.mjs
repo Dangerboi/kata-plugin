@@ -12937,6 +12937,8 @@ function createAttention(deps) {
   let hookOwnsRef = false;
   let current;
   let departing;
+  let leaving = false;
+  let stopped = false;
   const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
   const env = () => ({ KATA_SESSION_ID: launcher });
   const wait = (limit) => kataWait(limit, deps.httpTimeout());
@@ -12970,14 +12972,19 @@ function createAttention(deps) {
   };
   async function run(job, mode, session) {
     const ref = session.ref;
-    if (!ref || !session.harness || session.hookOwnsRef)
+    if (!ref || !session.harness || session.hookOwnsRef) {
+      if (mode === "end")
+        withdrawMarker(session);
       return;
+    }
     try {
       session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
+      if (mode === "start" && stopped)
+        return;
       await hook(job, mode, session.id, ref, session.cwd, session.harness);
       if (mode === "start" && session.hostRef && platform.pid > 0) {
         const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
-        if (daemon) {
+        if (daemon && !stopped) {
           const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
           platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
         }
@@ -13029,8 +13036,10 @@ function createAttention(deps) {
     },
     async enter(job, next, startParent) {
       let previous = current;
-      if (previous?.id === next.id) {
-        previous.kept = false;
+      const same = previous?.id === next.id ? previous : undefined;
+      if (same && !(same.entering && harness)) {
+        if (!leaving)
+          same.kept = false;
         return;
       }
       const kept = previous?.kept ? previous.attended : undefined;
@@ -13050,15 +13059,17 @@ function createAttention(deps) {
       if (!harness) {
         const forked = current;
         current = undefined;
-        if (kept && forked)
+        if (kept && forked && !leaving) {
+          withdrawMarker(forked);
           await endAttended(job, forked);
+        }
         if (previous) {
           await endAttended(job, previous);
           departing = undefined;
         }
         return;
       }
-      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: kept ?? new Map, starting: new Map };
+      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map, starting: new Map, entering: true };
       const marked = [session.ref, next.parent].filter((ref) => !!ref);
       for (const ref of marked)
         starting(session, ref, 1);
@@ -13084,6 +13095,8 @@ function createAttention(deps) {
       }
       for (const ref of marked)
         starting(session, ref, -1);
+      if (!stopped)
+        session.entering = false;
       if (previous) {
         await endAttended(job, previous);
         departing = undefined;
@@ -13098,6 +13111,8 @@ function createAttention(deps) {
         const issue = await deps.owned(job, parent, cwd);
         const flag = issue.metadata?.[META.attention];
         if (flag === "stuck" || flag === "needs-human" && !sweepMarked(issue))
+          return "skipped";
+        if (stopped)
           return "skipped";
         const guard = ownedOf(parent, cwd, issue, session.id);
         const held = session.attended.get(parent) ?? { cwd, sessions: new Set, guard, harness: session.harness };
@@ -13120,24 +13135,26 @@ function createAttention(deps) {
         detach(departing);
         departing = undefined;
       }
-      const held = current;
+      const held = leaving ? undefined : current;
       if (held) {
         detach(held);
         if (!held.starting.size)
           current = undefined;
       }
     },
-    handOver() {
-      const session = current;
-      current = undefined;
-      if (session)
-        session.kept = true;
-      return session;
+    handOver(last = false) {
+      leaving = true;
+      stopped ||= last;
+      if (current)
+        current.kept = true;
+      return current;
     },
     takeOver(session) {
       current = session;
     },
     release() {
+      if (leaving)
+        return async () => {};
       const session = current;
       current = undefined;
       if (!session)
@@ -18244,9 +18261,12 @@ ${planText}` : planText;
     const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
     if (forking && reason.kind === "fork")
       reason.leave(forking);
-    const kept = main(ctx) && reason.keepAttention ? attention.handOver() : undefined;
-    if (kept)
-      reason.keepAttention(kept);
+    const handOver = (last) => {
+      const kept = main(ctx) && reason.keepAttention ? attention.handOver(last) : undefined;
+      if (kept)
+        reason.keepAttention(kept);
+    };
+    handOver();
     attention.detachStarted();
     if (reason.kind === "reload" && reason.quiet)
       return;
@@ -18282,6 +18302,7 @@ ${planText}` : planText;
       if (reason.kind === "end")
         await reason.delegate?.settle();
     })(), reason.kind === "end" && reason.delegate ? LIMITS.delegateShutdownMs : LIMITS.shutdownMs);
+    handOver(true);
   }
   const sessionView = createSessionView({
     state,

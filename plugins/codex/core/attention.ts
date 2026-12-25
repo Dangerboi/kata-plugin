@@ -37,7 +37,8 @@ interface AttentionDeps {
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
-type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean };
+// `entering`: its own starts are not known to be all made; an instance that is handed it like that makes them.
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number>; kept?: boolean; entering?: boolean };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
 export type KeptAttention = Session;
 
@@ -59,6 +60,10 @@ export function createAttention(deps: AttentionDeps) {
 	let hookOwnsRef = false;
 	let current: Session | undefined;
 	let departing: Session | undefined;
+	// `handOver` was called: the next instance ends what this one attends, and the jobs still queued here end nothing.
+	let leaving = false;
+	// The last `handOver` was: the next instance goes on without what is still queued here, which starts nothing more, as nothing would be sure to end it.
+	let stopped = false;
 	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
@@ -87,14 +92,19 @@ export function createAttention(deps: AttentionDeps) {
 	// A start with a host ref publishes the marker omp's bash tool passes on.
 	async function run(job: Job, mode: "start" | "end", session: Session) {
 		const ref = session.ref;
-		if (!ref || !session.harness || session.hookOwnsRef) return;
+		if (!ref || !session.harness || session.hookOwnsRef) {
+			// It may carry the marker of the session it took over.
+			if (mode === "end") withdrawMarker(session);
+			return;
+		}
 		try {
 			// The native hook guards revisions, not the actor or teammate.
 			session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
+			if (mode === "start" && stopped) return;
 			await hook(job, mode, session.id, ref, session.cwd, session.harness);
 			if (mode === "start" && session.hostRef && platform.pid > 0) {
 				const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
-				if (daemon) {
+				if (daemon && !stopped) {
 					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
 					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
 				}
@@ -137,8 +147,9 @@ export function createAttention(deps: AttentionDeps) {
 
 		async enter(job: Job, next: AttentionStart, startParent: () => Promise<ParentStart>): Promise<void> {
 			let previous = current;
-			// The same session after a reload: it goes on as it is.
-			if (previous?.id === next.id) { previous.kept = false; return; }
+			const same = previous?.id === next.id ? previous : undefined;
+			// The same session after a reload: it goes on as it is, unless the hand-over cut off its own starts: it then takes over what it attends as a fork does, and makes them.
+			if (same && !(same.entering && harness)) { if (!leaving) same.kept = false; return; }
 			// A fork ends nothing: it takes what the source attends, and ends it with its own.
 			const kept = previous?.kept ? previous.attended : undefined;
 			// The source's own start on its ref is ended too, by the fork: nothing else is left that would.
@@ -153,11 +164,11 @@ export function createAttention(deps: AttentionDeps) {
 			if (!harness) {
 				const forked = current;
 				current = undefined;
-				if (kept && forked) await endAttended(job, forked);
+				if (kept && forked && !leaving) { withdrawMarker(forked); await endAttended(job, forked); }
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
-			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: kept ?? new Map(), starting: new Map() };
+			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map(), starting: new Map(), entering: true };
 			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
 			for (const ref of marked) starting(session, ref, 1);
 			await run(job, "start", session);
@@ -176,6 +187,7 @@ export function createAttention(deps: AttentionDeps) {
 				previous.attended.delete(next.parent);
 			}
 			for (const ref of marked) starting(session, ref, -1);
+			if (!stopped) session.entering = false;
 			if (previous) { await endAttended(job, previous); departing = undefined; }
 		},
 
@@ -190,6 +202,7 @@ export function createAttention(deps: AttentionDeps) {
 				const flag = issue.metadata?.[META.attention];
 				// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
 				if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(issue))) return "skipped";
+				if (stopped) return "skipped";
 				// Recorded first: a start that times out after Kata wrote ok must still be ended.
 				const guard = ownedOf(parent, cwd, issue, session.id);
 				const held = session.attended.get(parent) ?? { cwd, sessions: new Set<string>(), guard, harness: session.harness };
@@ -208,21 +221,23 @@ export function createAttention(deps: AttentionDeps) {
 		detachStarted() {
 			if (!deps.detached) return;
 			if (departing) { detach(departing); departing = undefined; }
-			const held = current;
+			const held = leaving ? undefined : current;
 			if (held) { detach(held); if (!held.starting.size) current = undefined; }
 		},
 
-		// Nothing ends: the next instance takes the session as it is (`takeOver`).
-		handOver(): KeptAttention | undefined {
-			const session = current;
-			current = undefined;
-			if (session) session.kept = true;
-			return session;
+		// Nothing ends: the next instance takes the session as it is (`takeOver`). It stays `current` here, so a claim's step still queued starts its attention on the shared session,
+		// until the `last` call, right before the next instance starts.
+		handOver(last = false): KeptAttention | undefined {
+			leaving = true;
+			stopped ||= last;
+			if (current) current.kept = true;
+			return current;
 		},
 
 		takeOver(session: KeptAttention) { current = session; },
 
 		release(): (job: Job) => Promise<void> {
+			if (leaving) return async () => {};
 			const session = current;
 			current = undefined;
 			if (!session) return async () => {};
