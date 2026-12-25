@@ -183,7 +183,7 @@ export function createRefLearning(e: RefLearningEngine) {
 			const actor = actorOf(ctx);
 			if (actor !== undefined) {
 				try {
-					// The record keeps only a folder the call itself names: a host without one may have left the session's folder.
+					// The record keeps only a folder the host gives with the call: a host without one may have left the session's folder.
 					e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwd));
 					adviseCall(ctx, { shell: { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd } }, true);
 				} catch (error) { debug(error); }
@@ -253,14 +253,14 @@ export function createRefLearning(e: RefLearningEngine) {
 	// The text that refuses a call that would put a Kata ref into the repository, or undefined. It never rejects: an error, a slow check or an off switch
 	// (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that this core does not (a delegate on another thread asks its lead).
 	// It also notes the call's work folder, whatever the switch says, so the line is queued before the call runs.
-	function refGuard(ctx: HostContext, call: GuardCall, also: MoreRefs = () => undefined): Promise<string | undefined> {
+	function refGuard(ctx: HostContext, call: GuardCall, also: MoreRefs = () => undefined, folders: readonly string[] = []): Promise<string | undefined> {
 		noteActor(ctx, call);
 		const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
 		if (!e.refGuardOn()) return noted.then(() => undefined);
 		return Promise.all([noted, bounded((async () => {
 			const cwd = ctx.cwd ?? platform.cwd();
 			await learnCall(ctx, call);
-			const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace])].map(root => canonicalPath(platform, ".", root)));
+			const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace, ...folders])].map(root => canonicalPath(platform, ".", root)));
 			const prefix = (root: string) => path.join(root, "x").slice(0, -1);
 			const within = (file: string, root: string) => file === root || file.startsWith(prefix(root));
 			let asked: Promise<Known | undefined> | undefined; const more = () => asked ??= Promise.resolve(also());

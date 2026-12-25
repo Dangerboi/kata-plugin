@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { finishes, unique } from "../support/kata-fixture";
 import { dshHost, savedLeads } from "./dsh-host";
 import { quote } from "../../core/shell-lex";
@@ -8,7 +10,7 @@ import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 import { dshFixture, todos } from "./dsh-fixture";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
-const { cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close, kataBehind } = dshFixture();
+const { store, cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close, kataBehind } = dshFixture();
 
 test("a subagent binds through dsh's catalog, gets its assignment, and is handed back from subagent/end", async () => {
 	const { host, id } = await startLead();
@@ -98,6 +100,26 @@ test("a subagent's Kata command without its teammate is refused with the exact c
 	const wanted = refused.denied!.split("\n").at(-1)!;
 	expect(wanted).toContain("--teammate");
 	expect((await host.callTool(childId!, "bash", { command: wanted, description: "comment" })).denied).toBeUndefined();
+});
+
+test("a subagent's Kata command with a workdir in another project's folder is routed for that folder", async () => {
+	const other = path.join(store.scratch, "subagent-other");
+	mkdirSync(other);
+	await kata(["init", "--project", "dshchild", "--json"], other);
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Look elsewhere", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Look elsewhere".', description: "Look elsewhere", name: "looker" });
+	await host.step(childId!);
+	const wanted = async (args: object, target = {}) => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create", ...args }, undefined, target)).denied?.split("\n").at(-1);
+	const home = await wanted({});
+	expect(home).toContain("--project 'dshtest'");
+	const elsewhere = await wanted({ workdir: other });
+	expect(elsewhere).toContain("--teammate");
+	expect(elsewhere).not.toContain("--project");
+	host.moveTo(childId!, other);
+	expect(await wanted({})).toBe(elsewhere);
+	// On another machine neither the moved folder nor the workdir says anything here.
+	expect(await wanted({ workdir: other }, { host: { id: "box" } })).toBe(home);
 });
 
 test("a spawn the plan refuses is denied before dsh starts a child", async () => {

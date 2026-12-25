@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonWhoami, MESSAGE, finishes, inboxChildren, unique, until, poll } from "../support/kata-fixture";
 import { internalFailure } from "../support/kata-errors";
@@ -8,6 +8,7 @@ import { dshHost } from "./dsh-host";
 import * as dsh from "../../plugins/dsh/src/kata";
 import { createKataExec, shellOutcome } from "../../plugins/dsh/src/host";
 import { settingsOf } from "../../core/settings";
+import { quote } from "../../core/shell-lex";
 import { settingsOver } from "../support/core-settings";
 import { listOfCall } from "../../plugins/dsh/src/todo";
 import { dshFixture, PROJECT, AUTHOR, todos } from "./dsh-fixture";
@@ -74,7 +75,7 @@ test("the package dsh installs loads under Node from its built entry", () => {
 	expect(build.exitCode, build.stderr.toString()).toBe(0);
 	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply }))`], { stderr: "pipe" });
 	expect(load.exitCode, load.stderr.toString()).toBe(0);
-	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"], apply: "function" });
+	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands", "agents", "tools"], apply: "function" });
 	// The dsh packages are type-only imports of the source (pinned in the root package.json); dsh provides the services at run time.
 	expect(readFileSync(`${out}/kata.js`, "utf8")).not.toMatch(/(?:from|import|require)\s*\(?\s*["']@deepseek-ai\//);
 });
@@ -278,13 +279,145 @@ test("a claim the plan keeps its parent against is told with the claim's own res
 	await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
 	const claim = `kata claim ${other} --agent`;
 	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
-	const told = await host.callTool(id, "bash", { command: claim, cwd }, ran);
+	const told = await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran);
 	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+: `));
 	expect(told.text).toContain(`claim ${other} again`);
-	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).not.toContain("still adds");
+	expect((await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran)).text).not.toContain("still adds");
 	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]));
 	expect(next.text).not.toContain("not the plan parent");
 	expect(next.text).not.toContain("still adds");
+});
+
+for (const [form, moves, workdirOf] of [
+	["an absolute workdir", false, (other: string) => ({ workdir: other })],
+	["a relative workdir", false, (other: string) => ({ workdir: path.relative(cwd, other) })],
+	["a workdir relative to the folder dsh moved the session to", true, () => ({ workdir: "../work" })],
+	["no workdir after dsh moved the session there", true, () => ({})],
+] as const) test(`a claim run in another folder (${form}) is read in that folder's project and becomes the plan parent`, async () => {
+	const other = path.join(mkdtempSync(path.join(store.scratch, "other-")), "work");
+	mkdirSync(other);
+	await kata(["init", "--project", "dshother", "--json"], other);
+	const { issue } = await kata(["create", `Work of the other folder, ${form}`, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	if (moves) host.moveTo(id, other);
+	expect((await kata(["claim", issue.short_id, "--json"], other)).issue.owner).toBe(AUTHOR);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, ...workdirOf(other) });
+	const planned = await host.callTool(id, "todo_write", todos(["Step in the other folder", "pending"]));
+	expect(planned.text).toContain(`dshother#${issue.short_id}`);
+});
+
+test("a commit message with a Kata ref is refused in the session's folder and passes in a repository outside it, named by workdir", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Commit guard", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	const outside = mkdtempSync(path.join(store.scratch, "outside-"));
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command, workdir: outside })).denied).toBeUndefined();
+	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+	// Moved by dsh, the session's repository is the new folder, and the plan's workspace stays guarded.
+	const text = command.slice(command.indexOf('"'));
+	expect((await host.callTool(id, "write", { path: path.join(outside, "a.txt"), content: text })).denied).toBeUndefined();
+	host.moveTo(id, outside);
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command, workdir: outside })).denied).toBeTruthy();
+	expect((await host.callTool(id, "write", { path: path.join(outside, "a.txt"), content: text })).denied).toBeTruthy();
+});
+
+test("the first folder stays guarded after a claim in the folder dsh moved the session to takes the plan there", async () => {
+	const other = mkdtempSync(path.join(store.scratch, "moved-"));
+	await kata(["init", "--project", "dshmoved", "--json"], other);
+	const { issue } = await kata(["create", "Moved work", "--json"], other);
+	await kata(["claim", issue.short_id, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	host.moveTo(id, other);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` });
+	expect((await host.callTool(id, "todo_write", todos(["Step", "pending"]))).text).toContain(`dshmoved#${issue.short_id}`);
+	const command = `git commit -m "work on dshmoved#${issue.short_id}"`;
+	expect((await host.callTool(id, "bash", { command, workdir: cwd })).denied).toBeTruthy();
+	// A commit dsh runs on another machine is judged as one in the first folder.
+	expect((await host.callTool(id, "bash", { command, workdir: "/srv/app" }, undefined, { host: { id: "box" } })).denied).toBeTruthy();
+});
+
+test("a session whose folder dsh cannot look up is judged in its first one", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["No folder", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	host.ctx.get = () => ({ get: () => { throw new Error("the projection failed"); } });
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command: "true" })).denied).toBeUndefined();
+});
+
+for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) test(`a claim dsh runs on another machine (${Object.keys(target)[0]}) is not read in the local folder its workdir happens to name`, async () => {
+	const other = mkdtempSync(path.join(store.scratch, "remote-"));
+	await kata(["init", "--project", "dshremote", "--json"], other);
+	const { issue } = await kata(["create", `Same path on another machine (${Object.keys(target)[0]})`, "--json"], other);
+	await kata(["claim", issue.short_id, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	// dsh's result names that machine's folder.
+	const ran = () => ({ value: { kind: "foreground", exitCode: 0, cwd: other }, text: "" });
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent`, workdir: other }, ran, target);
+	host.moveTo(id, other);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` }, ran, target);
+	host.moveTo(id, cwd);
+	expect((await host.callTool(id, "todo_write", todos(["Local step", "pending"]))).text).not.toContain("dshremote#");
+});
+
+for (const [form, workdir, target, cited, told] of [
+	["another machine backs a close that cites it with that machine's folder", "/srv/app", { host: { id: "box" } }, "/srv/app", false],
+	["this machine backs a close that cites it with its folder", "/tmp", {}, "/tmp", false],
+	["this machine does not back a close that cites it with another folder", "/tmp", {}, "/srv/app", true],
+] as const) test(`a test run on ${form}`, async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Tested elsewhere", "pending"], ["Stays open", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	// Another run is known, so a run that was not recorded would be told.
+	await host.callTool(id, "bash", { command: "bun test ./other.test.ts" });
+	await host.callTool(id, "bash", { command: "bun test ./a.test.ts", workdir }, () => ({ value: { kind: "foreground", exitCode: 0, cwd: workdir }, text: "1 pass" }), target);
+	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote(`cd ${cited} && bun test ./a.test.ts`)} --json`;
+	await host.callTool(id, "bash", { command: closing }, async () => ({ value: { kind: "foreground", exitCode: 0, cwd }, text: (await sh(closing)).stdout }));
+	expect((await show(ref)).issue.status).toBe("closed");
+	expect((await host.callTool(id, "todo_write", todos(["Tested elsewhere", "completed"], ["Stays open", "pending"]))).text.includes("saw no such")).toBe(told);
+});
+
+test("a claim is read in the folder its result names, though dsh moved the session while it ran", async () => {
+	const other = mkdtempSync(path.join(store.scratch, "ran-in-"));
+	await kata(["init", "--project", "dshran", "--json"], other);
+	const { issue } = await kata(["create", "Claimed before the move", "--json"], other);
+	await kata(["claim", issue.short_id, "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	host.moveTo(id, other);
+	await host.callTool(id, "bash", { command: `kata claim ${issue.short_id} --agent` }, () => { host.moveTo(id, cwd); return { value: { kind: "foreground", exitCode: 0, cwd: other }, text: "" }; });
+	expect((await host.callTool(id, "todo_write", todos(["Step where it ran", "pending"]))).text).toContain(`dshran#${issue.short_id}`);
+});
+
+test("a plan parent nobody owns is told with the claim command", async () => {
+	const ref = `${PROJECT}#${await store.issue("Unowned plan parent")}`;
+	const { host, id } = await startLead({ ref, liveInbox: false });
+	expect((await host.callTool(id, "todo_write", todos(["Under it", "pending"]))).text).toContain(`run \`kata claim ${ref}\` to own it`);
+});
+
+test("a lead without todo_write gets neither the plan nor the reminder, and both once a preset offers it, in program mode too", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Work it cannot reach", "pending"]));
+	await host.compact(id);
+	host.offers("web_search", "web_fetch");
+	expect((await host.step(id)).join("\n")).not.toContain("Work it cannot reach");
+	await host.turnStopping(id);
+	expect(host.steers).toEqual([]);
+	host.offers("run_code");
+	expect((await host.step(id, 1, 2)).join("\n")).toContain("Work it cannot reach");
+	host.offers("todo_write", "bash");
+	await host.turnStopping(id);
+	expect(host.steers).toHaveLength(1);
+});
+
+test("a lead whose tools dsh cannot look up still gets its plan", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Still told", "pending"]));
+	await host.compact(id);
+	host.ctx.tools.get = () => { throw new Error("the selected tool registry is unavailable"); };
+	expect((await host.step(id)).join("\n")).toContain("Still told");
 });
 
 test("a started item cannot regress to pending and names a comment instead of a blocker", async () => {
@@ -604,7 +737,7 @@ test("a claim moves a finished plan: the whole list resent keeps its finished it
 	await kata(["close", qref(old), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
 	const claim = `kata claim ${next} --agent`;
 	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
-	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).toContain(`go under ${next}`);
+	expect((await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran)).text).toContain(`go under ${next}`);
 	const moved = await host.callTool(id, "todo_write", todos(["Old step", "completed"], ["New step", "pending"]));
 	expect(moved.denied).toBeUndefined();
 	expect(((await show(next)).children ?? []).map((c: any) => c.title)).toEqual(["New step"]);
@@ -649,7 +782,7 @@ test("a ticket dsh cannot use is named, and the rest of the list is written", as
 
 test("a claim whose ref the plugin cannot read is said with the next todo_write result, once", async () => {
 	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "bash", { command: `kata claim "$ref"`, cwd }, async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: "" }));
+	await host.callTool(id, "bash", { command: `kata claim "$ref"`, workdir: cwd }, async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: "" }));
 	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
 	expect(next.text).toContain("could not read which ticket `kata claim $ref` claimed");
 	expect((await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]))).text).not.toContain("kata claim $ref");

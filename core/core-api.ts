@@ -165,7 +165,8 @@ export interface ToolsApi {
 	// `deadline`: when the host must answer (epoch ms); the wait for a bare claim's pin ends by it.
 	keptClaim(ctx: HostContext, deadline?: number): Promise<string | undefined>;
 	// A tool is about to run: the text that refuses it for putting a Kata ref into the repository, or undefined. Not `todo.listRefusal`, which checks a change of the host's own list.
-	refGuard(ctx: HostContext, call: GuardCall, also?: MoreRefs): Promise<string | undefined>;
+	// `folders`: repositories guarded beside `ctx.cwd` and the plan's workspace (a host that moved the session keeps its first one guarded).
+	refGuard(ctx: HostContext, call: GuardCall, also?: MoreRefs, folders?: readonly string[]): Promise<string | undefined>;
 	refs(ctx: HostContext): Known;
 }
 

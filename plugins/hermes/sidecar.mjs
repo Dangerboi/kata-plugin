@@ -4853,7 +4853,7 @@ function createRefLearning(e) {
   }
   function refGuard(ctx, call, also = () => {
     return;
-  }) {
+  }, folders = []) {
     noteActor(ctx, call);
     const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
     if (!e.refGuardOn())
@@ -4863,7 +4863,7 @@ function createRefLearning(e) {
     return Promise.all([noted, bounded((async () => {
       const cwd = ctx.cwd ?? platform.cwd();
       await learnCall(ctx, call);
-      const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace])].map((root) => canonicalPath(platform, ".", root)));
+      const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace, ...folders])].map((root) => canonicalPath(platform, ".", root)));
       const prefix = (root) => path.join(root, "x").slice(0, -1);
       const within = (file, root) => file === root || file.startsWith(prefix(root));
       let asked;
@@ -18807,8 +18807,8 @@ ${planText}` : planText;
         return lines.join(`
 `);
       },
-      refGuard: async (ctx, call, also) => {
-        const refused = await refGuard(ctx, call, also);
+      refGuard: async (ctx, call, also, folders) => {
+        const refused = await refGuard(ctx, call, also, folders);
         if (refused === undefined && leadCore && main(ctx) && "shell" in call && typeof call.shell.command === "string") {
           for (const found of shell.call(call.shell.command, call.shell.cwd ?? ctx.cwd ?? platform.cwd()).calls)
             if (found.reply)

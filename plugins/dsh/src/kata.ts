@@ -10,10 +10,11 @@ import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt";
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
+import type {} from "@deepseek-ai/dsh-working-directory";
 import { randomUUID } from "node:crypto";
 import { spawnText } from "../core/delegates";
 import { carried, type DelegateOutcome } from "../core/delegate-record";
-import { guardCall } from "./guard-call";
+import { guardCall, shellFolder } from "./guard-call";
 import { nodePlatform } from "../core/node-host";
 import { messageOf, waitAtMost } from "../core/platform";
 import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
@@ -30,7 +31,7 @@ import { WORDING } from "./host-wording";
 
 export const name = "kata";
 // `agents` lists the sessions already live when the plugin loads again (a config edit, a reload), which it takes up.
-export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"];
+export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands", "agents", "tools"];
 
 // The contract goes in after dsh's own plan and team policy sections.
 const CONTRACT_ORDER = 650;
@@ -58,6 +59,8 @@ const UNLOADING = 5;
 const deferred = () => { let bind!: () => void; const bound = new Promise<void>(resolve => { bind = resolve; }); return { bound, bind }; };
 // dsh's own tool names, which the wording names too.
 const TOOLS = { todo: WORDING.tool, subagent: "subagent", shell: "bash", message: "send_message" } as const;
+// The one tool dsh offers in its program mode, whose programs call the others.
+const PROGRAM = "run_code";
 const str = (value: unknown) => typeof value === "string" && value ? value : undefined;
 
 export async function apply(ctx: Context, config: Record<string, unknown> | undefined) {
@@ -144,7 +147,27 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			fiber = parent;
 		}
 	};
-	const isLead = (agent: Agent | undefined) => !!agent?.id && !agent.session?.header?.parentSession;
+	// A named parent alone makes no subagent, as dsh's types say. A session with the origin `rewind` takes its source's place after a retracted message, and a fork made by
+	// an older dsh may still name its source, with no origin and no delegation depth: both are sessions of the person's. A `side` conversation is neither a lead nor a subagent.
+	const isLead = (agent: Agent | undefined) => {
+		if (!agent?.id) return false;
+		const { parentSession, origin, delegationDepth } = agent.session.header;
+		return !parentSession || origin === "rewind" || (origin === undefined && !delegationDepth);
+	};
+	// Whether the model can work a plan: a preset may offer no todo_write (dsh's Chat mode has only the web tools). A lookup dsh refuses says nothing, so the plan is sent.
+	const plans = (agent: Agent) => {
+		try { return !!(ctx.tools.get(TOOLS.todo, agent) ?? ctx.tools.get(PROGRAM, agent)); } catch (error) { debug(error); return true; }
+	};
+	const folderOf = (agent: Agent) => agent.session.header.cwd ?? process.cwd();
+	// Where a call runs: `here` is the folder dsh has the session in, `named` the one a `bash` call names. dsh can move a session (`workspace-root/change`): its header
+	// keeps the first folder and the working-directory service knows the current one. A call dsh runs on another machine (`host`, `environment` in 0.2.3-alpha.4) names
+	// folders of that machine, so it is judged in the lead's first folder.
+	const placeOf = (lead: Lead, exec: Execution & { environment?: unknown }): { here: string; named?: string; remote: boolean } => {
+		if (exec.host !== undefined || exec.environment !== undefined) return { here: lead.directory, remote: true };
+		let here = folderOf(exec.agent!);
+		try { here = ctx.get("workingDirectory")?.get(exec.agent!.session) ?? here; } catch (error) { debug(error); }
+		return { here, named: exec.name === TOOLS.shell ? shellFolder(exec.arguments, here) : undefined, remote: false };
+	};
 	type Role = { kind: "lead"; lead: Lead } | { kind: "child"; lead: Lead; child: Child } | { kind: "other" };
 	const roleOf = (id: string | undefined): Role => {
 		const lead = id ? leads.get(id) : undefined;
@@ -204,7 +227,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (source === "resume") await endingBy.get(agent.id)?.catch(() => undefined);
 		// The plugin shut down while it waited: the store is closed.
 		if (closed) return;
-		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd(), true, source !== "startup");
+		// A rewound session carries its source's conversation, however dsh announces it.
+		const lead = leadFor(agent.id, folderOf(agent), true, source !== "startup" || !!agent.session.header.parentSession);
 		if (source === "resume") await lead.revive();
 		await lead.ready();
 		// The delegate records the saved session carries are back by the time dsh's event returns, so its first step or a continued child finds them.
@@ -237,6 +261,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const role = roleOf(agent.id);
 		if (role.kind === "lead") {
 			await role.lead.settle();
+			if (!plans(agent)) return;
 			const text = await role.lead.core.session.stop(role.lead.contextOf(agent.id), answers.has(agent.id) ? [answers.get(agent.id)] : [], { signal });
 			if (text) agent.steer(kataMessage(text, "Kata reminder"));
 		}
@@ -265,7 +290,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		return message;
 	};
 
-	// What a step of the lead carries: the inbox when it changed, and the plan the first time. A subagent's first step
+	// What a step of the lead carries: the inbox when it changed, and the plan the first time, once it has the tools to work it. A subagent's first step
 	// waits for its binding and carries its assignment; a later turn retries an assignment that failed.
 	async function stepMessage(agent: Agent, turn: number): Promise<KataMessage | undefined> {
 		const role = roleOf(agent.id);
@@ -273,7 +298,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const { lead } = role;
 			const { ledger } = lead.core.session;
 			if (turns.get(lead.id) !== turn) { turns.set(lead.id, turn); lead.core.session.input(); }
-			const plan = !ledger.holds(lead.id, "plan");
+			const plan = !ledger.holds(lead.id, "plan") && plans(agent);
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: settings.on("contract"), inbox: true, plan });
 			// The contract goes into the system prompt dsh assembles for the next step, not into this message.
 			if (sections.contract) contracts.set(lead.id, sections.contract);
@@ -336,15 +361,18 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			spawns.set(exec.callId, spawn);
 			return;
 		}
-		if (exec.name === TOOLS.shell && role.kind === "child") return shellRefusal(lead, id, (exec.arguments as { command?: unknown } | null)?.command);
+		if (exec.name === TOOLS.shell && role.kind === "child") {
+			const { here, named } = placeOf(lead, exec);
+			return shellRefusal(lead, id, (exec.arguments as { command?: unknown } | null)?.command, named ?? here);
+		}
 	}
 
 	// dsh freezes a call's arguments before any plugin sees them, so a subagent's Kata command cannot be rewritten to carry its
 	// teammate and binding: one that lacks them is refused with the exact command to run, which passes unchanged.
-	async function shellRefusal(lead: Lead, id: string, command: unknown): Promise<string | undefined> {
+	async function shellRefusal(lead: Lead, id: string, command: unknown, cwd: string): Promise<string | undefined> {
 		if (typeof command !== "string") return;
 		let wanted: string;
-		try { wanted = await lead.core.shell.route(lead.contextOf(id), command, { delegate: id, lead: lead.id, cwd: lead.directory, onlyWhenMoved: true }); }
+		try { wanted = await lead.core.shell.route(lead.contextOf(id), command, { delegate: id, lead: lead.id, cwd, onlyWhenMoved: true }); }
 		catch (error) { return error instanceof Error ? error.message : String(error); }
 		return wanted === command ? undefined : `${PLUGIN_SETS} Run Kata as your teammate, with this exact command instead:\n${wanted}`;
 	}
@@ -354,8 +382,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (decision.kind === "deny" || decision.kind === "cancel") return decision;
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "other") {
-			const call = guardCall(exec.name, exec.arguments);
-			const reason = call && await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), call).catch(error => { debug(error); return undefined; });
+			const { lead } = role, { here, named } = placeOf(lead, exec), call = guardCall(exec.name, exec.arguments, named);
+			// The lead's first folder stays guarded when dsh moved the session and the plan with it.
+			const reason = call && await lead.core.tools.refGuard({ ...lead.contextOf(exec.agent!.id), cwd: here }, call, undefined, [lead.directory]).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
 		}
 		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see checkList).
@@ -390,8 +419,12 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 		if (exec.name === TOOLS.shell && role.kind === "lead") {
 			const { failed, exitCode } = shellOutcome(result);
-			const { command, cwd } = (exec.arguments ?? {}) as { command?: unknown; cwd?: unknown };
-			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, ...typeof cwd === "string" ? { cwd } : {} } } : {}, content: result.content, isError: failed, details: { exitCode } });
+			const { command } = (exec.arguments ?? {}) as { command?: unknown };
+			// dsh's result names the folder the command ran in, which a move of the session meanwhile does not change; a call that failed has none. A run on another machine is passed
+			// none, though its result names one: a bare claim would be looked up in the local folder of the same path.
+			const { here, named, remote } = placeOf(lead, exec);
+			const ranIn = remote ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
+			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));
 		}
@@ -545,9 +578,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// The lead's start takes back as running the delegates whose agents are live (see `live` in lead.ts) and settles the others as aborted, as for any resumed lead: a child that ended while no instance
 	// was loaded left no event. A live child is registered at once, so an end that comes meanwhile finds it; its end waits for the records the start puts back.
 	for (const agent of ctx.agents.list()) if (isLead(agent)) {
-		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd());
+		const lead = leadFor(agent.id, folderOf(agent));
 		for (const other of ctx.agents.list()) {
-			if (other.session.header.parentSession !== agent.id || children.has(other.id)) continue;
+			if (isLead(other) || other.session.header.origin === "side" || other.session.header.parentSession !== agent.id || children.has(other.id)) continue;
 			const { bound, bind } = deferred();
 			bind();
 			children.set(other.id, { local: true, lead, bound, bind, adopted: true });

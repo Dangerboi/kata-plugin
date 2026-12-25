@@ -10,10 +10,12 @@
 // A spawned subagent's events come in the order the capture shows: `pre-execute` of the lead's `subagent` call, the child's
 // `agent/created`, `subagent/start`, the catalog event on the lead's session, then `post-execute` of the call.
 import { spawn } from "node:child_process";
+import path from "node:path";
 import type { Context, Events } from "@deepseek-ai/cordis";
 import type { Agent as DshAgent, PreStepDecision, SessionStartSource } from "@deepseek-ai/dsh-agent";
 import type { CommandDefinition, CommandInvocation } from "@deepseek-ai/dsh-commands";
 import type { UserMessage } from "@deepseek-ai/dsh-llm";
+import type { SessionOrigin } from "@deepseek-ai/dsh-session";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { SubagentRunEndInfo, SubagentRunInfo } from "@deepseek-ai/dsh-subagent";
 import type { SubprocessSpawnSpec } from "@deepseek-ai/dsh-subprocess";
@@ -21,7 +23,7 @@ import type { PostToolDecision, PreToolDecision } from "@deepseek-ai/dsh-tools";
 
 type Listener = (...args: any[]) => any;
 // The agent the plugin reads: dsh's own `Agent` narrowed to the members it touches, with the session header the fake fills in.
-type Agent = Pick<DshAgent, "id" | "steer" | "followup"> & { options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
+type Agent = Pick<DshAgent, "id" | "steer" | "followup"> & { options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string; origin?: SessionOrigin; delegationDepth?: number } } };
 type PreStepPayload = Parameters<Events["agent/pre-step"]>[0];
 
 export interface ToolRun {
@@ -49,6 +51,10 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const commands = new Map<string, CommandDefinition>();
 	const storage = options.storage ?? new Map<string, Map<string, unknown>>();
 	const agents = new Map<string, Agent>();
+	// The names `ctx.tools.get` finds for every agent: a preset's tools, or `run_code` alone in dsh's program mode.
+	let offered = ["todo_write", "bash", "subagent"];
+	// The folder dsh moved a session to, by session id.
+	const moved = new Map<string, string>();
 	let listed = Promise.withResolvers<void>();
 	const sessionEvents: { session: string; type: string; data: unknown }[] = [];
 	// What the native todo tool recorded per agent: the `todo/write` events.
@@ -141,20 +147,24 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 				return () => commands.delete(definition.name);
 			},
 		},
-		tools: {},
+		get: (service: string) => service === "workingDirectory" ? { get: (session: Agent["session"]) => moved.get(session.id) ?? session.header.cwd } : undefined,
+		tools: { get: (name: string, scope?: { id: string }) => scope && agents.has(scope.id) && offered.includes(name) ? { name } : undefined },
 		fiber,
 		agents: { list: () => { listed.resolve(); return [...agents.values()].filter(live => !gone.has(live.id)); } },
 	};
 
-	function agent(id: string, parent?: string): Agent {
-		const made: Agent = { id: brand<DshAgent["id"]>(id), steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
+	// `origin`: a subagent's unless told; `none` is a fork of an older dsh, which names its source and has no origin (dsh stores its depth as 0).
+	function agent(id: string, parent?: string, origin: SessionOrigin | "none" = "subagent"): Agent {
+		const lineage = parent ? { parentSession: parent, ...(origin === "none" ? {} : { origin }), delegationDepth: origin === "subagent" ? 1 : 0 } : {};
+		const made: Agent = { id: brand<DshAgent["id"]>(id), steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...lineage } } };
 		agents.set(id, made);
 		return made;
 	}
 	const agentOf = (id: string) => { const found = agents.get(id); if (!found) throw new Error(`no agent ${id}`); return found; };
 
-	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
-		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: new AbortController().signal };
+	// `target`: the machine dsh runs the call on, under the field name of its version.
+	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody, target: { host?: unknown; environment?: unknown } = {}): Promise<ToolRun> {
+		const exec = { ...target, callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: new AbortController().signal };
 		// The model's call is in the session log before any plugin sees it.
 		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
 		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);
@@ -182,7 +192,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			todoWrites.set(agentId, [...todoWrites.get(agentId) ?? [], todos]);
 			return { value: { todos }, text: `Updated todo list: ${todos.length} items.` };
 		};
-		if (name === "bash") return () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }, text: "(no output)" });
+		if (name === "bash") return args => ({ value: { kind: "foreground", cwd: path.resolve(moved.get(agentId) ?? options.cwd, args.workdir ?? ""), exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }, text: "(no output)" });
 		if (name === "send_message") return () => ({ value: { messageId: "m" }, text: "message delivered to agent lead" });
 		return () => ({ value: {}, text: "ok" });
 	}
@@ -201,7 +211,11 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			return { release, reached };
 		},
 		/** A session that is live in dsh before the plugin loads: no `agent/created` reaches the plugin for it. */
-		live(id: string, parent?: string) { agent(id, parent); },
+		live(id: string, parent?: string, origin?: SessionOrigin | "none") { agent(id, parent, origin); },
+		/** dsh moves a session to another folder; its header keeps the first one. */
+		moveTo(id: string, folder: string) { moved.set(id, folder); },
+		/** The tools dsh offers its agents from now on. */
+		offers(...names: string[]) { offered = names; },
 		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
 			process.on("unhandledRejection", orphan);
 			process.on("uncaughtException", orphan);
@@ -209,6 +223,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		},
 		/** A lead session starts (`agent/created`, awaited before its first turn). */
 		async createLead(id: string, source: SessionStartSource = "startup") { await emit("agent/created", { agent: agent(id), source }); },
+		/** A session made from `parent`: one that takes its place after a rewind, a side conversation, or a fork of an older dsh. */
+		async createFrom(id: string, parent: string, origin: "rewind" | "side" | "none", source: SessionStartSource = "startup") { await emit("agent/created", { agent: agent(id, parent, origin), source }); },
 		/** The system-prompt text dsh assembles for a session from the registered sections. */
 		system: (sessionId: string) => [...sections].sort((a, b) => a.order - b.order).map(section => section.text({ session: { id: sessionId } })).filter(Boolean).join("\n\n"),
 		/** One proposed step; returns the messages that enter it. */
