@@ -69,7 +69,7 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` other than a dry run names. `as`: the call passes `--as`.
 // `projects`: the call makes, renames or merges a project.
 // `flagged`: what a `meta set` of `work.attention` or its message writes; empty for a `meta unset`.
-// `word`: what a claim named before its output told the ref (`kata claim "$ref"`).
+// `word`: how the command wrote a claim whose ref only its output told (`claim $ref`, `next --claim`).
 export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.

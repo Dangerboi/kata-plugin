@@ -16,6 +16,7 @@ The main ways to bind an existing open issue to a session:
   - `kata claim example#abcd; next` binds nothing, because the command's exit status is `next`'s, not the claim's; `make; kata claim example#abcd` binds.
   - `kata claim example#abcd | tee log` binds nothing.
   - `kata claim "$ref"` takes the ticket from Kata's success line, under the same shapes. When the command's output shows no such line, more than one could be it, the command also prints comments or bodies (`kata show`, `brief`, `events`), or a bare short id names no ticket of yours in the claim's folder, the next `todo` result says once that the plan did not move.
+  - `kata next --claim --ttl 1h --agent` (Kata 0.29.0) binds the issue Kata picked, under the same shapes, when the output says the claim is held. Use `--agent` or `--json`: plain output does not say it.
 
   You can also use the plugin's `ref` option or `todowrite`'s top-level `ref` (OpenCode), or name the ticket in the plan (`<project>#<short_id>: <action>`).
 

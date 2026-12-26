@@ -2546,7 +2546,7 @@ var refLeavesOpenLine = (ref, parent, left) => `init with ref plans under ${ref}
 ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
 `)}
 To close them there as replaced, call init again with replace: true.`;
-var unreadClaimLine = (word) => `Kata: the plugin could not read which ticket \`kata claim ${word}\` claimed, so the plan did not move. Claim it by its full ref (\`kata claim <project>#<id>\`), or name it in the plan: \`<project>#<id>: <action>\`.`;
+var unreadClaimLine = (word) => `Kata: the plugin could not read which ticket \`kata ${word}\` claimed, so the plan did not move. Claim it by its full ref (\`kata claim <project>#<id>\`), or name it in the plan: \`<project>#<id>: <action>\`.`;
 var workspaceNotFolderLine = (folder) => `The workspace ${folder} is a file, not a folder, so nothing changed.`;
 var workspaceMissingLine = (folder) => `The workspace folder ${folder} does not exist, so nothing changed.`;
 var refConflictLine = (ref, target) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
@@ -13337,13 +13337,17 @@ var landed = (text, call, others, named) => {
     return twins.length === 0;
   });
 };
-var heldNext = (line) => {
-  const printed = /^OK next issue=(\S+) .*\bheld=true(?: assignment_expires_on=\S+)?$/.exec(line)?.[1];
-  const row = printed ? undefined : jsonRow(line);
-  return printed ?? (row?.held === true ? jsonRef(row.issue) : undefined);
-};
-var printedClaim = (line) => heldNext(line) ?? /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
-var claimRow = (row) => row.changed !== undefined && String(row.event?.type ?? "issue.assigned").startsWith("issue.assign");
+var printedClaim = (line) => /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
+var claimRow = (row) => row.changed !== undefined && row.held === undefined && String(row.event?.type ?? "issue.assigned").startsWith("issue.assign");
+var nextAnswers = (text, quoted) => text.split(`
+`).flatMap((row) => {
+  const line = row.trim(), printed = quoted ? null : /^OK next (?:issue=(\S+) (?:.* )?|found=false )changed=(?:true|false) held=(true|false)(?: assignment_expires_on=\S+)?$/.exec(line);
+  if (printed)
+    return [{ ref: printed[2] === "true" ? printed[1] : undefined }];
+  const json = jsonRow(line);
+  return typeof json?.held === "boolean" ? [{ ref: json.held ? jsonRef(json.issue) : undefined }] : [];
+});
+var NEXT_CLAIM = "next --claim";
 var claimLanded = (text, claim, others = []) => {
   const strict = CLAIM_ERROR.test(text);
   return landed(text, claim, others, (line) => {
@@ -17737,21 +17741,30 @@ ${planText}` : planText;
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
       persist(NO_JOB);
   };
-  function readClaimWords(seen, text, quoted, ctx) {
-    const taken = quoted ? [] : text.split(`
-`).flatMap((line) => heldNext(line.trim()) ?? []);
-    const calls = taken.length === 1 && seen.filter((call) => call.takesNext).length === 1 ? seen.map((call) => call.takesNext ? { ...call, target: taken[0] } : call) : seen;
+  function takeNext(calls, text, quoted) {
+    const asked = calls.filter((call) => call.takesNext);
+    if (asked.every((call) => call.as))
+      return { calls, unread: false };
+    const answers = nextAnswers(text, quoted);
+    if (asked.length !== 1 || answers.length !== 1)
+      return { calls, unread: answers.length > 0 || !/^\s*No ready issues\.\s*$/m.test(text) };
+    const { ref } = answers[0];
+    return { calls: ref ? calls.map((call) => call.takesNext ? { ...call, target: ref, word: NEXT_CLAIM } : call) : calls, unread: false };
+  }
+  function readClaimWords(calls, text, quoted, ctx) {
     const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
     const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
-    const unread = claims.filter((call) => !readable(qualify(call.target, call.project)));
+    const unreadable = claims.filter((call) => !readable(qualify(call.target, call.project))), unread = unreadable.filter((call) => !call.takesNext);
+    if (unread.length < unreadable.length)
+      tellUnread(NEXT_CLAIM, ctx);
     if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text))
       return calls;
-    const spelled = claims.filter((call) => !unread.includes(call));
+    const spelled = claims.filter((call) => !unreadable.includes(call));
     const left = [...new Map(answeredClaims(text, quoted).filter((found) => readable(found.ref) && !spelled.some((call) => sameRef(found.short, qualify(call.target, call.project)))).map((found) => [found.ref, found])).keys()];
     if (unread.length === 1 && left.length === 1)
-      return calls.map((call) => call === unread[0] ? { ...call, target: left[0], word: call.target } : call);
+      return calls.map((call) => call === unread[0] ? { ...call, target: left[0], word: `claim ${call.target}` } : call);
     for (const { target } of unread)
-      tellUnread(target, ctx);
+      tellUnread(`claim ${target}`, ctx);
     return calls;
   }
   const tellUnread = (word, ctx) => {
@@ -17811,7 +17824,9 @@ ${planText}` : planText;
     if (leadCore)
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
-    const shellCalls = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
+    const written = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
+    const quotes = (calls) => calls.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
+    const { calls: shellCalls, unread: nextUnread } = takeNext(written, textOf(event.content), quotes(written));
     if (shellCalls.some((call) => call.projects))
       kata.forgetProjects();
     const session = currentId;
@@ -17835,13 +17850,15 @@ ${planText}` : planText;
       return;
     }
     const seen = [...shellCalls, ...mcpCalls(ctx, event).map(({ call }) => call)];
-    const quoted = seen.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
+    const quoted = quotes(seen);
     await learnRefs(seen.flatMap((call) => {
       const target = call.kind === "close" ? call.closes : call.target;
       return target ? [qualify(target, call.project)] : [];
     }), ctx.cwd, event.deadline);
     if (session !== currentId)
       return;
+    if (nextUnread && !CLAIM_ERROR.test(textOf(event.content)) && !DENIED_CLAIM.test(textOf(event.content)))
+      tellUnread(NEXT_CLAIM, ctx);
     const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
@@ -17896,7 +17913,7 @@ ${planText}` : planText;
       const ref = qualify(found.target, found.project);
       const isRef = isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
-      if (claiming && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
+      if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
         if (hintedRef(ref))
           await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
         continue;
