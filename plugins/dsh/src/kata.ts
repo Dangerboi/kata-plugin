@@ -406,7 +406,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// cancel that lands inside the dispatch, before the tool's body, never reaches it. A listener nearer the tool that throws leaves no result to say what became of the shell.
 	ctx.on("tools/execute", async (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
 		const role = roleOf(exec.agent?.id);
-		if (role.kind !== "lead" || exec.name !== TOOLS.shell) return next();
+		// A call with no definition (a `bash` hidden from the agent) fails as unknown without reaching a shell.
+		if (role.kind !== "lead" || exec.name !== TOOLS.shell || exec.definition === undefined) return next();
 		// Read now: a move while the command runs does not move its shell.
 		const { here, remote } = placeOf(role.lead, exec);
 		const id = role.lead.id;

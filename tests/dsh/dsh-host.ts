@@ -59,6 +59,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	let offered = ["todo_write", "bash", "subagent"];
 	// The definition each tool name resolves to: one object until dsh loads the tool again.
 	const definitions = new Map<string, object>();
+	// Names that resolve to no definition: hidden from the agent, though the model may still call them.
+	const hidden = new Set<string>();
 	// The folder dsh moved a session to, by session id.
 	const moved = new Map<string, string>();
 	let listed = Promise.withResolvers<void>();
@@ -173,8 +175,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	// and aborted by its body, the call ends as an error.
 	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody, target: { host?: unknown; environment?: unknown; cancel?: AbortController } = {}): Promise<ToolRun> {
 		const { cancel = new AbortController(), ...machine } = target;
-		const definition = definitions.get(name) ?? { name };
-		definitions.set(name, definition);
+		const definition = hidden.has(name) ? undefined : definitions.get(name) ?? { name };
+		if (definition) definitions.set(name, definition);
 		const exec = { ...machine, callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, definition, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: cancel.signal };
 		// The model's call is in the session log before any plugin sees it.
 		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
@@ -184,8 +186,12 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		const dispatch = async () => {
 			// A cancellation that lands while a `tools/execute` listener holds the call still stops the body.
 			if (exec.signal.aborted) return aborted("ABORTED_BEFORE_DISPATCH");
+			if (!definition) return failure(`Unknown tool: ${name}`, { name: "ToolNotFoundError", code: "UNKNOWN_TOOL" });
 			executed = true;
-			const ran = await (body ?? defaultBody(agentId, name))(args);
+			// A tool body that throws ends as an error result, which reaches `tools/post-execute` like any other.
+			let ran: ToolOutcome;
+			try { ran = await (body ?? defaultBody(agentId, name))(args); }
+			catch (error) { ran = { error: error instanceof Error ? error.message : String(error) }; }
 			if (exec.signal.aborted) return aborted("ABORTED");
 			return "error" in ran ? failure(ran.error, ran.info) : { isError: false as const, value: ran.value, content: [{ type: "text", text: ran.text }] };
 		};
@@ -203,7 +209,10 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			result = refused !== undefined ? failure(refused)
 				: exec.signal.aborted ? aborted("ABORTED_BEFORE_DISPATCH")
 				: await waterfall("tools/execute", [exec], dispatch);
-		} catch (error) { return final(failure(error instanceof Error ? error.message : String(error))); }
+		} catch (error) {
+			errors.push(error);
+			return final(failure(error instanceof Error ? error.message : String(error)));
+		}
 		const post: any = await waterfall("tools/post-execute", [exec, result], async () => ({ kind: "accept" }) satisfies PostToolDecision);
 		const content = post.kind === "accept" && post.content ? post.content : result.content;
 		await emit("tools/result", exec, { ...result, content });
@@ -243,6 +252,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		offers(...names: string[]) { offered = names; },
 		/** dsh loads a tool again (an edit of its plugin's config): its calls resolve to another definition. */
 		reloadTool(name: string) { definitions.delete(name); },
+		/** A plugin hides a tool from the agents (`tools.restrict`), or shows it again: the same definition comes back. */
+		hideTool(name: string, hide = true) { if (hide) hidden.add(name); else hidden.delete(name); },
 		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
 			process.on("unhandledRejection", orphan);
 			process.on("uncaughtException", orphan);

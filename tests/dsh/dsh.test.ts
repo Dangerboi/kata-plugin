@@ -315,6 +315,7 @@ for (const [form, before, shellIn] of [
 	["beside a subagent's own shell", ["run", "move", "subagent timeout"], "first"],
 	["opened again after another listener threw", ["run", "move", "thrown"], "moved"],
 	["opened again after dsh loaded the tool again", ["run", "move", "reloaded"], "moved"],
+	["kept across a call to a hidden tool", ["run", "move", "hidden"], "first"],
 	["kept across a refused call", ["run", "move", "refused"], "first"],
 	["kept across a call cancelled before it ran", ["run", "move", "cancelled"], "first"],
 	["kept across a call cancelled as dsh dispatched it", ["run", "move", "cancelled at dispatch"], "first"],
@@ -345,8 +346,10 @@ for (const [form, before, shellIn] of [
 				await next();
 				throw new Error("another listener timed out");
 			});
-			await run();
+			await run(persistentTimedOut);
+			expect(host.errors.splice(0)).toEqual([new Error("another listener timed out")]);
 		}
+		else if (step === "hidden") { host.hideTool("bash"); await run(); host.hideTool("bash", false); }
 		else if (step === "reloaded") host.reloadTool("bash");
 		else if (step === "timeout") await run(persistentTimedOut);
 		else if (step === "aborted") { const cancel = new AbortController(); await run(() => { cancel.abort(); return persistentRan(""); }, cancel); }
