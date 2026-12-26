@@ -153,11 +153,14 @@ for (const chosen of ["other-mate", undefined]) test(`a step a running session b
   expect({ teammate, session }).toEqual({ teammate: undefined, session: a.id });
 });
 
-test("a finished step that waits on a merge stays its session's, also when somebody added to the wait's message", async () => {
+const PR = "https://github.com/o/r/pull/7", WAIT = `Waiting on merge of ${PR}`;
+for (const [how, marks] of [
+  ["somebody added to the wait's message", { "work.attention": "needs-human", "work.attention_msg": `${WAIT} and on the release notes` }],
+  ["it is flagged stuck", { "work.attention": "stuck", "work.attention_msg": "The build host is gone", "todo.wait": JSON.stringify({ kind: "merge", prs: [PR], message: WAIT, was: ["stuck", "The build host is gone"] }) }],
+] as const) test(`a finished step that waits on a merge stays its session's, also when ${how}`, async () => {
   const a = lead();
   const ref = await childRef(await a.plan(["First", "Parked"]), "Parked");
-  for (const [key, value] of [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.pr_url", "https://github.com/o/r/pull/7"], ["work.attention_msg", "Waiting on merge of https://github.com/o/r/pull/7 and on the release notes"]] as const)
-    await kata(["meta", "set", ref, key, value, "--json"]);
+  for (const [key, value] of Object.entries({ "todo.status": "completed", "work.pr_url": PR, ...marks })) await kata(["meta", "set", ref, key, value, "--json"]);
   process.env.KATA_TEAMMATE = "other-mate";
   const b = lead();
   await b.core.todo.apply(b.ctx, "init", { items: [`${ref}: check it`] });

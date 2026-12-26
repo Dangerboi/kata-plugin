@@ -1272,7 +1272,7 @@ function teammateOf(issue) {
 }
 var forAnyTeammate = (issue, ticket = false) => {
   const meta = issue.metadata ?? {}, status = meta[META.status];
-  return typeof meta[META.phase] === "string" && !teammateOf(issue) && status !== "in_progress" && !(ticket && (status === "blocked" || status === "completed" && meta[META.attention] === "needs-human"));
+  return typeof meta[META.phase] === "string" && !teammateOf(issue) && status !== "in_progress" && !(ticket && (status === "blocked" || status === "completed" && (meta[META.attention] === "needs-human" || mergeWaiting(meta))));
 };
 function ownedBy(issue, guard) {
   return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
