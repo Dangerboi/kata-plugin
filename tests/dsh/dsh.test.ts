@@ -283,9 +283,14 @@ test("a persistent shell's result reads its exit code from the last line of its 
 	expect(outcome(`Your command timed out after 300 seconds or experienced an OOM error. Below is partial output:\n${printed}\n[Command timed out or OOM]\nThe persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.`)).toEqual({ failed: true, exitCode: null });
 });
 
-// `dsh-tool-bash-persistent`'s result for a command that exited 0: a string, which names no folder.
-const persistentRan = (output: string) => {
-	const value = `${output}\n[Command finished with exit code 0]`;
+// `dsh-tool-bash-persistent`'s result for a command that finished: a string, which names no folder.
+const persistentRan = (output: string, exitCode = 0) => {
+	const value = `${output ? `${output}\n` : ""}[Command finished with exit code ${exitCode}]`;
+	return { value, text: value };
+};
+// Its result for a command that ran out of time, after which the next call opens a new shell.
+const persistentTimedOut = () => {
+	const value = "Your command timed out after 300 seconds or experienced an OOM error. Below is partial output:\n[Command timed out or OOM]\nThe persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.";
 	return { value, text: value };
 };
 
@@ -298,17 +303,66 @@ test("a claim of a qualified ref in the persistent shell makes it the plan paren
 	expect((await show(ref)).children).toHaveLength(1);
 });
 
-test("a bare claim in the persistent shell is looked up in the lead's first folder, not the one dsh moved the session to", async () => {
-	const short = await store.issue("Claimed by its short id after a move");
+for (const [form, project, before, shellIn] of [
+	["opened after dsh moved the session", "dshopenedlate", [], "moved"],
+	["opened before dsh moved the session", "dshopenedearly", ["run"], "first"],
+	["opened again after a timeout that followed the move", "dshreopened", ["run", "move", "timeout"], "moved"],
+] as const) test(`a bare claim in a persistent shell ${form} is looked up in that shell's folder`, async () => {
 	const elsewhere = mkdtempSync(path.join(store.scratch, "elsewhere-"));
-	await kata(["init", "--project", "dshelsewhere", "--json"], elsewhere);
+	await kata(["init", "--project", project, "--json"], elsewhere);
+	const folder = shellIn === "moved" ? elsewhere : cwd;
+	const short = (await kata(["create", `Claimed by its short id, shell ${form}`, "--json"], folder)).issue.short_id;
+	await kata(["claim", short, "--json"], folder);
 	const { host, id } = await startLead({ liveInbox: false });
-	const claim = `kata claim ${short} --agent`;
-	const { stdout } = await sh(claim);
+	for (const step of before) {
+		if (step === "move") host.moveTo(id, elsewhere);
+		else await host.callTool(id, "bash", { command: "true" }, () => step === "timeout" ? persistentTimedOut() : persistentRan(""));
+	}
 	host.moveTo(id, elsewhere);
-	await host.callTool(id, "bash", { command: claim }, () => persistentRan(stdout));
-	await host.callTool(id, "todo_write", todos(["Step after the move", "pending"]));
-	expect((await show(`${PROJECT}#${short}`)).children).toHaveLength(1);
+	await host.callTool(id, "bash", { command: `kata claim ${short} --agent` }, () => persistentRan(""));
+	await host.callTool(id, "todo_write", todos(["Step after the claim", "pending"]));
+	expect((await show(`${shellIn === "moved" ? project : PROJECT}#${short}`)).children).toHaveLength(1);
+});
+
+test("a failed kata claim in the persistent shell binds nothing", async () => {
+	const ref = `${PROJECT}#${await store.issue("Refused in the persistent shell")}`;
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "bash", { command: `kata claim ${ref} --agent` }, () => persistentRan("kata: already claimed", 4));
+	await host.callTool(id, "todo_write", todos(["Step without a claim", "pending"]));
+	expect((await show(ref)).children ?? []).toHaveLength(0);
+});
+
+test("a test run in the persistent shell is recorded without a folder, so a close may cite it with the one a cd left", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Tested in the shell", "pending"], ["Stays open", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	await host.callTool(id, "bash", { command: "bun test ./other.test.ts" });
+	await host.callTool(id, "bash", { command: "cd /tmp" }, () => persistentRan(""));
+	await host.callTool(id, "bash", { command: "bun test ./a.test.ts" }, () => persistentRan("1 pass"));
+	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote("cd /tmp && bun test ./a.test.ts")} --json`;
+	await host.callTool(id, "bash", { command: closing }, async () => ({ value: { kind: "foreground", exitCode: 0, cwd }, text: (await sh(closing)).stdout }));
+	expect((await show(ref)).issue.status).toBe("closed");
+	expect((await host.callTool(id, "todo_write", todos(["Tested in the shell", "completed"], ["Stays open", "pending"]))).text).not.toContain("saw no such");
+});
+
+test("when the folder dsh moved the session to is gone, a commit without a workdir is judged in the first folder", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Commit after the folder went", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	host.moveTo(id, path.join(path.dirname(cwd), "gone"));
+	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+});
+
+test("when the folder dsh moved a subagent to is gone, its Kata command is routed for the first folder", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Look around after the folder went", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Look around after the folder went".', description: "Look around after the folder went", name: "stranded" });
+	await host.step(childId!);
+	const wanted = async () => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create" })).denied?.split("\n").at(-1);
+	const home = await wanted();
+	expect(home).toContain("--project 'dshtest'");
+	host.moveTo(childId!, path.join(path.dirname(cwd), "gone"));
+	expect(await wanted()).toBe(home);
 });
 
 test("when the folder dsh moved the session to is gone, a relative workdir is read from the first folder", async () => {

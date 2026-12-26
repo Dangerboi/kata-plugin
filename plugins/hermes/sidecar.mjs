@@ -4840,7 +4840,7 @@ function createRefLearning(e) {
       const actor = actorOf(ctx);
       if (actor !== undefined) {
         try {
-          e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwd));
+          e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwdAssumed ? undefined : event.shell.cwd));
           adviseCall(ctx, { shell: { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd } }, true);
         } catch (error) {
           debug(error);

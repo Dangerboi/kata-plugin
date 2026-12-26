@@ -129,8 +129,12 @@ export const blocksText = (blocks: unknown): string =>
 	(Array.isArray(blocks) ? blocks : []).filter((block: any) => block?.type === "text" && typeof block.text === "string").map((block: any) => block.text as string).join("\n");
 
 // The line `dsh-tool-bash-persistent` puts last in its result for a command that finished. Anchored to the end of the whole
-// text: the command may have printed the same line itself.
+// text: the command may have printed the same line itself. One case it cannot tell apart: the partial output of a command
+// that waits for input, which gets no line of the tool's own, and whose last printed line is a copy of this one.
 const FINISHED = /(?:^|\n)\[Command finished with exit code (\d+)\]$/;
+// What that tool ends a result with when it dropped its shell (a timeout, a shell exit): the next call opens a new one.
+const SHELL_RESET = "The persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.";
+export const shellWasReset = (value: string) => value.endsWith(SHELL_RESET);
 // How a `bash` result ended. A command that ran and failed is a success of the tool (`isError: false`) with its code in
 // `value.exitCode`; a timeout or an abort says so in `value`. The persistent tool's `bash` answers a string with the code in
 // its last line. A result without an exit code proved nothing, so it counts as failed.

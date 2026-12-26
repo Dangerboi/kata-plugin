@@ -22,7 +22,7 @@ import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
 import { hostSettings } from "../core/settings";
 import { PLUGIN_SETS } from "../core/wording";
 import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
-import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shellOutcome, type KataMessage } from "./host";
+import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shellOutcome, shellWasReset, type KataMessage } from "./host";
 import { createLead, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
 import { owes, savedSnapshot } from "../core/saved-state";
@@ -122,6 +122,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const catalog = new Map<string, { childId: string; name: string; bound?: true }[]>();
 	// The turn each lead's latest step belongs to: a new one began with a message of the person's.
 	const turns = new Map<string, number>();
+	// The persistent `bash` tool opens one shell per agent, in the folder dsh has the session in at that call, and a later move of the session leaves it there. Per lead,
+	// that folder; `opening` holds, by call id, the folder dsh had the session in before a lead's `bash` call ran, which a move during the call does not change.
+	const openedIn = new Map<string, string>();
+	const opening = new Map<string, string>();
 
 	function leadFor(id: string, directory: string, start = true, resumed = true): Lead {
 		let lead = leads.get(id);
@@ -256,6 +260,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		contracts.delete(lead.id);
 		catalog.delete(lead.id);
 		turns.delete(lead.id);
+		openedIn.delete(lead.id);
 		answers.delete(lead.id);
 		leave(lead, "end");
 	});
@@ -388,6 +393,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "other") {
 			const { lead } = role, { here, named } = placeOf(lead, exec), call = guardCall(exec.name, exec.arguments, named);
+			if (role.kind === "lead" && exec.name === TOOLS.shell) opening.set(exec.callId, here);
 			// The lead's first folder stays guarded when dsh moved the session and the plan with it.
 			const reason = call && await lead.core.tools.refGuard({ ...lead.contextOf(exec.agent!.id), cwd: here }, call, undefined, [lead.directory]).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
@@ -426,11 +432,18 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const { failed, exitCode } = shellOutcome(result);
 			const { command } = (exec.arguments ?? {}) as { command?: unknown };
 			// dsh's result names the folder the command ran in, which a move of the session meanwhile does not change; a call that failed has none. A run on another machine is passed
-			// none, though its result names one: a bare claim would be looked up in the local folder of the same path. The persistent tool's string names no folder and its shell
-			// stays where it is when dsh moves the session: it is passed none too.
+			// none, though its result names one: a bare claim would be looked up in the local folder of the same path. The persistent tool's string names no folder: it is passed
+			// the one its shell was opened in, as assumed, since an earlier `cd` may have left it.
 			const { here, named, remote } = placeOf(lead, exec);
-			const ranIn = remote || typeof result.value === "string" ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
-			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn } } : {}, content: result.content, isError: failed, details: { exitCode } });
+			let ranIn = remote ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
+			const persistent = !remote && typeof result.value === "string";
+			if (persistent) {
+				ranIn = openedIn.get(id) ?? opening.get(exec.callId) ?? here;
+				if (shellWasReset(result.value as string)) openedIn.delete(id);
+				else openedIn.set(id, ranIn);
+			// A call that threw may have been a failed send, after which the tool starts a new shell.
+			} else if (result.isError) openedIn.delete(id);
+			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn, cwdAssumed: persistent } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));
 		}
@@ -466,8 +479,11 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// (a final result that skips post-execute): what the plugin kept for the call is released.
 	ctx.on("tools/result", exec => {
 		spawns.delete(exec.callId);
+		opening.delete(exec.callId);
 		const role = roleOf(exec.agent?.id);
 		if (role.kind === "lead" && exec.name === TOOLS.subagent) { role.lead.release(exec.callId); releaseUnbound(role.lead); }
+		// The persistent tool drops its shell when a call is aborted.
+		if (role.kind === "lead" && exec.name === TOOLS.shell && exec.signal.aborted) openedIn.delete(role.lead.id);
 	});
 
 	// A message a subagent sent the lead is its report only while it is the last thing the subagent did: dsh drops it as the closing text
