@@ -367,6 +367,7 @@ test("a refused automatic start is a line in the result of the done that succeed
   const a = lead();
   await ok(a, "init", { items: ["Refuse one", "Refuse two"] });
   const two = (await refs("Refuse two"))[0]!;
+  await kata(["unassign", two, "--json"]);
   fault.failing = args => args[0] === "claim" && args[1] === two;
   const result = await done(a, "Refuse one");
   expect(result.text).toContain(`"Refuse two" was not started`);
@@ -600,7 +601,7 @@ test("a mirrored pass over a one-phase list reads the plan no more than its step
 	await core.todo.mirror(ctx, list(["A", { "Lean a": "pending", "Lean b": "pending" }]));
 	const calls = recordCalls();
 	await core.todo.mirror(ctx, list(["A", { "Lean a": "in_progress", "Lean b": "pending" }]));
-	expect(calls.filter(c => c[0] === "show")).toHaveLength(2);
+	expect(calls.filter(c => c[0] === "show")).toHaveLength(1);
 });
 
 test("a removal still owed after a restart blocks nothing a rebuild links", async () => {

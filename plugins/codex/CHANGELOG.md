@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Plans
+
+- Plan tasks and the automatic parent have an owner from the moment they are made, not only once they start, so `kata next --claim` and `kata ready --unowned` offer them to nobody else. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
+  - A plan task made by an earlier version gets its owner when it starts.
+  - A session of another actor, or with another `KATA_TEAMMATE`, can no longer start a pending task, as it could not take a started one.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

@@ -319,7 +319,8 @@ test("block, unblock, done and rm of an open plan task read no task beyond the c
   expect(await reads("start", { task: "Read once alpha" }, "Read once alpha")).toMatchObject({ parent: 1 });
   expect(await reads("block", { task: "Read once alpha", reason: "Waiting on a review of the first part." }, "Read once alpha")).toEqual({ parent: 1, task: 0 });
   expect(await reads("unblock", { task: "Read once alpha" }, "Read once alpha")).toEqual({ parent: 1, task: 0 });
-  // The claim of an unowned task is read back once (it has no revision guard); the ownership check before it reads nothing.
+  // A step of an older plan has no owner. Its claim is read back once (it has no revision guard); the ownership check before it reads nothing.
+  await kata(["unassign", refs.get("Read once beta")!, "--json"]);
   expect((await reads("start", { task: "Read once beta" }, "Read once beta")).task).toBe(1);
   expect(await reads("done", { task: "Read once beta", message: MESSAGE, evidence: EVIDENCE }, "Read once beta")).toEqual({ parent: 2, task: 0 });
   expect(await reads("drop", { task: "Read once delta" }, "Read once delta")).toEqual({ parent: 2, task: 0 });

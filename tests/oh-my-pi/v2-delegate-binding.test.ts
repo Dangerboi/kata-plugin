@@ -117,7 +117,7 @@ test("a plan item another writer owns is never bound by a task naming it", async
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget", "Write foreign tests"]);
   const foreign = (await show(ref)).children.find((c: any) => c.title === "Write foreign tests");
-  await kata(["claim", foreign.short_id, "--as", "someone-else", "--json"]);
+  await kata(["claim", foreign.short_id, "--as", "someone-else", "--force", "--json"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "foreign", input: { task: `Work on v2test#${foreign.short_id}` } });
   await app.emit("task:subagent:lifecycle", { id: "foreign", status: "started", sessionFile: `${scratch}/foreign.jsonl`, parentToolCallId: "foreign", index: 0 });
   const after = (await show(`v2test#${foreign.short_id}`)).issue;

@@ -1837,6 +1837,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }: NewTask): Promise<KataIssue | undefined> {
 		refuseUnread([[content, itemRead(job, content)]]);
 		const parent = state.plan.parent;
+		// Owned from the start, so `kata next --claim` offers a pending item to nobody. The teammate goes with the owner: an owned item without it is somebody else's.
+		const holder = owner ?? await actor(job, cwd, parent), mate = owner ? "" : ownTeammate();
 		const due = blockersFor(phase, pool.filter(t => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map(t => t.ref);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || tickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
@@ -1844,7 +1846,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const base = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), ...(given === undefined ? [] : ["--body", given]),
-			"--meta", `${META.phase}=${phase}`, ...(meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`]), ...(owner ? ["--owner", owner] : []), "--meta", `${META.links}=${due.map(t => t.uid).join(",") || "none"}`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
+			"--meta", `${META.phase}=${phase}`, ...(meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`]), "--owner", holder, ...(mate ? ["--meta", `${META.teammate}=${mate}`] : []), "--meta", `${META.links}=${due.map(t => t.uid).join(",") || "none"}`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...metaArgs(meta), ...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
 		];

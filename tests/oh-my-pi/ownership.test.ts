@@ -70,12 +70,12 @@ test("a failed claim on an unowned task is reported before attention writes", as
   expect((await issueOf(ref)).metadata["work.attention"]).toBeUndefined();
   expect((await issueOf(ref)).metadata["todo.status"]).toBe("pending");
 });
-test("a failed parent claim is reported before creating or starting children", async () => {
+test("a failed parent marker is reported before creating or starting children", async () => {
   let parentRef: string | undefined;
   const app = host(undefined, async args => {
-    if (!parentRef && callOf(args).verb === "claim") {
+    if (!parentRef && callOf(args).verb === "meta" && callOf(args).key === "omp.auto_parent") {
       parentRef = callOf(args).ref;
-      return { code: 1, stderr: "parent claim transport failed", stdout: "" };
+      return { code: 1, stderr: "parent marker transport failed", stdout: "" };
     }
   });
   await app.begin();

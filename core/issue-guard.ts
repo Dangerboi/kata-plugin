@@ -55,7 +55,8 @@ export type Reviewed = { ref: string; review?: boolean };
 
 export interface IssueGuard {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
-	whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string }>;
+	// `actor`: only one the daemon names. `effective`: whoever Kata writes as, the daemon's or the client's own.
+	whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string; effective?: string }>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue>;
@@ -83,11 +84,12 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// setting or the user, else git's user name.
 	const actors = new Map<string, Promise<string>>();
 	const confirmed = new Map<string | undefined, string>();
-	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string }> {
+	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string; effective?: string }> {
 		if (deps.session().down) return { answered: false };
 		try {
 			const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, setting("KATA_HTTP_TIMEOUT")) }));
-			return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
+			const effective = typeof who?.actor === "string" && who.actor.trim() ? who.actor as string : undefined;
+			return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" ? effective : undefined, effective };
 		} catch (error) { deps.debug(error); return { answered: false }; }
 	}
 	async function actor(job: Job, cwd: string, ref = deps.session().parent): Promise<string> {

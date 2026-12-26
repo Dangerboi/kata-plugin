@@ -374,9 +374,9 @@ test("missing agent identity never grants main-session attention authority", asy
   expect(app.widgets).toEqual([]);
 });
 
-for (const entry of ["lazy", "phased"]) test(`${entry} failed claim resumes the same parent and closes with accepted evidence`, async () => {
-  let rejectClaim = true;
-  const app = host({ before: (a: string[]) => a[0] === "claim" && rejectClaim ? { code: 1, stderr: "temporary claim failure", stdout: "" } : undefined });
+for (const entry of ["lazy", "phased"]) test(`${entry} failed parent marker resumes the same parent and closes with accepted evidence`, async () => {
+  let rejectMarker = true;
+  const app = host({ before: (a: string[]) => a[0] === "meta" && a[3] === OMP_KEYS.auto && rejectMarker ? { code: 1, stderr: "temporary marker failure", stdout: "" } : undefined });
   await app.event("session_start");
   const initParams = () => entry === "phased" ? { op: "init", list: [{ phase: "Recovery work", items: ["Recovered task"] }] } : { op: "init", items: ["Recovered task"] };
   await app.call(initParams());
@@ -387,7 +387,7 @@ for (const entry of ["lazy", "phased"]) test(`${entry} failed claim resumes the 
   expect(parent.metadata[OMP_KEYS.auto]).toBeUndefined();
   expect(parent.metadata[OMP_KEYS.session]).toBe(app.sid);
   expect(parent.metadata[OMP_KEYS.workspace]).toBe(cwd);
-  rejectClaim = false;
+  rejectMarker = false;
   const resumed = host({ sid: app.sid }); await resumed.event("session_start");
   const result = await resumed.call(initParams());
   expect(result.isError, result.content[0].text).toBeUndefined();

@@ -7709,7 +7709,7 @@ function createDelegates(env) {
       return;
     }
     const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
-    const before = r.restore ?? (born ? { claimed: true, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
+    const before = r.restore ?? (born ? { claimed: false, meta: { [META.status]: "pending", [META.teammate]: r.leadTeammate || undefined } } : capture(issue, shown.labels));
     if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId)
       r.archived = { ref, id: r.archiveId };
     const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
@@ -10226,7 +10226,8 @@ function createIssueGuard(deps) {
       return { answered: false };
     try {
       const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, setting("KATA_HTTP_TIMEOUT")) }));
-      return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
+      const effective = typeof who?.actor === "string" && who.actor.trim() ? who.actor : undefined;
+      return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" ? effective : undefined, effective };
     } catch (error) {
       deps.debug(error);
       return { answered: false };
@@ -10474,7 +10475,7 @@ function firstTaskTitle(request, readingOf) {
 }
 var sessionTitle = (namespace, sessionId) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;
 function createPlanOps(d) {
-  const { namespace, state, kata, debug, path, memory, issues: { owned, work } } = d;
+  const { namespace, state, kata, debug, path, memory, issues: { owned, whoami, work } } = d;
   const keys = sessionParentKeys(namespace);
   const flagKey = (task) => `${namespace}-done:${digest(task.ticket, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
   const noteKey = (task, verb) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket, task.phase, task.content, String(task.again ?? task.at ?? 0))}:${verb}`;
@@ -10594,11 +10595,13 @@ function createPlanOps(d) {
     return clip(request.message?.trim() || sessionName?.trim() || first && `Todo plan: ${first}` || d.firstRequest() || sessionTitle(namespace, sessionId), TITLE_MAX);
   };
   async function createAutomaticParent(job, sessionId, title, where, workspace, body, delegated = false, scope, lookalikes) {
+    const owner = (await whoami(job, workspace)).effective;
     const args = [
       ...where.project ? ["--project", where.project] : [],
       ...where.label ? ["--label", where.label] : [],
       "--body",
       body ?? planParentBody(namespace, sessionId),
+      ...owner ? ["--owner", owner] : [],
       "--meta",
       `${keys.session}=${sessionId}`,
       "--meta",
@@ -15394,6 +15397,7 @@ ${task.content}` : task.ref || task.content;
   async function create(job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }) {
     refuseUnread([[content, itemRead(job, content)]]);
     const parent = state.plan.parent;
+    const holder = owner ?? await actor(job, cwd, parent), mate = owner ? "" : ownTeammate();
     const due = blockersFor(phase, pool.filter((t) => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map((t) => t.ref);
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || tickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
     const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)) : [];
@@ -15407,7 +15411,9 @@ ${task.content}` : task.ref || task.content;
       "--meta",
       `${META.phase}=${phase}`,
       ...meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`],
-      ...owner ? ["--owner", owner] : [],
+      "--owner",
+      holder,
+      ...mate ? ["--meta", `${META.teammate}=${mate}`] : [],
       "--meta",
       `${META.links}=${due.map((t) => t.uid).join(",") || "none"}`,
       ...markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : [],

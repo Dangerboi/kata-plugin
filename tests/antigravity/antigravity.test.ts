@@ -31,8 +31,8 @@ test("task.md lines become phases and native statuses", async () => {
   const c = await planned("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [ ] Ship\nplain text\n");
   const items = await childrenOf(c.id);
   expect(items.map(item => item.title).sort()).toEqual(["Count files", "Ship", "Write summary"]);
-  // `[/]` is the one in progress: claimed by the session; plain text is no item.
-  expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Write summary"]);
+  // `[/]` is the one in progress; plain text is no item.
+  expect(items.filter(item => item.metadata["todo.status"] === "in_progress").map(item => item.title)).toEqual(["Write summary"]);
 });
 
 test("a conversation taken up after an idle gap asks gh about a waiting step, and the next event does not", async () => {
@@ -151,8 +151,8 @@ test("a list an earlier version saved, a lone unmarked `Tasks` phase, moves noth
   const next = "- [/] Saved design\n- [ ] Saved build\n";
   expect(await writeTask(c, next).pre()).toEqual({ decision: "ask" });
   const items = await childrenOf(c.id);
-  // The replay ran: the item it starts is claimed.
-  expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Saved design"]);
+  // The replay ran: the item it starts is in progress.
+  expect(items.filter(item => item.metadata["todo.status"] === "in_progress").map(item => item.title)).toEqual(["Saved design"]);
   expect(Object.fromEntries(items.map(item => [item.title, item.metadata["todo.phase"]]))).toEqual({ "Saved design": "Design", "Saved build": "Build" });
 });
 

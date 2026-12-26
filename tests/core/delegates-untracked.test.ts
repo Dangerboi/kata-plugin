@@ -748,6 +748,7 @@ async function calls(store: Store) {
   await call("create", "Contract parent", "--force-new", "--body", "B", "--meta", "a.session=s1", "--label", "a-session", "--idempotency-key", "p");
   await call("create", "--idempotency-key", "c2", "--parent", parent, "--", "Contract child");
   await ref("Contract unrelated");
+  await call("create", "Contract owned", "--owner", "lead-actor", "--idempotency-key", "o");
   await ref("--parent", parent, "--", "Contract sibling");
   await call("claim", child, "--if-unowned");
   await call("claim", child, "--if-unowned");

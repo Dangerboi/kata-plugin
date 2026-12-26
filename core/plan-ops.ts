@@ -120,7 +120,7 @@ export interface PlanOpsDeps {
 	sessionName(): string | undefined;
 	// The first line of the session's first request: the title of a parent no message, name or task titles.
 	firstRequest(): string | undefined;
-	issues: Pick<IssueGuard, "owned" | "work">;
+	issues: Pick<IssueGuard, "owned" | "whoami" | "work">;
 	tellLead(key: string, line: string): void;
 	wentDown(error: unknown): void;
 	workspaceProject(cwd: string): Promise<string | undefined>;
@@ -141,7 +141,7 @@ export interface PlanOpsDeps {
 }
 
 export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
-	const { namespace, state, kata, debug, path, memory, issues: { owned, work } } = d;
+	const { namespace, state, kata, debug, path, memory, issues: { owned, whoami, work } } = d;
 	const keys = sessionParentKeys(namespace);
 
 	const flagKey = (task: Task) => `${namespace}-done:${digest(task.ticket!, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
@@ -275,7 +275,9 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
 	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
 	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string, lookalikes?: LookalikeFilter): Promise<Created> {
-		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId),
+		// Owned from the start, so `kata next --claim` cannot take it before the plan does. Without an answer it is made unowned and claimed next: a guessed name could be another actor's.
+		const owner = (await whoami(job, workspace)).effective;
+		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId), ...(owner ? ["--owner", owner] : []),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {

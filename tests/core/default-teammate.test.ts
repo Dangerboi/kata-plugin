@@ -240,8 +240,8 @@ test("a pending item whose todo.session names a live session is held, and refuse
 test("only the generated default shape is taken over: a user's omp-reviewer stays refused", async () => {
   const a = lead(); const parent = await a.plan(["First", "Reviewed item"]);
   const ref = await childRef(parent, "Reviewed item");
-  await kata(["meta", "set", ref, "teammate", "omp-reviewer", "--json"]);
   await a.core.session.shutdown(a.ctx);
+  await kata(["meta", "set", ref, "teammate", "omp-reviewer", "--json"]);
   unsetTeammate();
   const b = lead();
   await b.core.todo.apply(b.ctx, "init", { ref: parent, items: ["First", "Reviewed item"] });

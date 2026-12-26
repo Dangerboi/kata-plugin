@@ -705,7 +705,9 @@ test("a refused change of a task that has its issue is sent again only when that
   let refusing = false;
   const app = host({ before: (args: string[]) => refusing && args[0] === "claim" ? refuse("claim refused by the test") : undefined });
   await app.event("session_start");
-  await app.init(["Running first", "Plain start"]);
+  const parent = await app.init(["Running first", "Plain start"]);
+  // A task of an older plan has no owner, so its start claims it.
+  await kata(["unassign", (await show(parent)).children.find((c: any) => c.title === "Plain start").short_id, "--json"]);
   refusing = true;
   expect((await app.call({ op: "start", task: "Plain start" })).isError).toBeUndefined();
   const notices = refusalsOf(app).map(n => String(n[0]));
@@ -773,7 +775,7 @@ test("a ticket item naming a closed ticket, in the init that starts the plan, wa
 
 test("a first mirror whose parent setup is refused without an outage leaves no parent, and /todo ref makes every open item of omp's list its child", async () => {
   let refused = true;
-  const app = host({ before: (args: string[]) => refused && args[0] === "claim" ? (refused = false, refuse("claim refused by the test")) : undefined });
+  const app = host({ before: (args: string[]) => refused && args[0] === "meta" && args[3] === OMP_KEYS.auto ? (refused = false, refuse("marker refused by the test")) : undefined });
   await app.event("session_start");
   const explicit = refOf(await issue("Explicit parent"));
   expect((await app.call({ op: "init", items: ["Write parser", "Write docs"] })).isError).toBeUndefined();
@@ -786,7 +788,7 @@ test("a first mirror whose parent setup is refused without an outage leaves no p
 
 test("a first mirror whose parent setup is refused without an outage is retried by the next change once the refusal lifts, and every open item becomes a child of the parent", async () => {
   let refused = true;
-  const app = host({ before: (args: string[]) => refused && args[0] === "claim" ? refuse("claim refused by the test") : undefined });
+  const app = host({ before: (args: string[]) => refused && args[0] === "meta" && args[3] === OMP_KEYS.auto ? refuse("marker refused by the test") : undefined });
   await app.event("session_start");
   expect((await app.call({ op: "init", items: ["Write parser", "Write docs"] })).isError).toBeUndefined();
   expect(refusalsOf(app)).toHaveLength(1);
