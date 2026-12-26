@@ -574,6 +574,7 @@ function prSuffix(t: Task): string {
 
 const STEPS_LISTED = 10;
 // The count `render` puts after an item's name, which a row copied from the plan carries along.
+export const stepsMark = (steps: readonly Step[]) => ` — steps ${steps.filter(step => step.done).length}/${steps.length}`;
 export const STEPS_MARK = / — steps \d+\/\d+$/;
 // A step's text is written by others: no control character or bidi override, capped, markup-escaped, and no leading task box (with the bullets
 // around it), as a host's own list would take a copy for an item. One goes only with text after it: a text that is all box is no task.
@@ -615,7 +616,7 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
 		for (const t of phase.tasks) {
 			const steps = !plan.local && open(t) ? t.steps : undefined;
-			lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${steps ? ` — steps ${steps.filter(step => step.done).length}/${steps.length}` : ""}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+			lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${steps ? stepsMark(steps) : ""}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
 			if (!steps || t.status !== "in_progress" || isDelegated(t) || t.holder || t.owner || (t.ticket && listedTickets.has(t.ticket))) continue;
 			if (t.ticket) listedTickets.add(t.ticket);
 			const { listed, more } = openSteps(steps);
