@@ -107,7 +107,7 @@ const RESET_SOURCES = ["compact", "clear", "resume"];
 const recipient = agentId ?? LEAD_RECIPIENT;
 
 // The recipient's context was reset (a resume, a clear, a compaction, a subagent's thread starting): what it was sent is no longer there. The reset is kept beside the session before anything slow,
-// and the next hook with the lock, as a rule this one, forgets it (see `withCore`). Only where it cannot be kept does this hook forget by itself, with the callback returned for `withCore` to run.
+// and this hook, or a later one, forgets it under the lock (see `withCore`). Only where it cannot be kept does this hook forget by itself, with the callback returned for `withCore` to run.
 let resetKept = false;
 async function resetRecipient(): Promise<((state: CodexState, ledger: Ledger) => void) | undefined> {
   resetKept = await keepReset(rootId, recipient);

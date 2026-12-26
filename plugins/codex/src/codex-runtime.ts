@@ -183,34 +183,33 @@ const plansDir = (session: string) => `${safeId(session)}.plan`;
 export async function keepPlan(session: string, list: NativePhase[]): Promise<void> {
   await sessionStore().write(path.join(plansDir(session), `${Math.round(STARTED)}-${process.pid}.json`), JSON.stringify({ at: STARTED, list }));
 }
-// The newest kept list, and every finished file, each removed once the hook has saved.
-async function keptPlans(session: string): Promise<{ files: string[]; newest?: { at: number; list: NativePhase[] } }> {
-  const dir = path.join(sessionStore().dir, plansDir(session)), files: string[] = [];
-  let newest: { at: number; list: NativePhase[] } | undefined;
+// Every finished file of a folder beside a session, parsed. One that cannot be read or parsed is left for a later hook.
+async function sideFiles(folder: string): Promise<{ file: string; kept: any }[]> {
+  const dir = path.join(sessionStore().dir, folder), found: { file: string; kept: any }[] = [];
   for (const name of await readdir(dir).catch(() => [] as string[])) {
     if (!name.endsWith(".json")) continue;
     const file = path.join(dir, name);
-    let kept: any;
-    try { kept = JSON.parse(await readFile(file, "utf8")); } catch { continue; }
-    files.push(file);
-    if (Number.isFinite(kept?.at) && Array.isArray(kept.list) && !(newest && newest.at >= kept.at)) newest = { at: kept.at, list: kept.list };
+    try { found.push({ file, kept: JSON.parse(await readFile(file, "utf8")) }); } catch { /* read by a later hook */ }
   }
-  return { files, ...newest ? { newest } : {} };
+  return found;
+}
+// The newest kept list, and every finished file, each removed once the hook has saved.
+async function keptPlans(session: string): Promise<{ files: string[]; newest?: { at: number; list: NativePhase[] } }> {
+  const found = await sideFiles(plansDir(session));
+  let newest: { at: number; list: NativePhase[] } | undefined;
+  for (const { kept } of found) if (Number.isFinite(kept?.at) && Array.isArray(kept.list) && !(newest && newest.at >= kept.at)) newest = { at: kept.at, list: kept.list };
+  return { files: found.map(({ file }) => file), ...newest ? { newest } : {} };
 }
 // A reset of what a recipient holds (a resume, clear or compaction, a subagent's thread starting) is written beside the session without the lock, before its hook does anything slow: `<session>.reset/<time>-<pid>.json`.
 const resetsDir = (session: string) => `${safeId(session)}.reset`;
 // False when it cannot be written: the hook then has to forget the recipient itself, under the lock.
 export async function keepReset(session: string, recipient: string): Promise<boolean> {
-  return sessionStore().write(path.join(resetsDir(session), `${Math.round(STARTED)}-${process.pid}.json`), JSON.stringify({ recipient })).then(() => true, () => false);
+  const at = Math.round(STARTED);
+  return sessionStore().write(path.join(resetsDir(session), `${at}-${process.pid}.json`), JSON.stringify({ at, recipient })).then(() => true, () => false);
 }
+// The resets this hook may apply. One kept by a hook that started later is left to it or a later one: an older hook, whose answer may reach nobody, must not use it up. A time later than now comes from a clock that has since been set back.
 async function keptResets(session: string): Promise<{ file: string; recipient: string }[]> {
-  const dir = path.join(sessionStore().dir, resetsDir(session)), found: { file: string; recipient: string }[] = [];
-  for (const name of await readdir(dir).catch(() => [] as string[])) {
-    if (!name.endsWith(".json")) continue;
-    const file = path.join(dir, name);
-    try { const { recipient } = JSON.parse(await readFile(file, "utf8")) ?? {}; if (typeof recipient === "string") found.push({ file, recipient }); } catch { /* read by a later hook */ }
-  }
-  return found;
+  return (await sideFiles(resetsDir(session))).flatMap(({ file, kept }) => typeof kept?.recipient === "string" && !(kept.at > Math.round(STARTED) && kept.at <= Date.now()) ? [{ file, recipient: kept.recipient }] : []);
 }
 // When the recorded list was accepted; a time later than now comes from a clock that has since been set back, and counts for nothing.
 export const planAt = (state: CodexState): number => state.planAt !== undefined && state.planAt <= Date.now() ? state.planAt : 0;
@@ -222,13 +221,7 @@ export async function noteRan(session: string, agent: string, run?: HostRun | nu
   await sessionStore().write(path.join(ranDir(session), `${safeId(agent)}${run === undefined ? "" : ".run"}.json`), JSON.stringify({ agent, run }));
 }
 async function ranChildren(session: string): Promise<{ file: string; agent: string; run?: HostRun | null }[]> {
-  const dir = path.join(sessionStore().dir, ranDir(session)), found: { file: string; agent: string; run?: HostRun | null }[] = [];
-  for (const name of await readdir(dir).catch(() => [] as string[])) {
-    if (!name.endsWith(".json")) continue;
-    const file = path.join(dir, name);
-    try { const { agent, run } = JSON.parse(await readFile(file, "utf8")) ?? {}; if (typeof agent === "string") found.push({ file, agent, run }); } catch { /* read by a later hook */ }
-  }
-  return found;
+  return (await sideFiles(ranDir(session))).flatMap(({ file, kept }) => typeof kept?.agent === "string" ? [{ file, agent: kept.agent, run: kept.run }] : []);
 }
 
 // Whether this hook may take spilled stops in: one that guards nothing, so the other child's settlement never costs a guarded tool its answer. The lead's prompt, stop and session start, and a child's
@@ -404,10 +397,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     const end = (entries?: SavedEntry[]) => { root.todo.recovery.freeze(); return persist(entries); };
     atDeadline.save = persist;
-    // Kept resets are saved, and their files removed, before anything is sent: a hook cut off later neither loses one nor has it applied again over what it sent. Only the files read here are removed.
+    // Kept resets are saved, and the files read here removed, before anything is sent, so a hook cut off later neither loses one nor has it applied again over what it sent.
+    // A save that fails, or a file that cannot be removed, leaves the file for later hooks to apply again: a repeat, never a loss.
     const resets = await keptResets(id);
     for (const { recipient } of resets) root.session.ledger.forget(recipient);
-    if (resets.length && await persist()) for (const { file: taken } of resets) await rm(taken, { force: true }).catch(() => undefined);
+    if (resets.length && await persist().catch(error => { file.debug(error); return false; })) for (const { file: taken } of resets) await rm(taken, { force: true }).catch(() => undefined);
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
     before?.(state, root.session.ledger, root);
     const ctx = file.contextOf({ cwd, id: agent ?? id, ...(agent ? { delegate: agent } : {}) });
