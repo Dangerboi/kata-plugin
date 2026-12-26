@@ -2139,7 +2139,7 @@ var refLeavesOpenLine = (ref, parent, left) => `init with ref plans under ${ref}
 ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
 `)}
 To close them there as replaced, call init again with replace: true.`;
-var unreadClaimLine = (word) => `Kata: the plugin could not read which ticket \`kata ${word}\` claimed, so the plan did not move. Claim it by its full ref (\`kata claim <project>#<id>\`), or name it in the plan: \`<project>#<id>: <action>\`.`;
+var unreadClaimLine = (word) => `Kata: the plugin could not read which ticket \`kata claim ${word}\` claimed, so the plan did not move. Claim it by its full ref (\`kata claim <project>#<id>\`), or name it in the plan: \`<project>#<id>: <action>\`.`;
 var workspaceNotFolderLine = (folder) => `The workspace ${folder} is a file, not a folder, so nothing changed.`;
 var workspaceMissingLine = (folder) => `The workspace folder ${folder} does not exist, so nothing changed.`;
 var refConflictLine = (ref, target) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
@@ -13481,7 +13481,6 @@ var nextAnswers = (text, quoted) => text.split(`
   const json = jsonRow(line);
   return typeof json?.held === "boolean" ? [{ ref: json.held ? jsonRef(json.issue) : undefined }] : [];
 });
-var NEXT_CLAIM = "next --claim";
 var claimLanded = (text, claim, others = []) => {
   const strict = CLAIM_ERROR.test(text);
   return landed(text, claim, others, (line) => {
@@ -17876,29 +17875,23 @@ ${planText}` : planText;
       persist(NO_JOB);
   };
   function takeNext(calls, text, quoted) {
-    const asked = calls.filter((call) => call.takesNext);
-    if (asked.every((call) => call.as))
-      return { calls, unread: false };
-    const answers = nextAnswers(text, quoted);
-    if (asked.length !== 1 || answers.length !== 1)
-      return { calls, unread: answers.length > 0 || !/^\s*No ready issues\.\s*$/m.test(text) };
-    const { ref } = answers[0];
-    return { calls: ref ? calls.map((call) => call.takesNext ? { ...call, target: ref, word: NEXT_CLAIM } : call) : calls, unread: false };
+    if (calls.filter((call) => call.takesNext).length !== 1)
+      return calls;
+    const answers = nextAnswers(text, quoted), ref = answers.length === 1 ? answers[0].ref : undefined;
+    return ref ? calls.map((call) => call.takesNext ? { ...call, target: ref } : call) : calls;
   }
   function readClaimWords(calls, text, quoted, ctx) {
     const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
     const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
-    const unreadable = claims.filter((call) => !readable(qualify(call.target, call.project))), unread = unreadable.filter((call) => !call.takesNext);
-    if (unread.length < unreadable.length)
-      tellUnread(NEXT_CLAIM, ctx);
+    const unread = claims.filter((call) => !call.takesNext && !readable(qualify(call.target, call.project)));
     if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text))
       return calls;
-    const spelled = claims.filter((call) => !unreadable.includes(call));
+    const spelled = claims.filter((call) => !unread.includes(call));
     const left = [...new Map(answeredClaims(text, quoted).filter((found) => readable(found.ref) && !spelled.some((call) => sameRef(found.short, qualify(call.target, call.project)))).map((found) => [found.ref, found])).keys()];
     if (unread.length === 1 && left.length === 1)
-      return calls.map((call) => call === unread[0] ? { ...call, target: left[0], word: `claim ${call.target}` } : call);
+      return calls.map((call) => call === unread[0] ? { ...call, target: left[0], word: call.target } : call);
     for (const { target } of unread)
-      tellUnread(`claim ${target}`, ctx);
+      tellUnread(target, ctx);
     return calls;
   }
   const tellUnread = (word, ctx) => {
@@ -17960,25 +17953,25 @@ ${planText}` : planText;
     const invocation = shellInvocation(ctx, event);
     const written = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
     const quotes = (calls) => calls.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
-    const { calls: shellCalls, unread: nextUnread } = takeNext(written, textOf(event.content), quotes(written));
+    const shellCalls = takeNext(written, textOf(event.content), quotes(written));
     if (shellCalls.some((call) => call.projects))
       kata.forgetProjects();
     const session = currentId;
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
       const refused = refusedClaim(text, exit);
-      const shellClaims = shellCalls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []);
+      const shellClaims = shellCalls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true, held: !!found.takesNext }] : []);
       const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
-      const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false }] : [];
+      const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false, held: false }] : [];
       await learnRefs([...shellClaims, ...mcpClaims].map((claim) => claim.ref), ctx.cwd, event.deadline);
       if (session !== currentId)
         return;
-      for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
+      for (const { ref, folder, shell: viaShell, held } of [...shellClaims, ...mcpClaims]) {
         if (hintedRef(ref)) {
           await hintedClaimVerdict(ref, folder, event.deadline, refused);
           continue;
         }
-        if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
+        if (viaShell && (held || exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text)) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
           mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
       }
       return;
@@ -17991,8 +17984,6 @@ ${planText}` : planText;
     }), ctx.cwd, event.deadline);
     if (session !== currentId)
       return;
-    if (nextUnread && !CLAIM_ERROR.test(textOf(event.content)) && !DENIED_CLAIM.test(textOf(event.content)))
-      tellUnread(NEXT_CLAIM, ctx);
     const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
@@ -18101,14 +18092,15 @@ ${planText}` : planText;
           if (!savedHinted)
             memory.unqualified.delete(key);
           const word = note?.word;
-          if (word !== undefined && (pinned ? await kata.show(job, pinned, workspace).then(async ({ issue }) => issue.owner !== await actor(job, workspace, pinned), (error) => {
+          if ((word !== undefined || found.takesNext) && (pinned ? await kata.show(job, pinned, workspace).then(async ({ issue }) => issue.owner !== await actor(job, workspace, pinned), (error) => {
             debug(error);
             return false;
           }) : !outageOf(pinError))) {
             if (memory.claimNotes.get(key) === note)
               memory.claimNotes.delete(key);
             touched.claimed.delete(placeholder);
-            tellUnread(word, ctx);
+            if (word !== undefined)
+              tellUnread(word, ctx);
             return;
           }
           if (!pinned) {

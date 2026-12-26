@@ -232,8 +232,6 @@ const nextAnswers = (text: string, quoted: boolean): { ref: string | undefined }
 	const json = jsonRow(line);
 	return typeof json?.held === "boolean" ? [{ ref: json.held ? jsonRef(json.issue) : undefined }] : [];
 });
-// What `kata next --claim` is called where a claim's own words stand (`word`).
-const NEXT_CLAIM = "next --claim";
 // Once Kata refused a claim of the same output, only a claim's own JSON line names an issue: a later `kata show --json` prints the issue too.
 const claimLanded = (text: string, claim: ResultCall, others: readonly ResultCall[] = []): boolean => {
 	const strict = CLAIM_ERROR.test(text);
@@ -4055,14 +4053,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
 	// Kata chose the issue of a `next --claim`, so only its answer names it: one such call with one answer takes its issue. More answers than calls may hold a line another program printed.
-	// `unread`: this session may hold an issue the output does not name.
-	function takeNext(calls: KataCall[], text: string, quoted: boolean): { calls: KataCall[]; unread: boolean } {
-		const asked = calls.filter(call => call.takesNext);
-		if (asked.every(call => call.as)) return { calls, unread: false };
-		const answers = nextAnswers(text, quoted);
-		if (asked.length !== 1 || answers.length !== 1) return { calls, unread: answers.length > 0 || !/^\s*No ready issues\.\s*$/m.test(text) };
-		const { ref } = answers[0];
-		return { calls: ref ? calls.map(call => call.takesNext ? { ...call, target: ref, word: NEXT_CLAIM } : call) : calls, unread: false };
+	// Anything else leaves the call without a target, and it binds nothing.
+	function takeNext(calls: KataCall[], text: string, quoted: boolean): KataCall[] {
+		if (calls.filter(call => call.takesNext).length !== 1) return calls;
+		const answers = nextAnswers(text, quoted), ref = answers.length === 1 ? answers[0].ref : undefined;
+		return ref ? calls.map(call => call.takesNext ? { ...call, target: ref } : call) : calls;
 	}
 
 	// A claim whose ref the command does not spell (a shell variable, a substitution) takes it from Kata's answer, when one claim of the command is unread and
@@ -4070,13 +4065,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string; takesNext?: true }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
 		const readable = (ref: string) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
 		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as);
-		const unreadable = claims.filter(call => !readable(qualify(call.target!, call.project))), unread = unreadable.filter(call => !call.takesNext);
-		if (unread.length < unreadable.length) tellUnread(NEXT_CLAIM, ctx);
+		const unread = claims.filter(call => !call.takesNext && !readable(qualify(call.target!, call.project)));
 		if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text)) return calls;
-		const spelled = claims.filter(call => !unreadable.includes(call));
+		const spelled = claims.filter(call => !unread.includes(call));
 		const left = [...new Map(answeredClaims(text, quoted).filter(found => readable(found.ref) && !spelled.some(call => sameRef(found.short, qualify(call.target!, call.project)))).map(found => [found.ref, found])).keys()];
-		if (unread.length === 1 && left.length === 1) return calls.map(call => call === unread[0] ? { ...call, target: left[0], word: `claim ${call.target}` } : call);
-		for (const { target } of unread) tellUnread(`claim ${target}`, ctx);
+		if (unread.length === 1 && left.length === 1) return calls.map(call => call === unread[0] ? { ...call, target: left[0], word: call.target } : call);
+		for (const { target } of unread) tellUnread(target!, ctx);
 		return calls;
 	}
 	const tellUnread = (word: string, ctx: HostContext) => {
@@ -4139,7 +4133,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const written = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
 		// A read that prints comments or bodies can quote a claim's success line: beside one, no text line names a claim the command does not spell.
 		const quotes = (calls: readonly { kind?: string }[]) => calls.some(call => call.kind === "show" || call.kind === "brief" || call.kind === "events");
-		const { calls: shellCalls, unread: nextUnread } = takeNext(written, textOf(event.content), quotes(written));
+		const shellCalls = takeNext(written, textOf(event.content), quotes(written));
 		// The shell made, renamed or merged a project: the held list is read again when next asked.
 		if (shellCalls.some(call => call.projects)) kata.forgetProjects();
 		// Naming a project may wait for Kata: a result whose session has ended by then is dropped.
@@ -4149,15 +4143,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
 			const text = textOf(event.content), exit = event.details?.exitCode;
 			const refused = refusedClaim(text, exit);
-			const shellClaims = shellCalls.flatMap(found => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []);
+			const shellClaims = shellCalls.flatMap(found => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true, held: !!found.takesNext }] : []);
 			// A failed MCP claim shows no shape of its own: the ref comes from the call's input, in the session's folder.
 			const input = event.input && typeof event.input === "object" ? (event.input as { ref?: unknown }).ref : undefined;
-			const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd as string | undefined, shell: false }] : [];
+			const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd as string | undefined, shell: false, held: false }] : [];
 			await learnRefs([...shellClaims, ...mcpClaims].map(claim => claim.ref), ctx.cwd, event.deadline);
 			if (session !== currentId) return;
-			for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
+			// `held`: Kata's own answer says the claim landed, so the failure is a later command's, whatever its exit code or output.
+			for (const { ref, folder, shell: viaShell, held } of [...shellClaims, ...mcpClaims]) {
 				if (hintedRef(ref)) { await hintedClaimVerdict(ref, folder, event.deadline, refused); continue; }
-				if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref)) mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+				if (viaShell && (held || (exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref)) mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
 			}
 			return;
 		}
@@ -4166,7 +4161,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// Before the claim words are read: a spelled ref of a project with a space is unreadable until the list has given its name.
 		await learnRefs(seen.flatMap(call => { const target = call.kind === "close" ? call.closes : call.target; return target ? [qualify(target, call.project)] : []; }), ctx.cwd, event.deadline);
 		if (session !== currentId) return;
-		if (nextUnread && !CLAIM_ERROR.test(textOf(event.content)) && !DENIED_CLAIM.test(textOf(event.content))) tellUnread(NEXT_CLAIM, ctx);
 		const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
 		const closes = calls.flatMap(call => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
@@ -4260,10 +4254,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (!savedHinted) memory.unqualified.delete(key);
 					// A bare id taken from Kata's answer was looked up in the claim's folder: the ticket may be another project's, so only one this actor owns there is it.
 					const word = note?.word;
-					if (word !== undefined && (pinned ? await kata.show(job, pinned, workspace!).then(async ({ issue }) => issue.owner !== await actor(job, workspace!, pinned), error => { debug(error); return false; }) : !outageOf(pinError))) {
+					if ((word !== undefined || found.takesNext) && (pinned ? await kata.show(job, pinned, workspace!).then(async ({ issue }) => issue.owner !== await actor(job, workspace!, pinned), error => { debug(error); return false; }) : !outageOf(pinError))) {
 						if (memory.claimNotes.get(key) === note) memory.claimNotes.delete(key);
 						touched.claimed.delete(placeholder);
-						tellUnread(word, ctx);
+						if (word !== undefined) tellUnread(word, ctx);
 						return;
 					}
 					if (!pinned) {
