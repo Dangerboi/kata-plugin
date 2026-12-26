@@ -607,6 +607,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		bus.noteJobs(lead, keys);
 	};
 
+	// A `task` call another extension or the approval gate refused runs nothing, so omp sends no `tool_result` for it: this is what frees what its check reserved.
+	on("tool_execution_end", event => { if (event.toolName === "task" && event.isError) over(event.toolCallId); });
 	on("tool_result", async (event, ctx) => {
 		// A todo call's list gets the Kata lines of what its mirror did. The context is read before the first await, as `captureContext` says.
 		const isTodoList = event.toolName === TODO && !event.isError && event.details?.op !== "view" && Array.isArray(event.details?.phases);

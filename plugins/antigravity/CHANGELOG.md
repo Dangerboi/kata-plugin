@@ -27,6 +27,7 @@
 #### Delegates
 
 - A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
+- While a subagent is being started on an item, a `task.md` edit that completes or leaves it out is refused. Before, it closed or dropped the item under the starting subagent. The reservation lasts at most a minute.
 
 ## [0.9.0] - 2026-12-24
 

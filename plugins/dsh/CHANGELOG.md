@@ -35,6 +35,11 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Delegates
 
 - A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
+- While a subagent is being started on an item, a `todo_write` that completes or leaves it out is refused. Before, it closed the item or was refused in words that asked for a close.
+
+#### Inbox and attention
+
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. It is given up only after Kata has answered three times without taking the start.
 
 ## [0.8.0] - 2026-12-24
 

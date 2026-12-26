@@ -175,7 +175,7 @@ test("two subagents started in parallel each bind to their own item", async () =
   expect(forBeta).not.toContain(alphaRef);
 });
 
-test("a pending spawn refuses a second subagent for the same item, however long it has been pending", async () => {
+test("a pending spawn refuses a second subagent for the same item, also past a child's wait for its bind", async () => {
   const lead = await planned("- [ ] Alpha\n");
   const ref = await planRef(lead.id, "Alpha");
   const alpha = conversation(lead.id);
@@ -190,6 +190,26 @@ test("a pending spawn refuses a second subagent for the same item, however long 
   await later(4_000, () => refusedAs("Third"));
   await first.bind(alpha);
   expect(injected(await firstTurn(alpha))).toContain(ref);
+});
+
+// Each event is a process of its own: the task.md gate reads the reservation the spawn's event saved.
+test("a task.md that closes an item a spawn has only reserved is refused, and one that starts it is let through", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  const ref = await planRef(lead.id, "Alpha");
+  await spawning(lead, 'Run "Alpha"', "First");
+  const refused = await writeTask(lead, "- [x] Alpha\n").pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(`A subagent is being started on "Alpha" (${ref}).`);
+  expect(await writeTask(lead, "- [/] Alpha\n").pre()).toEqual({ decision: "ask" });
+});
+
+test("a spawn that never reports stops reserving its item after a minute", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  await spawning(lead, 'Run "Alpha"', "First");
+  // The core's clock is the system's, a minute on.
+  const now = Date.now;
+  Date.now = () => now() + 61_000;
+  try { await spawning(lead, 'Run "Alpha"', "Second"); } finally { Date.now = now; }
 });
 
 test("a task.md step on an item another session holds is refused with the command that frees it", async () => {

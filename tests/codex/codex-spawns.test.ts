@@ -108,3 +108,20 @@ test("a second spawn of a free-form name while the first child holds the item ge
   expect(contextOf(f.start("dup-2", "reader_dup").stdout)).toContain("you have no Kata issue");
   expect(await f.issues("reader_dup")).toHaveLength(1);
 });
+
+// Each hook is a process of its own: the list hooks read the reservation the spawn hook saved.
+test("a saved spawn reservation refuses a list that closes its item, and a list that starts it writes nothing to it", { timeout: 30000 }, () => {
+  const f = planFixture("reserved-list");
+  try {
+    const list = (status: string) => ({ tool_input: { plan: [{ step: "Count the files", status }, { step: "Write the docs", status: "pending" }] } });
+    // A list the lead held before: a new item cannot be sent completed.
+    expect(f.run(E.planPost(list("pending"))).status).toBe(0);
+    f.spawn("c1", "demo_ab12");
+    const refused = f.run(E.planPre(list("completed")));
+    expect(JSON.parse(refused.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining('A subagent is being started on "Count the files" (demo#ab12).') });
+    expect(f.run(E.planPre(list("in_progress"))).stdout).toBe("");
+    const before = f.log().length;
+    expect(f.run(E.planPost(list("in_progress"))).status).toBe(0);
+    expect(f.log().slice(before).filter(line => /^(claim|meta set|meta unset) demo#ab12\b/.test(line))).toEqual([]);
+  } finally { f.close(); }
+});

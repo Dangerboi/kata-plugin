@@ -142,16 +142,108 @@ test("an item a delegate holds, another session holds or somebody else owns is r
   }
 });
 
-test("an item a delegate has only reserved is refused before any write", async () => {
+// A spawn's check has reserved the items it names; no subagent has started on them yet.
+const reserve = (a: Lead, ...titles: string[]) => Promise.all(titles.map(title => a.delegates.check([`Complete "${title}"`], `reserve-${title}`, undefined)));
+const being = (ref: string) => `A subagent is being started on Kata task ${ref}. Try again once that call has ended.`;
+const issueOf = async (ref: string) => (await show(ref)).issue;
+// What a write of a plan op changes on an item.
+const written = async (ref: string) => { const { status, revision, metadata } = await issueOf(ref); return { status, revision, metadata }; };
+const twoItems = async (first: string, second: string) => {
+  const a = lead();
+  const parent = await a.plan([first, second]);
+  return { a, first: await childRef(parent, first), second: await childRef(parent, second) };
+};
+
+test("an item a delegate has only reserved refuses step, tick, done, drop, block, unblock and rm, and nothing is written", async () => {
   newEnough();
   const { a, ref } = await working("Reserved item", ["Kept", false]);
-  await a.delegates.check(['Complete "Reserved item"'], "reserve-call", undefined);
-  const made = checklistCalls();
-  const refused = await call(a, "tick", { task: "Reserved item", items: ["Kept"] });
-  expect(refused.failed).toBeTruthy();
-  expect(refused.notice).toContain("is delegated. Its subagent must manage and close it.");
+  await reserve(a, "Reserved item");
+  const before = await written(ref), made = checklistCalls();
+  const ops: [string, Record<string, unknown>][] = [["step", { items: ["New"] }], ["tick", { items: ["Kept"] }], ["done", { message: MESSAGE, evidence: EVIDENCE }], ["drop", { message: "No longer needed." }], ["block", { reason: "waiting" }], ["unblock", {}], ["rm", {}]];
+  for (const [op, params] of ops) {
+    const refused = await call(a, op, { task: "Reserved item", ...params });
+    expect(refused.failed, op).toBeTruthy();
+    expect(refused.notice, op).toContain(being(ref));
+  }
   expect(made).toEqual([]);
-  expect(await states(ref)).toEqual([["Kept", false]]);
+  expect(await written(ref)).toEqual(before);
+});
+
+test("start of a reserved item succeeds, writes nothing, says its subagent starts it and sends no other item back", async () => {
+  const { a, first, second } = await twoItems("Running beside", "Reserved to start");
+  await reserve(a, "Reserved to start");
+  const before = [await written(first), await written(second)];
+  const started = await ok(a, "start", { task: "Reserved to start" });
+  expect(started.text).toContain('"Reserved to start" is left as it is: the subagent being started on it starts it.');
+  expect([await written(first), await written(second)]).toEqual(before);
+});
+
+test("starting another item leaves a reserved item in progress as it is", async () => {
+  const { a, first, second } = await twoItems("Reserved while running", "Started instead");
+  await reserve(a, "Reserved while running");
+  const before = await written(first);
+  await ok(a, "start", { task: "Started instead" });
+  expect(await written(first)).toEqual(before);
+  expect((await issueOf(second)).metadata["todo.status"]).toBe("in_progress");
+});
+
+test("auto-start passes a reserved item over and starts the one after it", async () => {
+  const a = lead();
+  const parent = await a.plan(["Finished first", "Reserved next", "Started after"]);
+  await reserve(a, "Reserved next");
+  const reserved = await childRef(parent, "Reserved next"), before = await written(reserved);
+  await ok(a, "done", { task: "Finished first", message: MESSAGE, evidence: EVIDENCE });
+  expect(await written(reserved)).toEqual(before);
+  expect((await issueOf(await childRef(parent, "Started after"))).metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a done of several items with one reserved is refused whole, and so is an init that would replace a reserved item away", async () => {
+  const { a, first, second } = await twoItems("Free of a spawn", "Held by a spawn");
+  await reserve(a, "Held by a spawn");
+  const before = [await written(first), await written(second)];
+  const several = await call(a, "done", { phase: "Tasks", message: MESSAGE, evidence: EVIDENCE });
+  expect(several.failed).toBeTruthy();
+  expect(several.notice).toContain(being(second));
+  const replaced = await call(a, "init", { items: ["Free of a spawn"], replace: true });
+  expect(replaced.failed).toBeTruthy();
+  expect(replaced.notice).toContain(`init refused: A subagent is being started on ${second}.`);
+  expect([await written(first), await written(second)]).toEqual(before);
+});
+
+test("rm of a reserved ticket item is allowed, as for a delegated one", async () => {
+  const ticket = await ticketRef("A reserved ticket");
+  const a = lead();
+  await a.plan(["Beside the reserved ticket", `${ticket}: fix it`]);
+  await a.delegates.check([`Work ${ticket}`], "reserve-ticket", undefined);
+  expect((await call(a, "done", { task: `${ticket}: fix it`, message: MESSAGE, evidence: EVIDENCE })).notice).toContain(`being started on Kata ticket ${ticket}`);
+  await ok(a, "rm", { task: `${ticket}: fix it` });
+  expect((await issueOf(ticket)).status).toBe("open");
+});
+
+test("somebody else's reserved item gets the ownership refusal, also with a takeover asked for", async () => {
+  const { a, ref } = await working("Owned elsewhere");
+  await kata(["assign", ref, "somebody-else", "--json"]);
+  await a.view();
+  await reserve(a, "Owned elsewhere");
+  for (const takeover of [false, true]) {
+    const refused = await call(a, "done", { task: "Owned elsewhere", message: MESSAGE, evidence: EVIDENCE, takeover });
+    expect(refused.notice).toContain("somebody-else");
+    expect(refused.notice).not.toContain("being started");
+  }
+});
+
+test("a takeover of a reserved item another session holds writes nothing", async () => {
+  const { a, ref } = await working("Held by a session");
+  // Another session takes the item after the spawn's check: its own check would refuse to reserve a held one.
+  await reserve(a, "Held by a session");
+  await kata(["meta", "set", ref, "todo.session", "another-session", "--json"]);
+  await a.view();
+  const before = await written(ref);
+  expect((await call(a, "block", { task: "Held by a session", reason: "waiting" })).notice).not.toContain("being started");
+  for (const [op, params] of [["done", { message: MESSAGE, evidence: EVIDENCE }], ["block", { reason: "waiting" }]] as const)
+    expect((await call(a, op, { task: "Held by a session", takeover: true, ...params })).notice, op).toContain(being(ref));
+  expect((await ok(a, "start", { task: "Held by a session", takeover: true })).text).toContain("starts it");
+  expect(await written(ref)).toEqual(before);
 });
 
 test("a closed item is answered as not open and written to by neither op, and takeover is refused", async () => {

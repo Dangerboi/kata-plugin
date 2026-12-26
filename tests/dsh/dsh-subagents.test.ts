@@ -246,6 +246,24 @@ test("a spawn dsh refused after the plugin reserved its item leaves the item fre
 	expect(again.denied).toBeUndefined();
 }, 30_000);
 
+test("a list that closes or leaves out an item a spawn has only reserved is refused, and one that starts it is taken", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Reserved in the list", "pending"], ["Beside the reserved one", "pending"]));
+	const task = (await planOf(id)).children.find((c: any) => c.title === "Reserved in the list");
+	const answers: { denied?: string; text: string }[] = [];
+	// The tool's body runs between the plan check, which reserves, and the child's start.
+	await host.callTool(id, "subagent", { prompt: 'Work "Reserved in the list".', description: "Reserved in the list", name: "first" }, async () => {
+		for (const items of [[["Reserved in the list", "completed"], ["Beside the reserved one", "pending"]], [["Beside the reserved one", "pending"]], [["Reserved in the list", "in_progress"], ["Beside the reserved one", "pending"]]] as [string, string][][])
+			answers.push(await host.callTool(id, "todo_write", todos(...items)));
+		expect((await show(qref(task))).issue.revision).toBe(task.revision);
+		await host.childStarts(id, `child-${unique()}`, "first");
+		return { value: { kind: "activation", name: "first" }, text: "started subagent first" };
+	});
+	const [closed, removed, started] = answers;
+	for (const refused of [closed!, removed!]) expect(refused.denied).toContain(`A subagent is being started on "Reserved in the list" (${qref(task)}).`);
+	expect(started!.denied).toBeUndefined();
+}, 30_000);
+
 test("a subagent's message is not its report after a call dsh refused", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Refused call after message", "pending"]));

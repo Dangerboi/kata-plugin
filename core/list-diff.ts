@@ -3,7 +3,7 @@ import { proofProblem, citedClose, waitingOnReviewReason, parkedPrs, waitedPrs }
 import { isStructuredRef } from "./refs";
 import { messageOf } from "./platform";
 import { OPEN, type Status } from "./status";
-import { delegatedDoneLine, delegatedTicketLine, docbankProblem, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemReopenedDropped, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine, delegatedKeepLine } from "./wording";
+import { delegatedDoneLine, delegatedTicketLine, docbankProblem, ticketDropCitedLine, LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listItemReopenedDropped, listItemUnissued, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording, somebodyElseLine, delegatedKeepLine, reservedLine } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -176,16 +176,17 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		// One waiting on a PR may be left out: it stays open, and the result names it (see `applyList`).
 		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status) || t.owner || t.waits) continue;
 		reported.add(t.content);
-		problems.push(t.delegate ? delegatedKeepLine(t.content, t.ref!, t.delegate) : listItemMissing(t.content, accepted.has(t.content)));
+		problems.push(t.delegate ? delegatedKeepLine(t.content, t.ref!, t.delegate) : t.reserved ? reservedLine(`"${t.content}" (${t.ref})`) : listItemMissing(t.content, accepted.has(t.content)));
 	}
 
 	// What the core would refuse part way through: a change of a task a subagent holds. A ticket item's start stays pending instead (see `applyList`).
 	for (const op of [...closes, ...unblocks, ...blocks, ...starts]) {
 		if (op.op === "append") continue;
-		const task = plan.find(t => t.delegated && (t.ref === op.task || t.content === op.task));
+		const task = plan.find(t => (t.delegated || t.reserved) && (t.ref === op.task || t.content === op.task));
 		if (!task) continue;
-		if (task.ticket && op.op === "start") continue;
-		const problem = task.ticket ? delegatedTicketLine(task.content, task.ref!) : delegatedDoneLine(task.content, task.ref!);
+		// The core writes nothing for a start of a reserved item.
+		if (op.op === "start" && (task.ticket || task.reserved)) continue;
+		const problem = task.reserved ? reservedLine(`"${task.content}" (${task.ref})`) : task.ticket ? delegatedTicketLine(task.content, task.ref!) : delegatedDoneLine(task.content, task.ref!);
 		if (!problems.includes(problem)) problems.push(problem);
 	}
 

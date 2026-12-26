@@ -25,6 +25,14 @@
 
 - A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
 
+#### Delegates
+
+- While a subagent is being started on an item, a `todo_list` write that completes or cancels it is refused. Before, it closed the item under the starting subagent.
+
+#### Inbox and attention
+
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. It is given up only after Kata has answered three times without taking the start.
+
 ## [0.7.0] - 2026-12-24
 
 ### Added

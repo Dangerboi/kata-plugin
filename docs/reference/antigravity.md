@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-26T17:52:00Z" }
 ---
 
 # Antigravity CLI
@@ -27,7 +27,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines, bare 
 
 ## Subagents
 
-- `PreToolUse` of the lead's `invoke_subagent` matches `Prompt` against the plan. A prompt that quotes an item's exact title or names its ref works that item ([naming rules](../how-to/work-a-ready-queue.md)); a call the core refuses (an item another session holds) is denied with the reason; any other subagent runs untracked.
+- `PreToolUse` of the lead's `invoke_subagent` matches `Prompt` against the plan. A prompt that quotes an item's exact title or names its ref works that item ([naming rules](../how-to/work-a-ready-queue.md)); a call the core refuses (an item another session holds) is denied with the reason; any other subagent runs untracked. An item a pending spawn reserved refuses changes ([closing rules](closing-rules.md)), `task.md` edits included, until that spawn's `PostToolUse`, the lead's next invocation or Stop, or a minute, whichever comes first.
 - `PostToolUse` reads the child's `conversationId` from `result` (`Created the following subagent:` followed by JSON) and binds that conversation to the item. A `result` that does not parse leaves the child untracked.
 - A child's events carry its own `conversationId` and may carry the lead's as `rootConversationId`; when that field is absent, the hook uses the association recorded at binding. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report (a question it sends for guidance counts too, until the child runs again), and its `Stop` ends it. A child that runs again after its `Stop` (the lead answered its question) resumes its item: its first tool call takes off the hand-back's marks, and the report it sends then follows the question on the issue. The lead's next stop hands its work back.
 - The item of a subagent that was running when agy went away is handed back at the lead's next SessionStart, invocation or `invoke_subagent` call: it is free again, or back for review when the subagent had used a tool. An `invoke_subagent` call hands it back first. A SessionStart or invocation does so after its own work, so what the lead reads at that event still shows the item delegated, and the next one shows it freed. The plugin records the `agy` process above the subagent's hooks (on Linux with its start time and pid namespace) and the machine's name, and hands back only when that process has ended on that machine. A second window on the conversation while the first agy runs keeps the item held, as does a subagent with no recorded process (Windows, for one).

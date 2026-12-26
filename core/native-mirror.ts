@@ -16,7 +16,7 @@ import { hasRef, projectOf, qualify, sameRef, itemTicket, type Reading, isQualif
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
-import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, stayedOpenLine, leftHeldLine, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, heldLeftOutLine, somebodyElseLine, OWN_TITLE_ADVICE, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, leftItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice, noIssueDoneLine, completedWhileDownLine, LIST_NOT_RECORDED, retitledDoneLine, deletedItemLine, delegatedKeepLine, movedDoneLine, renamedInKataLine, sameIssueLine } from "./wording";
+import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, stayedOpenLine, leftHeldLine, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, heldLeftOutLine, somebodyElseLine, OWN_TITLE_ADVICE, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, leftItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice, noIssueDoneLine, completedWhileDownLine, LIST_NOT_RECORDED, retitledDoneLine, deletedItemLine, delegatedKeepLine, reservedLine, movedDoneLine, renamedInKataLine, sameIssueLine } from "./wording";
 
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
 // `unnamed`: the host's list names no phase for these items, so `name` is only a placeholder and says nothing of the phase Kata holds.
@@ -225,7 +225,7 @@ interface NativeMirrorEngine {
 	isLeadCall(job: Job): boolean;
 	// Whether the files this session wrote are all docs or data, so the close it is asked for names evidence a test is not.
 	noTest(job: Job): boolean;
-	delegates: Pick<Delegates, "tookRef" | "holds" | "liveHolder" | "assignment" | "agentOf" | "recordOf" | "noteLeftTicket" | "leftTickets" | "tellLeft" | "leadToldLeft" | "markLeadToldLeft">;
+	delegates: Pick<Delegates, "tookRef" | "holds" | "reserves" | "liveHolder" | "assignment" | "agentOf" | "recordOf" | "noteLeftTicket" | "leftTickets" | "tellLeft" | "leadToldLeft" | "markLeadToldLeft">;
 	leads(task: Task): boolean;
 	delegatedTask(task: Task): boolean;
 	// A plan item's reading (the saved one of an item the plan holds, else what the operation read), its ticket, and the project names this core knows.
@@ -1028,7 +1028,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// The list may show an item waiting on a PR as done, so any earlier status but dropped counts for it.
 			const waiting = waitsOnPr(t), was = known.get(t.content);
 			if (!OPEN.has(t.status) || leads(t) || !(waiting ? was && was !== "abandoned" : nativeOpen(was))) continue;
-			const by = delegatedTask(t) ? { delegate: delegates.liveHolder(ref) } : { owner: t.owner };
+			const by = delegatedTask(t) || (!t.owner && !t.holder && delegates.reserves(ref)) ? { delegate: delegates.liveHolder(ref) } : { owner: t.owner };
 			memory().lead.push({ key, line: waiting ? stayedOpenLine([`${ref} ("${t.content}")`]) : leftHeldLine(t.content, ref, by, dropped) });
 		}
 		const releaseLinks = holdLinks();
@@ -1360,10 +1360,15 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const open = tasks.filter(t => OPEN.has(t.status));
 		// A subagent works it: only the subagent's end takes it out of the list.
 		const worked = (t: Task) => delegatedKeepLine(t.content, t.ticket ?? t.ref, delegates.liveHolder(t.ticket ?? t.ref));
+		// A spawn's reservation refuses what a delegate's hold does, in words that say to try again. Somebody else's item keeps its own refusal.
+		const reserved = (t: Task) => !delegatedTask(t) && !t.holder && !t.owner && delegates.reserves(t.ticket ?? t.ref);
+		const starting = (t: Task) => reservedLine(`"${t.content}" (${t.ticket ?? t.ref})`);
+		const spokenFor = (t: Task) => delegatedTask(t) || reserved(t);
+		const keeps = (t: Task) => reserved(t) ? starting(t) : worked(t);
 		if ("init" in aim) {
 			const { kept, was } = aim.init;
 			// Somebody else's item may be left out: nothing is written to it.
-			const left = open.filter(t => !t.ticket && !t.owner && !waitsOnPr(t) && !kept.has(t.content) && !delegatedTask(t) && !closing(t.ref));
+			const left = open.filter(t => !t.ticket && !t.owner && !waitsOnPr(t) && !kept.has(t.content) && !spokenFor(t) && !closing(t.ref));
 			const lines = left.filter(t => t.holder).map(t => heldLeftOutLine(t, wording));
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.
@@ -1371,14 +1376,14 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const inList = free.filter(t => was.has(t.content)), notInList = free.filter(t => !was.has(t.content));
 			if (inList.length) lines.push(listLeavesOutLine(listed(inList), advice.dropFirst));
 			if (notInList.length) lines.push(listLeavesOutUnlistedLine(listed(notInList), advice.appendFirst));
-			if (isLeadCall(job)) lines.push(...open.filter(t => was.has(t.content) && !kept.has(t.content) && !t.owner && !waitsOnPr(t) && delegatedTask(t)).map(worked));
+			if (isLeadCall(job)) lines.push(...open.filter(t => was.has(t.content) && !kept.has(t.content) && !t.owner && !waitsOnPr(t) && spokenFor(t)).map(keeps));
 			return lines.join("\n") || undefined;
 		}
 		// A start names exactly one task; omp reports any other as an error itself.
 		if (op === "start" && aim.contents.length !== 1) return undefined;
 		const targets = open.filter(t => aim.contents.includes(t.content));
 		const lines = targets.filter(t => t.holder).map(held);
-		if ((op === "rm" || op === "drop") && isLeadCall(job)) lines.push(...targets.filter(delegatedTask).map(worked));
+		if ((op === "rm" || op === "drop") && isLeadCall(job)) lines.push(...targets.filter(spokenFor).map(keeps));
 		// An rm only takes the item out of the host's list. A done of a ticket item is refused by the check on the ticket below, whose words may carry the way to claim it.
 		if (op !== "rm") lines.push(...targets.filter(t => t.owner && (op !== "done" || !t.ticket)).map(t => `${somebodyElseLine(t.content, t.ticket ?? t.ref, t.owner!)}${op === "start" && !t.ticket ? ` ${OWN_TITLE_ADVICE}` : ""}`));
 		if (op === "done") {
@@ -1386,12 +1391,13 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const own = targets.filter(t => !t.holder && !t.owner);
 			const closes: string[] = [];
 			for (const t of own.filter(t => !t.ticket)) {
-				if (delegatedTask(t)) lines.push(delegatedDoneLine(t.content, t.ref));
+				if (reserved(t)) lines.push(starting(t));
+				else if (delegatedTask(t)) lines.push(delegatedDoneLine(t.content, t.ref));
 				else if (!t.prUrl && !closing(t.ref)) closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest(job)));
 			}
 			for (const ticket of new Set(own.filter(t => t.ticket).map(t => t.ticket!))) {
 				const item = own.find(t => t.ticket === ticket)!;
-				if (delegatedTask(item)) { lines.push(delegatedTicketLine(item.content, ticket)); continue; }
+				if (spokenFor(item)) { lines.push(reserved(item) ? starting(item) : delegatedTicketLine(item.content, ticket)); continue; }
 				// Only the ticket's last open item is checked against Kata (a plan-parent ticket is also kept open by its plain children); an earlier one just comments.
 				// A delegate's assigned ticket is kept open by its other ticket items only: the plain tasks under it are the delegate's own work.
 				const isAssigned = !!assigned && sameRef(ticket, assigned);

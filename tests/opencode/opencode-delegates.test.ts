@@ -293,6 +293,23 @@ test("a second spawn naming an item that another spawn holds is refused, before 
 	await turnEnd(host, id);
 });
 
+test("a list that closes an item a spawn has only reserved is refused, and one that starts it writes nothing to it", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+	const first = spawn(host, id, { prompt: "Implement parser module please." }, async (_child, system) => { await closeAs(system); return "Done."; }, hold);
+	// The call has reserved its item and has no child yet.
+	await first.entered;
+	const before = await item(id, "Implement parser module");
+	const closed = await write(host, id, todos({ content: "Implement parser module", status: "completed", message, evidence }));
+	expect(closed.text).toContain("A subagent is being started on \"Implement parser module\"");
+	const started = await write(host, id, todos(["Implement parser module", "in_progress"]));
+	expect(started.status, started.text).not.toBe("error");
+	expect((await item(id, "Implement parser module")).revision).toBe(before.revision);
+	release();
+	expect((await first).result.status).toBe("completed");
+});
+
 test("a spawn the rules refuse never runs and leaves Kata unchanged", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

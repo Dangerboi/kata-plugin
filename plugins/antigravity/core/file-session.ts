@@ -353,6 +353,9 @@ export function createOwed(saved: readonly Owed[] | undefined, now: () => number
 }
 
 // What every file-backed host saves for a session; the host adds fields of its own.
+// How long a spawn's saved reservation waits for its child's start before it counts as a spawn the host rejected, on hosts that run each hook in its own process.
+// Codex starts a child right after its spawn's result, before the lead's turn ends, so a call still waiting after a minute was rejected and would hold its item; a younger one belongs to a child whose SubagentStart is waiting for the state lock.
+export const CALL_KEEP_MS = 60_000;
 export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[]; interrupted?: InterruptedUpdate; forkOf?: string };
 
 type CoreArgs = Parameters<typeof createKataCore>;

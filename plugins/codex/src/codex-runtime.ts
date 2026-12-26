@@ -5,7 +5,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import type { KataCore } from "../core/core-api";
 import { LIMITS } from "../core/limits";
-import { dataRoot as dataRootOf, fileCore, fileStore, LockTimeout, namesKata, safeId, versionCache, type FileState, type FileStore, type Lock } from "../core/file-session";
+import { CALL_KEEP_MS, dataRoot as dataRootOf, fileCore, fileStore, LockTimeout, namesKata, safeId, versionCache, type FileState, type FileStore, type Lock } from "../core/file-session";
 import type { HostContext, SavedEntry } from "../core/host-types";
 import type { NativePhase } from "../core/native-mirror";
 import { LEAD_RECIPIENT, type Ledger } from "../core/session-ledger";
@@ -64,9 +64,6 @@ export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hoo
 export const notes: string[] = [];
 // What the one deadline timer of the hook may do before it prints: save the state and give up the lock, each in a moment, whatever the work is stuck on.
 export const atDeadline: { stop?: () => void; save?: () => Promise<unknown>; release?: () => Promise<void>; freeze?: () => void } = {};
-// How long a spawn's reservation waits for its child's start before it counts as a spawn Codex rejected. Codex starts a child right after its spawn's result, before the lead's turn ends,
-// so a call still waiting after a minute was rejected and would hold its item; a younger one belongs to a child whose SubagentStart is waiting for the state lock.
-const CALL_KEEP_MS = 60_000;
 // How long a lead's read-only tool call tries for the lock before it is judged from the saved state.
 const LEAD_TRY_MS = 500;
 // The same reading of a command as the core's, for what is decided before a core exists or beside it.

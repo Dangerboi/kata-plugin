@@ -531,6 +531,9 @@ const reasonSentence = (change: Change) => whyDropped(change).replace(/(?<![.!?\
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
 export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${reasonSentence(change)} The ticket stays open.`;
 export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording, name?: string) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it.${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
+// A spawn has reserved the item and no subagent has started on it yet, which may still fail to happen: unlike `delegatedMessage`, it says to try again.
+export const reservedLine = (subject: string) => `A subagent is being started on ${subject}. Try again once that call has ended.`;
+export const reservedStartLine = (content: string) => `"${content}" is left as it is: the subagent being started on it starts it.`;
 // A list change that would take out an item a subagent works.
 export const delegatedKeepLine = (content: string, ref: string, name?: string) => `"${content}" (${ref}) is worked by ${name ? `subagent ${name}` : "a subagent"}: keep it in the list, not cancelled, until that finishes.`;
 // The list already deleted or dropped it (a person's edit), which cannot be refused. `by`: a delegate (`delegate`, its name if known), or else the `owner`, or another session.

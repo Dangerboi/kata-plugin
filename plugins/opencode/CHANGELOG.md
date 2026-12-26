@@ -28,6 +28,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
 
+#### Delegates
+
+- While a subagent is being started on an item, a `todowrite` that completes or cancels it is refused. Before, it closed the item under the starting subagent.
+
 ## [3.4.0] - 2026-12-24
 
 ### Added

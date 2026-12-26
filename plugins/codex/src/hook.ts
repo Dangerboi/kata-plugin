@@ -266,6 +266,9 @@ async function run() {
       const next = planOf(inputOf.plan);
       if (!next) return;
       inStage("plan guard");
+      // The spawns still waiting for their children are put back in force, so the list is refused what one of them would be given. Nothing pending, no Kata call.
+      // Queued ahead of the list check and not waited for on its own, so a slow Kata is bounded by that check's wait.
+      void root.delegates.replay();
       const refusal = await core.todo.listRefusal(ctx, state.plans, next);
       if (refusal) deny(refusal);
       else root.session.ledger.progress();
@@ -284,6 +287,7 @@ async function run() {
       atDeadline.save = () => save(held);
       try {
         // `deferTold`: a delegate's finding or notice the result carries is marked told by `ack`, beside the other marks, not as it is read.
+        void root.delegates.replay();
         const { notice, ack } = await core.todo.result(ctx, state.plans, { applies: true, deferTold: true });
         const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
         const inbox = await core.session.inboxDue(ctx, LEAD_RECIPIENT);

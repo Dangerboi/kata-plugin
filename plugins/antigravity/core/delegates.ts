@@ -1960,14 +1960,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				unreplayed.add(call.call);
 			}
 		},
+		// Every check is queued before the first is waited for, so a job queued right after this call sees all the reservations.
 		async replay(within = NO_JOB) {
-			for (const call of [...unreplayed]) {
+			await Promise.all([...unreplayed].map(async call => {
 				unreplayed.delete(call);
 				const saved = pendingCalls.get(call);
-				if (!saved) continue;
+				if (!saved) return;
 				try { await check(saved.texts, call, saved.run === undefined ? undefined : { run: saved.run }, within, saved.at); }
 				catch (error) { if (error instanceof Refusal) pendingCalls.delete(call); else env.debug(error); }
-			}
+			}));
 		},
 		spawnText: (call, index = 0) => pendingCalls.get(call)?.texts[index],
 		untrackedAtSpawn,

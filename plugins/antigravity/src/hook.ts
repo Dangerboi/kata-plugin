@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { hostSettings } from "../core/settings";
 import { LIMITS } from "../core/limits";
 import type { KataCore } from "../core/core-api";
-import { dataRoot, fileCore, fileStore, namesKata, versionCache, type FileCore, type FileState } from "../core/file-session";
+import { CALL_KEEP_MS, dataRoot, fileCore, fileStore, namesKata, versionCache, type FileCore, type FileState } from "../core/file-session";
 import { inboxSection, PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
@@ -199,7 +199,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			save: async entries => { state.entries = entries; },
 			settings,
 			options: { perEventProcess: true, mirror: true, wholeList: true, wording: WORDING },
-			pendingKeepMs: Number.POSITIVE_INFINITY,
+			pendingKeepMs: CALL_KEEP_MS,
 		});
 		const { root } = file;
 		const ctx = file.contextOf({ cwd: cwdOf(event), id, ...(child ? { delegate: child } : {}) });
@@ -275,6 +275,9 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		// With no list to compare against (none mirrored, the file unreadable), the gate would take it for empty.
 		if (proposed === undefined || current === undefined && !state.mirrored) return ASK;
 		const previous = state.mirrored ?? parseTask(current!), next = parseTask(proposed);
+		// The spawns still waiting for their children are put back in force, so the list is refused what one of them would be given. Nothing pending, no Kata call.
+		// Queued ahead of the list check and not waited for on its own, so a slow Kata is bounded by that check's wait.
+		void root.delegates.replay();
 		const refusal = await core.todo.listRefusal(ctx, previous, next);
 		return refusal ? deny(refusal) : ASK;
 	}
@@ -317,6 +320,7 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		// An unreadable list is not an empty one: nothing is mirrored, and the agent is told.
 		if (typeof text !== "string") { files.owed.owe(TASK_UNREADABLE, undefined, true); return; }
 		const list = parseTask(text);
+		void root.delegates.replay();
 		await core.todo.mirror(ctx, list);
 		const notice = (await core.todo.result(ctx, list)).notice;
 		if (notice) files.owed.owe(notice, undefined, true);

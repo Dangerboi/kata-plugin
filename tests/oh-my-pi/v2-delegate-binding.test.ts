@@ -604,6 +604,15 @@ test("a task call that never spawns releases its plan task", async () => {
   expect(await app.event("tool_call", { toolName: "task", toolCallId: "retry", input })).toBeUndefined();
 });
 
+test("a task call another extension refuses after its check releases its plan task", async () => {
+  const app = host(); await app.event("session_start"); await app.init(["Write blocked tests"]);
+  const input = { task: 'Complete "Write blocked tests"' };
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "refused", input })).toBeUndefined();
+  // omp emits no `tool_result` for a call a later `tool_call` handler blocked, only the end of its execution.
+  await app.event("tool_execution_end", { toolName: "task", toolCallId: "refused", isError: true, result: { content: [{ type: "text", text: "Blocked." }] } });
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "retry", input })).toBeUndefined();
+});
+
 // The lead's plan task a task call named, bound to a delegate whose start is reported after the call returned.
 async function lateStart(app: ReturnType<typeof host>, ref: string, id: string, expected: string | undefined) {
   await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });

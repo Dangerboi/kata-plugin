@@ -9,7 +9,7 @@ import { OPEN } from "./status";
 import type { Planner } from "./plan-lead";
 import { earlierChangesLine, listItemGone, nothingChangedLine, stayedOpenLine } from "./wording";
 
-export const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated, delegate }) => ({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated, delegate })));
+export const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated, reserved, delegate }) => ({ content, status, blocker, ref, pr, prs, reopened, owner, waits, ticket, handedBack, prUrl, delegated, reserved, delegate })));
 // The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
 const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.view?.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
