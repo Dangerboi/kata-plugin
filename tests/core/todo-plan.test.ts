@@ -554,3 +554,79 @@ test("/todo ref on an epic names its hand-made sub-issues with the next plan cha
   const [named] = result.text.split("\n").filter(l => l.includes("open sub-issues of"));
   expect(named).toContain(sub);
 });
+
+// Kata checks only the shape of a checklist written as metadata, so a Kata older than its `checklist` command holds one too.
+const setSteps = (ref: string, ...steps: [string, boolean][]) => kata(["meta", "set", ref, "checklist", JSON.stringify(steps.map(([text, done], i) => ({ id: `01ARZ3NDEKTSV4RRFFQ69G5FA${i}`, text, done }))), "--json-value", "--json"]);
+
+test("a ticket item shows its ticket's checklist from the one read of the ticket", async () => {
+  const ticket = await ticketRef("Ticket with steps");
+  await setSteps(ticket, ["Add a test", false], ["Read the code", true]);
+  const a = lead();
+  await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
+  await ok(a, "start", { task: `${ticket}: wire it` });
+  const calls = recordCalls();
+  expect((await a.view()).text).toContain(`${ticket}: wire it\n      steps 1/2\n      - Add a test`);
+  expect(calls.filter(args => args.includes(ticket))).toHaveLength(1);
+});
+
+test("a done that closes an item with open steps closes it and names them", async () => {
+  const a = lead();
+  const parent = await a.plan(["Fix the parser", "Write docs"]);
+  const parser = (await childOf(parent, "Fix the parser")).qualified_id;
+  await setSteps(parser, ["Add a test", false], ["Read the code", true], ["Fix the docs", false]);
+  const done = await ok(a, "done", { task: "Fix the parser", message: MESSAGE, evidence: EVIDENCE });
+  expect(done.text).toMatch(/Closed Fix the parser \([^)]+\) with 2 open steps: "Add a test", "Fix the docs"\./);
+  expect((await show(parser)).issue.status).toBe("closed");
+});
+
+test("a ticket item's done names the ticket's open steps only when it closes the ticket", async () => {
+  const ticket = await ticketRef("Two items, one ticket");
+  await setSteps(ticket, ["Add a test", false]);
+  const a = lead();
+  await a.plan([`${ticket}: wire it`, `${ticket}: document it`, "Beside the ticket"]);
+  const first = await ok(a, "done", { task: `${ticket}: wire it`, message: MESSAGE, evidence: EVIDENCE });
+  expect(first.text).not.toContain("open step");
+  expect((await show(ticket)).issue.status).toBe("open");
+  const last = await ok(a, "done", { task: `${ticket}: document it`, message: MESSAGE, evidence: EVIDENCE });
+  expect(last.text).toContain('with 1 open step: "Add a test".');
+  expect((await show(ticket)).issue.status).toBe("closed");
+});
+
+test("a done of an item whose steps are all done and a drop of one with open steps say nothing about steps", async () => {
+  const a = lead();
+  const parent = await a.plan(["All ticked", "Given up", "Beside them"]);
+  await setSteps((await childOf(parent, "All ticked")).qualified_id, ["Add a test", true]);
+  await setSteps((await childOf(parent, "Given up")).qualified_id, ["Add a test", false]);
+  const done = await ok(a, "done", { task: "All ticked", message: MESSAGE, evidence: EVIDENCE });
+  expect(done.text).not.toContain("open step");
+  const dropped = await ok(a, "drop", { task: "Given up", message: "no" });
+  expect(dropped.text).not.toContain("open step");
+});
+
+test("the row of an item with a checklist, copied from the plan, names the item, for an op and for init", async () => {
+  const ticket = await ticketRef("Ticket with a row");
+  const a = lead();
+  const parent = await a.plan(["Fix the parser", `${ticket}: wire it`]);
+  const parser = await childOf(parent, "Fix the parser");
+  for (const ref of [parser.qualified_id, ticket]) await setSteps(ref, ["Add a test", false]);
+  const rows = (text: string) => text.split("\n").filter(line => /^ {2}\[/.test(line)).map(line => line.slice(6));
+  const listed = rows((await a.view()).text);
+  expect(listed).toEqual([`Fix the parser (${PROJECT}#${parser.short_id})`, `${ticket}: wire it`]);
+  expect(rows((await ok(a, "init", { items: listed })).text)).toEqual(listed);
+  expect((await children(parent)).map(c => c.title)).toEqual(["Fix the parser"]);
+  for (const row of listed) await ok(a, "block", { task: row, reason: "waiting" });
+  expect((await show(parser.qualified_id)).issue.metadata["todo.status"]).toBe("blocked");
+  expect((await show(ticket)).issue.metadata["todo.status"]).toBe("blocked");
+});
+
+test("a start of an item whose ticket is no longer read with the plan lists the ticket's steps of now", async () => {
+  const ticket = await ticketRef("Ticket taken up again");
+  const a = lead();
+  await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
+  await ok(a, "drop", { task: `${ticket}: wire it`, message: "no" });
+  await a.view();
+  await setSteps(ticket, ["Add a test", false]);
+  const started = await ok(a, "start", { task: `${ticket}: wire it` });
+  expect(started.text).toContain(`${ticket}: wire it\n      steps 0/1\n      - Add a test`);
+});
+

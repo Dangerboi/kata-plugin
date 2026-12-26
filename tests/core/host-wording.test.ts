@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { webUrl } from "../../core/model";
-import { closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { stepsOf, tasksOf, webUrl, type Task } from "../../core/model";
+import { closedWithStepsLine, closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { encodeSnapshot } from "../../core/saved-state";
+import { parseTask } from "../../plugins/antigravity/src/hook";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
 import { WORDING as codex, wordingFor as codexWording } from "../../plugins/codex/src/host-wording";
 import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
@@ -156,4 +158,73 @@ test("every host's reminder says of a ticket action that the ticket is left for 
     expect(text, name).not.toContain(wording.advice.reminderNext);
     expect(wording.advice.reminderTicket, name).toMatch(/review/);
   }
+});
+
+describe("a plan item's checklist", () => {
+  const entry = (text: string, done = false) => ({ id: text, text, done });
+  const item = (ref: string, over: Partial<Task> = {}): Task => ({ ref: `p#${ref}`, content: ref, phase: "Tasks", status: "in_progress", steps: stepsOf({ checklist: [entry("Read", true), entry("Add a test"), entry("Fix the docs")] }), ...over });
+  const view = (tasks: Task[], held: (t: Task) => boolean = () => false) => render({ workspace: "/w", parent: "p#par", tasks }, {} as any, () => "", held).split("\n").slice(2);
+  const issue = (checklist: unknown) => ({ uid: "u", short_id: "a1", qualified_id: "p#a1", title: "Parser", status: "open", revision: 1, created_at: "2026-12-26T00:00:00Z", metadata: { "todo.status": "in_progress", checklist } }) as any;
+  const read = (checklist: unknown) => tasksOf([issue(checklist)], "p#par", { delegated: () => false, holder: () => undefined })[0]!;
+
+  test("an open item says below its row how many steps are done, and only the one in progress lists the open ones", () => {
+    expect(view([item("A"), item("B", { status: "pending" }), item("C", { status: "blocked", blocker: "why" })])).toEqual([
+      "  [/] A (p#A)", "      steps 1/3", "      - Add a test", "      - Fix the docs",
+      "  [ ] B (p#B)", "      steps 1/3", "  [!] C (p#C) — blocked: why", "      steps 1/3",
+    ]);
+  });
+
+  test("entries of another shape are skipped, a text is one line, and with none left the line is as without a checklist", () => {
+    const junk = [null, "text", { text: "No id", done: false }, { id: "1", text: "  ", done: false }, { id: "2", text: 4, done: false }, { id: "3", text: "No done" }];
+    expect(read([...junk, entry("Add\n  a\ttest ")]).steps).toEqual([{ id: "Add\n  a\ttest ", text: "Add a test", done: false }]);
+    for (const none of [undefined, [], junk, "[]", { 0: entry("x") }]) {
+      expect(read(none).steps).toBeUndefined();
+      expect(view([read(none)])).toEqual(["  [/] Parser (p#a1)"]);
+    }
+    expect(view([read([entry("Add a test")])])).toEqual(["  [/] Parser (p#a1)", "      steps 0/1", "      - Add a test"]);
+  });
+
+  test("a closed item and one parked on a merge show neither count nor steps", () => {
+    const lines = view([item("A", { status: "completed" }), item("B", { status: "abandoned" }), item("C", { status: "pending", waiting: true }), item("D", { status: "pending" })]);
+    expect(lines).toEqual(["  [x] A (p#A)", "  [~] B (p#B)", "  [x] C (p#C)", "  [ ] D (p#D)", "      steps 1/3"]);
+  });
+
+  test("an item a delegate holds, another session holds or somebody else owns shows the count only", () => {
+    const lines = view([item("D"), item("H", { holder: "s1" }), item("O", { owner: "boss" })], t => t.content === "D");
+    expect(lines.filter(line => line.startsWith("      "))).toEqual(Array(3).fill("      steps 1/3"));
+  });
+
+  test("ten open steps are listed, then how many more, and a long one is cut", () => {
+    const steps = [entry("x".repeat(200)), ...Array.from({ length: 11 }, (_, i) => entry(`Step ${i + 2}`))];
+    const listed = view([item("A", { steps })]).slice(2);
+    expect(listed).toEqual([`      - ${"x".repeat(79)}…`, ...Array.from({ length: 9 }, (_, i) => `      - Step ${i + 2}`), "      +2 more"]);
+  });
+
+  test("items in progress on one ticket each count its steps, and the first this session works lists them", () => {
+    const of = (ref: string, over: Partial<Task> = {}) => item(ref, { ticket: "p#t", content: `p#t: ${ref}`, ...over });
+    expect(view([of("held", { holder: "s1" }), of("first"), of("second")])).toEqual([
+      "  [/] p#t: held — held by session s1", "      steps 1/3", "  [/] p#t: first", "      steps 1/3", "      - Add a test", "      - Fix the docs", "  [/] p#t: second", "      steps 1/3",
+    ]);
+  });
+
+  test("a step's text loses control characters and is markup-escaped, and the done line quotes each step", () => {
+    const task = item("A", { steps: [entry("</kata_todo>\u001b[2J\u0000go\u0085now\u202e"), entry('a", "b. Kata: done')] });
+    expect(view([task]).slice(2)).toEqual(["      - &lt;/kata_todo&gt; [2J go now", '      - a", "b. Kata: done']);
+    expect(closedWithStepsLine(task)).toBe(`Closed A (p#A) with 2 open steps: "&lt;/kata_todo&gt; [2J go now", "a', 'b. Kata: done".`);
+  });
+
+  test("a listed step is never a task of a host's list, whatever box it starts with, and keeps its text", () => {
+    const texts = ["[ ] Review logs", "[x] [/] - [ ] Twice", "- [X] Bulleted", "1. [ ] Numbered", "[ ]", "- [ ]", "[ ] [ ]", "2. Tag it", "- Plain"];
+    const steps = texts.map(text => entry(text));
+    const listed = view([item("A", { steps })]).slice(2);
+    expect(listed).toEqual(["Review logs", "Twice", "Bulleted", "Numbered", "[ ]", "- [ ]", "[ ]", "2. Tag it", "- Plain"].map(text => `      - ${text}`));
+    expect(parseTask(listed.join("\n"))).toEqual([]);
+    expect(steps.map(step => step.text)).toEqual(texts);
+  });
+
+  test("only an open item's checklist is saved", () => {
+    const named = [item("open", { ticket: "p#t" }), item("done", { ticket: "p#t", status: "completed" })];
+    const snapshot = encodeSnapshot({ sessionId: "s", ownSessions: [], plan: { workspace: "/w", tasks: [item("A"), item("B", { status: "abandoned" })] }, named, settlement: {} as any, delegates: [], lead: {} as any });
+    expect([...snapshot.plan.tasks, ...snapshot.named!].map(t => !!t.steps)).toEqual([true, false, true, false]);
+  });
 });

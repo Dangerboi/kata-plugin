@@ -11,7 +11,7 @@ import { META } from "./model";
 // that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
 
 // Kata takes `teammate` on create, comment and notify; from 0.27.0 (`TEAMMATE_SINCE`) on every other issue write too.
-export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify",
+export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify", "checklist",
 	"edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
 const TEAMMATE_SINCE = "0.27.0";
@@ -72,7 +72,7 @@ type McpEvidence = { schema?: unknown; servers?: McpServers; since?: boolean; no
 const FITS: Record<McpVerb, string[] | undefined> = {
 	show: undefined, search: undefined, list: undefined, next: undefined,
 	create: ["title", "idempotency_key"], comment: ["ref", "body", "idempotency_key"], notify: ["ref", "message"],
-	claim: ["ref"], close: ["ref", "reason", "message"], edit: ["ref"], edit_comment: ["ref", "comment_ref", "body"], move: ["ref", "to_project"],
+	claim: ["ref"], close: ["ref", "reason", "message"], checklist: ["ref", "action"], edit: ["ref"], edit_comment: ["ref", "comment_ref", "body"], move: ["ref", "to_project"],
 	set_deadline: ["ref"], set_label: ["ref", "label"], set_metadata: ["ref"], set_schedule: ["ref"], delete: ["ref", "confirm"], reopen: ["ref"], restore: ["ref"],
 	assign: ["ref", "owner"], unassign: ["ref"],
 };

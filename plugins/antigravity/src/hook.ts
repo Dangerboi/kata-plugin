@@ -39,7 +39,7 @@ const deny = (reason: string): HookResult => ({ decision: "deny", reason });
 
 // task.md checklist lines: `[ ]` pending, `[/]` in progress, `[x]` done. A heading names the phase of the lines below it.
 const MARKS: Record<string, NativeStatus> = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
-function parseTask(text: string): NativePhase[] {
+export function parseTask(text: string): NativePhase[] {
 	const phases: NativePhase[] = [];
 	let name: string | undefined;
 	for (const line of text.split(/\r?\n/)) {

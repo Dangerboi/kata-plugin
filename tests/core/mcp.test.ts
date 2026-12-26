@@ -30,7 +30,7 @@ test("a tool is a Kata verb by the kata_<verb> ending of its name, whatever the 
 	const named: [string, string | undefined][] = [
 		["mcp__kata__kata_claim", "claim"], ["mcp__kata-mcp__kata_close", "close"], ["mcp__tracker__kata_create", "create"],
 		["kata_kata_show", "show"], ["tracker_kata_next", "next"], ["mcp__kata_search", "search"], ["mcp__kata_mcp_kata_list", "list"], ["mcp__kata_comment", "comment"], ["mcp__kata_notify", "notify"], ["mcp__kata__kata_wait", undefined], ["mcp__kata__kata_inbox", undefined], ["kata.notify", undefined],
-		["mcp__kata__kata_load_issue_lifecycle", undefined], ["mcp__kata__kata_delete", "delete"], ["mcp__kata__kata_set_label", "set_label"], ["kata_kata_edit_comment", "edit_comment"], ["mcp__kata_set_metadata", "set_metadata"], ["opencode_kata_kata_create", "create"], ["mcp__kata__kata_label", undefined], ["mcp__kata__kata_bridge_bind", undefined], ["mcp__kata__katas_claim", undefined], ["bash", undefined], ["claim", undefined],
+		["mcp__kata__kata_load_issue_lifecycle", undefined], ["mcp__kata__kata_delete", "delete"], ["mcp__kata__kata_checklist", "checklist"], ["mcp__kata__kata_set_label", "set_label"], ["kata_kata_edit_comment", "edit_comment"], ["mcp__kata_set_metadata", "set_metadata"], ["opencode_kata_kata_create", "create"], ["mcp__kata__kata_label", undefined], ["mcp__kata__kata_bridge_bind", undefined], ["mcp__kata__katas_claim", undefined], ["bash", undefined], ["claim", undefined],
 	];
 	for (const [tool, verb] of named) expect(mcpVerb(tool), tool).toBe(verb as any);
 });
@@ -113,6 +113,7 @@ test("a delegate's reads take no teammate, and a look-alike tool whose input doe
 
 // What each issue write needs to fit Kata's input, and the call that has it.
 const writes: [string, Record<string, unknown>][] = [
+	["checklist", { ref: "8nch", action: "add", text: "Add a test" }],
 	["claim", { ref: "8nch" }], ["close", { ref: "8nch", reason: "done", message: "m", evidence: [] }], ["edit", { ref: "8nch", title: "T" }],
 	["edit_comment", { ref: "8nch", comment_ref: "c:1", body: "b" }], ["move", { ref: "8nch", to_project: "other" }], ["set_deadline", { ref: "8nch", deadline: "2026-12-31" }],
 	["set_label", { ref: "8nch", label: "bug", present: true }], ["set_metadata", { ref: "8nch", patch: { a: 1 } }], ["set_schedule", { ref: "8nch", schedule: "2026-12-31" }],
@@ -425,4 +426,8 @@ test("mcp.route attributes a delegate's call by its agent view, then its assignm
 	route.learn("mcp__other__kata_create", { isError: true, content: [{ type: "text", text: "unexpected additional properties [\"teammate\"]" }] });
 	expect(route.route({}, "mcp__other__kata_create", created, { delegate: "a" })).toBeUndefined();
 	expect(input(route.route({}, "mcp__kata__kata_create", created, { delegate: "a" }))).toBe("view");
+});
+
+test("a checklist call without its action is not Kata's, so it gets no teammate", () => {
+	expect(mcpDelegateInput("mcp__kata__kata_checklist", { ref: "8nch" }, "ana", { version: "0.29.0" })).toBeUndefined();
 });

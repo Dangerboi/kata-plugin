@@ -36,7 +36,7 @@ test("a delegate's Kata MCP close, claim and other writes go under its teammate 
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12");
     const teammate = f.teammate("ab12");
-    const writes = [["claim", { ref: "demo#ab12" }], ["close", { ref: "demo#ab12", reason: "done", message: "x" }], ["set_label", { ref: "demo#ab12", label: "bug", present: true }]] as const;
+    const writes = [["claim", { ref: "demo#ab12" }], ["close", { ref: "demo#ab12", reason: "done", message: "x" }], ["set_label", { ref: "demo#ab12", label: "bug", present: true }], ["checklist", { ref: "demo#ab12", action: "add", text: "Add a test" }]] as const;
     const through = () => writes.map(([verb, input]) => f.run(mcpCall(`mcp__kata__kata_${verb}`, input, { agent_id: "child-a" })).stdout);
     for (const [index, out] of through().entries()) expect(JSON.parse(out).hookSpecificOutput, writes[index][0]).toMatchObject({ permissionDecision: "allow", updatedInput: { ...writes[index][1], teammate } });
     expect(f.state().mcp.version).toBe("0.27.0");
