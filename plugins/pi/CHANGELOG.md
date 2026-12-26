@@ -25,9 +25,20 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Fixed
 
+#### Plans
+
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
+
 #### Inbox and attention
 
 - With `KATA_PI_ATTENTION` on, a `/reload` or `/fork` right after a `kata claim` no longer leaves the claimed ticket without attention, and one before the session has finished starting no longer marks its ticket as ended, as long as Kata's answers to the work still queued fit in the ten seconds the plugin waits ([#870](https://github.com/Dangerboi/kata-plugin/issues/870)).
+- With `KATA_PI_ATTENTION` on, session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, also after `/reload` or `/fork`, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
+- `/new` while Kata is slow no longer lets the old session remove the new session's attention marker.
+- Quitting after `/reload` or `/fork` no longer ends a ticket's attention before a start still in flight has landed.
 
 ## [4.5.0] - 2026-12-24
 

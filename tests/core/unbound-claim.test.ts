@@ -609,6 +609,143 @@ test("next --claim in a project with a space in its name binds before its name w
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });
 
+for (const project of ['--project "$P"', "--project=$P", "--project ${P}", "--project $(cat project)"]) test(`next --claim with ${project} binds the issue by its bare id`, async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef(`Next with ${project}`);
+  await claim(ref);
+  await claimResult(a, `kata next --claim --ttl 1h ${project} --agent`, 0, nextLine(ref, true));
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+for (const [form, pipe] of [["plain", ""], ["piped", " | tee n"]] as const) test(`a held next --claim (${form}) in a folder the plugin cannot read is told that KATA_REF fixes the parent`, async () => {
+  process.env.KATA_REF = await ticketRef("Parent fixed over an unread claim");
+  try {
+    const a = await openPlan();
+    const ref = await ticketRef("Claimed unread under KATA_REF");
+    await claim(ref);
+    await claimResult(a, `cd "$X" && kata next --claim --ttl 1h --agent${pipe}`, 0, nextLine(ref, true));
+    expect((await a.view()).text).toContain("KATA_REF fixes it");
+  } finally { delete process.env.KATA_REF; }
+});
+
+// A lead whose plan has an open step under an issue it claimed.
+async function openPlan() {
+  const a = lead(); await a.view();
+  const parent = await ticketRef("Open plan parent");
+  await claim(parent);
+  await claimResult(a, `kata claim ${parent}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
+  return a;
+}
+
+test("a copied next --claim answer for an issue nobody owns is not told as kept over an open plan", async () => {
+  const a = await openPlan();
+  const ref = await ticketRef("Nobody's, over a plan");
+  await claimResult(a, "cat old.log; kata next --claim --ttl 1h --json > new.log", 0, await nextJson(ref));
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect((await a.view()).text).not.toContain(`${ref} is not the plan parent`);
+});
+
+for (const [name, command, exit] of [["held next --claim before a failing command", "kata next --claim --ttl 1h --json && ./later", 2], ["claim that timed out", "kata claim", 1]] as const) test(`a ${name} replaces a note whose adoption was refused`, async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef(`Refused, then taken by a ${name}`);
+  await kata(["assign", ref, "other-actor", "--json"]);
+  await claimResult(a, `kata claim ${ref}`);
+  await kata(["unassign", ref, "--json"]);
+  await claim(ref);
+  await claimResult(a, command === "kata claim" ? `kata claim ${ref}` : command, exit, command === "kata claim" ? "" : await nextJson(ref));
+  await a.scout("retaken-scout", "One folder.");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
+test("a next --claim whose owner Kata could not be asked about is not told as kept, on a tool result or a mirrored one", async () => {
+  const a = await openPlan();
+  const bare = await ticketRef("Unasked, bare"), qualified = await ticketRef("Unasked, qualified");
+  const json = await nextJson(qualified);
+  // Warms the projects list, so the outage meets the lookup of the issue.
+  await a.core.child.pin(bare, a.ctx.cwd);
+  fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
+  await claimResult(a, "cat old.log; kata next --claim --ttl 1h --agent | tee n", 0, nextLine(bare, true));
+  await claimResult(a, "cat old.log; kata next --claim --ttl 1h --json | tee n", 0, json);
+  await a.core.tools.idle(5000);
+  fault.refuse = undefined;
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  const mirrored = await a.core.todo.result(a.ctx, [{ name: "Tasks", tasks: [{ content: "First step", status: "pending" }] }]);
+  expect(mirrored.notice ?? "").not.toContain("is not the plan parent");
+  expect((await a.view()).text).not.toContain("is not the plan parent");
+});
+
+test("a next --claim whose owner check is still queued is told by nothing", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Owner check queued");
+  const out = await nextJson(ref);
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  fault.holding = async args => { if (args[0] === "show") await gate; };
+  try {
+    await claimResult(a, "cat old.log; kata next --claim --ttl 1h --json | tee n", 0, out);
+    expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  } finally { fault.holding = undefined; release(); }
+  await a.core.tools.idle(5000);
+});
+
+test("a proven claim in a folder the plugin does not know gives way to a later claim that can be adopted", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Unknown folder, then piped");
+  await claim(ref);
+  await claimResult(a, `cd "$X" && kata claim ${ref}`);
+  await claimResult(a, `kata claim ${ref} | tail -1`);
+  await a.scout("folder-scout", "One folder.");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
+test("a proven bare claim whose pin met an outage gives way to a later claim of the same id", async () => {
+  const a = await openPlan();
+  const ref = await ticketRef("Outage, then piped");
+  await claim(ref);
+  const short = ref.split("#")[1];
+  await a.core.child.pin(ref, a.ctx.cwd);
+  fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
+  await claimResult(a, `kata claim ${short}`);
+  await a.core.tools.idle(5000);
+  fault.refuse = undefined;
+  await claimResult(a, `kata claim ${short} | tail -1`);
+  await a.core.tools.idle(5000);
+  expect((await a.view()).text).toContain(`${ref} is not the plan parent`);
+});
+
+test("a claim made again is the one a delegate adopts", async () => {
+  const a = lead(); await a.view();
+  const first = await ticketRef("Claimed, then claimed again"), second = await ticketRef("Claimed in between");
+  await claim(first); await claim(second);
+  for (const ref of [first, second, first]) await claimResult(a, `kata claim ${ref} | tail -1`);
+  await a.scout("again-scout", "One folder.");
+  expect((await reportsOf(first)).map(c => c.body)).toHaveLength(1);
+  expect(await reportsOf(second)).toEqual([]);
+});
+
+test("a piped claim by bare id before a proven claim of the same issue leaves it told as kept", async () => {
+  const a = await openPlan();
+  const ref = await ticketRef("Bare, then by ref");
+  await claim(ref);
+  await claimResult(a, `kata claim ${ref.split("#")[1]} | tee n; kata claim ${ref}`);
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain(`claimed ${ref}`);
+});
+
+for (const order of ["before", "after"] as const) test(`a piped next --claim ${order} a proven claim of the same issue leaves the claim told as kept`, async () => {
+  const a = await openPlan();
+  const ref = await ticketRef(`Claimed and taken by next, ${order}`);
+  await claim(ref);
+  if (order === "before") await claimResult(a, `kata next --claim --ttl 1h --agent | tee n; kata claim ${ref} --agent`, 0, `${nextLine(ref, true)}OK claim ${ref.split("#")[1]} changed=false\n`);
+  else {
+    await claimResult(a, `kata claim ${ref} --json`, 0, `${JSON.stringify({ issue: { qualified_id: ref }, changed: true })}\n`);
+    await claimResult(a, "kata next --claim --ttl 1h --json | tee n", 0, await nextJson(ref));
+  }
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain(`claimed ${ref}`);
+});
+
 for (const form of ["--agent", "--json"]) test.skipIf(!testKataMeets("0.29.0"))(`what Kata's own next --claim prints is read as its claim (${form})`, async () => {
   const a = lead(); await a.view();
   const project = `next-real-${unique()}`;
@@ -618,4 +755,14 @@ for (const form of ["--agent", "--json"]) test.skipIf(!testKataMeets("0.29.0"))(
   await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
   await claimResult(a, `kata next --claim --ttl 1h --project ${project} ${form}`, 0, stdout);
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+// The command moves to a folder the plugin cannot read before it claims. A full ref is checked from the session's folder; a short one has nowhere to be looked up.
+for (const form of ["json", "agent"] as const) test(`a held next --claim (${form}) in a folder the plugin cannot read is told`, async () => {
+  const a = await openPlan();
+  const ref = await ticketRef(`Claimed somewhere unread ${form}`);
+  await claim(ref);
+  await claimResult(a, `cd "$X" && kata next --claim --ttl 1h --${form}`, 0, form === "json" ? await nextJson(ref) : nextLine(ref, true));
+  if (form === "json") expect(await a.core.tools.keptClaim(a.ctx)).toContain(ref);
+  else expect((await a.view()).text).toContain("did not know the folder");
 });

@@ -22,6 +22,17 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
+### Fixed
+
+#### Plans
+
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- While a subagent is being started on an item, a `todowrite` that completes or cancels it is refused. Before, it closed the item under the starting subagent.
+- An earlier run's answer that could not be posted, during a Kata outage or before the plan had a parent, is kept and posted at a later settle. Before, it was lost.
+
 ## [3.4.0] - 2026-12-24
 
 ### Added

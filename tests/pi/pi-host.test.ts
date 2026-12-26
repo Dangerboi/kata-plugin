@@ -738,7 +738,8 @@ test("with KATA_PI_ATTENTION on and no Kata adapter attending, pi starts KATA_RE
   await kata(["claim", ref, "--json"]);
   process.env.KATA_REF = `pitest#${ref}`;
   const app = await host(); await app.event("session_start", { reason: "startup" });
-  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
+  // The handler waits only so long for the start.
+  await eventually(async () => (await show(ref)).issue.metadata["work.attention"], "ok");
   await app.commands.get("kata").handler("status", app.ctx);
   expect(String(app.notices.at(-1)?.[0])).toMatch(/^attention +plugin$/m);
   await app.event("session_shutdown", { reason: "quit" });

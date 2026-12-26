@@ -95,6 +95,11 @@ async function recoverChild(root: KataCore, lead: () => HostContext, agentId: st
 }
 recovery.child = recoverChild;
 recovery.text = provenText;
+// A list cut off earlier is mirrored again here, against the reservations of the spawns still waiting, queued ahead of it.
+function recover(root: KataCore, ctx: HostContext, budgetMs: number) {
+  if (root.todo.recovery.saved()) void root.delegates.replay();
+  return root.todo.recovery.recover(ctx, budgetMs);
+}
 const planOf = (value: unknown): NativePhase[] | undefined => {
   if (!Array.isArray(value) || value.some(item => !item || typeof item.step !== "string" || !["pending", "in_progress", "completed"].includes(item.status))) return undefined;
   return [{ name: "Tasks", unnamed: true, tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
@@ -266,6 +271,9 @@ async function run() {
       const next = planOf(inputOf.plan);
       if (!next) return;
       inStage("plan guard");
+      // The spawns still waiting for their children are put back in force, so the list is refused what one of them would be given. Nothing pending, no Kata call.
+      // Queued ahead of the list check and not waited for on its own, so a slow Kata is bounded by that check's wait.
+      void root.delegates.replay();
       const refusal = await core.todo.listRefusal(ctx, state.plans, next);
       if (refusal) deny(refusal);
       else root.session.ledger.progress();
@@ -284,6 +292,7 @@ async function run() {
       atDeadline.save = () => save(held);
       try {
         // `deferTold`: a delegate's finding or notice the result carries is marked told by `ack`, beside the other marks, not as it is read.
+        void root.delegates.replay();
         const { notice, ack } = await core.todo.result(ctx, state.plans, { applies: true, deferTold: true });
         const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
         const inbox = await core.session.inboxDue(ctx, LEAD_RECIPIENT);
@@ -393,7 +402,7 @@ async function run() {
       }
       const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
       // The update_plan a deadline cut off is replayed before the plan is rendered; the lead hears of the steps it still could not create. A delegate's hooks have no part in it.
-      const gap: { line?: string; mark: () => void } = agentId ? { mark: () => undefined } : await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
+      const gap: { line?: string; mark: () => void } = agentId ? { mark: () => undefined } : await recover(root, ctx, hookLeft(name, 2_500));
       const prompt = await promptContext(core, ctx, root.session.ledger, settings.on("contract") && state.supply?.contract === "plugin");
       // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
       const owed = await owedLines(core, ctx, save);
@@ -413,14 +422,14 @@ async function run() {
     const signal = hookSignal(name);
     if (event.stop_hook_active === true) {
       await withCore(event, async (core, ctx, _state, _save, root) => {
-        if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
+        if (!agentId) await recover(root, ctx, hookLeft(name, 2_500));
         await core.session.settle(ctx, signal);
       });
       return;
     }
     await withCore(event, async (core, ctx, _state, save, root) => {
       // A list no pass has finished reaches Kata before the plan is judged.
-      const gap: { line?: string; mark(): void; hold(): void } = agentId ? { mark: () => undefined, hold: () => undefined } : await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
+      const gap: { line?: string; mark(): void; hold(): void } = agentId ? { mark: () => undefined, hold: () => undefined } : await recover(root, ctx, hookLeft(name, 2_500));
       const reminder = await core.session.stop(ctx, assistantMessage(String(event.last_assistant_message ?? "")), { signal });
       // Out of time before the turn could be judged: nothing is decided, and the next Stop tries again.
       if (signal.aborted && !reminder) { gap.hold(); return; }
@@ -458,7 +467,7 @@ async function run() {
         const kept = await keptStopAgents(rootId, state);
         loseHostRuns(root.delegates, state, (run, who) => !kept.has(who) && sameRun(run, own));
       }
-      if (!agentId) await root.todo.recovery.recover(ctx, hookLeft(name, 1_500));
+      if (!agentId) await recover(root, ctx, hookLeft(name, 1_500));
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({
         ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(0, 800),

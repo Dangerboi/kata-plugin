@@ -293,6 +293,23 @@ test("a second spawn naming an item that another spawn holds is refused, before 
 	await turnEnd(host, id);
 });
 
+test("a list that closes an item a spawn has only reserved is refused, and one that starts it writes nothing to it", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+	const first = spawn(host, id, { prompt: "Implement parser module please." }, async (_child, system) => { await closeAs(system); return "Done."; }, hold);
+	// The call has reserved its item and has no child yet.
+	await first.entered;
+	const before = await item(id, "Implement parser module");
+	const closed = await write(host, id, todos({ content: "Implement parser module", status: "completed", message, evidence }));
+	expect(closed.text).toContain("A subagent is being started on \"Implement parser module\"");
+	const started = await write(host, id, todos(["Implement parser module", "in_progress"]));
+	expect(started.status, started.text).not.toBe("error");
+	expect((await item(id, "Implement parser module")).revision).toBe(before.revision);
+	release();
+	expect((await first).result.status).toBe("completed");
+});
+
 test("a spawn the rules refuse never runs and leaves Kata unchanged", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
@@ -1153,6 +1170,25 @@ test("the end of an earlier run that is handled after a follow-up began keeps it
 	const posted = (await commentsOf(ref)).join("\n");
 	expect(posted.match(/The first answer\./g)).toHaveLength(1);
 	expect(posted.match(/The second answer\./g)).toHaveLength(1);
+});
+
+test("an earlier run's answer whose post met an outage is posted at a later turn's end", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	const ended = Date.now();
+	await until(() => Date.now() > ended);
+	await spawn(host, id, { prompt: "Now the next part.", sessionID: first.child.id }, async () => "The last answer.");
+	kataDown();
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
+	kataDown(false);
+	expect((await commentsOf(ref)).join("\n")).not.toContain("The first answer.");
+	await turnEnd(host, id);
+	await eventually(async () => (await commentsOf(ref)).join("\n").includes("The first answer."), true);
 });
 
 test("a failed call a follow-up overtook does not post the host's wording as the subagent's answer", async () => {

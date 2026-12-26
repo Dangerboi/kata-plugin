@@ -21,6 +21,21 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
+### Fixed
+
+#### Plans
+
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- While a subagent is being started on an item, the lead's `todo` `done`, `drop` and `rm` on it are refused; before, `drop` and `rm` closed it and a ticket item's `done` went through. A `todo` `start` of it writes nothing and says nothing; the next list change writes it if no subagent took the item.
+  - A `task` call that another extension or the approval prompt refused no longer keeps its item reserved.
+
+#### Inbox and attention
+
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
+
 ## [6.5.0] - 2026-12-24
 
 ### Added

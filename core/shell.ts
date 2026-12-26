@@ -258,12 +258,15 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		const calls = commands(command, cwd).map(invocation => {
 			const parsed = shellOptions(invocation.words), [verb, first, second, third, fourth] = parsed.args;
 			const takesNext = claimsNext(parsed), kind = takesNext ? "claim" : verb;
+			// A project the shell expands (`"$P"`) names none yet: the issue Kata picked keeps its bare id, which is looked up in the call's folder.
+			const projectWord = takesNext ? parsed.options.get("--project")?.at(-1) : undefined;
+			const unknownProject = !!projectWord && expands(command.slice(projectWord.start, projectWord.end));
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
 			const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" as const : third === "work.attention_msg" ? "message" as const : undefined : undefined;
 			const written = first === "unset" ? "" : fourth;
 			return {
 				...(key && second && written !== undefined ? { flagged: { ref: second, key, value: written } } : {}),
-				kind, refs: callRefs(invocation.words, names?.()), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
+				kind, refs: callRefs(invocation.words, names?.()), project: unknownProject ? undefined : parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
 				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
 				...(takesNext ? { takesNext } : {}),
 				target: verb === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,

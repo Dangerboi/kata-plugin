@@ -16,7 +16,7 @@ import { confirmationRequiredNeutralLine, type TodoNotice } from "./wording";
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
 // What keeps a plan from moving to a claimed issue (`why`, and `next`: what ends it), and whether its parent is closed.
 export type Kept = { why?: string; next?: string; closed?: true };
-export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; /** The command's own word for a ref taken from Kata's answer. */ word?: string; outage?: true; outcome?: "kept" | "refused"; reason?: string;
+export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; /** The command's own word for a ref taken from Kata's answer. */ word?: string; /** A `next --claim` whose issue Kata has not shown as this actor's. */ unchecked?: true; outage?: true; outcome?: "kept" | "refused"; reason?: string;
 	// The claim's own step is still deciding whether the plan moves; `kept` what it found keeping the plan.
 	deciding?: true; kept?: Kept };
 

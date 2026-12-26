@@ -39,7 +39,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml } from "./kata-toml";
-import { closedWithStepsLine, stepItemsLine, stepsLines, stepsLocalLine, stepsRetryTakeover, stepsStoppedLine, STEPS_IN_SHELL, stepsTakeoverLine, stepsVersionLine, tickRefusedLine, stalledHoldMark, mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, TOOL_GONE_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, docbankProblem, docbankRaceLine, ticketClosedLine, closedAs, notOpenLine, notBlockedLine, itemNotCreatedLine, reopenedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls, refAndRow, completedWhileDownLine, BODY_NOT_KEPT, unreachableViewLine, refLeavesOpenLine, unreadClaimLine, openSubissuesLine, type Lookalike, deletedItemLine, deletedTicketLine, remadeItemLine, movedLeftFailedLine, oldProjectMoveLine, phaseStaysLine } from "./wording";
+import { closedWithStepsLine, stepItemsLine, stepsLines, stepsLocalLine, stepsRetryTakeover, stepsStoppedLine, STEPS_IN_SHELL, stepsTakeoverLine, stepsVersionLine, tickRefusedLine, stalledHoldMark, mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, TOOL_GONE_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, reservedLine, reservedStartLine, DOCBANK_PATH_HINT, docbankProblem, docbankRaceLine, ticketClosedLine, closedAs, notOpenLine, notBlockedLine, itemNotCreatedLine, reopenedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls, refAndRow, completedWhileDownLine, BODY_NOT_KEPT, unreachableViewLine, refLeavesOpenLine, unreadClaimLine, openSubissuesLine, type Lookalike, deletedItemLine, deletedTicketLine, remadeItemLine, movedLeftFailedLine, oldProjectMoveLine, phaseStaysLine } from "./wording";
 import { isHandBackAttention, isStrandedAttention } from "./delegate-text";
 import { createPlanOps, givenBody, itemKey, needsParent, sessionTitle, TICKET, type Candidate, type Created, type PlanOps, type PlanParams, type LookalikeFilter } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -414,6 +414,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		performTask, performTicket, ticketDropped,
 		performHeld: (job, ref, hold) => closeHeld(job, ref, hold),
 		flag: flagDropped, debug,
+		reserved: task => delegates.reserves(task.ticket ?? task.ref),
 		dropped: (ref, reason) => tellLead(`close-dropped:${ref}`, closeDroppedLine(ref, reason), undefined, { keep: true, repeat: true }),
 	});
 	const workingDir = () => path.resolve(currentCtx?.cwd ?? platform.cwd());
@@ -2040,7 +2041,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		if (task.ticket) { await transitionNamed(job, task, to, change, cwd, asked, call); if (to === "in_progress") touched.seen.start(windowKey(task)); return; }
 		const ref = task.ref;
-		if (task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage("task", ref, wording));
+		const taken = takenLine(task, ref);
+		if (taken) throw new Error(taken);
 		if (state.plan.local) {
 			task.status = to; task.blocker = to === "blocked" ? change.reason || BLOCKED_IN_LOCAL_PLAN : undefined;
 			task.pr = to === "blocked" ? change.prs?.[0] : undefined;
@@ -2173,7 +2175,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function transitionNamed(job: Job, task: Task, to: Status, change: Change, cwd: string, asked: boolean, call?: Call): Promise<void> {
 		const from = task.status, ticket = task.ticket!;
 		let delayed: string | undefined;
-		if (delegates.holds(ticket)) throw new Error(delegatedMessage("ticket", ticket, wording, delegates.liveHolder(ticket)));
+		const taken = takenLine(task, ticket);
+		if (taken) throw new Error(taken);
 		if (to === "completed") requireProof(job, task, ticket, change);
 		if (to === "abandoned") {
 			refuseTicketClose(task, change);
@@ -2473,7 +2476,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (to !== "completed") { if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence); }
 			if (removing && (task.ticket || !OPEN.has(task.status) || state.plan.local)) continue;
 			if (task.holder && !task.ticket) throw new OwnershipRefused(...ownership.held(task.ref, task.holder, wording.retryTakeover));
-			if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording, delegates.liveHolder(ref)));
+			const taken = takenLine(task, ref);
+			if (taken) throw new Error(taken);
 			if (to !== "completed") continue;
 			if (task.ticket || !state.plan.local) requireProof(job, task, ref, change);
 			const problem = docbankProblem(change.evidence);
@@ -2482,7 +2486,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
-	const leads = (t: Task) => !delegatedTask(t) && !t.holder && !t.owner;
+	// A subagent's item from the lead's side of a write: held by one, or reserved by a spawn whose subagent has not started.
+	const spokenFor = (t: Task) => delegatedTask(t) || delegates.reserves(t.ticket ?? t.ref);
+	// Why a write to such an item is refused; undefined for any other item.
+	function takenLine(task: Task, ref: string): string | undefined {
+		const kind = task.ticket ? "ticket" : "task";
+		if (task.delegated || delegates.holds(ref)) return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
+		if (delegates.reserves(ref)) return reservedLine(`Kata ${kind} ${ref}`);
+	}
+	const leads = (t: Task) => !spokenFor(t) && !t.holder && !t.owner;
 	const isDelegated = (t: Task) => OPEN.has(t.status) && !t.waiting && delegatedTask(t);
 	const liveHolderOf = (t: Task) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
 	const delegation = (t: Task) => {
@@ -2631,7 +2643,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		for (const task of tasks) {
 			const out = !held(task);
 			// A task whose removal is only delayed is on its way out already.
-			if (task.ticket || !task.uid || !OPEN.has(task.status) || task.holder || task.owner || !!task.leftOut === out || (out && (runMade(task) || delegatedTask(task) || settlement.owesRemoval(task.ref)))) continue;
+			if (task.ticket || !task.uid || !OPEN.has(task.status) || task.holder || task.owner || !!task.leftOut === out || (out && (runMade(task) || spokenFor(task) || settlement.owesRemoval(task.ref)))) continue;
 			try {
 				await kata.run(job, out ? ["meta", "set", task.ref, META.leftOut, "true"] : ["meta", "unset", task.ref, META.leftOut], cwd);
 				wrote = true;
@@ -2840,7 +2852,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!target) {
 			// Never guess between two active tasks: closing one closes it with this evidence. A task another session started
 			// counts too: the caller may mean it, and closing this session's own task with that evidence would be wrong.
-			const active = inPhase.filter(t => t.status === "in_progress" && leads(t));
+			// A reserved item still counts as active, so that no other item is closed in its place; the write gate then refuses it.
+			const active = inPhase.filter(t => t.status === "in_progress" && !delegatedTask(t) && !t.holder && !t.owner);
 			const held = inPhase.filter(t => t.status === "in_progress" && t.holder);
 			if (may.active && active.length === 1 && !held.length) return active;
 			if (may.active && active.length + held.length > 1) throw new Error(severalActiveLine([...active, ...held].map(t => t.content)));
@@ -3101,6 +3114,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A replace that would remove tasks their delegates hold is refused whole, before any write.
 		const delegated = replace ? open.filter(delegatedTask) : [];
 		if (delegated.length) throw new Error(initDelegatedLine(delegated.map(t => t.ticket ?? t.ref)));
+		const reserved = replace ? open.filter(t => !t.holder && delegates.reserves(t.ticket ?? t.ref)) : [];
+		if (reserved.length) throw new Error(`init refused: ${reservedLine(reserved.map(t => t.ticket ?? t.ref).join(", "))}`);
 		// `replace` cannot drop these either, so a plain init is told to keep them before anything about replacing.
 		const held = open.filter(t => t.holder);
 		if (held.length) throw new Error(leavesOutHeldLine(held, wording));
@@ -3225,6 +3240,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function enterPlan(job: Job, ctx: HostContext, opts: BindOptions = {}, force = false): Promise<void> {
 		if (state.bound && currentId === sid(ctx)) await retryKata(job, ctx, force);
 		if (!state.bound || currentId !== sid(ctx)) await enter(job, ctx, opts);
+		// A bind step still pending means this call has found Kata down already.
+		if (main(ctx) && attention.owed && !state.pending) await attention.retry(job);
 		currentCtx = ctx;
 		nativeMirror.nativeFromBranch(ctx);
 		currentId ||= sid(ctx);
@@ -3490,6 +3507,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return tasks.filter(t => !passedOver(t));
 		};
 		let taken: Set<string> | undefined;
+		// A start of a reserved item writes nothing, its session mark included. Read once per item: a spawn can end while a takeover waits.
+		const startsReserved = new Map<string, boolean>();
+		const isStartReserved = (t: Task) => startsReserved.get(t.ref) ?? startsReserved.set(t.ref, delegates.reserves(t.ticket ?? t.ref)).get(t.ref)!;
 		if (params.takeover === true) {
 			if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op))) throw new Error(TAKEOVER_NEEDS_TASK);
 			// Everything else the call says is checked before the takeover writes anything.
@@ -3501,9 +3521,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				refuseBeforeChanging(job, acted, op === "done" ? "completed" : "abandoned", change, op === "rm");
 				// The takeover's own checks cover ownership.
 				if (acted.length > 1) await checkCloses(job, openPlain(acted), op === "done" ? "completed" : "abandoned", cwd, false);
+			} else if (op === "block" || op === "unblock") {
+				const acted = named.filter(t => OPEN.has(t.status) && (op === "block" || t.status === "blocked" || delegates.reserves(t.ticket ?? t.ref))).map(t => ({ ...t, holder: undefined }));
+				await refuseSomebodyElses(job, acted, true, cwd);
+				refuseBeforeChanging(job, acted, "pending", {});
 			}
 			// A done or drop writes nothing to a closed item, its session mark included.
-			taken = await takeOver(job, named.filter(t => !passedOver(t) && (OPEN.has(t.status) || (op !== "done" && op !== "drop"))), cwd);
+			taken = await takeOver(job, named.filter(t => !passedOver(t) && (OPEN.has(t.status) || (op !== "done" && op !== "drop")) && !(op === "start" && isStartReserved(t))), cwd);
 			children = await load(job, cwd);
 		}
 		let orderUnsaved: string | undefined;
@@ -3580,6 +3604,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (taken?.has(task.ref)) break;
 					throw new Error(blockedFirstLine(task.content));
 				}
+				const target = task.ticket ?? task.ref;
+				if (isStartReserved(task) && !delegatedTask(task)) {
+					if (!state.plan.local) await owned(job, target, cwd, { mayClaim: "check", who: task.ticket ? TICKET : params.takeover === true ? { takeover: true } : undefined });
+					call.lines.push(reservedStartLine(task.content));
+					break;
+				}
 				// A start that sends other tasks back writes to them before its own first guarded write: it reads the task itself, so a stale row stops it first.
 				const movesOthers = autoStart && state.plan.tasks.some(other => other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref));
 				const decision = state.plan.local || task.ticket ? undefined : await owned(job, task.ref, cwd, { mayClaim: true, allowClosed: !OPEN.has(task.status), revision: task.revision, ...(movesOthers ? {} : { known: loadedRow(task) }) })
@@ -3588,8 +3618,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// owned(job) may have returned a closed item a past delegate still marked; it no longer is delegated.
 				if (decision) { task.revision = decision.revision; task.delegated = false; }
 				// Everything that would refuse the start itself, before anything goes back to pending.
-				const target = task.ticket ?? task.ref;
-				if (task.delegated || delegates.holds(target)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", target, wording, delegates.liveHolder(target)));
+				const refused = takenLine(task, target);
+				if (refused) throw new Error(refused);
 				if (task.ticket) {
 					const shown: KataIssue = (await kata.show(job, task.ticket, cwd)).issue;
 					if (shown.status !== "open") throw new Error(ticketClosedLine(task.ticket, task.content, successorOf(shown)));
@@ -3659,7 +3689,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					change.reason = split.reason;
 				}
 				const named = await refuseOwnIssue(job, params.task);
-				for (const task of await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true })) await transition(job, task, "blocked", change, cwd);
+				const tasks = await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true });
+				// Checked on every item first, so a refused one leaves the others as they were.
+				const open = tasks.filter(t => OPEN.has(t.status));
+				await refuseSomebodyElses(job, open, true, cwd);
+				refuseBeforeChanging(job, open, "pending", {});
+				for (const task of tasks) await transition(job, task, "blocked", change, cwd);
 				break;
 			}
 			case "step":
@@ -3679,7 +3714,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// The holder and delegate checks every change of an item starts with.
 				refuseBeforeChanging(job, [task], "pending", {});
 				const ref = task.ticket ?? task.ref, name = listedName(task);
-				if (delegates.reserves(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
 				const target = { kata, job, ref, cwd, read: () => owned(kata.fresh(job), ref, cwd, { mayClaim: "check", who: task.ticket ? TICKET : undefined }) };
 				const written: StepsAdded & StepsTicked = { added: [], there: [], ticked: [], already: [], gone: [], failed: [], untried: [] };
 				// Said also when a later write fails, for what was written before it.
@@ -3696,13 +3730,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			case "park":
 				for (const task of await resolve(job, params.task, params.phase, { openCopy: true })) await nativeMirror.parkOnPr(job, task, cwd);
 				break;
-			case "unblock":
-				for (const task of await resolve(job, params.task, params.phase)) {
+			case "unblock": {
+				const tasks = await resolve(job, params.task, params.phase);
+				const changed = tasks.filter(t => OPEN.has(t.status) && (t.status === "blocked" || delegates.reserves(t.ticket ?? t.ref)));
+				await refuseSomebodyElses(job, changed, true, cwd);
+				refuseBeforeChanging(job, changed, "pending", {});
+				for (const task of tasks) {
 					if (task.status === "blocked") await transition(job, task, "pending", change, cwd);
 					else if (!OPEN.has(task.status)) await sayNotOpen(job, task, cwd, call);
 					else call.lines.push(notBlockedLine(task.content));
 				}
 				break;
+			}
 			default: {
 				const unknown: never = op;
 				throw new Error(`Unknown op ${unknown}.`);
@@ -3723,7 +3762,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			...(state.plan.error ? { error: render(state.plan, wording, delegation, isDelegated) } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks, state.native.order).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => { const delegate = liveHolderOf(t), held = t.ticket ? delegate : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.ticket ? { ticket: true as const } : {}), ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.prs ? { prs: t.prs } : {}), ...(t.reopened ? { reopened: t.reopened } : {}), ...(held ? { held } : {}), ...(OPEN.has(t.status) && delegatedTask(t) ? { delegated: true as const } : {}), ...(delegate ? { delegate } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(waitsOnPr(t) ? { waits: true as const } : {}), ...(t.handedBack && t.status === "pending" ? { handedBack: true as const } : {}), ...(t.prUrl && !t.ticket ? { prUrl: t.prUrl } : {}) }; }),
+				tasks: p.tasks.map(t => { const delegate = liveHolderOf(t), held = t.ticket ? delegate : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.ticket ? { ticket: true as const } : {}), ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.prs ? { prs: t.prs } : {}), ...(t.reopened ? { reopened: t.reopened } : {}), ...(held ? { held } : {}), ...(OPEN.has(t.status) && delegatedTask(t) ? { delegated: true as const } : OPEN.has(t.status) && !t.holder && !t.owner && delegates.reserves(t.ticket ?? t.ref) ? { reserved: true as const } : {}), ...(delegate ? { delegate } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(waitsOnPr(t) ? { waits: true as const } : {}), ...(t.handedBack && t.status === "pending" ? { handedBack: true as const } : {}), ...(t.prUrl && !t.ticket ? { prUrl: t.prUrl } : {}) }; }),
 			})),
 		};
 	}
@@ -3931,7 +3970,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// A claim of the lead's that is not the plan parent and whose outcome `why` has not been told.
-	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
+	// An unchecked `next --claim` may come from copied output: only a failed lookup is told of it, or a folder that leaves nowhere to look it up from.
+	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => (!note.unchecked || why === "outage" || !note.workspace) && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
 	function claimNotice(note: ClaimNote, why: ClaimWhy): Extract<TodoNotice, { kind: "claim" }> {
 		// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 		const itemRef = isRefValue(note.ref, names().earlier) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
@@ -3942,7 +3982,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!isCurrentLead(ctx) || state.plan.local) return [];
 		return [...mem.claimNotes.values()].flatMap(note => {
 			const why = claimWhy(note);
-			if (!untoldClaim(note, why) || note.proven && (why === "fixed" || why === "kept")) return [];
+			if (!untoldClaim(note, why) || note.proven && !note.unchecked && (why === "fixed" || why === "kept")) return [];
 			mem.toldClaims.add(toldKey(note.ref, why));
 			note.told = true;
 			return [claimNotice(note, why)];
@@ -3951,6 +3991,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
+		// Nothing checked it, so it is not told as kept.
+		if (note.unchecked && !note.workspace) return "folder";
 		if (note.hadPlan || note.outcome === "kept") return "kept";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
@@ -4084,7 +4126,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// name does; the write races (the claim or its expiry changed under the check) and a closed or mismatched ticket are retried.
 			try {
 				const owner = (await kata.show(job, target, workspace)).issue.owner;
-				return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
+				if (!owner || owner === await actor(job, workspace, target)) return "failed";
+				attention.forget(target);
+				return "refused";
 			} catch (again) { debug(again); return "failed"; }
 		}
 	}
@@ -4104,11 +4148,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return ref ? calls.map(call => call.takesNext ? { ...call, target: ref } : call) : calls;
 	}
 
+	// A claim made again is the newest note, which `adoptClaimed` takes first. A proven claim's note stands against a later unproven or unchecked one, whose outcome is not its own, while it can still be adopted.
+	const noteClaim = (notes: Memory["claimNotes"], key: string, note: ClaimNote) => {
+		const older = notes.get(key);
+		const stands = (!note.proven || note.unchecked) && older?.proven && (older.workspace || !note.workspace) && !older.outage && !older.reason && older.outcome !== "refused";
+		notes.delete(key);
+		notes.set(key, stands ? older : note);
+	};
+
 	// A claim whose ref the command does not spell (a shell variable, a substitution) takes it from Kata's answer, when one claim of the command is unread and
 	// one issue is left for it. Otherwise the lead is told that the plan did not move. A refusal in the output is read first: then nothing is taken.
 	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string; takesNext?: true }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
 		const readable = (ref: string) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
-		// A `next --claim` has its own answer line: it takes none from these, also when one of them claims the same issue.
+		// A next --claim is read from its own answer line, so it is neither unread nor a twin here.
 		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as && !call.takesNext);
 		const unread = claims.filter(call => !readable(qualify(call.target!, call.project)));
 		if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text)) return calls;
@@ -4197,7 +4249,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// `held`: Kata's own answer says the claim landed, so the failure is a later command's, whatever its exit code or output.
 			for (const { ref, folder, shell: viaShell, held } of [...shellClaims, ...mcpClaims]) {
 				if (hintedRef(ref)) { await hintedClaimVerdict(ref, folder, event.deadline, refused); continue; }
-				if (viaShell && (held || (exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref)) mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+				const older = mem.claimNotes.get(ref);
+				if (viaShell && (held || (exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
+					// Deleted first: `adoptClaimed` takes the newest note, and a replaced key keeps its old place.
+					mem.claimNotes.delete(ref);
+					mem.claimNotes.set(ref, older?.workspace && older.outcome !== "refused" ? older : { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+				}
 			}
 			return;
 		}
@@ -4258,6 +4315,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const isRef = isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
 			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host unless the ref has its own success line (one command may claim several, judged together by `claimLanded`).
+			// A held `next --claim` is exempt from both: its own answer says the claim landed.
 			const text = textOf(event.content);
 			if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter(c => c.call !== found && !c.call.takesNext)) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) {
 				if (hintedRef(ref)) await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
@@ -4266,8 +4324,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A bare claim is qualified once, in the queue, by the ref Kata resolves it to in the claim's folder; until then its note is `qualifying` and nothing tells it.
 			const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
 			const key = pinning ? `${workspace}\0${ref}` : ref;
-			const note: ClaimNote | undefined = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true as const } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
-			if (note) mem.claimNotes.set(key, note);
+			const note: ClaimNote | undefined = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true as const } : {}, ...found.word !== undefined ? { word: found.word } : {}, ...found.takesNext ? { unchecked: true as const } : {} } : undefined;
+			if (note) noteClaim(mem.claimNotes, key, note);
 			const ttl = claiming && isRef && !!found.ttl;
 			if (ttl) mem.ttlClaims.add(ref);
 			// A hinted bare id has no note: its claim is saved as one record before any wait, so a hook that ends first still leaves the keep step to the next.
@@ -4280,17 +4338,42 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (claiming && isRefValue(ref, names().earlier)) touched.claimed.add(ref);
 			else if (pinning) touched.claimed.add(placeholder);
 			const adopts = !!workspace && found.proven && isRef;
-			if (!pinning && !adopts) continue;
+			// A qualified ref means the same from any folder, so the session's serves to check one a `next --claim` took in a folder the command does not say.
+			const checkIn = workspace ?? (isQualifiedRef(ref) ? invocation?.cwd ?? (ctx.cwd as string | undefined) : undefined);
+			// The issue of a `next --claim` comes from output that may be a copy, so its owner is checked even when the claim adopts nothing.
+			if (!pinning && !adopts && !(found.takesNext && note && checkIn)) continue;
 			const queuedFor = currentId, memory = mem;
 			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
 			const step = serial(job => stepOf(job).finally(() => { if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
 			const stepOf = async (job: Job): Promise<void> => {
 				if (queuedFor !== currentId) return;
 				let target = ref;
+				// Every proven claim owes its attention start from here, before Kata is first read for it: a step that meets an outage leaves it owed, and one that settles that
+				// no start follows forgets it. `owes`: this claim's step added the debt.
+				let owes = adopts && attention.owe(ref, workspace!, claiming);
+				const forget = () => { if (owes) attention.forget(target); };
 				// Whether this claim may move a plan that has had work: decided from the plan as Kata has it now.
 				const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
 				// Read beside the pin: the move check below shares the answer (see `Job.reads`), so a slow Kata is waited for once.
 				if (pinning && mayMove && state.plan.parent) void showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
+				const word = note?.word;
+				// An issue `next --claim` names that Kata cannot be asked about is not told as kept either.
+				const notOurs = (issueRef: string) => kata.show(job, issueRef, checkIn!).then(async ({ issue }) => {
+					const other = issue.owner !== await actor(job, checkIn!, issueRef);
+					if (!other && note) delete note.unchecked;
+					return other;
+				}, error => {
+					debug(error);
+					const down = outageOf(error);
+					if (down && note && found.takesNext) note.outage = true;
+					return !!found.takesNext && !down;
+				});
+				const discardNote = () => {
+					forget();
+					if (memory.claimNotes.get(key) === note) memory.claimNotes.delete(key);
+					touched.claimed.delete(placeholder);
+					if (word !== undefined) tellUnread(word, ctx);
+				};
 				if (pinning) {
 					let pinError: unknown;
 					const pinned = await kata.pin(job, ref, workspace!).catch(error => { debug(error); pinError = error; return undefined; });
@@ -4298,14 +4381,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (note) delete note.qualifying;
 					if (!savedHinted) memory.unqualified.delete(key);
 					// A bare id taken from Kata's answer was looked up in the claim's folder: the ticket may be another project's, so only one this actor owns there is it.
-					const word = note?.word;
-					if ((word !== undefined || found.takesNext) && (pinned ? await kata.show(job, pinned, workspace!).then(async ({ issue }) => issue.owner !== await actor(job, workspace!, pinned), error => { debug(error); return false; }) : !outageOf(pinError))) {
-						if (memory.claimNotes.get(key) === note) memory.claimNotes.delete(key);
-						touched.claimed.delete(placeholder);
-						if (word !== undefined) tellUnread(word, ctx);
-						return;
-					}
+					if ((word !== undefined || found.takesNext) && (pinned ? await notOurs(pinned) : !outageOf(pinError))) return discardNote();
 					if (!pinned) {
+						if (!outageOf(pinError)) forget();
 						// Kata did not answer: the claim stays unadopted, and the note says why, for the line that tells it and for the next spawn's `adoptClaimed`.
 						if (adopts && note) { if (outageOf(pinError)) note.outage = true; else note.reason = reasonOf(pinError); }
 						return;
@@ -4313,13 +4391,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					touched.claimed.delete(placeholder);
 					touched.claimed.add(pinned);
 					target = pinned;
+					if (owes) owes = attention.rekey(ref, pinned);
 					if (memory.ttlClaims.delete(ref)) memory.ttlClaims.add(pinned);
 					if (note && memory.claimNotes.get(key) === note) {
 						memory.claimNotes.delete(key);
 						// A claim of the plan parent needs no advice.
-						if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) { note.ref = pinned; memory.claimNotes.set(pinned, note); }
+						if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) { note.ref = pinned; noteClaim(memory.claimNotes, pinned, note); }
 					}
-				}
+				} else if (found.takesNext && checkIn && await notOurs(ref)) return discardNote();
 				if (!adopts) return;
 				// What the claim needs is `savedClaimNext`'s (asked as `step`; the hook loops ask as `hook`): a planned ticket's or the configured parent's claim brings its expiry back and recovers an expired one (no attention start follows);
 				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.
@@ -4338,17 +4417,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
 				if (next.how === "keep") {
 					if (next.tell && note) { note.outcome = "kept"; note.kept = kept; }
+					// A planned ticket's claim is followed by no attention start.
+					if (next.plan) forget();
 					// The claim is still the session's work (see `keepOwnClaim`).
 					if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed") finished();
 					return;
 				}
-				if (!next.adopt) { finished(); return; }
+				if (!next.adopt) { forget(); finished(); return; }
 				let applied = false;
 				const left = moves ? [...state.plan.tasks] : [];
 				try {
 					await owned(job, target, workspace, { silent: true });
 					applied = await adoptParent(job, target, ctx, workspace);
 				} catch (error) {
+					if (error instanceof OwnershipRefused && !(error instanceof HoldRefused)) forget();
 					if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } }
 					// Somebody else holds the issue: the claim's own result says why the plan stays.
 					if (moves && error instanceof OwnershipRefused) {
@@ -4359,6 +4441,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					throw error;
 				}
 				// The parent is adopted: a hinted record of this claim ends here, and no hook keeps it again.
+				if (applied) forget();
 				finished();
 				if (moves) {
 					nativeMirror.moved(left);
@@ -4464,7 +4547,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!note.qualifying || !note.workspace || !note.proven || mem.unqualified.has(key)) continue;
 			// Whether the plan keeps its parent against a claim is known before its pin: the claim's step decides it by the same table.
 			const next = savedNext(note.ref, false, parent, false);
-			if (next.how === "finish" && !next.tell) continue;
+			// The later hook checks the owner only of a claim it keeps.
+			if (next.how === "finish" && (!next.tell || note.unchecked)) continue;
 			mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace, ...mem.ttlClaims.has(note.ref) ? { ttl: true as const } : {} });
 			saved = true;
 		}
@@ -4488,7 +4572,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		for (const note of mem.claimNotes.values()) {
 			// A claim whose adoption failed (outage, refusal) is not kept. A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
-			if (note.failed || note.qualifying || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
+			if (note.failed || note.qualifying || note.unchecked || note.deciding || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
 			const kept = note.kept ?? planKeeps(), key = configuredRef() ? `kept-claim:${note.ref}` : keptKey(note.ref, kept);
 			const why = savedNext(note.ref, false, parent, configuredRef() ? undefined : mem.lead.has(key), note.hadPlan || note.outcome === "kept").tell;
 			if (!why || !mem.lead.once(key)) continue;
@@ -4518,8 +4602,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// What the latest session start decided about attention, for /kata status.
 	let attentionRead: AgentHook | undefined;
-	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, httpTimeout: () => setting("KATA_HTTP_TIMEOUT"), kata, detached: host.detached, owned: (job, ref, cwd) => owned(job, ref, cwd, { silent: true }),
-		delegateTeammates: id => delegates.roster(id).map(agent => agent.teammate), log: logFailure("Kata attention skipped") });
+	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, httpTimeout: () => setting("KATA_HTTP_TIMEOUT"), now, dropExpiry, kata, detached: host.detached, owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),
+		delegateTeammates: id => delegates.roster(id).map(agent => agent.teammate), log: logFailure("Kata attention skipped"),
+		// Asked as the claim's own step asks: a claim nothing keeps adopts its issue, whose start this then is.
+		startFollows: ref => { const next = savedNext(ref, hintedRef(ref), undefined, false, undefined, "step"); return next.how === "keep" ? !next.plan : !!next.adopt; } });
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };
 
@@ -4769,8 +4855,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const turnReads = contract || wantsInbox ? warmFor(ctx, wantsInbox, contract) : undefined;
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
+				// Queued after that bind and the plan read, so it costs neither of them the wait below.
+				const retrying = main(ctx) && attention.owed ? serial(async job => { if (!entering || !state.pending) await attention.retry(job); }) : undefined;
 				await bounded(Promise.all([
 					entering,
+					retrying,
 					main(ctx) && spoke && carriesEnd !== undefined && carriesEnd === currentId ? serial(job => reclaimEnded(job)) : undefined,
 					turnReads?.done,
 					read,

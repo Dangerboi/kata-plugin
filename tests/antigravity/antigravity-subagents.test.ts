@@ -7,7 +7,8 @@ import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn
 
 // Subagents under the Antigravity hook: binding a spawn to its plan item, resuming, handing back and the report of a child with no item.
 
-const { kata, show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, spawning, wrapKata, withKata } = antigravityHost();
+const { kata, show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, written, spawning, wrapKata, withKata } = antigravityHost();
+const writtenTask = (lead: Conversation, content: string) => written(lead, writeTask(lead, content), content, "Updated file.");
 
 test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
   const lead = await planned("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n");
@@ -43,6 +44,27 @@ test("a child's next tool call retries a ticket assignment that failed at its st
   expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
   await shell(child, "ls").pre();
   expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeDefined();
+});
+
+test("a start skipped for a reservation is not written after the child's own hook took the ticket and handed it back", async () => {
+  const ref = await ticketRef("Skipped ticket");
+  const lead = await planned(`- [ ] ${ref}: count files\n`);
+  const child = conversation(lead.id);
+  const status = async () => (await show(ref)).issue.metadata["todo.status"];
+  const spawn = await spawning(lead, `Work "${ref}: count files" and report back.`);
+  await writtenTask(lead, `- [/] ${ref}: count files\n`);
+  expect(await status()).not.toBe("in_progress");
+  const refusing = wrapKata("refuse-skipped-assign");
+  refusing.refuse("meta set * antigravity.subagent_id*", internalFailure("Kata is busy"));
+  try { await withKata(refusing.path, () => spawn.bind(child)); } finally { refusing.refuse(undefined); }
+  await child.event("SessionStart");
+  await shell(child, "ls").pre();
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeDefined();
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect(await status()).toBe("pending");
+  await writtenTask(lead, `- [/] ${ref}: count files\n\n`);
+  expect(await status()).toBe("pending");
 });
 
 // The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.
@@ -175,7 +197,7 @@ test("two subagents started in parallel each bind to their own item", async () =
   expect(forBeta).not.toContain(alphaRef);
 });
 
-test("a pending spawn refuses a second subagent for the same item, however long it has been pending", async () => {
+test("a pending spawn refuses a second subagent for the same item, also past a child's wait for its bind", async () => {
   const lead = await planned("- [ ] Alpha\n");
   const ref = await planRef(lead.id, "Alpha");
   const alpha = conversation(lead.id);
@@ -190,6 +212,26 @@ test("a pending spawn refuses a second subagent for the same item, however long 
   await later(4_000, () => refusedAs("Third"));
   await first.bind(alpha);
   expect(injected(await firstTurn(alpha))).toContain(ref);
+});
+
+// Each event is a process of its own: the task.md gate reads the reservation the spawn's event saved.
+test("a task.md that closes an item a spawn has only reserved is refused, and one that starts it is let through", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  const ref = await planRef(lead.id, "Alpha");
+  await spawning(lead, 'Run "Alpha"', "First");
+  const refused = await writeTask(lead, "- [x] Alpha\n").pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(`A subagent is being started on "Alpha" (${ref}).`);
+  expect(await writeTask(lead, "- [/] Alpha\n").pre()).toEqual({ decision: "ask" });
+});
+
+test("a spawn that never reports stops reserving its item after a minute", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  await spawning(lead, 'Run "Alpha"', "First");
+  // The core's clock is the system's, a minute on.
+  const now = Date.now;
+  Date.now = () => now() + 61_000;
+  try { await spawning(lead, 'Run "Alpha"', "Second"); } finally { Date.now = now; }
 });
 
 test("a task.md step on an item another session holds is refused with the command that frees it", async () => {

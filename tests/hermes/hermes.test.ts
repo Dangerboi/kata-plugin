@@ -395,6 +395,16 @@ test("the same list again writes nothing; a status merge changes one issue; canc
 	expect((await l.todo(plan(["1", "Alpha step", "in_progress"], ["2", "Beta step", "cancelled"]))).blocked).toContain("Gamma step");
 });
 
+test("a todo_list that cancels an item a delegate_task is starting on is blocked", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Reserved step"], ["2", "Other step"]));
+	let blocked: string | undefined;
+	await l.delegate({ goal: 'Work "Reserved step"' }, async () => { blocked = (await l.todo({ todos: [{ id: "1", status: "cancelled" }], merge: true })).blocked; });
+	expect(blocked).toContain('A subagent is being started on "Reserved step"');
+	expect((await planOf(l.id)).find(t => t.title === "Reserved step").status).toBe("open");
+});
+
 test("a rename by id renames the issue; two items with one content are two issues", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();

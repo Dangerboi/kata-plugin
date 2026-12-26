@@ -23,6 +23,23 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
+### Fixed
+
+#### Plans
+
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
+- During Kata outages, a question a subagent asked while it waited between turns stays up, and an earlier one goes once the subagent has really ended and starts again.
+- Another plugin's slow hook at the end of a subagent's turn no longer gets the subagent's task handed back while its next turn is running.
+- While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
+
+#### Inbox and attention
+
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
+
 ## [3.13.0] - 2026-12-24
 
 ### Added

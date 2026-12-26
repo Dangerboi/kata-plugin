@@ -494,7 +494,7 @@ test("two claimed tickets keep attention until shutdown, then both are flagged",
   expect((await attention(one)).state).toBe("needs-human"); expect((await attention(two)).state).toBe("needs-human");
 });
 
-test("a start that failed is retried by the next claim", async () => {
+test("a start that failed is made by the next todo call, without another claim", async () => {
   const ref = await fresh(); let failed = false;
   const app = host(args => {
     if (!isStart(args) || failed) return;
@@ -504,9 +504,8 @@ test("a start that failed is retried by the next claim", async () => {
   await app.event("session_start");
   await claimed(app, ref, false);
   await eventually(async () => failed, true);
-  await app.bound(); // Queues behind the failed adoption, so the unchanged flag is checked after it ran.
-  expect((await attention(ref)).state).toBeUndefined();
-  await claimed(app, ref);
+  await app.bound(); // A todo call, which queues behind the failed adoption.
+  expect((await attention(ref)).state).toBe("ok");
 });
 
 test("a fork whose ownership read fails and never claims again still has the ticket flagged when it ends", async () => {

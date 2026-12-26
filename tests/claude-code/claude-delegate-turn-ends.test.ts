@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { KEYS } from "./claude-fixture";
+import { KEYS, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdNext, MESSAGE } from "../support/kata-fixture";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { delegatesKata, tagged } from "./claude-delegates-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // When a subagent's turn end is its exit on the Claude mod, against a real Kata: the settle window and the reports of the turns around it.
 const fixture = delegatesKata();
@@ -20,6 +21,173 @@ test("a subagent whose next turn starts inside the settle window never ended: no
 	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
 	expect(await labelsOf(ref)).not.toContain("needs-review");
 	expect(await reportsOn(ref)).toHaveLength(0);
+});
+
+test("a turn end that another plugin's hook holds past the next turn's start hands nothing back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-slow-hook");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-slow-hook", "Read");
+	const hook = Promise.withResolvers<void>();
+	const ending = h.fire("turn.complete", { answer: "Started the build.", durationMs: 1, isAborted: false, turnId: "turn-held", reason: "answer", agentId: "agent-slow-hook" }, async () => {
+		await hook.promise;
+		return { text: "" };
+	});
+	await h.turnStart("agent-slow-hook");
+	hook.resolve();
+	await ending;
+	await h.settled();
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect(await reportsOn(ref)).toHaveLength(0);
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-slow-hook", "Build passed.");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports.indexOf("Started the build.")).toBeGreaterThanOrEqual(0);
+	expect(reports.indexOf("Build passed.")).toBeGreaterThan(reports.indexOf("Started the build."));
+});
+
+// A turn's end held by another plugin's hook: `release` lets it through.
+function heldEnd(h: ClaudeHost, agentId: string, end: { answer: string; isAborted: boolean; reason: string }) {
+	const hook = Promise.withResolvers<void>();
+	const ending = h.fire("turn.complete", { durationMs: 1, turnId: `held-${agentId}`, agentId, ...end }, async () => {
+		await hook.promise;
+		return { text: "" };
+	});
+	return () => { hook.resolve(); return ending; };
+}
+
+test("a turn end held back leaves the next turn's failure text to that turn's end", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-failure");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-failure", "Read");
+	const release = heldEnd(h, "agent-held-failure", { answer: "Started the build.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-failure");
+	await h.fire("classic.StopFailure", { agent_id: "agent-held-failure", error: "server_error", last_assistant_message: "API Error: the server is overloaded" });
+	await release();
+	await h.agentTurn("agent-held-failure", "", { reason: "error" });
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Started the build.");
+	expect(reports.indexOf("Failed: API Error: the server is overloaded")).toBeGreaterThan(reports.indexOf("Started the build."));
+});
+
+test("a turn end held past the whole next turn hands nothing back, and its answer goes with a later report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-past");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-past", "Read");
+	const release = heldEnd(h, "agent-held-past", { answer: "Started the build.", isAborted: true, reason: "aborted" });
+	await h.turnStart("agent-held-past");
+	h.agents[0]!.status = "waiting";
+	await h.agentTurn("agent-held-past", "Waiting on the suite.");
+	await release();
+	await h.idle();
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Waiting on the suite.");
+	expect(reports).not.toContain("Started the build.");
+	await h.turnStart("agent-held-past");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-held-past", "Build passed.");
+	expect((await reportsOn(ref)).join("\n")).toContain("Started the build.");
+});
+
+test("an answer held past the turn that finished the subagent is posted as an earlier turn's", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-done");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-done", "Read");
+	const release = heldEnd(h, "agent-held-done", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-done");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-held-done", "Done.");
+	await release();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+});
+
+test("a turn end held back past a session switch keeps its answer", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-switch");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-switch", "Read");
+	const release = heldEnd(h, "agent-held-switch", { answer: "Started the build.", isAborted: false, reason: "answer" });
+	await h.end("resume");
+	h.state.session = crypto.randomUUID();
+	await h.prompt("after the switch");
+	await h.turnStart("agent-held-switch");
+	await release();
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-held-switch", "Build passed.");
+	await eventually(async () => (await reportsOn(ref)).join("\n").includes("Build passed."), true);
+	expect((await reportsOn(ref)).join("\n")).toContain("Started the build.");
+});
+
+test("an answer held back is posted for a subagent that finished in a session the lead has left", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-left");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-left", "Read");
+	const release = heldEnd(h, "agent-held-left", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
+	await h.end("resume");
+	h.state.session = crypto.randomUUID();
+	await h.prompt("after the switch");
+	await h.turnStart("agent-held-left");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-held-left", "Done.");
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	await release();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+});
+
+test("an answer held back whose post met an outage is posted at the lead's next settle", async () => {
+	let down = false;
+	const h = host({ before: argv => down && argv.includes("comment") ? Promise.resolve(daemonUnavailable()) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-outage");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-outage", "Read");
+	const release = heldEnd(h, "agent-held-outage", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-outage");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-held-outage", "Done.");
+	down = true;
+	await release();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).not.toContain("The parser handles nested input.");
+	down = false;
+	await h.turnComplete();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+});
+
+test("an answer that arrives while the final settle is posting is posted behind it", async () => {
+	let gateRef = "";
+	const gate = holdNext(argv => argv.includes("comment") && argv.includes(gateRef));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-posting");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-posting", "Read");
+	const release = heldEnd(h, "agent-held-posting", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-posting");
+	h.agents[0]!.status = "completed";
+	gateRef = ref;
+	gate.arm();
+	const ending = h.agentTurn("agent-held-posting", "Done.");
+	await gate.entered;
+	const released = release();
+	// The late end reaches its choice while the settle waits on the held comment.
+	for (let tick = 0; tick < 2; tick++) await new Promise(resolve => setImmediate(resolve));
+	gate.release();
+	await Promise.all([ending, released]);
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
 });
 
 test("an exit that arrives while an idle settle is posting is queued behind it and settles with its own report", async () => {

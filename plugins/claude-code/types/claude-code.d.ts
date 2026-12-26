@@ -96,7 +96,7 @@ declare module "claude-code" {
 		];
 		"prompt.submit": [PromptSubmitInput, { text: string; context?: readonly string[] } | { drop: string }];
 		"prompt.autocomplete": [{ text: string; cursor: number; token: string; start: number }, { suggestions: Suggestion[] }];
-		"turn.start": [{ agentId?: string }, Record<string, unknown>];
+		"turn.start": [{ turnId: string; agentId?: string }, Record<string, unknown>];
 		"turn.complete": [
 			{ turnId: string; answer: string; reason: string; durationMs: number; isAborted: boolean; usage: unknown; agentId?: string },
 			{ text?: string }

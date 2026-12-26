@@ -25,7 +25,12 @@
 
 #### Plans
 
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 - A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, is no longer lost: the lead is sent what it was told again with its next prompt, and a subagent its assignment and inbox with its next start or prompt. Before, they still counted as sent.
+
+#### Delegates
+
+- While a subagent is being started on an item, an `update_plan` that completes it or leaves it out is refused and told to try again; before, the refusal asked for a close, and a ticket item's completion went through. One that starts it is let through and writes nothing to it until a later list finds that no subagent took the item.
 
 ## [0.9.0] - 2026-12-24
 

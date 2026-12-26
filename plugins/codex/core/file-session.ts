@@ -352,6 +352,10 @@ export function createOwed(saved: readonly Owed[] | undefined, now: () => number
 	};
 }
 
+// How long a spawn's saved reservation waits for its child's start before it counts as a spawn the host rejected, on hosts that run each hook in its own process.
+// A call still waiting after a minute would hold its item for a spawn that never ran. Codex starts a child right after its spawn's result, before the lead's turn ends, so a younger one there belongs to a child whose SubagentStart is waiting for the state lock. Antigravity reports a spawn that ran or failed at its PostToolUse, so there the minute only bounds one that never reports.
+export const CALL_KEEP_MS = 60_000;
+
 // What every file-backed host saves for a session; the host adds fields of its own.
 export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[]; interrupted?: InterruptedUpdate; forkOf?: string };
 
