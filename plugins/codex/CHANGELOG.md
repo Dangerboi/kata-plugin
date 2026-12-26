@@ -25,7 +25,7 @@
 
 #### Plans
 
-- A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, now makes the next prompt send again what that agent was told. Before, the rules, plan, assignment and inbox still counted as sent.
+- A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, is no longer lost: the lead is sent what it was told again with its next prompt, and a subagent its assignment and inbox with its next start or prompt. Before, they still counted as sent.
 
 ## [0.9.0] - 2026-12-24
 
