@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Plans
 
 - `kata next --claim` (Kata 0.29.0) counts as a claim: with `--agent` or `--json`, the issue it took becomes the plan parent, as after `kata claim`. Plain output does not say whether the claim is held, so it binds nothing. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
-- The plan shows the Kata checklist of its items (`kata checklist`, Kata 0.29.0): `steps 1/3` on each open item, and the open steps below the item in progress that the session works itself. Thanks to @salmonumbrella ([#875](https://github.com/Dangerboi/kata-plugin/issues/875)).
+- The plan shows the Kata checklist of its items (`kata checklist`, Kata 0.29.0): `steps 1/3` below each open item, and the open steps below the item in progress that the session works itself. Thanks to @salmonumbrella ([#875](https://github.com/Dangerboi/kata-plugin/issues/875)).
   - A subagent's `kata_checklist` call gets its teammate, as its other Kata writes do.
 
 ### Changed

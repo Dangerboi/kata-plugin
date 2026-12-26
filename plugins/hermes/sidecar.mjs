@@ -2010,8 +2010,6 @@ function prSuffix(t) {
   return `${t.prState === "closed" ? "PR closed, not merged:" : t.prState === "merged" ? "PR merged, close it:" : "waiting on merge of"} ${urls[0]}`;
 }
 var STEPS_LISTED = 10;
-var stepsMark = (steps) => ` — steps ${steps.filter((step) => step.done).length}/${steps.length}`;
-var STEPS_MARK = / — steps \d+\/\d+$/;
 var shownStep = (text) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(?:(?:[-*+]|\d+[.)]) )*\[[ \/xX]\] (?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )*/, "")));
 function openSteps(steps) {
   const open = steps.filter((step) => !step.done), left = open.length - STEPS_LISTED;
@@ -2045,8 +2043,10 @@ function render(plan, wording, delegation, isDelegated, order = []) {
     lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
     for (const t of phase.tasks) {
       const steps = !plan.local && open(t) ? t.steps : undefined;
-      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${steps ? stepsMark(steps) : ""}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, `
+      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, `
     `)}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+      if (steps)
+        lines.push(`      steps ${steps.filter((step) => step.done).length}/${steps.length}`);
       if (!steps || t.status !== "in_progress" || isDelegated(t) || t.holder || t.owner || t.ticket && listedTickets.has(t.ticket))
         continue;
       if (t.ticket)
@@ -16643,15 +16643,10 @@ ${task.content}` : task.ref || task.content;
         return found;
     }
     const moved = await pinned(name);
-    const renamed = moved === undefined ? [] : tasks.filter((t) => t.ref === moved || t.ticket === moved);
-    return renamed.length ? renamed : copiedRow(name);
-  }
-  function copiedRow(text) {
-    const row = text.replace(STEPS_MARK, "");
-    return row === text ? [] : state.plan.tasks.filter((t) => t.steps && spaced(listedName(t)) === spaced(row));
+    return moved === undefined ? [] : tasks.filter((t) => t.ref === moved || t.ticket === moved);
   }
   function withoutListedSuffix(content) {
-    const task = state.plan.tasks.find((t) => t.content === content) ?? state.plan.tasks.find((t) => listedName(t) === content) ?? state.plan.tasks.find((t) => t.steps && `${listedName(t)}${stepsMark(t.steps)}` === content);
+    const task = state.plan.tasks.find((t) => t.content === content) ?? state.plan.tasks.find((t) => listedName(t) === content);
     if (task)
       return task.content;
     const ref = itemPrefix(content), suffix = ` (${ref})`;
