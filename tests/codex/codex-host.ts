@@ -341,7 +341,7 @@ export function stuckKata(f: { root: string }) {
 export const OUT_OF_TIME = "ran out of time";
 
 // The lock kept a hook out: its lock wait ran out and it says `said`, or, on a slow machine, its deadline came while it still waited. A refusal at the deadline names that step and
-// a wait; a hook that refuses nothing only says it ran out of time.
+// a wait, which counts from the hook's start; a hook that refuses nothing only says it ran out of time, wherever it was.
 export function keptOut(result: { stdout: string; stderr: string }, said: RegExp) {
   const reason: string | undefined = result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.permissionDecisionReason : undefined;
   if (said.test(reason ?? result.stderr)) return;
@@ -455,6 +455,7 @@ export function replayed(s: { run(event: Record<string, unknown>): SpawnSyncRetu
     told.push(contextOf(result.stdout));
     const cut = result.stderr.includes(OUT_OF_TIME) || Date.now() - from >= REPLAY_WAIT_MS;
     if (more === 5 || !cut || !s.state().interrupted) break;
+    console.warn(`The replay was cut off after ${Date.now() - from} ms; prompt ${more + 1} of 5 goes on with it.`);
   }
   expect(s.state().interrupted).toBeUndefined();
   return told.join("\n\n");

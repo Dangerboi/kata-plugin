@@ -155,8 +155,12 @@ test.concurrent("a kept reset is applied once when the hook that applied and sen
     const cut = await startHook(f.env, { ...E.start(), session_id: f.session, cwd: f.root }).done;
     expect(cut.stderr).toContain(OUT_OF_TIME);
     expect(contextOf(cut.stdout)).toContain(RULES);
-    // A cut-off hook has 150 ms to record what it sent. On a loaded machine that can miss, and the next prompt repeats it once; the reset itself is gone either way.
-    if (!f.state().ledger?.told?.lead?.rules) expect(f.prompted()).toContain(RULES);
+    expect(resets(f)).toEqual([]);
+    // A cut-off hook has 150 ms to record what it sent. On a loaded machine that can miss, which leaves its lock behind, and the next prompt repeats it once.
+    if (!f.state().ledger?.told?.lead?.rules) {
+      expect(existsSync(sessionLock(f, f.session)), "the save landed without what was sent").toBe(true);
+      expect(f.prompted()).toContain(RULES);
+    }
     expect(f.prompted()).toBe("");
   } finally { f.close(); }
 });
