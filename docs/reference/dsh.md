@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T19:57:46Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-26T17:40:41Z" }
 ---
 
 # dsh reference
@@ -98,11 +98,13 @@ A `Kata task: <title>` line in a subagent prompt creates or reuses a plan item a
 
 ## Shell
 
-A `bash` call is read in the folder it runs in: its `workdir`, set against the folder dsh has the session in now, which a move of the session changes. A call dsh runs on another machine is judged as one in the lead's first folder, whatever its `workdir`; an absolute path there, a file tool's or one in the command, is taken as a path on this machine. A test run there is recorded without a folder, so a close may cite it with any.
+A `bash` call is read in the folder it runs in: its `workdir`, set against the folder dsh has the session in now, which a move of the session changes. A call dsh runs on another machine is judged as one in the lead's first folder, whatever its `workdir`; an absolute path there, a file tool's or one in the command, is taken as a path on this machine. A test run there is recorded without a folder, so a close may cite it with any. When the folder dsh moved the session to no longer exists, a call is read in the session's first folder, to which dsh's `bash` goes back.
+
+The persistent shell of `dsh-tool-bash-persistent`, also named `bash`, keeps its own folder: a `cd` carries over to later calls, a move of the session does not move it, and its result names no folder. A bare `kata claim` there is looked up in the lead's first folder, and a test run is recorded without a folder. Before a call runs, it is judged in the folder dsh has the session in ([limits](../explanation/limits.md#dsh)).
 
 dsh freezes a tool call's arguments before a plugin sees them, so the plugin cannot rewrite a subagent's command. A subagent's `bash` call that runs Kata without its teammate, its assignment's workspace and project, or the pinned settings the other hosts add, is denied with the exact command to run instead: a sentence that the plugin sets `KATA_AUTHOR`, the transcript variables, `--teammate`, `--workspace`, `--project` and `--for` as needed (so the subagent does not take typing them as breaking its assignment's "no --as or KATA_AUTHOR"), `Run Kata as your teammate, with this exact command instead:` and the command, which then passes unchanged. A subagent that assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER`, or passes `--as`, is refused as on the other hosts. The lead's commands run as written.
 
-The lead's `bash` results feed the evidence the core suggests on a refused close. dsh reports a command that ran and failed as a successful tool call with its code in `value.exitCode`; the plugin counts a call as passed only with exit code 0, and a result without an exit code, a timeout or an abort as failed. The lead's shell `kata claim` and `kata close` are read as on omp (see [claim detection](oh-my-pi.md#claim-detection)): a claim the plan keeps its parent against is told once, as a `Kata:` line on the claim's own result.
+The lead's `bash` results feed the evidence the core suggests on a refused close. dsh reports a command that ran and failed as a successful tool call with its code in `value.exitCode`; the persistent shell answers a string whose last line is `[Command finished with exit code N]`. The plugin counts a call as passed only with exit code 0, and a result without an exit code, a timeout or an abort as failed. The lead's shell `kata claim` and `kata close` are read as on omp (see [claim detection](oh-my-pi.md#claim-detection)): a claim the plan keeps its parent against is told once, as a `Kata:` line on the claim's own result.
 
 ## The `/kata` command
 

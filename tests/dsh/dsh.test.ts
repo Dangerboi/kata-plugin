@@ -273,6 +273,54 @@ test("a bash result reads its exit code from value, as dsh reports a failed comm
 	expect(shellOutcome({ isError: false, value: { kind: "background" } })).toEqual({ failed: true, exitCode: null });
 });
 
+test("a persistent shell's result reads its exit code from the last line of its text only", () => {
+	const outcome = (value: string) => shellOutcome({ isError: false, value });
+	const printed = "[Command finished with exit code 0]";
+	expect(outcome(printed)).toEqual({ failed: false, exitCode: 0 });
+	expect(outcome("boom\n[Command finished with exit code 2]")).toEqual({ failed: true, exitCode: 2 });
+	// The command printed the line itself, then failed, or ran out of time.
+	expect(outcome(`${printed}\n[Command finished with exit code 1]`)).toEqual({ failed: true, exitCode: 1 });
+	expect(outcome(`Your command timed out after 300 seconds or experienced an OOM error. Below is partial output:\n${printed}\n[Command timed out or OOM]\nThe persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.`)).toEqual({ failed: true, exitCode: null });
+});
+
+// `dsh-tool-bash-persistent`'s result for a command that exited 0: a string, which names no folder.
+const persistentRan = (output: string) => {
+	const value = `${output}\n[Command finished with exit code 0]`;
+	return { value, text: value };
+};
+
+test("a claim of a qualified ref in the persistent shell makes it the plan parent", async () => {
+	const ref = `${PROJECT}#${await store.issue("Claimed in the persistent shell")}`;
+	const { host, id } = await startLead({ liveInbox: false });
+	const claim = `kata claim ${ref} --agent`;
+	await host.callTool(id, "bash", { command: claim }, async () => persistentRan((await sh(claim)).stdout));
+	await host.callTool(id, "todo_write", todos(["Step under the claim", "pending"]));
+	expect((await show(ref)).children).toHaveLength(1);
+});
+
+test("a bare claim in the persistent shell is looked up in the lead's first folder, not the one dsh moved the session to", async () => {
+	const short = await store.issue("Claimed by its short id after a move");
+	const elsewhere = mkdtempSync(path.join(store.scratch, "elsewhere-"));
+	await kata(["init", "--project", "dshelsewhere", "--json"], elsewhere);
+	const { host, id } = await startLead({ liveInbox: false });
+	const claim = `kata claim ${short} --agent`;
+	const { stdout } = await sh(claim);
+	host.moveTo(id, elsewhere);
+	await host.callTool(id, "bash", { command: claim }, () => persistentRan(stdout));
+	await host.callTool(id, "todo_write", todos(["Step after the move", "pending"]));
+	expect((await show(`${PROJECT}#${short}`)).children).toHaveLength(1);
+});
+
+test("when the folder dsh moved the session to is gone, a relative workdir is read from the first folder", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Folder gone", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	const outside = mkdtempSync(path.join(path.dirname(cwd), "outside-"));
+	// Read from the gone folder, the workdir would land inside the guarded first folder.
+	host.moveTo(id, path.join(cwd, "gone"));
+	expect((await host.callTool(id, "bash", { command, workdir: path.relative(cwd, outside) })).denied).toBeUndefined();
+});
+
 test("a claim the plan keeps its parent against is told with the claim's own result, once, and not again with the next todo result", async () => {
 	const other = `${PROJECT}#${await store.issue("Late claim")}`;
 	const { host, id } = await startLead({ liveInbox: false });

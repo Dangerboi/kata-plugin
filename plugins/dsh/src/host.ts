@@ -128,10 +128,15 @@ export const kataMessage = (text: string, summary: string): KataMessage =>
 export const blocksText = (blocks: unknown): string =>
 	(Array.isArray(blocks) ? blocks : []).filter((block: any) => block?.type === "text" && typeof block.text === "string").map((block: any) => block.text as string).join("\n");
 
+// The line `dsh-tool-bash-persistent` puts last in its result for a command that finished. Anchored to the end of the whole
+// text: the command may have printed the same line itself.
+const FINISHED = /(?:^|\n)\[Command finished with exit code (\d+)\]$/;
 // How a `bash` result ended. A command that ran and failed is a success of the tool (`isError: false`) with its code in
-// `value.exitCode`; a timeout or an abort says so in `value`. A result without an exit code proved nothing, so it counts as failed.
+// `value.exitCode`; a timeout or an abort says so in `value`. The persistent tool's `bash` answers a string with the code in
+// its last line. A result without an exit code proved nothing, so it counts as failed.
 export function shellOutcome(result: { isError: boolean; value?: any }): { failed: boolean; exitCode: number | null } {
 	const value = result.value ?? {};
-	const exitCode = typeof value.exitCode === "number" ? value.exitCode : null;
+	const last = typeof value === "string" ? FINISHED.exec(value) : null;
+	const exitCode = last ? Number(last[1]) : typeof value.exitCode === "number" ? value.exitCode : null;
 	return { failed: result.isError || exitCode !== 0 || value.timedOut === true || value.aborted === true, exitCode };
 }

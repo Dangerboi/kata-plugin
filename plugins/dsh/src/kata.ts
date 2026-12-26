@@ -12,6 +12,7 @@ import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
 import type {} from "@deepseek-ai/dsh-working-directory";
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { spawnText } from "../core/delegates";
 import { carried, type DelegateOutcome } from "../core/delegate-record";
 import { guardCall, shellFolder } from "./guard-call";
@@ -160,12 +161,16 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	};
 	const folderOf = (agent: Agent) => agent.session.header.cwd ?? process.cwd();
 	// Where a call runs: `here` is the folder dsh has the session in, `named` the one a `bash` call names. dsh can move a session (`workspace-root/change`): its header
-	// keeps the first folder and the working-directory service knows the current one. A call dsh runs on another machine (`host`, `environment` in 0.2.3-alpha.4) names
-	// folders of that machine, so it is judged in the lead's first folder.
+	// keeps the first folder and the working-directory service knows the current one. When that one is gone, dsh's `bash` goes back to the first folder before it runs,
+	// while the service still answers the gone one. A call dsh runs on another machine (`host`, `environment` in 0.2.3-alpha.4) names folders of that machine, so it is
+	// judged in the lead's first folder.
 	const placeOf = (lead: Lead, exec: Execution & { environment?: unknown }): { here: string; named?: string; remote: boolean } => {
 		if (exec.host !== undefined || exec.environment !== undefined) return { here: lead.directory, remote: true };
 		let here = folderOf(exec.agent!);
-		try { here = ctx.get("workingDirectory")?.get(exec.agent!.session) ?? here; } catch (error) { debug(error); }
+		try {
+			const moved = ctx.get("workingDirectory")?.get(exec.agent!.session);
+			if (moved !== undefined && moved !== here && statSync(moved, { throwIfNoEntry: false })?.isDirectory()) here = moved;
+		} catch (error) { debug(error); }
 		return { here, named: exec.name === TOOLS.shell ? shellFolder(exec.arguments, here) : undefined, remote: false };
 	};
 	type Role = { kind: "lead"; lead: Lead } | { kind: "child"; lead: Lead; child: Child } | { kind: "other" };
@@ -421,9 +426,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const { failed, exitCode } = shellOutcome(result);
 			const { command } = (exec.arguments ?? {}) as { command?: unknown };
 			// dsh's result names the folder the command ran in, which a move of the session meanwhile does not change; a call that failed has none. A run on another machine is passed
-			// none, though its result names one: a bare claim would be looked up in the local folder of the same path.
+			// none, though its result names one: a bare claim would be looked up in the local folder of the same path. The persistent tool's string names no folder and its shell
+			// stays where it is when dsh moves the session: it is passed none too.
 			const { here, named, remote } = placeOf(lead, exec);
-			const ranIn = remote ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
+			const ranIn = remote || typeof result.value === "string" ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
 			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));
