@@ -145,6 +145,17 @@ test("a plan cut to fit keeps every line of a shown item's blocker and none of a
   expect(out).toContain(`${shown.filter(s => !s).length} more`);
 });
 
+test("a plan cut to fit keeps every step line of a shown item and none of a left-out one's", () => {
+  const tasks: Task[] = Array.from({ length: 12 }, (_, i) => ({ ref: `demo#a${i}`, content: `Step ${i}.`, phase: "Plan", status: "in_progress", steps: ["first", "next"].map(text => ({ id: text, text: `${text} ${i}.`, done: false })) }));
+  const out = cutPlan(render({ parent: "demo#p1", workspace: "/w", tasks }, NATIVE_WORDING, () => "", () => false), 500, NATIVE_WORDING);
+  expect(out.length).toBeLessThanOrEqual(500);
+  const shown = tasks.map((_, i) => out.includes(`Step ${i}.`));
+  expect(shown).toContain(true);
+  expect(shown).toContain(false);
+  for (const text of ["first", "next"]) expect(tasks.map((_, i) => out.includes(`${text} ${i}.`))).toEqual(shown);
+  expect(out).toContain(`${shown.filter(s => !s).length} more`);
+});
+
 test("a person's prompt starts the reminder count again, and a reminder waits for progress", () => {
   const ledger = createLedger(() => 0);
   expect([ledger.reminders, ledger.progressed]).toEqual([0, true]);

@@ -1,7 +1,7 @@
 import { handedBackBy, isHandBackAttention, isPluginAttention } from "./delegate-text";
 import { isStructuredRef, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY } from "./refs";
 import { LIMITS } from "./limits";
-import { type Status } from "./status";
+import { isRecord, type Status } from "./status";
 import { sha256Hex } from "./sha256";
 
 // The plan vocabulary every core module shares: tasks, plan parents, Kata's issue shape, metadata keys and evidence.
@@ -13,8 +13,9 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `released`: started in Kata but marked by no session (its session released it).
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession). `owner`: who else holds the open item, another actor or a teammate this session may not take over from (see IssueGuard.elsewhere); it has no `holder` then, as no takeover gets past them.
-// `uid`: a ticket item's issue, which a renamed project keeps.
-export type Task = { /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; /** The issue asks for a person (see `asksPerson`). */ asks?: true; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** Every PR it waits on, set only when there are several; the first is `pr` (or `prUrl`). */ prs?: string[]; /** A ticket item's: the PR URLs and wait messages the plugin has written on its ticket for any of its items. */ wrote?: string[]; /** The issue's `work.pr_state` while the task waits on a PR: what some tool recorded, read for notices only. */ prState?: "merged" | "closed"; /** An open task that had been finished: somebody reopened it. */ reopened?: "completed" | "abandoned"; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+// `uid`: a ticket item's issue, which a renamed project keeps. `steps`: the issue's checklist, a ticket item's from its ticket.
+export type Step = { id: string; text: string; done: boolean };
+export type Task = { steps?: Step[]; /** A plan task the submitted plan does not hold: no phase link is made to or from it. */ leftOut?: true; uid?: string; ref: string; content: string; phase: string; status: Status; /** The issue asks for a person (see `asksPerson`). */ asks?: true; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; owner?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** Every PR it waits on, set only when there are several; the first is `pr` (or `prUrl`). */ prs?: string[]; /** A ticket item's: the PR URLs and wait messages the plugin has written on its ticket for any of its items. */ wrote?: string[]; /** The issue's `work.pr_state` while the task waits on a PR: what some tool recorded, read for notices only. */ prState?: "merged" | "closed"; /** An open task that had been finished: somebody reopened it. */ reopened?: "completed" | "abandoned"; /** The issue's `content_revision` a close of it was asked on: a delayed close is dropped once it moves. */ contentRevision?: number; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 // `body`: an init's, kept by a local plan for the parent its replay makes.
@@ -27,6 +28,17 @@ export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
 export const WONTFIX_MIN = 60;
 const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+// The small steps inside an issue, Kata's own `metadata.checklist`: each text on one line, entries of another shape skipped, undefined when none is left.
+export function stepsOf(metadata: Record<string, unknown> | undefined): Step[] | undefined {
+	const list = metadata?.checklist;
+	if (!Array.isArray(list)) return undefined;
+	const steps = list.flatMap((entry: unknown) => {
+		if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.text !== "string" || typeof entry.done !== "boolean") return [];
+		const text = squeeze(entry.text);
+		return text ? [{ id: entry.id, text, done: entry.done }] : [];
+	});
+	return steps.length ? steps : undefined;
+}
 export function proofMessage(change: { message?: string; evidence?: string[] }): string {
 	const said = squeeze(change.message || "");
 	if (said.length >= PROOF_MIN) return change.message!;
@@ -365,6 +377,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				uid: c.uid,
 				url: webUrl(c.web_url),
 				content: c.title,
+				steps: stepsOf(c.metadata),
 				phase: typeof phase === "string" ? phase : "",
 				revision: c.revision,
 				at: Date.parse(c.created_at),

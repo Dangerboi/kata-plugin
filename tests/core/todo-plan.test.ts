@@ -554,3 +554,41 @@ test("/todo ref on an epic names its hand-made sub-issues with the next plan cha
   const [named] = result.text.split("\n").filter(l => l.includes("open sub-issues of"));
   expect(named).toContain(sub);
 });
+
+// Kata checks only the shape of a checklist written as metadata, so a Kata older than its `checklist` command holds one too.
+const setSteps = (ref: string, ...steps: [string, boolean][]) => kata(["meta", "set", ref, "checklist", JSON.stringify(steps.map(([text, done], i) => ({ id: `01ARZ3NDEKTSV4RRFFQ69G5FA${i}`, text, done }))), "--json-value", "--json"]);
+
+test("a ticket item shows its ticket's checklist from the one read of the ticket", async () => {
+  const ticket = await ticketRef("Ticket with steps");
+  await setSteps(ticket, ["Add a test", false], ["Read the code", true]);
+  const a = lead();
+  await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
+  await ok(a, "start", { task: `${ticket}: wire it` });
+  const calls: string[][] = [];
+  fault.holding = async args => { calls.push(args); };
+  expect((await a.view()).text).toContain(`${ticket}: wire it — steps 1/2\n      - Add a test`);
+  expect(calls.filter(args => args.includes("show") && args.includes(ticket))).toHaveLength(1);
+});
+
+test("a done that closes an item with open steps closes it and names them", async () => {
+  const a = lead();
+  const parent = await a.plan(["Fix the parser", "Write docs"]);
+  const parser = (await childOf(parent, "Fix the parser")).qualified_id;
+  await setSteps(parser, ["Add a test", false], ["Read the code", true], ["Fix the docs", false]);
+  const done = await ok(a, "done", { task: "Fix the parser", message: MESSAGE, evidence: EVIDENCE });
+  expect(done.text).toMatch(/Closed Fix the parser \([^)]+\) with 2 open steps: Add a test, Fix the docs\./);
+  expect((await show(parser)).issue.status).toBe("closed");
+});
+
+test("a ticket item's done names the ticket's open steps only when it closes the ticket", async () => {
+  const ticket = await ticketRef("Two items, one ticket");
+  await setSteps(ticket, ["Add a test", false]);
+  const a = lead();
+  await a.plan([`${ticket}: wire it`, `${ticket}: document it`, "Beside the ticket"]);
+  const first = await ok(a, "done", { task: `${ticket}: wire it`, message: MESSAGE, evidence: EVIDENCE });
+  expect(first.text).not.toContain("open step");
+  expect((await show(ticket)).issue.status).toBe("open");
+  const last = await ok(a, "done", { task: `${ticket}: document it`, message: MESSAGE, evidence: EVIDENCE });
+  expect(last.text).toContain("with 1 open step: Add a test.");
+  expect((await show(ticket)).issue.status).toBe("closed");
+});
