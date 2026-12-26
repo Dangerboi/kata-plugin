@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { updatePlanEnabled } from "../../plugins/codex/src/codex-config";
+import { MCP_VERBS, MCP_WRITES } from "../../plugins/codex/core/mcp";
 import { payload, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { E, CONFIGURED_HOME, hook, planFixture, bunlessLauncher, contextOf, mcpC
 // A bun stand-in that reports `version` for --version and, for anything else, exits 0 printing nothing.
 const shim = (file: string, version: string) => { writeFileSync(file, `#!/bin/sh\n[ "$1" = "--version" ] && echo ${version}\nexit 0\n`); chmodSync(file, 0o755); };
 
-test("the launcher without Bun says so at SessionStart, denies guarded tools and a subagent's Kata writes, and stays silent elsewhere", () => {
+test("the launcher without Bun says so at SessionStart, denies guarded tools and a subagent's Kata writes, and stays silent elsewhere", { timeout: 60000 }, () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-launcher-"));
   try {
     const launcher = bunlessLauncher(dir);
@@ -31,11 +32,13 @@ test("the launcher without Bun says so at SessionStart, denies guarded tools and
     };
     for (const pre of [E.bashPre(), E.patchPre(), E.planPre()]) expect(denial(pre)).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/Bun 1\.4.*every Bash/i) });
     // A subagent's Kata write goes under its own teammate, which only the hook can add; the lead's call runs as it is.
-    for (const verb of ["create", "comment", "notify", "close", "claim"]) {
-      expect(denial(mcpCall(`mcp__kata__kata_${verb}`, COMMENT, { agent_id: "child-a" })), verb).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Bun 1.4") });
+    for (const verb of MCP_VERBS) {
+      const child = mcpCall(`mcp__kata__kata_${verb}`, COMMENT, { agent_id: "child-a" });
+      if (MCP_WRITES.includes(verb)) expect(denial(child), verb).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Bun 1.4") });
+      else expect(launcher.hook(child), verb).toMatchObject({ status: 0, stdout: "" });
       expect(launcher.hook(mcpCall(`mcp__kata__kata_${verb}`, COMMENT)), verb).toMatchObject({ status: 0, stdout: "" });
     }
-    for (const quiet of [payload("post-tool-use-bash.json"), E.spawnPre(), E.stop(), E.end(), mcpCall("mcp__kata__kata_search", { query: "x" }, { agent_id: "child-a" })]) expect(launcher.hook(quiet)).toMatchObject({ status: 0, stdout: "" });
+    for (const quiet of [payload("post-tool-use-bash.json"), E.spawnPre(), E.stop(), E.end()]) expect(launcher.hook(quiet)).toMatchObject({ status: 0, stdout: "" });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

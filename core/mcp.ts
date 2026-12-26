@@ -10,7 +10,7 @@ import { META } from "./model";
 // that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
 
 // Kata takes `teammate` on create, comment and notify; from 0.27.0 (`TEAMMATE_SINCE`) on every other issue write too.
-const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify",
+export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify",
 	"edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
 const TEAMMATE_SINCE = "0.27.0";
@@ -67,12 +67,16 @@ function mcpLearn(servers: McpServers, tool: string, source: McpSource, now: num
 type McpEvidence = { schema?: unknown; servers?: McpServers; since?: boolean; now?: number };
 
 // The string fields a call of each verb that takes a teammate has: all of them are Kata's required fields (`close`'s `evidence` list is required too, but not a string).
-const FITS: Partial<Record<McpVerb, string[]>> = {
+// Every verb is named, the reads with none, so a new one does not compile until it says which it is.
+const FITS: Record<McpVerb, string[] | undefined> = {
+	show: undefined, search: undefined, list: undefined, next: undefined,
 	create: ["title", "idempotency_key"], comment: ["ref", "body", "idempotency_key"], notify: ["ref", "message"],
 	claim: ["ref"], close: ["ref", "reason", "message"], edit: ["ref"], edit_comment: ["ref", "comment_ref", "body"], move: ["ref", "to_project"],
 	set_deadline: ["ref"], set_label: ["ref", "label"], set_metadata: ["ref"], set_schedule: ["ref"], delete: ["ref", "confirm"], reopen: ["ref"], restore: ["ref"],
 	assign: ["ref", "owner"], unassign: ["ref"],
 };
+// The writes: the verbs that take a teammate. Codex's matchers and `run.sh` are generated from these lists (`scripts/codex-tool-names.ts`).
+export const MCP_WRITES: readonly string[] = MCP_VERBS.filter(verb => FITS[verb]);
 
 // Whether a tool's listed input schema declares `teammate`: the host's own proof that its Kata takes the field.
 export const schemaDeclaresTeammate = (schema: unknown): boolean => isRecord(schema) && isRecord(schema.properties) && "teammate" in schema.properties;
