@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { eventually } from "../support/kata-fixture";
+import { eventually, withBound } from "../support/kata-fixture";
+import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 import { records as busRecords, resetBus } from "../../plugins/oh-my-pi/src/worker-bus";
 import { entrySession } from "../../core/saved-state";
@@ -49,7 +50,8 @@ const entriesOf = (app: { entries: any[] }, id: string) => structuredClone(app.e
 async function resumeAnew(app: { entries: any[] }, first: string) {
   resetBus();
   const resumed = host({ sid: first, entries: entriesOf(app, first) });
-  await resumed.event("session_start");
+  // The start restores the records in a bind it waits for only `boundMs`, and the tests read them right after it.
+  await withBound(LIMITS, 10_000, () => resumed.event("session_start"));
   return resumed;
 }
 

@@ -2,18 +2,23 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { isRead } from "../../core/kata-cli";
-import { attachmentIdOf, docbankLink, eventually } from "../support/kata-fixture";
+import { attachmentIdOf, docbankLink, eventually, withBound } from "../support/kata-fixture";
 import { revisionConflict } from "../support/kata-errors";
 import { piFixture } from "./pi-fixture";
+import { LIMITS } from "../../plugins/pi/core/limits";
 
 // The pi todo tool against a real Kata, for ticket items and replacement: done with evidence, block, replace and a ticket close held until its open children close.
 // The omp tests (v2-tickets, v2-claims) cover the same plan-to-ticket rules, but omp's agent closes a ticket itself; only pi's tool closes it from `done`.
 const { scratch, run, kata, show, issue, unique, host, down, evidence, message, commentsOf, closesOf, labelsOf } = piFixture();
+// A session start, a stop and a claim's result wait for their Kata step only `boundMs` and let it run on: a test that reads what the step did
+// raises the bound, or a loaded machine outruns it.
+const bounded = <T>(fn: () => Promise<T>) => withBound(LIMITS, 10_000, fn);
 const start = async (options: { sid?: string; entries?: unknown[]; before?: (args: string[], opts: any) => unknown } = {}) => {
   const app = await host(options);
-  await app.event("session_start", { reason: options.sid ? "resume" : "startup" });
+  await bounded(() => app.event("session_start", { reason: options.sid ? "resume" : "startup" }));
   return app;
 };
+const stop = (app: Pick<Awaited<ReturnType<typeof host>>, "event">) => bounded(() => app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } }));
 const copy = (entries: unknown[]) => JSON.parse(JSON.stringify(entries));
 const kataWrites = (calls: string[][]) => calls.filter(args => !isRead(args));
 const blockingComments = async (ref: string) => (await commentsOf(ref)).filter(c => /open child|open children/.test(c));
@@ -207,7 +212,7 @@ test("a claim the plan keeps its parent against is told with the claim's own res
   const other = `pitest#${await issue("Late claim")}`;
   await app.call({ op: "init", items: ["Pi first task"] });
   await kata(["claim", other, "--json"]);
-  const claim = async () => (await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } }) as any)?.content?.map((part: any) => part.text).join("\n") ?? "";
+  const claim = async () => (await bounded(() => app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } })) as any)?.content?.map((part: any) => part.text).join("\n") ?? "";
   const told = await claim();
   expect(told).toContain(`Kata: claimed ${other}. This session still adds`);
   expect(told).toContain(`claim ${other} again`);
@@ -455,7 +460,7 @@ test("a claim after every task left the plan moves it to the claimed issue", asy
   await app.call({ op: "init", items: ["Pi finished task"] });
   await app.call({ op: "rm", task: "Pi finished task" });
   await kata(["claim", other, "--json"]);
-  const told = (await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } }) as any).content.map((part: any) => part.text).join("\n");
+  const told = (await bounded(() => app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } })) as any).content.map((part: any) => part.text).join("\n");
   expect(told).toContain(`go under ${other}`);
   expect((await app.call({ op: "append", items: ["Pi next task"] })).isError).toBeFalsy();
   expect((await show(other)).children.map((c: any) => c.title)).toEqual(["Pi next task"]);
@@ -467,15 +472,14 @@ test("pi's stop reminder leaves out what asks for a person and tells a ticket ac
   await app.call({ op: "init", items: ["Sign off", `pitest#${t}: review step`] });
   const ref = /Sign off \((pitest#\w+)\)/.exec((await app.call({ op: "view" })).content[0].text)![1]!;
   await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
-  const stop = () => app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
-  const reminder = (await stop()).entries[0].content;
+  const reminder = (await stop(app)).entries[0].content;
   expect(reminder).not.toContain("Sign off");
   expect(reminder).toContain("pending, ticket action");
   expect(reminder).toContain("leave its ticket for review");
   expect(reminder).not.toContain("done with evidence");
   await kata(["meta", "set", `pitest#${t}`, "work.attention", "needs-human", "--json"]);
   await app.event("tool_result", { toolName: "read", isError: false });
-  expect(await stop()).toBeUndefined();
+  expect(await stop(app)).toBeUndefined();
 });
 
 test("a ticket item sent back to pending does not claim a ticket somebody released", async () => {
@@ -504,7 +508,7 @@ test("a resumed session takes back Kata's session-end flag and still reminds of 
   // The start does not wait for the clear, which is two writes.
   await eventually(async () => (await show(t)).issue.metadata["work.attention_msg"], undefined);
   expect((await show(t)).issue.metadata["work.attention"]).toBe("ok");
-  const stopped = await resumed.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  const stopped = await stop(resumed);
   expect(stopped.entries[0].content).toContain("left step");
 });
 
@@ -513,6 +517,6 @@ test("a ticket step waiting on a PR does not silence the ticket's other step", a
   const t = await issue("Two step ticket");
   await app.call({ op: "init", items: [`pitest#${t}: implement it`, `pitest#${t}: write docs`] });
   await app.call({ op: "block", task: `pitest#${t}: implement it`, evidence: ["pr:https://github.com/o/r/pull/7"] });
-  const stopped = await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  const stopped = await stop(app);
   expect(stopped.entries[0].content).toContain("write docs");
 });

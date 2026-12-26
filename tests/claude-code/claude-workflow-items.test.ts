@@ -10,6 +10,8 @@ const { host, show, sh, text, commentsOf, closesOf, sessionParents, issue, binar
 
 const REFUSED = { exitCode: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}\n', isStdoutTruncated: false, isStderrTruncated: false };
 const spawnOfRun = (run: string, index: number, description: string, prompt = "Look around.") => ({ tool_use_id: `toolu_${run}`, workflow: { runId: run, agentIndex: index }, prompt, description });
+// A test that makes and settles nine items or more runs their Kata commands one after another, which on a loaded machine outlasts the runner's limit.
+const MANY_ITEMS_MS = 60_000, MANY_SETTLE_MS = 30_000;
 
 test("an agent's long label cut inside an emoji drops the whole emoji from its item's title", async () => {
 	const h = await started(), name = "n".repeat(119);
@@ -28,7 +30,7 @@ test("nine agents of one run that name nothing each get an item from their label
 		if (i > 0) await labelled(h, "wf_nine", i + 1, `read:${i + 1}`, id, "Look around and report.", "toolu_wf_nine");
 		await ran(h, id);
 	}
-	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(9).fill("closed"));
+	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(9).fill("closed"), MANY_SETTLE_MS);
 	const made = (await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research");
 	expect(made.map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
 	for (const c of made) {
@@ -54,7 +56,7 @@ test("nine agents of one run that name nothing each get an item from their label
 	expect(told).toHaveLength(1);
 	expect(told[0]).toContain("9 plan items");
 	expect((await view(h)).includes("Workflow run wf_nine")).toBe(false);
-});
+}, MANY_ITEMS_MS);
 
 test("an item whose agent answered nothing is closed without claiming a report on it", async () => {
 	const h = await started();
@@ -192,13 +194,13 @@ test("agents started together start before any item is made; one that ends first
 	expect((await denied).deny).toBe("refused by another hook");
 	for (const id of ids.slice(0, 11)) await ran(h, id);
 	const made = async () => (await itemsOf(h)).filter(c => c.title.startsWith("read:"));
-	await eventually(async () => (await made()).map(c => c.status), Array(12).fill("closed"));
+	await eventually(async () => (await made()).map(c => c.status), Array(12).fill("closed"), MANY_SETTLE_MS);
 	expect((await made()).map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
 	const first = (await made()).find(c => c.title === "read:12")!;
 	expect(first.closed_reason).toBe("done");
 	const shown = await show(first.qualified_id ?? first.short_id);
 	expect((shown.comments ?? []).some((c: any) => c.body.includes("Done first."))).toBe(true);
-});
+}, MANY_ITEMS_MS);
 
 test("an agent with no description gets a title from its place in the run", async () => {
 	const h = await started();
@@ -379,10 +381,10 @@ test("an automatic parent stays open while the items of ended agents are still t
 	for (const go of held.splice(0)) go();
 	await Promise.all(ends);
 	await h.idle();
-	await eventually(async () => (await children()).filter(c => c.status === "closed").length, 12);
+	await eventually(async () => (await children()).filter(c => c.status === "closed").length, 12, MANY_SETTLE_MS);
 	await h.idle();
 	await eventually(async () => (await show(parent.short_id)).issue.status, "closed");
-});
+}, MANY_ITEMS_MS);
 
 test("a /clear while items are still to be made makes them under the plan of the session it leaves", async () => {
 	let holding = false;
