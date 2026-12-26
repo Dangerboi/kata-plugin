@@ -18,12 +18,14 @@ export type Refused = { targets?: string[]; taken?: true };
 
 // How a run ended, saved by a host before the core recorded it (dsh), for a later instance to record. `id`: the delegate; `end`: this end's own
 // identity, so it is never applied twice; `done`: called once the record holds it.
-export type RawEnd = { id: string; end: string; outcome: DelegateOutcome; report?: string; reason?: string; record?: SavedDelegate; done?(): void };
+// `recorded`: the run's end is recorded already, and only the answers `record` holds are news.
+export type RawEnd = { id: string; end: string; outcome: DelegateOutcome; report?: string; reason?: string; record?: SavedDelegate; recorded?: true; done?(): void };
 
 // What a report was first posted with. Kata keeps a comment's idempotency key for 7 days and answers a repeat of the same key and body
 // with the comment it has, so sending it again exactly so never posts it twice, whatever became of the first try. `after`: the finding
-// the key counts from; `reply`: the comment also replies to it.
-export type Sent = { ref: string; workspace: string; note?: string; after?: string; reply?: true; key: string };
+// the key counts from; `reply`: the comment also replies to it; `of`: a digest of the text it was made for, as an older plugin replaces a
+// record's report and keeps what it does not know.
+export type Sent = { ref: string; workspace: string; note?: string; after?: string; reply?: true; key: string; of: string };
 // An earlier turn's answer still to be posted, as a comment of its own. `refused`: why Kata refused it for good, while its lead is still
 // to be told.
 export type Entry = { text: string; sent?: Sent; refused?: string };
@@ -140,6 +142,8 @@ export interface DelegateRecord {
 	earlier?: Entry[];
 	// This run answered in a turn whose report has since given way: it did work, though its current report may be none.
 	answered?: true;
+	// A pi child's answers that Kata took, as digests of their texts: its lead may still hold an end file with one.
+	landed?: string[];
 	// Only read from a saved state: an earlier release kept the answers still to be posted as one text.
 	held?: string;
 	// The settle of its exit posted `report`: a run that goes on does not post it again.
@@ -181,13 +185,20 @@ export type SavedDelegate = Omit<DelegateRecord, "text">;
 export const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
 // A record with no assignment that exited with a report not posted yet (no `reportedOn`: Kata, or the lead's plan parent, was not available when it stopped): the report waits in the record, which a later bind posts.
-export const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" | "earlier" | "reportedOn" | "refused">): boolean => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || r.earlier);
+const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" | "earlier" | "reportedOn" | "refused">): boolean => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || owesPost(r));
+
+// An answer still to be sent. A refused one only waits for its lead to be told, which keeps no session for itself: it is told when that
+// session comes back while something else holds it, and goes with it when it is pruned.
+const owesPost = (r: Pick<DelegateRecord, "earlier">) => !!r.earlier?.some(e => !e.refused);
+// Whether a record still has something to write to Kata, finished or not.
+export const owesWork = (r: Pick<DelegateRecord, "state" | "exited" | "binding" | "report" | "earlier" | "reportedOn" | "refused">): boolean =>
+	owesPost(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 
 // What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
 	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
 	// `earlier`: answers still to be posted, on a record whose exit was taken back or whose post failed.
-	if (!FINAL.has(r.state)) return r.binding || r.reportedOn || r.earlier || r.itemDue || owesLine || unposted(r) ? [r] : [];
+	if (!FINAL.has(r.state)) return owesWork(r) || r.earlier || r.itemDue || owesLine ? [r] : [];
 	const { report: _report, sent: _sent, restore: _restore, error: _error, ...ended } = r;
 	return resumable(r) || owesLine || r.earlier ? [ended] : [];
 };

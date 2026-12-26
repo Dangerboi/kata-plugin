@@ -19,7 +19,7 @@ import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } fro
 import { registerKataCommand } from "../core/kata-command";
 import { guardCall } from "./guard-call";
 import { DESCRIPTION, TODO_WORDING } from "../core/wording";
-import { carriesReport, childEnd, createPiChild, endRecorded, type ChildEnd, type ChildParent } from "../core/pi-child";
+import { answerDealtWith, childEnd, createPiChild, endRecorded, refusedEnd, type ChildEnd, type ChildParent } from "../core/pi-child";
 import { isUnusable, NO_JOB } from "../core/kata-cli";
 import { debugTo, transcriptEnv, waitAtMost, type Platform } from "../core/platform";
 import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
@@ -27,7 +27,7 @@ import { hostSettings, INTERNAL_ENV, type HostId } from "../core/settings";
 import { PLUGIN_VERSION } from "../core/version";
 import { execKata, nodePlatform, processAlive, spawnEvents } from "../core/node-host";
 import { recordStore, spawnText } from "../core/delegates";
-import { describe, type StoredDelegate } from "../core/delegate-record";
+import { describe, type StoredDelegate, type Entry } from "../core/delegate-record";
 import { delegateKeys, isSessionAddress, lastText, textOf } from "../core/model";
 import { isRecord } from "../core/status";
 import { provenSegments, quote } from "../core/shell-lex";
@@ -72,13 +72,15 @@ type PiParent = ChildParent & { pid: number; ends?: string; provider?: string; m
 const agentDir = () => process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 // Where a child leaves an end Kata has not recorded, for its lead session.
 const endsDir = (leadSession: string) => path.join(agentDir(), "kata-ends", encodeURIComponent(leadSession));
-// Removes this child's older files in `dir` whose reports `record`, now settled, posted with its own: the lead would post them a second time.
-function dropCarried(dir: string, record: StoredDelegate, debug: (error: unknown) => void) {
+// Removes this child's older files in `dir` whose answers it has posted since, or hands to the lead as refused: the lead would post them a
+// second time. `current`, this run's file, goes only once its end is recorded.
+function dropCarried(current: string, record: StoredDelegate, refused: readonly Entry[], debug: (error: unknown) => void) {
 	try {
+		const dir = path.dirname(current);
 		for (const name of readdirSync(dir)) {
-			if (!name.startsWith(`${encodeURIComponent(record.id)}.`) || !name.endsWith(".json")) continue;
+			if (name === path.basename(current) || !name.startsWith(`${encodeURIComponent(record.id)}.`) || !name.endsWith(".json")) continue;
 			const { end }: ChildEnd = JSON.parse(readFileSync(path.join(dir, name), "utf8"));
-			if (end.report && carriesReport(record, end.report)) rmSync(path.join(dir, name), { force: true });
+			if (end.report && answerDealtWith(record, end.report, refused)) rmSync(path.join(dir, name), { force: true });
 		}
 	} catch (error) { debug(error); }
 }
@@ -664,6 +666,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const child = reloading ? undefined : childParent();
 		const end = randomUUID();
 		let file: string | undefined;
+		let refused: Entry[] = [];
 		if (child) {
 			ending = true;
 			const ended = current ?? (unjoined !== undefined && report ? piChild.unjoined(ctx, child) : undefined);
@@ -675,15 +678,22 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		// A reload continues the same session: the child reports what it has said and has not exited.
 		const settle = async () => {
 			if (reloading) { if (report) await core.delegates.apply({ type: "reported", id: record!.id, text: report }); }
-			else await core.delegates.exit(record!.id, { outcome: "ended", report, end });
+			else {
+				await core.delegates.exit(record!.id, { outcome: "ended", report, end });
+				if (file && endRecorded(record!, end)) refused = core.delegates.takeRefused(record!.id);
+			}
 		};
 		// pi goes on with both in this process, so neither ends the attention; a fork it cannot hand tasks to keeps it too.
 		if (event?.reason === "reload" || event?.reason === "fork") closing.keepAttention = kept => { keptAttention.value = kept; };
 		await core.session.shutdown(ctx, record ? { kind: "end", delegate: { settle } } : closing);
 		// Only whoever recorded this very end removes it; a child that never joined recorded nothing.
-		if (file && record && unjoined === undefined && endRecorded(record, end)) {
-			rmSync(file, { force: true });
-			dropCarried(path.dirname(file), record, debug);
+		if (file && record && unjoined === undefined) {
+			dropCarried(file, record, refused, debug);
+			if (endRecorded(record, end)) {
+				const reader = child!.ends ?? child!.sessionId;
+				if (refused.length) saveEnd(reader, refusedEnd(record, reader, refused, end));
+				else rmSync(file, { force: true });
+			}
 		}
 		if (!childParent() && !reloading && !shared) pruneEnds(ctx.sessionManager.getSessionId());
 	});

@@ -8,7 +8,7 @@ import { createSessionInbox, sessionName } from "./session-inbox";
 import { createLedger, LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import { createInboxSignals, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, type Delegates, type DelegateAssignment, type DelegateHost, type DelegateStore, type RunPlugin } from "./delegates";
-import { FINAL, type RawEnd, type StoredDelegate } from "./delegate-record";
+import { FINAL, type RawEnd, type StoredDelegate, owesWork } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
 import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, meetsMinimum, NO_JOB, outageKindOf, outageOf, lastingRefusal, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
@@ -507,7 +507,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
-		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), swept: mem.swept, verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], linkNotes: [...mem.linkNotes], native: savedNative(state.native), inboxName: mem.inboxName, moved: mem.moved,
+		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state) || owesWork(r)), lead: mem.lead.saved(), swept: mem.swept, verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], linkNotes: [...mem.linkNotes], native: savedNative(state.native), inboxName: mem.inboxName, moved: mem.moved,
 		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList), listed: kata.names().listed });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));

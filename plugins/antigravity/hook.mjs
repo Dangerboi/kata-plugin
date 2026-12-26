@@ -6909,11 +6909,13 @@ function createSessionInbox(e) {
 var FINAL = new Set(["handed-back", "settled", "recorded"]);
 var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
 var resumable = (r) => !!(r.ref && r.binding || r.reportedOn || r.blockedOn);
-var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || r.earlier);
+var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || owesPost(r));
+var owesPost = (r) => !!r.earlier?.some((e) => !e.refused);
+var owesWork = (r) => owesPost(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
-    return r.binding || r.reportedOn || r.earlier || r.itemDue || owesLine || unposted(r) ? [r] : [];
+    return owesWork(r) || r.earlier || r.itemDue || owesLine ? [r] : [];
   const { report: _report, sent: _sent, restore: _restore, error: _error, ...ended } = r;
   return resumable(r) || owesLine || r.earlier ? [ended] : [];
 };
@@ -8110,13 +8112,13 @@ function createDelegates(env) {
   const replyTarget = (r, ref) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
   async function commentReport(job, r, ref, cwd, note, replying = false, repeats = false, text = r.report, entry) {
     const holder = entry ?? (text === r.report ? r : undefined);
-    let sent = holder?.sent && sameRef(holder.sent.ref, ref) ? holder.sent : undefined;
+    let sent = holder?.sent && sameRef(holder.sent.ref, ref) && holder.sent.of === digest(text) ? holder.sent : undefined;
     if (!sent) {
       const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", text)}:`;
       const keyed = replying || repeats;
-      const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
+      const landed = keyed && !(holder === r && saysFailure(r)) && r.finding?.key?.startsWith(keyPrefix);
       const after = !keyed ? undefined : landed ? r.finding.after : replyTarget(r, ref);
-      sent = { ref, workspace: cwd, note, after, reply: replying || undefined, key: landed ? r.finding.key : `${keyPrefix}${after ?? ""}` };
+      sent = { ref, workspace: cwd, note, after, reply: replying || undefined, key: landed ? r.finding.key : `${keyPrefix}${after ?? ""}`, of: digest(text) };
       if (holder) {
         holder.sent = sent;
         save(job, r);
@@ -8133,6 +8135,10 @@ ${text}`;
     } catch (error) {
       if (!isKataCode(error, "idempotency_mismatch"))
         throw error;
+    }
+    if (r.parent) {
+      (r.landed ??= []).push(digest(text));
+      save(job, r);
     }
     if (dropEntries(r, (e) => e.sent?.key === key))
       save(job, r);
@@ -8166,6 +8172,7 @@ ${text}`;
   }
   const failedReport = (reason) => `Failed: ${reason}`;
   const saysFailure = (r) => !!r.failure && r.report === failedReport(r.failure.reason);
+  const lastWord = (r, mine) => mine.filter((c) => ownComment(c, r.teammate) || c.uid === r.finding?.uid).at(-1);
   async function postReport(job, r, ref, cwd, shown, outcome, post = true) {
     const comments = shown.comments ?? [];
     const mine = comments.filter((c) => c.teammate === r.teammate && !!r.teammate);
@@ -8176,7 +8183,7 @@ ${text}`;
     if (post && r.report && (saysFailure(r) || !commented && (r.followUp || !own)))
       return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : own ? "it failed" : "it left no comment of its own", r.followUp));
     if ((!r.followUp || commented) && !shown.comments_truncated)
-      noteFinding(job, r, ref, outcome, shown, mine.at(-1));
+      noteFinding(job, r, ref, outcome, shown, lastWord(r, mine));
   }
   async function reportOn(job, r, ref, cwd, note, finding, replying = false, repeats = false) {
     if (!r.report)
@@ -8275,7 +8282,7 @@ ${text}`;
       env.workflow?.closed(r);
       const tell = unanswered || saysFailure(r) && answer(r) && r.state === "assigned" && (kept(r) || !!r.followUp);
       if (tell)
-        await reportOn(job, r, ref, cwd, "after a follow-up", exited);
+        await reportOn(job, r, ref, cwd, "after a follow-up", exited, false, true);
       if (holding(r, issue))
         await returnExited(job, r, ref, cwd, issue);
       if (r.state !== "assigned") {
@@ -8283,7 +8290,7 @@ ${text}`;
           await reportOn(job, r, ref, cwd, "its assignment failed", exited);
       } else if (kept(r) || r.followUp) {
         if (!tell && !shown.comments_truncated)
-          noteFinding(job, r, ref, exited, shown, mine.at(-1));
+          noteFinding(job, r, ref, exited, shown, lastWord(r, mine));
       } else
         await postReport(job, r, ref, cwd, shown, exited);
       return settled();
@@ -8494,27 +8501,34 @@ ${text}`;
     return true;
   }
   async function postLost(job, r, report) {
-    const at = (await placesOf(job, r))?.[0];
-    if (!at)
-      return false;
-    const before = r.report;
-    r.report = report;
-    r.sent = undefined;
-    try {
-      await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
-    } catch (error) {
-      if (!isKataCode(error, "issue_not_found")) {
-        if (r.sent) {
-          giveWay(r);
-          save(job, r);
-        }
-        throw error;
-      }
-      env.debug(error);
-    } finally {
-      r.report = before;
+    let entry = r.earlier?.find((e) => e.text === report);
+    if (!entry) {
+      const at = (await placesOf(job, r))?.[0];
+      if (!at)
+        return false;
+      const before = r.report;
+      r.report = report;
       r.sent = undefined;
+      try {
+        await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
+      } catch (error) {
+        if (isKataCode(error, "issue_not_found"))
+          env.debug(error);
+        else {
+          if (!r.sent)
+            throw error;
+          (r.earlier ??= []).push(entry = { text: report, sent: r.sent, ...lastingRefusal(error) ? { refused: oneLine(reasonOf(error)) } : {} });
+          save(job, r);
+          if (!entry.refused)
+            throw error;
+        }
+      } finally {
+        r.report = before;
+        r.sent = undefined;
+      }
     }
+    if (entry)
+      await postEntry(job, r, entry);
     clearExit(r);
     judgeExit(r, "ended");
     save(job, r);
@@ -8526,10 +8540,10 @@ ${text}`;
     let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
     if (into) {
       keepLines(into);
-      const { end, runNo, endedRun, earlier } = into;
+      const { end, runNo, endedRun, earlier, landed } = into;
       for (const key of Object.keys(into))
         delete into[key];
-      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, { runNo, endedRun });
+      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, { runNo, endedRun });
       spawnOf.delete(r);
     }
     if (reserved?.shares)
@@ -8577,6 +8591,7 @@ ${text}`;
     r.report = undefined;
     r.sent = undefined;
     r.posted = undefined;
+    r.reportSynthetic = undefined;
   };
   const answer = (r) => !!r.report?.trim() && !r.reportSynthetic && !r.lostExit && !r.posted;
   const keepReport = (r) => {
@@ -8719,7 +8734,6 @@ ${text}`;
         r.answered = true;
     }
     clearReport(r);
-    r.reportSynthetic = undefined;
   }
   function note(job, event, r) {
     switch (event.type) {
@@ -9054,6 +9068,12 @@ ${text}`;
       }, within);
     },
     holdReport: hold,
+    takeRefused(delegate) {
+      const r = resolve(delegate), refused = r?.earlier?.filter((e) => e.refused) ?? [];
+      if (r && dropEntries(r, (e) => !!e.refused))
+        save(NO_JOB, r);
+      return refused;
+    },
     resume(id, text, within = NO_JOB) {
       const r = env.store.get(id);
       if (!r)
@@ -9230,7 +9250,7 @@ ${text}`;
     itemsOwed: () => unfinished().some((r) => !!r.itemDue),
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
-    owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.earlier || unposted(r)),
+    owes: () => env.store.records().some(owesWork),
     reportsOnParent(id, report, failed) {
       const r = env.store.get(id);
       if (!r || FINAL.has(r.state) || r.refused || hasItem(r))
@@ -9245,6 +9265,12 @@ ${text}`;
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true, endedRun: r.runNo ?? 0 } : {} });
       const known = new Set(records.map((r) => r.id));
       const extra = new Map(ends.flatMap((end) => end.record && !known.has(end.id) ? [[end.id, end.record]] : []));
+      if (ends.some((end) => end.recorded))
+        for (const r of records) {
+          const held = env.store.get(r.id), more = r.earlier?.filter((e) => e.refused && !held?.earlier?.some((h) => h.text === e.text));
+          if (held && more?.length)
+            held.earlier = [...held.earlier ?? [], ...more];
+        }
       const lost = [...records, ...extra.values()].filter((r) => !env.store.get(r.id)).map(upgraded);
       if (lost.length)
         env.began();
@@ -9253,7 +9279,7 @@ ${text}`;
           env.store.put(back(r));
       const replays = ends.filter((end) => {
         const r = env.store.get(end.id) ?? lost.find((r) => r.id === end.id);
-        const unrecorded = !!r && r.end !== end.end;
+        const unrecorded = !end.recorded && !!r && r.end !== end.end;
         if (!unrecorded)
           end.done?.();
         return unrecorded;
@@ -11041,7 +11067,7 @@ function decodeSnapshot(snapshot) {
   };
 }
 function owes(snapshot) {
-  return !!(snapshot?.retries?.length || snapshot?.pendingCloses?.length || snapshot?.delegates?.some((d) => !FINAL.has(d.state)));
+  return !!(snapshot?.retries?.length || snapshot?.pendingCloses?.length || snapshot?.delegates?.some((d) => !FINAL.has(d.state) || owesWork(d)));
 }
 var withEntry = (entries, customType, data) => [...entries.filter((entry) => entry.customType !== customType), { type: "custom", customType, data: structuredClone(data) }];
 var finishedEntry = (namespace, id) => `${entryName(namespace, "finished")}.${id}`;
@@ -14233,7 +14259,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     planned: mem.planned,
     teammate: state.leadTeammate,
     settlement: settlement.snapshot(),
-    delegates: records.filter((r) => !FINAL.has(r.state)),
+    delegates: records.filter((r) => !FINAL.has(r.state) || owesWork(r)),
     lead: mem.lead.saved(),
     swept: mem.swept,
     verdicts: mem.verdictCursor,

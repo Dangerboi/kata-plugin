@@ -7,11 +7,11 @@ import { findingLines, settled, todoText } from "./delegates-findings-helpers";
 import { strandedAttention } from "../../core/delegate-text";
 import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
-import { carriesReport } from "../../core/pi-child";
+import { owes } from "../../core/saved-state";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
-const { kata, show, run, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack, resume, reportsOf, heldByAnotherDelegate, sessionParents, withSnapshot } = delegatesFixture();
+const { kata, show, run, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack, resume, reportsOf, heldByAnotherDelegate, sessionParents, withSnapshot, latestSnapshot } = delegatesFixture();
 
 for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
@@ -768,7 +768,7 @@ test("a report with a NUL is known again as the one its record holds", async () 
   const a = lead(); await a.plan([text, "Lead step"]);
   await a.delegates.apply(a.started("nul", text));
   await a.delegates.apply({ type: "reported", id: "nul", text: "before\0after" });
-  expect(carriesReport(a.store.get("nul")!, "before\0after")).toBe(true);
+  expect((a.store.get("nul") as any).report).toBe("beforeafter");
 });
 
 test("a follow-up takes up an item whose merge wait somebody cleared by hand", async () => {
@@ -1381,8 +1381,7 @@ test("an answer refused in the same words a second time is told a second time", 
   fault.refuse = args => args[0] === "comment" ? REFUSAL : undefined;
   for (let time = 0; time < 2; time++) {
     a.delegates.holdReport("ayin", "The same words.");
-    await a.core.session.settle(a.ctx);
-    expect((await a.view()).text).toContain("The same words.");
+    expect(`${(await a.view()).text}\n${(await a.view()).text}`).toContain("The same words.");
   }
 });
 
@@ -1392,21 +1391,22 @@ test("a refused answer of a session that was left is sent once and kept until th
   a.store.put({ id: "pe", sessionId: "pe", leadSessionId: "a-left-session", leadTeammate: LEAD, teammate: "mate-pe", state: "settled", exited: "completed", ref, binding: { parent, workspace: a.ctx.cwd }, text: "", earlier: [{ text: "Left words." }] } as any);
   let tries = 0;
   fault.refuse = args => args[0] === "comment" ? (tries++, REFUSAL) : undefined;
-  await a.core.session.settle(a.ctx);
+  await a.view();
   const told = (await a.view()).text;
   expect(tries).toBe(1);
   expect(told).not.toContain("Left words.");
   expect((a.store.get("pe") as any).earlier).toMatchObject([{ text: "Left words." }]);
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
 });
 
 test("a refused plan parent is no refusal of the answer waiting for it", async () => {
   const a = lead(); await a.view();
   a.store.put({ id: "tsadi", sessionId: "tsadi", leadSessionId: a.id, leadTeammate: LEAD, teammate: "mate-tsadi", state: "settled", exited: "completed", text: "", earlier: [{ text: "Waiting words." }] } as any);
   fault.refuse = args => args[0] === "create" ? REFUSAL : undefined;
-  await a.core.session.settle(a.ctx);
+  await a.view();
   fault.refuse = undefined;
   expect((a.store.get("tsadi") as any).earlier).toEqual([{ text: "Waiting words." }]);
-  await a.core.session.settle(a.ctx);
+  await a.view();
   const [parent] = await sessionParents("omp", a.id, true);
   expect(await reported(parent.qualified_id)).toEqual(["Waiting words."]);
 });
@@ -1550,6 +1550,97 @@ test("a short answer held after a longer one that contains its words is posted t
   const ref = await childRef(parent, "Build the gimel widget");
   await worked(a, "gimel", "Build the gimel widget", "First pass.");
   for (const text of ["Done. Tests pass.", "Done."]) a.delegates.holdReport("gimel", text);
-  await a.core.session.settle(a.ctx);
+  await a.view();
   expect((await reported(ref)).slice(-2)).toEqual(["Done. Tests pass.", "Done."]);
+});
+
+test("a finished record with an answer still to be sent keeps its session owed", async () => {
+  const a = lead(); await a.plan(["Build the lamed widget", "Lead step"]);
+  await worked(a, "lamed", "Build the lamed widget", "First pass.");
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
+  a.delegates.holdReport("lamed", "Owed words.");
+  fault.failing = args => args[0] === "comment";
+  await a.view();
+  expect((a.delegates as unknown as Delegates).owes()).toBe(true);
+  expect(owes(latestSnapshot(a.entries))).toBe(true);
+  fault.failing = undefined;
+  await a.view();
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
+  expect(owes(latestSnapshot(a.entries))).toBe(false);
+});
+
+test("the same failure after a close, twice over a reopen, is two comments", async () => {
+  const text = "Build the mem widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "mem2", text, "First pass.");
+  for (let time = 0; time < 2; time++) {
+    if (time) await kata(["reopen", ref, "--json"]);
+    await a.delegates.apply(a.started("mem2", text));
+    await a.delegates.used("mem2");
+    await closeByDelegate(ref, "mate-mem2");
+    await a.delegates.exit("mem2", { outcome: "failed", reason: OVERLOADED });
+  }
+  expect((await reported(ref)).filter(body => body === FAILED)).toHaveLength(2);
+});
+
+test("a lost run's answer is kept once through failed tries, and told once when Kata refuses it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the nun widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the nun widget");
+  a.store.put({ id: "nun2", sessionId: "nun2", leadSessionId: a.id, leadTeammate: LEAD, teammate: "mate-nun2", state: "settled", exited: "aborted", lostExit: true, ref, binding: { parent, workspace: a.ctx.cwd }, text: "" } as any);
+  fault.failing = args => args[0] === "comment";
+  for (let time = 0; time < 2; time++) await expectRejection(a.delegates.lateReport("nun2", "Lost words.", undefined, true), /permission denied/);
+  expect((a.store.get("nun2") as any).earlier).toHaveLength(1);
+  fault.failing = undefined;
+  fault.refuse = args => args[0] === "comment" ? REFUSAL : undefined;
+  expect(await a.delegates.lateReport("nun2", "Lost words.", undefined, true)).toBe(true);
+  expect((a.store.get("nun2") as any).earlier).toBeUndefined();
+  expect((await a.view()).text.match(/Lost words\./g)).toHaveLength(1);
+});
+
+test("a settle retried after an earlier answer landed still names the subagent's own comment as its finding", async () => {
+  const text = "Build the kaf widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("kaf2", text));
+  await a.delegates.used("kaf2");
+  await ownNote(ref, "mate-kaf2");
+  const own = (await show(ref)).comments.at(-1).uid;
+  a.delegates.holdReport("kaf2", "Earlier words.");
+  fault.failing = args => args[0] === "label";
+  await a.delegates.exit("kaf2", { outcome: "completed", report: "Answer." });
+  fault.failing = undefined;
+  await a.view();
+  expect((a.store.get("kaf2") as any).finding.uid).toBe(own);
+});
+
+test("a failure is posted on the closed issue after a host-worded stop was taken back", async () => {
+  const text = "Build the samekh2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "stale", text, "First pass.");
+  await a.delegates.apply(a.started("stale", text));
+  await a.delegates.used("stale");
+  fault.unreachable = () => true;
+  await a.delegates.exit("stale", { outcome: "aborted", report: "Failed: aborted", synthetic: true });
+  await a.delegates.woken("stale");
+  fault.unreachable = undefined;
+  await a.delegates.used("stale");
+  await closeByDelegate(ref, "mate-stale");
+  await a.delegates.exit("stale", { outcome: "failed", reason: OVERLOADED });
+  expect(await reported(ref)).toContain(FAILED);
+});
+
+test("a report a plugin that knows no `sent` replaced is posted under a key of its own", async () => {
+  const text = "Build the ayin2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("older", text));
+  await a.delegates.used("older");
+  fault.rewrite = (args, out) => args[0] === "comment" ? { code: 1, stdout: "", stderr: "timed out" } : out;
+  await a.delegates.exit("older", { outcome: "completed", report: "Old words." });
+  fault.rewrite = undefined;
+  (a.store.get("older") as any).report = "New words.";
+  await a.view();
+  expect(await reported(ref)).toEqual(["Old words.", "New words."]);
 });

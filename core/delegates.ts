@@ -1,4 +1,4 @@
-import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type Entry, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
+import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, owesWork, type StoredDelegate, type Entry, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
@@ -383,9 +383,11 @@ export interface Delegates {
 	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record as an entry, posted as a comment of its own ahead of the next report, with no exit for the run that goes on.
 	holdReport(delegate: string | StoredDelegate, text: string, within?: Job): void;
 	// A report of an earlier run of an agent. Which of holding and posting it gets is decided behind the settle of the record's exit: a record still unfinished holds it (see `holdReport`), a finished one posts it
-	// where that record's reports go (its issue, the parent its reports went on, or else the lead's plan parent, which an untracked record then keeps as where its reports go), once; one Kata refuses for good is not sent again, and the lead is told. Resolves false when there is no such place yet (the plan has no parent), true once held or posted; rejects when the post fails, and the record then still holds it.
+	// where that record's reports go (its issue, the parent its reports went on, or else the lead's plan parent, which an untracked record then keeps as where its reports go), once; one Kata refuses for good is not sent again, and the lead is told. Resolves false when there is no such place yet (the plan has no parent), true once held or posted; rejects when the post fails, and the host keeps it and tries again (a run judged lost also keeps it on the record).
 	// `own`: the report is the finished run's own; on a run judged lost it is posted as that run's end would post it, and the record ends with it.
 	lateReport(delegate: string | StoredDelegate, text: string, within?: Job, own?: boolean): Promise<boolean>;
+	// The answers Kata refused for good in a process that cannot tell their lead: taken off the record for the host to hand to the lead.
+	takeRefused(delegate: string | StoredDelegate): Entry[];
 	// A known agent runs again as the delegate its record saved: on what that holds, or anew when it holds nothing.
 	resume(id: string, text: string, within?: Job): Promise<void>;
 	// This lead's agents, by teammate, with the name a message calls each.
@@ -462,11 +464,8 @@ const oneLine = (text: string) => { const line = text.replace(/\s+/g, " ").trim(
 const CUT_NOTE = `\n\n(cut at ${REPORT_LIMIT} characters)`;
 // Where a report enters a record, so every later comparison is between texts without the NUL bytes Kata takes none of.
 const cut = (report: string) => { const text = sendable(report); return text.length > REPORT_LIMIT ? `${clip(text, REPORT_LIMIT)}${CUT_NOTE}` : text; };
-// Whether `posted`, a record's report, holds `report`, an earlier run's: whole, or as the start of it up to the cut.
-export function carries(posted: string, report: string): boolean {
-	const text = sendable(report).trim(), at = posted.indexOf(CUT_NOTE);
-	return posted.includes(text) || at > 0 && text.startsWith(posted.slice(0, at));
-}
+// What `landed` holds of a report as a host has it.
+export const answerId = (report: string) => digest(cut(report.trim()));
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
 // qualified or not as the delegate's ref is. Not `commentHandle`: that keeps what follows the last colon, this strips only a leading `c:`.
 const findingHandle = (ref: string, handle: string) => `${ref}:${handle.replace(/^c:/, "")}`;
@@ -1308,14 +1307,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// record or on `entry`, an earlier turn's answer, and is saved before the call: a later try sends the same comment again.
 	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false, repeats = false, text = r.report!, entry?: Entry): Promise<Posted> {
 		const holder = entry ?? (text === r.report ? r : undefined);
-		let sent = holder?.sent && sameRef(holder.sent.ref, ref) ? holder.sent : undefined;
+		let sent = holder?.sent && sameRef(holder.sent.ref, ref) && holder.sent.of === digest(text) ? holder.sent : undefined;
 		if (!sent) {
 			const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", text)}:`;
 			// `repeats`: not a reply, but keyed by the finding before it like one, so the same words said again after another answer are a comment of their own.
 			const keyed = replying || repeats;
-			const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
+			// A failure's reason with no `sent` is a new run's, not a retry: two runs that fail in the same words are two comments.
+			const landed = keyed && !(holder === r && saysFailure(r)) && r.finding?.key?.startsWith(keyPrefix);
 			const after = !keyed ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
-			sent = { ref, workspace: cwd, note, after, reply: replying || undefined, key: landed ? r.finding!.key! : `${keyPrefix}${after ?? ""}` };
+			sent = { ref, workspace: cwd, note, after, reply: replying || undefined, key: landed ? r.finding!.key! : `${keyPrefix}${after ?? ""}`, of: digest(text) };
 			if (holder) { holder.sent = sent; save(job, r); }
 		}
 		const { key, after, reply } = sent;
@@ -1328,6 +1328,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Kata already holds a comment under this key with another body: a first post cut short by a host that exited mid-write. It
 		// stays what was posted; refusing every retry would leave the record owed for good.
 		} catch (error) { if (!isKataCode(error, "idempotency_mismatch")) throw error; }
+		if (r.parent) { (r.landed ??= []).push(digest(text)); save(job, r); }
 		// The report gave way while this post was out: its entry has nothing left to do.
 		if (dropEntries(r, e => e.sent?.key === key)) save(job, r);
 		if (!posted) return { uid: undefined, key, after: undefined };
@@ -1356,6 +1357,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// Whether the record's report is the plugin's wording of why the run failed.
 	const saysFailure = (r: DelegateRecord) => !!r.failure && r.report === failedReport(r.failure.reason);
 
+	// The delegate's newest word on its issue: a comment of its own, or the finding already kept. An earlier turn's answer the plugin
+	// posted later is not newer news.
+	const lastWord = (r: DelegateRecord, mine: NonNullable<KataShow["comments"]>) => mine.filter(c => ownComment(c, r.teammate) || c.uid === r.finding?.uid).at(-1);
+
 	// `post` off: the record's report is a later turn's, so this one only settles whether a comment of its own stands as its record.
 	async function postReport(job: Job, r: DelegateRecord, ref: string, cwd: string, shown: KataShow, outcome: DelegateOutcome, post = true) {
 		const comments = shown.comments ?? [];
@@ -1369,7 +1374,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A failed run's reason is posted also beside its own comment, which was written before it failed.
 		if (post && r.report && (saysFailure(r) || !commented && (r.followUp || !own))) return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : own ? "it failed" : "it left no comment of its own", r.followUp));
 		// Its own comment stands as its record: the newest of its comments, read from what is in hand.
-		if ((!r.followUp || commented) && !shown.comments_truncated) noteFinding(job, r, ref, outcome, shown, mine.at(-1));
+		if ((!r.followUp || commented) && !shown.comments_truncated) noteFinding(job, r, ref, outcome, shown, lastWord(r, mine));
 	}
 
 	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome, replying = false, repeats = false) {
@@ -1473,12 +1478,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			env.workflow?.closed(r);
 			// A failure after the close is posted as well: no comment of the delegate's can hold it.
 			const tell = unanswered || (saysFailure(r) && answer(r) && r.state === "assigned" && (kept(r) || !!r.followUp));
-			if (tell) await reportOn(job, r, ref, cwd, "after a follow-up", exited);
+			if (tell) await reportOn(job, r, ref, cwd, "after a follow-up", exited, false, true); // the same words after another answer are a comment of their own
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it
 			// included: its own comment stands as its finding.
 			if (r.state !== "assigned") { if (answer(r)) await reportOn(job, r, ref, cwd, "its assignment failed", exited); }
-			else if (kept(r) || r.followUp) { if (!tell && !shown.comments_truncated) noteFinding(job, r, ref, exited, shown, mine.at(-1)); }
+			else if (kept(r) || r.followUp) { if (!tell && !shown.comments_truncated) noteFinding(job, r, ref, exited, shown, lastWord(r, mine)); }
 			else await postReport(job, r, ref, cwd, shown, exited);
 			return settled();
 		}
@@ -1679,16 +1684,26 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// The report of a run judged lost, on its finished record, posted as that run's end would post it. False with nowhere to put it yet.
 	async function postLost(job: Job, r: DelegateRecord, report: string): Promise<boolean> {
-		const at = (await placesOf(job, r))?.[0];
-		if (!at) return false;
-		const before = r.report;
-		r.report = report; r.sent = undefined;
-		try { await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended"); }
-		catch (error) {
-			// An issue that is gone takes no comment, as for any report. A post that was tried is kept as it was sent.
-			if (!isKataCode(error, "issue_not_found")) { if (r.sent) { giveWay(r); save(job, r); } throw error; }
-			env.debug(error);
-		} finally { r.report = before; r.sent = undefined; }
+		// An earlier try that failed left it as an entry, which goes on from there.
+		let entry = r.earlier?.find(e => e.text === report);
+		if (!entry) {
+			const at = (await placesOf(job, r))?.[0];
+			if (!at) return false;
+			const before = r.report;
+			r.report = report; r.sent = undefined;
+			try { await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended"); }
+			catch (error) {
+				// An issue that is gone takes no comment, as for any report. A post that was tried is kept as it was sent.
+				if (isKataCode(error, "issue_not_found")) env.debug(error);
+				else {
+					if (!r.sent) throw error;
+					(r.earlier ??= []).push(entry = { text: report, sent: r.sent, ...(lastingRefusal(error) ? { refused: oneLine(reasonOf(error)) } : {}) });
+					save(job, r);
+					if (!entry.refused) throw error;
+				}
+			} finally { r.report = before; r.sent = undefined; }
+		}
+		if (entry) await postEntry(job, r, entry);
 		clearExit(r); judgeExit(r, "ended"); save(job, r);
 		return true;
 	}
@@ -1702,9 +1717,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}) };
 		if (into) {
 			keepLines(into);
-			const { end, runNo, endedRun, earlier } = into;
+			const { end, runNo, endedRun, earlier, landed } = into;
 			for (const key of Object.keys(into)) delete (into as unknown as Record<string, unknown>)[key];
-			r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, { runNo, endedRun });
+			r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, { runNo, endedRun });
 			spawnOf.delete(r);
 		}
 		if (reserved?.shares) env.workflow!.share(r, reserved.shares, reserved.title ?? "");
@@ -1740,7 +1755,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// Whether the run's report goes on an item of its own: a failed assignment that never bound has none.
 	const hasItem = (r: DelegateRecord) => r.state === "failed" ? !!r.binding : r.state !== "untracked" && !!refOf(r);
 	const clearExit = (r: DelegateRecord) => { r.exited = undefined; r.waiting = undefined; r.failure = undefined; r.queuedExit = undefined; r.lostExit = undefined; };
-	const clearReport = (r: DelegateRecord) => { r.report = undefined; r.sent = undefined; r.posted = undefined; };
+	const clearReport = (r: DelegateRecord) => { r.report = undefined; r.sent = undefined; r.posted = undefined; r.reportSynthetic = undefined; };
 	// A report that is the agent's own words and no settle has posted.
 	const answer = (r: DelegateRecord) => !!r.report?.trim() && !r.reportSynthetic && !r.lostExit && !r.posted;
 	// A run that goes on takes back an exit not yet settled. A report the settle did not post becomes an entry of the record (`earlier`), so the run that goes on neither posts it early nor overwrites it.
@@ -1881,7 +1896,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r.reportSynthetic && !r.lostExit) r.answered = true;
 		}
 		clearReport(r);
-		r.reportSynthetic = undefined;
 	}
 
 	function note(job: Job, event: Numbered<Exclude<DelegateEvent | NextUse, Started>>, r: DelegateRecord | undefined): DelegateRecord | undefined {
@@ -2122,6 +2136,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}, within);
 		},
 		holdReport: hold,
+		takeRefused(delegate) {
+			const r = resolve(delegate), refused = r?.earlier?.filter(e => e.refused) ?? [];
+			if (r && dropEntries(r, e => !!e.refused)) save(NO_JOB, r);
+			return refused;
+		},
 		resume(id, text, within = NO_JOB) {
 			const r = env.store.get(id);
 			if (!r) return Promise.resolve();
@@ -2266,7 +2285,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		itemsOwed: () => unfinished().some(r => !!r.itemDue),
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
-		owes: () => unfinished().some(r => r.binding || r.reportedOn || r.earlier || unposted(r)),
+		owes: () => env.store.records().some(owesWork),
 		reportsOnParent(id, report, failed) {
 			const r = env.store.get(id);
 			if (!r || FINAL.has(r.state) || r.refused || hasItem(r)) return false;
@@ -2280,6 +2299,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...(!live?.has(r.id) && r.exited === undefined ? { lostExit: true as const, endedRun: r.runNo ?? 0 } : {}) });
 			const known = new Set(records.map(r => r.id));
 			const extra = new Map(ends.flatMap(end => end.record && !known.has(end.id) ? [[end.id, end.record] as const] : []));
+			// A child's notice of answers refused in its process, for a record the lead already holds.
+			if (ends.some(end => end.recorded)) for (const r of records) {
+				const held = env.store.get(r.id), more = r.earlier?.filter(e => e.refused && !held?.earlier?.some(h => h.text === e.text));
+				if (held && more?.length) held.earlier = [...held.earlier ?? [], ...more];
+			}
 			const lost = [...records, ...extra.values()].filter(r => !env.store.get(r.id)).map(upgraded);
 			if (lost.length) env.began();
 			// Put back without a save of their own: the lead's next save writes what its entries do not already hold.
@@ -2287,7 +2311,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const replays = ends.filter(end => {
 				// A record the lead already holds is an earlier run's, when its end differs.
 				const r = env.store.get(end.id) ?? lost.find(r => r.id === end.id);
-				const unrecorded = !!r && r.end !== end.end;
+				const unrecorded = !end.recorded && !!r && r.end !== end.end;
 				if (!unrecorded) end.done?.();
 				return unrecorded;
 			});

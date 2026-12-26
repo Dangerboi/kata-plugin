@@ -657,7 +657,7 @@ test("several held reports on a finished record are each a comment of their own,
   await a.delegates.apply({ type: "ranTool", id: "rho" });
   await a.delegates.apply({ type: "exited", id: "rho", outcome: "completed" });
   for (const text of ["The first held answer.", "The second held answer."]) a.delegates.holdReport("rho", text);
-  await a.core.session.settle(a.ctx);
+  await a.view();
   expect((await reportsOf(ref)).map(c => c.body.slice(c.body.indexOf("\n\n") + 2))).toEqual(["The first held answer.", "The second held answer."]);
   expect(a.store.get("rho")?.earlier).toBeUndefined();
 });

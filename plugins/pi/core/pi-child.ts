@@ -1,12 +1,12 @@
 // Generated from core/pi-child.ts; edit there.
-import { carries, teammateFor, TEAMMATE } from "./delegates";
+import { answerId, teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, refusedOf, type Reservation } from "./spawn-match";
-import { carried, FINAL, type DelegateRecord, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
+import { carried, FINAL, type DelegateRecord, type Entry, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable } from "./kata-cli";
 import { archiveId } from "./settings";
 import type { ChildLead, KataCore } from "./core-api";
-import { clip, slug, type Binding } from "./model";
+import { clip, digest, slug, type Binding } from "./model";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	sessionName?: string;
@@ -34,8 +34,14 @@ export const childEnd = (record: StoredDelegate, report: string | undefined, end
 };
 // Whether the record is settled with that very end.
 export const endRecorded = (record: StoredDelegate, end: string) => { const r = record as DelegateRecord; return FINAL.has(r.state) && r.end === end; };
-// Whether the report the record settled with holds `report`, an earlier run's.
-export const carriesReport = (record: StoredDelegate, report: string) => carries((record as DelegateRecord).report ?? "", report);
+// Whether `report`, an end's, is no longer the lead's to post: Kata took it, or refused it and `refused` carries it to the lead.
+export const answerDealtWith = (record: StoredDelegate, report: string, refused: readonly Entry[] = []) => {
+	const id = answerId(report);
+	return !!(record as DelegateRecord).landed?.includes(id) || refused.some(e => digest(e.text) === id);
+};
+// What tells the lead of the answers Kata refused in the child's process: the child's record with them, under the session that reads it.
+export const refusedEnd = (record: StoredDelegate, leadSessionId: string, refused: Entry[], end: string): ChildEnd =>
+	({ record: { ...carried(record), leadSessionId, earlier: refused }, end: { id: record.id, end, outcome: "ended", recorded: true } });
 
 interface PiChildDeps {
 	namespace: string;

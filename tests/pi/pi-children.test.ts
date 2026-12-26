@@ -1649,6 +1649,36 @@ test("a child continued before the lead reads its first end has that report post
   expect((await show(task)).comments.filter((c: any) => c.body.includes("First run words."))).toHaveLength(1);
 });
 
+test("an earlier answer Kata refuses in the child's process is told to the lead, which does not post it", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement refused fixture", "Lead step"]);
+  const marker = process.env.KATA_PI_PARENT!;
+  let failing = false;
+  asChild(marker);
+  const first = await host({ before: () => failing ? daemonUnavailable() : undefined });
+  await first.event("session_start", { reason: "startup" });
+  await first.event("before_agent_start", { prompt: "Complete Implement refused fixture", systemPromptOptions: { sections: {} } });
+  const { ref: task } = delegateRecord(first);
+  said(first, "Refused run words.");
+  failing = true;
+  await first.event("session_shutdown", { reason: "quit" });
+  leaveChild();
+  asChild(marker);
+  const refuse = (args: string[]) => args[0] === "comment" && args.some(a => a.includes("Refused run words.")) ? { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "this body is refused" } }) } : undefined;
+  const next = await host({ sid: first.sid, entries: first.entries, before: refuse });
+  await next.event("session_start", { reason: "resume" });
+  await next.event("before_agent_start", { prompt: "Carry on", systemPromptOptions: { sections: {} } });
+  said(next, "Second run words.");
+  await next.event("session_shutdown", { reason: "quit" });
+  leaveChild();
+  await leadReads(parent);
+  const told = [await parent.call({ op: "view" }), await parent.call({ op: "view" })].map(r => r.content[0].text).join("\n");
+  expect(told).toContain("this body is refused");
+  expect(told).toContain("Refused run words.");
+  expect(readdirSync(endsFolder(parent.sid))).toHaveLength(0);
+  expect((await show(task)).comments.filter((c: any) => c.body.includes("Refused run words."))).toHaveLength(0);
+});
+
 test("a child that reloads and quits while Kata is away still leaves its end", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement reloaded fixture", "Lead step"]);
