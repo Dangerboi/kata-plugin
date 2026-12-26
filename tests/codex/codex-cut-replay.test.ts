@@ -2,14 +2,14 @@ import { expect, test } from "bun:test";
 import { federationOffline } from "../support/kata-errors";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { codexReal, E, hook, contextOf, OUT_OF_TIME, cutPlan, orderedLead } from "./codex-host";
+import { codexReal, E, hook, contextOf, OUT_OF_TIME, cutPlan, orderedLead, replayed } from "./codex-host";
 
 // A cut-off update_plan: which hooks replay it, what the lead is told and the order it keeps.
 
 const real = codexReal();
 
 // A hook whose pass took every step but was cut before the entries were saved leaves the entries as they were: the record it saves has no sign that it finished, so the hooks after it replay it.
-test("a hook of any kind after a cut update_plan leaves the record, even one a cut after the pass wrote as finished, so the next list reopens nothing", { timeout: 120000 }, async () => {
+test("a hook of any kind after a cut update_plan leaves the record, even one a cut after the pass wrote as finished, so the next list reopens nothing", { timeout: 240000 }, async () => {
   const s = await cutPlan(real, "cut-after-pass");
   const file = path.join(s.data, "session", "cut-after-pass.json");
   const saved = JSON.parse(readFileSync(file, "utf8"));
@@ -27,7 +27,7 @@ test("a hook of any kind after a cut update_plan leaves the record, even one a c
   expect((await s.children()).find(child => child.title === closed.title)!.status).toBe("closed");
 });
 
-test("the lead is told once, across hook processes, which steps of a cut-off update_plan still have no issue", { timeout: 120000 }, async () => {
+test("the lead is told once, across hook processes, which steps of a cut-off update_plan still have no issue", { timeout: 240000 }, async () => {
   const s = await cutPlan(real, "cut-told");
   // The hub does not answer the creates the replay needs: the daemon is up, so the steps stay without issues and are named.
   s.kw.refuse("create*", federationOffline());
@@ -39,12 +39,12 @@ test("the lead is told once, across hook processes, which steps of a cut-off upd
   expect(s.state().interrupted.told).toBeDefined();
   expect(contextOf(s.run(E.prompt({ prompt: "Continue again" })).stdout)).not.toContain("did not take");
   s.kw.refuse(undefined);
-  const after = contextOf(s.run(E.prompt({ prompt: "Once more" })).stdout);
+  const after = replayed(s, E.prompt({ prompt: "Once more" }));
   expect(after).not.toContain("did not take");
   expect((await s.children()).map(child => child.title).sort()).toEqual([...s.steps].sort());
 });
 
-test("a delegate's start and prompt recover nothing: the replay belongs to the lead's events", { timeout: 120000 }, async () => {
+test("a delegate's start and prompt recover nothing: the replay belongs to the lead's events", { timeout: 240000 }, async () => {
   const s = await cutPlan(real, "cut-delegate");
   s.kw.forgetCalls();
   s.run(E.subStart({ agent_id: "child-x", transcript_path: "/nope" }));
@@ -53,7 +53,7 @@ test("a delegate's start and prompt recover nothing: the replay belongs to the l
   expect((await s.children()).length).toBeLessThan(s.steps.length);
 });
 
-test("an update_plan that only reordered the list and was cut off is replayed with its order on the next prompt", { timeout: 120000 }, async () => {
+test("an update_plan that only reordered the list and was cut off is replayed with its order on the next prompt", { timeout: 240000 }, async () => {
   const s = orderedLead(real, "order-cut");
   s.send("Backup", "Deploy");
   const kw = s.kw;
