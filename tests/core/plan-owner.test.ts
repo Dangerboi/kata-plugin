@@ -153,16 +153,29 @@ for (const chosen of ["other-mate", undefined]) test(`a step a running session b
   expect({ teammate, session }).toEqual({ teammate: undefined, session: a.id });
 });
 
+test("a finished step that waits on a merge stays its session's, also when somebody added to the wait's message", async () => {
+  const a = lead();
+  const ref = await childRef(await a.plan(["First", "Parked"]), "Parked");
+  for (const [key, value] of [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.pr_url", "https://github.com/o/r/pull/7"], ["work.attention_msg", "Waiting on merge of https://github.com/o/r/pull/7 and on the release notes"]] as const)
+    await kata(["meta", "set", ref, key, value, "--json"]);
+  process.env.KATA_TEAMMATE = "other-mate";
+  const b = lead();
+  await b.core.todo.apply(b.ctx, "init", { items: [`${ref}: check it`] });
+  expect((await b.core.todo.apply(b.ctx, "start", { task: `${ref}: check it` })).failed).toBeTruthy();
+  expect((await show(ref)).issue.metadata.teammate).toBeUndefined();
+});
+
 // `completed`: finished without a start, then opened again.
-for (const status of ["pending", "completed"]) test(`a ticket item may take another plan's step that nobody started and that is marked ${status}, also under the same KATA_TEAMMATE`, async () => {
+for (const status of ["pending", "completed"]) for (const teammate of [LEAD, "other-mate"]) test(`a ticket item of ${teammate} may take another plan's step that nobody started and that is marked ${status}`, async () => {
   const a = lead();
   const ref = await childRef(await a.plan(["First", "Not started"]), "Not started");
   await kata(["meta", "set", ref, "todo.status", status, "--json"]);
+  if (teammate !== LEAD) process.env.KATA_TEAMMATE = teammate;
   const b = lead();
   await b.core.todo.apply(b.ctx, "init", { items: [`${ref}: check it`] });
   const started = await b.core.todo.apply(b.ctx, "start", { task: `${ref}: check it` });
   expect(started.failed, started.text).toBeFalsy();
-  expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
+  expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
 });
 
 test("another actor cannot start a step an ended session left", async () => {
