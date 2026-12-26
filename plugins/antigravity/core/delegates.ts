@@ -2342,7 +2342,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					// An exit the record holds is an earlier run's: it is taken back, or a finished record woken, as for the run that ended.
 					exitRun.delete(r);
 					if (FINAL.has(r.state) || r.exited) await wake(job, startedOf(r, ""), r, ended);
-					if (end.report) note(job, { type: "reported", id: r.id, text: end.report }, r);
+					if (end.report) note(job, { type: "reported", id: r.id, text: end.report, end: end.end }, r);
 					note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end, runNo: ended }, r);
 					end.done?.();
 					if (!live?.has(r.id)) return;

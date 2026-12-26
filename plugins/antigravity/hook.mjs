@@ -9315,7 +9315,7 @@ ${text}`;
           if (FINAL.has(r.state) || r.exited)
             await wake(job, startedOf(r, ""), r, ended);
           if (end.report)
-            note(job, { type: "reported", id: r.id, text: end.report }, r);
+            note(job, { type: "reported", id: r.id, text: end.report, end: end.end }, r);
           note(job, { type: "exited", id: r.id, outcome: end.outcome, reason: end.reason, end: end.end, runNo: ended }, r);
           end.done?.();
           if (!live?.has(r.id))

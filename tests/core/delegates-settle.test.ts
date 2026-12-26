@@ -1670,3 +1670,22 @@ test("a report whose reply a closed issue refused is not noted as taken", async 
   fault.refuse = undefined;
   expect((a.store.get("resh2") as any).landed).toEqual(["end-1"]);
 });
+
+test("an answer the lead recorded from an end file is told once when a notice brings it again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau2 widget", "Lead step"]);
+  await a.delegates.apply(a.started("tau2", "Build the tau2 widget", { parent, workspace: a.ctx.cwd }));
+  await a.delegates.used("tau2");
+  const record = structuredClone(a.store.get("tau2")) as any;
+  fault.failing = args => args[0] === "comment";
+  a.delegates.restore([record], NO_JOB, undefined, [{ id: "tau2", end: "end-1", outcome: "completed", report: "Replayed words.", record }]);
+  await a.view();
+  await a.delegates.woken("tau2");
+  a.delegates.restore([{ ...record, earlier: [{ text: "Replayed words.", refused: "this body is refused", end: "end-1" }] }], NO_JOB, undefined, [{ id: "tau2", end: "end-2", outcome: "ended", recorded: true }]);
+  await a.view();
+  expect((a.store.get("tau2") as any).earlier).toHaveLength(1);
+  fault.failing = undefined;
+  fault.refuse = args => args[0] === "comment" && args.some(arg => arg.includes("Replayed words.")) ? REFUSAL : undefined;
+  await a.delegates.exit("tau2", { outcome: "completed", report: "Next words." });
+  const told = `${(await a.view()).text}\n${(await a.view()).text}`;
+  expect(told.split("Replayed words.")).toHaveLength(2);
+});

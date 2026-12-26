@@ -31,6 +31,9 @@ export type ChildEnd = { record: SavedDelegate; end: RawEnd };
 export const childEnd = (record: StoredDelegate, report: string | undefined, end: string): ChildEnd => {
 	return { record: carried(record), end: { id: record.id, end, outcome: "ended", ...(report ? { report } : {}) } };
 };
+// The id of the end whose answer the record still holds unsettled: a child that quits again with no prompt is at that same end. None when
+// the text has no id of its own (a reload reported it), as a file of the record's `end` may hold another.
+export const unsettledEnd = (record: StoredDelegate) => { const r = record as DelegateRecord; return r.exited && !FINAL.has(r.state) ? r.reportEnd ?? (r.report ? undefined : r.end) : undefined; };
 // Whether the record is settled with that very end.
 export const endRecorded = (record: StoredDelegate, end: string) => { const r = record as DelegateRecord; return FINAL.has(r.state) && r.end === end; };
 // Whether the answer of the run that ended as `end` is no longer the lead's to post from its file: `refused` carries it to the lead, or

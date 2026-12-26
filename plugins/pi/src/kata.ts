@@ -19,7 +19,7 @@ import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } fro
 import { registerKataCommand } from "../core/kata-command";
 import { guardCall } from "./guard-call";
 import { DESCRIPTION, TODO_WORDING } from "../core/wording";
-import { childEnd, createPiChild, endDealtWith, endRecorded, refusedEnd, type ChildEnd, type ChildParent } from "../core/pi-child";
+import { childEnd, createPiChild, endDealtWith, endRecorded, refusedEnd, unsettledEnd, type ChildEnd, type ChildParent } from "../core/pi-child";
 import { isUnusable, NO_JOB } from "../core/kata-cli";
 import { debugTo, transcriptEnv, waitAtMost, type Platform } from "../core/platform";
 import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
@@ -665,7 +665,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const report = lastText(assistant.map(e => e.message.content));
 		// The end is on disk before anything asks Kata. A child that never joined is not joined now: the lead places its report.
 		const child = reloading ? undefined : childParent();
-		const end = randomUUID();
+		// With no prompt here, this is the unsettled end again: under its id the file is replaced, not doubled.
+		const end = (child && !ran && current && unsettledEnd(current)) || randomUUID();
 		let file: string | undefined;
 		if (child) {
 			ending = true;
@@ -686,8 +687,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		// Only whoever recorded this very end removes it; a child that never joined recorded nothing.
 		if (file && record && unjoined === undefined) {
 			const recorded = endRecorded(record, end), reader = child!.ends ?? child!.sessionId;
-			// Read after the shutdown's wait, so a shutdown that ran into its limit loses none. The notice is written first, then the files
-			// go, then the record gives the entries up: a process that ends in between tells the lead twice, never not at all.
+			// Read after the shutdown's wait; with the end not recorded by then, nothing is handed over and the refusals stay on the child.
+			// The notice is written first, then the files go, then the record gives the entries up: a process that ends in between tells the lead twice, never not at all.
 			core.delegates.takeRefused(record.id, refused => {
 				const owed = recorded ? refused : [];
 				const stored = !owed.length || !!saveEnd(reader, refusedEnd(record, reader, owed, end));
