@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T19:57:46Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-26T17:40:41Z" }
 ---
 
 # Limits
@@ -98,12 +98,13 @@ The limits above that name no host apply to the Codex plugin too. These are its 
 The limits above that name no host apply to the dsh plugin too. These are its own; how the plugin behaves is in the [dsh reference](../reference/dsh.md), and why it is native and does not go through dsh's hook bridges is in [#144](https://github.com/Dangerboi/kata-plugin/issues/144).
 
 - **Forks on dsh — host API.** dsh names no source for a session forked today, so a fork starts with a plan of its own. A resume keeps the session's plan.
-- **A rewound session starts with an empty plan — gap.** A session that takes its source's place after a rewind (dsh's opt-in rewind bundle) does not take over the source's plan: its next `todo_write` makes a new parent, and the source's open items stay open. No released dsh 0.3 candidate up to 0.3.0-rc.4 makes such sessions.
+- **A rewound session starts with an empty plan — by design.** Only dsh 0.3.0-alpha.1 makes sessions that take their source's place after a rewind, with the opt-in bundle `@deepseek-ai/dsh-client-ui-rewind`, which the next release removed. Such a session does not take over the source's plan: its next `todo_write` makes a new parent, and the source's open items stay open.
 - **Todo profile validation — host API.** Kata writes before dsh validates the native list, and the plugin cannot read profile settings. Keep `allowParallelInProgress: true`; with `false`, Kata can keep issues for multiple in-progress items that dsh rejects.
 - **Attention harness — Kata CLI.** The plugin uses the `pi` attention target because Kata has no dsh target. **Upstream ask:** add a `dsh` agent-hook target to Kata.
 - **Refusal instead of rewrite — host API.** dsh freezes a tool call's arguments before a plugin sees them, so a subagent's Kata command cannot be rewritten to carry its teammate: it is refused with the exact command to run, which passes unchanged. **Upstream ask:** let a `tools/pre-execute` listener replace arguments.
 - **Shell authentication — host API.** dsh removes `KATA_AUTH_TOKEN` from the model’s shell, so when Kata requires a token the gate’s `kata close` and a subagent’s retry fail authentication. **Upstream asks:** dsh passes `KATA_*` to the shell, or Kata supplies a token source outside the scrubbed names.
 - **The model's `kata` commands under the default sandbox — host API / Kata CLI.** dsh's default `workspace-write` preset runs the model's shell in another PID namespace, and Kata refuses to start a daemon for a store another namespace's daemon owns, so `kata close` and a subagent's `kata comment` fail there. The plugin's own calls are unaffected. Run dsh with `--permission-mode danger-full-access`; see the [reference](../reference/dsh.md#the-models-kata-commands-under-the-sandbox).
+- **The persistent shell's folder — host API.** `dsh-tool-bash-persistent` keeps one shell per agent and does not say which folder it is in. After an earlier `cd`, or after dsh moved the session, its call is judged before it runs in the folder dsh has the session in: a commit message with a Kata ref can be refused for a repository elsewhere (`git -C <absolute path>` names the real one), a subagent's Kata command is given the workspace and project of that folder, and a relative path can be read in the wrong folder. A bare id in the lead's `kata claim` or `kata close` is looked up in the folder the shell was opened in, which is the wrong one after an earlier `cd`, after the plugin loaded again beside a shell that dsh had moved away from, or when another plugin's `tools/execute` listener answers a call in the tool's place, or throws; a qualified ref counts anywhere.
 - **External subagents are never bound — host API.** A `subagent` run from an external provider (`local: false`: ACP, Codex, Claude Code) runs its tools outside dsh's pipeline, so the plugin cannot give it its teammate or see its tool calls. It runs untracked.
 - **`workflow` children are untracked — by design.** The plugin reserves and binds only the `subagent` tool's calls. The children dsh's `workflow` tool starts are never bound to a plan item.
 - **The bind wait — by design.** A subagent's first step waits up to the core's wait for a delegate's assignment (24 s) for its binding; a step that runs before its binding lands carries no assignment, and a binding that lands later reaches the child at its next step.

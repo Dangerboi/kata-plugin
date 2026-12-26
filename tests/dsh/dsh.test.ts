@@ -273,6 +273,168 @@ test("a bash result reads its exit code from value, as dsh reports a failed comm
 	expect(shellOutcome({ isError: false, value: { kind: "background" } })).toEqual({ failed: true, exitCode: null });
 });
 
+test("a persistent shell's result reads its exit code from the last line of its text only", () => {
+	const outcome = (value: string) => shellOutcome({ isError: false, value });
+	const printed = "[Command finished with exit code 0]";
+	expect(outcome(printed)).toEqual({ failed: false, exitCode: 0 });
+	expect(outcome("boom\n[Command finished with exit code 2]")).toEqual({ failed: true, exitCode: 2 });
+	// The command printed the line itself, then failed, or ran out of time.
+	expect(outcome(`${printed}\n[Command finished with exit code 1]`)).toEqual({ failed: true, exitCode: 1 });
+	expect(outcome(`Your command timed out after 300 seconds or experienced an OOM error. Below is partial output:\n${printed}\n[Command timed out or OOM]\nThe persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.`)).toEqual({ failed: true, exitCode: null });
+});
+
+// `dsh-tool-bash-persistent`'s result for a command that finished: a string, which names no folder.
+const persistentRan = (output: string, exitCode = 0) => {
+	const value = `${output ? `${output}\n` : ""}[Command finished with exit code ${exitCode}]`;
+	return { value, text: value };
+};
+// Its result for a command that ran out of time, after which the next call opens a new shell.
+const persistentTimedOut = () => {
+	const value = "Your command timed out after 300 seconds or experienced an OOM error. Below is partial output:\n[Command timed out or OOM]\nThe persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.";
+	return { value, text: value };
+};
+
+test("a claim of a qualified ref in the persistent shell makes it the plan parent", async () => {
+	const ref = `${PROJECT}#${await store.issue("Claimed in the persistent shell")}`;
+	const { host, id } = await startLead({ liveInbox: false });
+	const claim = `kata claim ${ref} --agent`;
+	await host.callTool(id, "bash", { command: claim }, async () => persistentRan((await sh(claim)).stdout));
+	await host.callTool(id, "todo_write", todos(["Step under the claim", "pending"]));
+	expect((await show(ref)).children).toHaveLength(1);
+});
+
+// What happens to a lead's persistent shell before it claims, and the folder the claim is then read in: the session's first one, or the one dsh moved it to.
+for (const [form, before, shellIn] of [
+	["opened after dsh moved the session", [], "moved"],
+	["opened before dsh moved the session", ["run"], "first"],
+	["opened by a call the session moved under while it waited for approval", ["approved"], "moved"],
+	["opened again after a timeout that followed the move", ["run", "move", "timeout"], "moved"],
+	["opened again after a call aborted while it ran", ["run", "move", "aborted"], "moved"],
+	["opened again after a call that failed", ["run", "move", "failed"], "moved"],
+	["opened by a command the session moved under while it ran", ["run while moving"], "first"],
+	["beside a subagent's own shell", ["run", "move", "subagent timeout"], "first"],
+	["opened again after another listener threw", ["run", "move", "thrown"], "moved"],
+	["opened again after dsh loaded the tool again", ["run", "move", "reloaded"], "moved"],
+	["kept across a call to a hidden tool", ["run", "move", "hidden"], "first"],
+	["kept across a refused call", ["run", "move", "refused"], "first"],
+	["kept across a call cancelled before it ran", ["run", "move", "cancelled"], "first"],
+	["kept across a call cancelled as dsh dispatched it", ["run", "move", "cancelled at dispatch"], "first"],
+	["kept across an empty command", ["run", "move", "empty"], "first"],
+	["of a session that ended and resumed", ["run", "move", "ended"], "moved"],
+] as const) test(`a bare claim in a persistent shell ${form} is looked up in that shell's folder`, async () => {
+	const project = `dshshell${shellIn}${unique()}`;
+	const elsewhere = mkdtempSync(path.join(store.scratch, "elsewhere-"));
+	await kata(["init", "--project", project, "--json"], elsewhere);
+	const folder = shellIn === "moved" ? elsewhere : cwd;
+	const short = (await kata(["create", `Claimed by its short id, shell ${form}`, "--json"], folder)).issue.short_id;
+	await kata(["claim", short, "--json"], folder);
+	const { host, id } = await startLead({ liveInbox: false });
+	const run = (body = () => persistentRan(""), cancel?: AbortController) => host.callTool(id, "bash", { command: "true" }, body, { cancel });
+	for (const step of before) {
+		if (step === "move") host.moveTo(id, elsewhere);
+		else if (step === "run") await run();
+		else if (step === "run while moving") await run(() => { host.moveTo(id, elsewhere); return persistentRan(""); });
+		else if (step === "subagent timeout") {
+			const { childId } = await host.spawnSubagent(id, { prompt: "Look around.", description: "Look around" });
+			await host.callTool(childId!, "bash", { command: "true" }, persistentTimedOut);
+		}
+		else if (step === "thrown") {
+			let armed = true;
+			host.ctx.on("tools/execute", async (_exec: unknown, next: () => unknown) => {
+				if (!armed) return next();
+				armed = false;
+				await next();
+				throw new Error("another listener timed out");
+			});
+			await run(persistentTimedOut);
+			expect(host.errors.splice(0)).toEqual([new Error("another listener timed out")]);
+		}
+		else if (step === "hidden") { host.hideTool("bash"); await run(); host.hideTool("bash", false); }
+		else if (step === "reloaded") host.reloadTool("bash");
+		else if (step === "timeout") await run(persistentTimedOut);
+		else if (step === "aborted") { const cancel = new AbortController(); await run(() => { cancel.abort(); return persistentRan(""); }, cancel); }
+		else if (step === "cancelled") { const cancel = new AbortController(); cancel.abort(); await run(undefined, cancel); }
+		else if (step === "cancelled at dispatch") {
+			const cancel = new AbortController();
+			// Registered after the plugin's own listener, so it runs between that one and the tool.
+			host.ctx.on("tools/execute", (_exec: unknown, next: () => unknown) => { cancel.abort(); return next(); });
+			await run(undefined, cancel);
+		}
+		else if (step === "failed") await host.callTool(id, "bash", { command: "true" }, () => ({ error: "persistent bash send failed" }));
+		else if (step === "empty") await host.callTool(id, "bash", { command: " " }, () => ({ error: "invalid arguments: command must be a non-empty string", info: { name: "ToolArgsError", code: "INVALID_ARGS" } }));
+		else if (step === "refused") { host.setPreDecision("deny"); await run(); host.setPreDecision("allow"); }
+		else if (step === "ended") { host.dispose(id); await host.createLead(id, "resume"); }
+		else {
+			host.setPreDecision("ask");
+			const approval = host.holdApproval();
+			const first = run();
+			await approval.reached;
+			host.moveTo(id, elsewhere);
+			approval.release();
+			await first;
+			host.setPreDecision("allow");
+		}
+	}
+	host.moveTo(id, elsewhere);
+	await host.callTool(id, "bash", { command: `kata claim ${short} --agent` }, () => persistentRan(""));
+	await host.callTool(id, "todo_write", todos(["Step after the claim", "pending"]));
+	expect((await show(`${shellIn === "moved" ? project : PROJECT}#${short}`)).children).toHaveLength(1);
+});
+
+test("a failed kata claim in the persistent shell binds nothing", async () => {
+	const ref = `${PROJECT}#${await store.issue("Refused in the persistent shell")}`;
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "bash", { command: `kata claim ${ref} --agent` }, () => persistentRan("kata: already claimed", 4));
+	await host.callTool(id, "todo_write", todos(["Step without a claim", "pending"]));
+	expect((await show(ref)).children ?? []).toHaveLength(0);
+});
+
+test("a test run in the persistent shell is recorded without a folder, so a close may cite it with the one a cd left", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Tested in the shell", "pending"], ["Stays open", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	await host.callTool(id, "bash", { command: "bun test ./other.test.ts" });
+	await host.callTool(id, "bash", { command: "cd /tmp" }, () => persistentRan(""));
+	await host.callTool(id, "bash", { command: "bun test ./a.test.ts" }, () => persistentRan("1 pass"));
+	const closing = `kata close ${ref} --done --message ${quote(MESSAGE)} --test ${quote("cd /tmp && bun test ./a.test.ts")} --json`;
+	await host.callTool(id, "bash", { command: closing }, async () => ({ value: { kind: "foreground", exitCode: 0, cwd }, text: (await sh(closing)).stdout }));
+	expect((await show(ref)).issue.status).toBe("closed");
+	expect((await host.callTool(id, "todo_write", todos(["Tested in the shell", "completed"], ["Stays open", "pending"]))).text).not.toContain("saw no such");
+});
+
+test("when the folder dsh moved the session to is gone, a commit's message file is read from the first folder", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Commit after the folder went", "pending"]));
+	writeFileSync(path.join(cwd, "message.txt"), `work on ${qref((await planOf(id)).children[0])}\n`);
+	host.moveTo(id, path.join(path.dirname(cwd), "gone"));
+	expect((await host.callTool(id, "bash", { command: "git commit -F message.txt" })).denied).toBeTruthy();
+});
+
+test("when the folder dsh moved a subagent to is gone, its Kata command is routed for the first folder", async () => {
+	// The gone folder lies in another project's, so a command judged from it would be routed there.
+	const other = mkdtempSync(path.join(store.scratch, "gone-parent-"));
+	await kata(["init", "--project", "dshgoneparent", "--json"], other);
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Look around after the folder went", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Look around after the folder went".', description: "Look around after the folder went", name: "stranded" });
+	await host.step(childId!);
+	const wanted = async () => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create" })).denied?.split("\n").at(-1);
+	const home = await wanted();
+	expect(home).toContain("--project 'dshtest'");
+	host.moveTo(childId!, path.join(other, "gone"));
+	expect(await wanted()).toBe(home);
+});
+
+test("when the folder dsh moved the session to is gone, a relative workdir is read from the first folder", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Folder gone", "pending"]));
+	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	const outside = mkdtempSync(path.join(path.dirname(cwd), "outside-"));
+	// Read from the gone folder, the workdir would land inside the guarded first folder.
+	host.moveTo(id, path.join(cwd, "gone"));
+	expect((await host.callTool(id, "bash", { command, workdir: path.relative(cwd, outside) })).denied).toBeUndefined();
+});
+
 test("a claim the plan keeps its parent against is told with the claim's own result, once, and not again with the next todo result", async () => {
 	const other = `${PROJECT}#${await store.issue("Late claim")}`;
 	const { host, id } = await startLead({ liveInbox: false });

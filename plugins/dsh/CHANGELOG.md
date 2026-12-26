@@ -30,6 +30,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - The line about a plan parent nobody owns names the `kata claim` that makes it yours.
 - A `bash` call on this machine is judged in the folder it runs in: its `workdir`, or the folder dsh moved the session to. This holds for a commit, a `kata claim`, a subagent's Kata command, and a test run: a close that cites one with another folder (`cd <folder> && …`) is told so. Under a parent the plugin made, a call whose `workdir` is in another Kata project's folder now brings the line that says so, once per project.
 - The refusal of Kata refs in files and commit messages also covers the folder dsh moved the session to.
+- With dsh's persistent shell (`dsh-tool-bash-persistent`), a `kata claim`, `kata close` or test run that succeeds counts: every call of that shell was taken as failed. A bare id there is looked up in the folder the shell was opened in.
 
 ## [0.8.0] - 2026-12-24
 
