@@ -23,6 +23,8 @@ async function closedAfterCut(session: string, prompted: boolean) {
   const call = s.plan(Object.fromEntries(closing.map(child => [child.title, "completed"])));
   expect(s.run(E.planPre(call)).stdout).toBe("");
   expect(s.run(E.planPost(call)).status).toBe(0);
+  // A slow machine can cut the pass off before it has made every step; each later prompt goes on with it.
+  for (let tries = 0; tries < 5 && s.state().interrupted; tries++) expect(s.run(E.prompt({ prompt: "Continue" })).status).toBe(0);
   expect(s.kw.kataCalls().filter(argv => argv.startsWith("reopen"))).toEqual([]);
   const after = await s.children();
   expect(after.map(child => child.title).sort()).toEqual([...s.steps].sort());

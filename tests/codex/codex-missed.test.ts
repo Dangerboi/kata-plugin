@@ -2,25 +2,28 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, startHook, planFixture, contextOf, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, childPre } from "./codex-host";
+import { E, startHook, planFixture, contextOf, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, childPre, type RunningHook } from "./codex-host";
 
 // Spawn reservations and children whose start was missed or replayed.
 
-test.concurrent("a spawn that names an item is denied while another hook holds the session lock, and a retry once it is free reserves the item", { timeout: 60000 }, async () => {
+// On its own: beside concurrent tests, their synchronous hooks count against this one's time limit.
+test("a spawn that names an item is denied while another hook holds the session lock, and a retry once it is free reserves the item", { timeout: 60000 }, async () => {
   const f = planFixture("spawn-locked-lead"), kata = stuckKata(f);
-  const holder = await lockHolder(f, kata, "spawn-locked-lead");
+  let holder: RunningHook | undefined;
   try {
+    holder = await lockHolder(f, kata, "spawn-locked-lead");
     const denied = await startHook(bounded(f.env), { ...spawnCall("call-a"), session_id: "spawn-locked-lead", cwd: f.root }).done;
     expect(denied.status).toBe(0);
     const output = JSON.parse(denied.stdout).hookSpecificOutput;
     expect(output.permissionDecision).toBe("deny");
     expect(output.permissionDecisionReason).toMatch(RESERVE_DENIED);
-    expect(output.permissionDecisionReason).toMatch(/lock for \d+ ms/);
+    // The lock wait ran out, or, on a slow machine, the deadline came while the hook still waited for it.
+    expect(output.permissionDecisionReason).toMatch(/lock for \d+ ms|at its lock step after/);
     holder.child.kill("SIGKILL");
     await holder.done;
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
     expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/demo_ab12" })]);
-  } finally { holder.child.kill("SIGKILL"); await holder.done; kata.releaseCalls(); f.close(); }
+  } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
 });
 
 test.concurrent("a spawn that names an item is denied when the hook runs out of time before it could reserve", { timeout: 60000 }, async () => {

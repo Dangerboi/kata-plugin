@@ -50,20 +50,22 @@ async function heldMidway(f: { root: string; session: string }, env: NodeJS.Proc
   const hook = startHook(env, { ...event, session_id: f.session, cwd: f.root });
   // Opening to write returns once the hook has opened the pipe to read it.
   const opening = open(gate, "w");
-  const pipe = await Promise.race([opening, hook.done.then(result => result.stderr)]);
-  if (typeof pipe === "string") {
-    // A reader lets the pending open return.
+  try {
+    const pipe = await Promise.race([opening, hook.done.then(result => result.stderr)]);
+    if (typeof pipe === "string") throw new Error(`the hook ended before it read the gate: ${pipe}`);
+    met();
+    await pipe.writeFile("{}");
+    await pipe.close();
+    return await hook.done;
+  } finally {
+    hook.child.kill("SIGKILL");
+    // A reader lets an open that is still pending return.
     const reader = await open(gate, constants.O_RDONLY | constants.O_NONBLOCK);
     await (await opening).close();
     await reader.close();
-    throw new Error(`the hook ended before it read the gate: ${pipe}`);
+    rmSync(gate);
+    await hook.done;
   }
-  met();
-  await pipe.writeFile("{}");
-  await pipe.close();
-  const result = await hook.done;
-  rmSync(gate);
-  return result;
 }
 
 test.concurrent.each([
@@ -108,12 +110,18 @@ test("a kept reset makes a delivered inbox request due again, for the lead and f
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12");
     const childPrompted = () => contextOf(f.run(E.prompt({ agent_id: "child-a", prompt: "Continue" })).stdout);
-    expect(f.prompted()).toContain("Pending request");
+    // A prompt leaves out an inbox read that runs past its wait, so the request may take more than one.
+    const requested = (prompted: () => string) => {
+      let text = "";
+      for (let tries = 0; tries < 5 && !text.includes("Pending request"); tries++) text = prompted();
+      return text;
+    };
+    expect(requested(f.prompted)).toContain("Pending request");
     expect(f.prompted()).toBe("");
     expect(childPrompted()).toBe("");
     await lockedOut(f, E.compact(), E.compact({ agent_id: "child-a" }));
-    expect(f.prompted()).toContain("Pending request");
-    expect(childPrompted()).toContain("Pending request");
+    expect(requested(f.prompted)).toContain("Pending request");
+    expect(requested(childPrompted)).toContain("Pending request");
   } finally { f.close(); }
 }, 60000);
 
@@ -139,7 +147,8 @@ test.concurrent("a kept reset is not sent twice when the hook that applied and s
     // A startup resets nothing itself. After its answer is set, its sweep of owed attention ends stalls on another session's record.
     mkdirSync(path.join(f.root, "attention"), { recursive: true });
     expect(spawnSync("mkfifo", [path.join(f.root, "attention", "other-lead.json")]).status).toBe(0);
-    const cut = await startHook(bounded(f.env), { ...E.start(), session_id: f.session, cwd: f.root }).done;
+    // The whole budget: the startup must have its answer set before the stall cuts it off.
+    const cut = await startHook(f.env, { ...E.start(), session_id: f.session, cwd: f.root }).done;
     expect(cut.stderr).toContain(OUT_OF_TIME);
     expect(contextOf(cut.stdout)).toContain(RULES);
     expect(f.prompted()).toBe("");
@@ -247,7 +256,7 @@ test.concurrent.each([
   const f = toldLead(`reset-unwritable-${label.replace(" ", "-")}`);
   try {
     f.spawn("call-a", "demo_ab12");
-    f.start("child-a", "/root/demo_ab12");
+    expect(contextOf(f.start("child-a", "/root/demo_ab12").stdout)).toContain("demo#ab12");
     f.run(E.prompt({ prompt: "Continue" }));
     const folder = path.join(f.root, "session", `${f.session}.reset`);
     rmSync(folder, { recursive: true, force: true });

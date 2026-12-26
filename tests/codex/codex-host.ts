@@ -394,13 +394,14 @@ export async function claimedTwice(real: Real, session: string, { wrapMs = 0, fi
   return { first, second, claim, plan, children, run, env, root, slowed };
 }
 
-// A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: each `kata create` runs, then holds its answer for 1.45 s, so the hook ends with some of
-// the steps made in Kata and the process that made the next one gone. `calls` are the Kata calls of every hook since.
+// A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: the second `kata create` of that hook runs, then holds its answer until the hook has
+// ended, so the hook ends with one new step recorded and the next made in Kata but not recorded, however fast the machine is. `calls` are the Kata calls of every hook since.
 export async function cutPlan(real: Real, session: string) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const kw = kataWrapper(real.scratch, { target: real.binary, name: `cut-${session}` });
   const delay = path.join(real.scratch, `delay-${session}`), afterScript = path.join(real.scratch, `after-${session}.sh`);
-  writeFileSync(afterScript, `#!/bin/sh\n"${kw.path}" "$@"\ncode=$?\n[ "$1" != create ] || [ ! -e "${delay}" ] || sleep 1.45\nexit $code\n`);
+  // The held call ends once the test removes `delay`, and by itself after 30 s.
+  writeFileSync(afterScript, `#!/bin/sh\n"${kw.path}" "$@"\ncode=$?\nif [ "$1" = create ] && [ -e "${delay}" ]; then\n  echo >> "${delay}"\n  n=0; while [ "$(wc -l < "${delay}")" -ge 2 ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done 2>/dev/null\nfi\nexit $code\n`);
   chmodSync(afterScript, 0o755);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: afterScript };
   const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
@@ -422,12 +423,10 @@ export async function cutPlan(real: Real, session: string) {
   writeFileSync(delay, "");
   const call = plan();
   run(E.planPre(call));
-  const cut = run(E.planPost(call), { KATA_CODEX_HOOK_BUDGET_MS: "4500" });
-  expect(cut.status).toBe(0);
-  rmSync(delay);
+  try { expect(run(E.planPost(call)).status).toBe(0); }
+  finally { rmSync(delay); }
   const landed = await children();
-  expect(landed.length).toBeGreaterThan(1);
-  expect(landed.length).toBeLessThan(steps.length);
+  expect(landed.map(child => child.title)).toEqual(steps.slice(0, 3));
   return { run, steps, plan, parent, children, landed, kw, root, data, state: () => JSON.parse(readFileSync(path.join(data, "session", `${session}.json`), "utf8")) };
 }
 
