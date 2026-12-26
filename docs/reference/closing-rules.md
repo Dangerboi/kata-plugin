@@ -33,7 +33,7 @@ An open item that somebody else holds, because another actor owns its issue or a
 
 **The stop reminder and ticket items.** An open item whose issue carries a person's question (a `work.attention: needs-human` neither the plugin nor Kata wrote) is left out of the reminder, on hosts with and without a blocked status, and a reminder with nothing else to list is not sent; `stuck` items stay, as do items flagged by a hand back, a PR wait of the same ticket, Kata's session end or its expiry sweep. A resumed session takes Kata's session-end flag off the tickets it still holds and plans. The reminder marks a ticket item `ticket action`: the agent finishes that action and leaves the ticket for its review. Sending a ticket item back to pending never claims: a ticket nobody owns, or whose claim expired, stays so. Dropping or removing a ticket item that was in progress keeps the ticket claimed and sets its `todo.status` to `pending`, and a list host's result says so.
 
-**Claims with a ttl** (`kata claim --ttl`, MCP `ttl_seconds`). The plugin removes the expiry of a claim it keeps for the session, and the claim's own result says so once; release the ticket with `kata unassign`.
+**Claims with a ttl** (`kata claim --ttl`, `kata next --claim --ttl`, MCP `ttl_seconds`). The plugin removes the expiry of a claim it keeps for the session, and the claim's own result says so once; release the ticket with `kata unassign`.
 
 A takeover checks the rest of the call (evidence, a `pr:` URL, a cited close) before it writes anything. `init` leaves out a task that waits on a PR merge without any check, whichever session holds it.
 

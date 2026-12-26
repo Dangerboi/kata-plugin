@@ -3975,6 +3975,7 @@ function shellOptions(words) {
 }
 var DRY_FLAGS = new Set(["--dry-run", "--dry"]);
 var flagOn = ({ options, value }, flag) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag));
+var claimsNext = (parsed) => parsed.args[0] === "next" && flagOn(parsed, "--claim");
 var isDryRun = (parsed) => [...DRY_FLAGS].some((flag) => flagOn(parsed, flag));
 var spansProjects = (parsed) => parsed.options.has("--project-id") || flagOn(parsed, "--all") && parsed.args[0] !== "wait" && !(parsed.args[0] === "cron" && parsed.args[1] === "export");
 var REF_AFTER = Object.fromEntries([
@@ -4223,7 +4224,8 @@ function kataShell({ basename, executable, vars, names }) {
   }
   function call(command, cwd) {
     const calls = commands(command, cwd).map((invocation) => {
-      const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
+      const parsed = shellOptions(invocation.words), [verb, first, second, third, fourth] = parsed.args;
+      const takesNext = claimsNext(parsed), kind = takesNext ? "claim" : verb;
       const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
       const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" : third === "work.attention_msg" ? "message" : undefined : undefined;
       const written = first === "unset" ? "" : fourth;
@@ -4235,7 +4237,8 @@ function kataShell({ basename, executable, vars, names }) {
         proven: invocation.proven,
         as: parsed.options.has("--as"),
         ...kind === "init" || kind === "projects" && (first === "create" || first === "rename" || first === "merge") ? { projects: true } : {},
-        target: kind === "claim" ? first : attention ? second : undefined,
+        ...takesNext ? { takesNext } : {},
+        target: verb === "claim" ? first : attention ? second : undefined,
         closes: kind === "close" && !isDryRun(parsed) ? first : undefined,
         reply: kind === "comment" ? parsed.value("--reply") : undefined,
         folder: folderOf(invocation, parsed, cwd),
@@ -4261,8 +4264,8 @@ function kataShell({ basename, executable, vars, names }) {
       const word = words[context.index].value, args = words.slice(context.index + 1);
       if (!isKata(word))
         return readerRuns(word, args, command);
-      const verb = shellOptions(args).args[0];
-      return verb === undefined || READ_VERBS.has(verb);
+      const parsed = shellOptions(args), verb = parsed.args[0];
+      return verb === undefined || READ_VERBS.has(verb) && !claimsNext(parsed);
     });
   }
   function variableCommand(command) {
@@ -13335,7 +13338,15 @@ var landed = (text, call, others, named) => {
   });
 };
 var printedClaim = (line) => /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
-var claimRow = (row) => row.changed !== undefined && String(row.event?.type ?? "issue.assigned").startsWith("issue.assign");
+var claimRow = (row) => row.changed !== undefined && row.held === undefined && String(row.event?.type ?? "issue.assigned").startsWith("issue.assign");
+var nextAnswers = (text, quoted) => text.split(`
+`).flatMap((row) => {
+  const line = row.trim(), printed = quoted ? null : /^OK next (?:issue=(\S+) (?:.* )?|found=false )changed=(?:true|false) held=(true|false)(?: assignment_expires_on=\S+)?$/.exec(line);
+  if (printed)
+    return [{ ref: printed[2] === "true" ? printed[1] : undefined }];
+  const json = jsonRow(line);
+  return typeof json?.held === "boolean" ? [{ ref: json.held ? jsonRef(json.issue) : undefined }] : [];
+});
 var claimLanded = (text, claim, others = []) => {
   const strict = CLAIM_ERROR.test(text);
   return landed(text, claim, others, (line) => {
@@ -17729,9 +17740,15 @@ ${planText}` : planText;
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
       persist(NO_JOB);
   };
+  function takeNext(calls, text, quoted) {
+    if (calls.filter((call) => call.takesNext).length !== 1)
+      return calls;
+    const answers = nextAnswers(text, quoted), ref = answers.length === 1 ? answers[0].ref : undefined;
+    return ref ? calls.map((call) => call.takesNext ? { ...call, target: ref } : call) : calls;
+  }
   function readClaimWords(calls, text, quoted, ctx) {
     const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
-    const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
+    const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as && !call.takesNext);
     const unread = claims.filter((call) => !readable(qualify(call.target, call.project)));
     if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text))
       return calls;
@@ -17800,31 +17817,33 @@ ${planText}` : planText;
     if (leadCore)
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
-    const shellCalls = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
+    const written = invocation ? shell.call(invocation.command, invocation.cwd).calls : [];
+    const quotes = (calls) => calls.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
+    const shellCalls = takeNext(written, textOf(event.content), quotes(written));
     if (shellCalls.some((call) => call.projects))
       kata.forgetProjects();
     const session = currentId;
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
       const refused = refusedClaim(text, exit);
-      const shellClaims = shellCalls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []);
+      const shellClaims = shellCalls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true, held: !!found.takesNext }] : []);
       const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
-      const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false }] : [];
+      const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false, held: false }] : [];
       await learnRefs([...shellClaims, ...mcpClaims].map((claim) => claim.ref), ctx.cwd, event.deadline);
       if (session !== currentId)
         return;
-      for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
+      for (const { ref, folder, shell: viaShell, held } of [...shellClaims, ...mcpClaims]) {
         if (hintedRef(ref)) {
           await hintedClaimVerdict(ref, folder, event.deadline, refused);
           continue;
         }
-        if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
+        if (viaShell && (held || exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text)) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
           mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
       }
       return;
     }
     const seen = [...shellCalls, ...mcpCalls(ctx, event).map(({ call }) => call)];
-    const quoted = seen.some((call) => call.kind === "show" || call.kind === "brief" || call.kind === "events");
+    const quoted = quotes(seen);
     await learnRefs(seen.flatMap((call) => {
       const target = call.kind === "close" ? call.closes : call.target;
       return target ? [qualify(target, call.project)] : [];
@@ -17885,14 +17904,14 @@ ${planText}` : planText;
       const ref = qualify(found.target, found.project);
       const isRef = isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
-      if (claiming && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
+      if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found && !c.call.takesNext)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
         if (hintedRef(ref))
           await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
         continue;
       }
       const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
       const key = pinning ? `${workspace}\x00${ref}` : ref;
-      const note = claiming && isRef && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
+      const note = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
       if (note)
         mem.claimNotes.set(key, note);
       const ttl = claiming && isRef && !!found.ttl;
@@ -17939,14 +17958,15 @@ ${planText}` : planText;
           if (!savedHinted)
             memory.unqualified.delete(key);
           const word = note?.word;
-          if (word !== undefined && (pinned ? await kata.show(job, pinned, workspace).then(async ({ issue }) => issue.owner !== await actor(job, workspace, pinned), (error) => {
+          if ((word !== undefined || found.takesNext) && (pinned ? await kata.show(job, pinned, workspace).then(async ({ issue }) => issue.owner !== await actor(job, workspace, pinned), (error) => {
             debug(error);
             return false;
           }) : !outageOf(pinError))) {
             if (memory.claimNotes.get(key) === note)
               memory.claimNotes.delete(key);
             touched.claimed.delete(placeholder);
-            tellUnread(word, ctx);
+            if (word !== undefined)
+              tellUnread(word, ctx);
             return;
           }
           if (!pinned) {

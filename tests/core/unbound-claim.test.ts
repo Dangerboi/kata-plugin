@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
 import { unique } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
-const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf, resume } = delegatesFixture();
+const { kata, run, cwd, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf, resume } = delegatesFixture();
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
@@ -465,4 +466,156 @@ test("a claim spelled with a spaced project name, seen before the list was read,
   const { text } = await a.view();
   expect(text).toContain(`Kata parent ${ref}`);
   expect(text).not.toContain("could not read");
+});
+
+// What Kata prints for `next --claim`, by output form.
+const NONE = "OK next found=false changed=false held=false\n";
+const nextLine = (ref: string, held: boolean, title = '"Two words"') => `OK next issue=${ref.split("#")[1]} priority=1 owner=lead-actor title=${title} changed=${held} held=${held}${held ? " assignment_expires_on=2099-01-01T00:00:00.000Z" : ""}\n`;
+for (const form of ["agent", "json"] as const) test(`next --claim that says held becomes the plan parent (${form})`, async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef(`Next held ${form}`);
+  await claim(ref);
+  const { uid, short_id } = (await show(ref)).issue;
+  const out = form === "agent" ? nextLine(ref, true) : `${JSON.stringify({ issue: { uid, short_id, qualified_id: ref }, changed: true, held: true })}\n`;
+  await claimResult(a, `kata next --claim --ttl 1h --${form}`, 0, out);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("next --claim that holds nothing binds nothing, whatever the title says", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Next not held");
+  await claim(ref);
+  const { uid, short_id } = (await show(ref)).issue;
+  for (const [command, out] of [
+    ["kata next --claim --ttl 1h --agent", nextLine(ref, false, '"changed=true held=true"')],
+    ["kata next --claim --ttl 1h --json", `${JSON.stringify({ issue: { uid, short_id, qualified_id: ref }, changed: false, held: false })}\n`],
+    ["kata next --claim --ttl 1h --agent", "OK next found=false changed=false held=false\n"],
+    ["kata next --agent", `OK next issue=${short_id} title=Next\n`],
+    ["kata next --claim --ttl 1h --as other --agent", nextLine(ref, true)],
+  ] as const) await claimResult(a, command, 0, out);
+  const { text } = await a.view();
+  expect(text).not.toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read which ticket");
+});
+
+test("next --claim binds without an exit code when its own line says held", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Next without an exit code");
+  await claim(ref);
+  await a.core.tools.result(a.ctx, { shell: { command: "kata next --claim --ttl 1h --agent" }, content: nextLine(ref, true), isError: false, details: { exitCode: null } } as never);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+const nextJson = async (ref: string) => { const { uid, short_id } = (await show(ref)).issue; return `${JSON.stringify({ issue: { uid, short_id, qualified_id: ref }, changed: false, held: true })}\n`; };
+
+test("next --claim binds beside other commands: a JSON answer after a show, and a repeat that changed nothing", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Beside a show");
+  await claim(ref);
+  await claimResult(a, `kata show ${ref} && kata next --claim --ttl 1h --json`, 0, `${ref} Beside a show\n${await nextJson(ref)}`);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("next --claim whose output does not name one held issue binds nothing", async () => {
+  const ref = await ticketRef("Held but unsaid");
+  await claim(ref);
+  const id = ref.split("#")[1];
+  for (const [command, out] of [
+    ["kata next --claim --ttl 1h", `○ ${id}  P1  Held but unsaid (me until 2099-01-01T00:00:00Z)\n`],
+    ["kata next --claim --ttl 1h --agent -q", `${id}\n`],
+    ["kata next --claim --ttl 1h --agent; kata next --claim --ttl 1h --agent", nextLine(ref, true) + nextLine(ref, true)],
+    [`kata show ${ref}; kata next --claim --ttl 1h --agent`, nextLine(ref, true)],
+    ["git log -5; kata next --claim --ttl 1h --agent", `    ${nextLine(ref, true)}${NONE}`],
+  ] as const) {
+    const a = lead(); await a.view();
+    await claimResult(a, command, 0, out);
+    expect((await a.view()).text, command).not.toContain(`Kata parent ${ref}`);
+  }
+});
+
+test("a copied answer for an issue this actor does not own binds nothing, in either form", async () => {
+  const ref = await ticketRef("Nobody's");
+  for (const [form, out] of [["--agent", nextLine(ref, true)], ["--json", await nextJson(ref)]] as const) {
+    const a = lead(); await a.view();
+    await claimResult(a, `cat old.log; kata next --claim --ttl 1h ${form} > new.log`, 0, out);
+    expect((await a.view()).text, form).not.toContain(`Kata parent ${ref}`);
+  }
+});
+
+test("a plain next whose title says held, and an empty queue in either form, bind and say nothing", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Titled held");
+  await claim(ref);
+  await claimResult(a, "kata next --agent; kata next --claim --ttl 1h --agent", 0, `OK next issue=${ref.split("#")[1]} title=held=true\n${NONE}`);
+  await claimResult(a, "kata next --claim --ttl 1h", 0, "No ready issues.\n");
+  const { text } = await a.view();
+  expect(text).not.toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read which ticket");
+});
+
+for (const [exit, log] of [[1, ""], [2, "make: *** [all] Error 1\n"], [5, "ERR claim already_claimed\n"]] as const) test(`a held next --claim whose command failed later (exit ${exit}) is adopted for an untracked delegate`, async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef(`Next, then exit ${exit}`);
+  await claim(ref);
+  await claimResult(a, "kata next --claim --ttl 1h --json && ./later", exit, `${await nextJson(ref)}${log}`);
+  await a.scout("next-scout", "One folder.");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
+test("a claim by shell variable binds the issue a piped next --claim of the same command took", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Taken, then claimed by variable");
+  await claim(ref);
+  await claimResult(a, `kata next --claim --ttl 1h --agent | tee n; kata claim "$ref" --agent`, 0, `${nextLine(ref, true)}OK claim ${ref.split("#")[1]} changed=false\n`);
+  const { text } = await a.view();
+  expect(text).toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read which ticket");
+});
+
+test("a claim by full ref binds without an exit code beside a next --claim of the same issue", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Taken, then claimed by ref");
+  await claim(ref);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata next --claim --ttl 1h --agent | tee n; kata claim ${ref} --agent` }, content: `${nextLine(ref, true)}OK claim ${ref.split("#")[1]} changed=false\nERR claim conflict: another\n`, isError: false, details: { exitCode: null } } as never);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("a held piped next --claim beside a refused claim is adopted for an untracked delegate", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Held beside a refusal"), other = await ticketRef("Refused beside it");
+  await claim(ref);
+  await claimResult(a, `kata claim ${other} --agent; kata next --claim --ttl 1h --agent | tee log`, 0, `ERR claim already_claimed\n${nextLine(ref, true)}`);
+  await a.scout("beside-scout", "One folder.");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
+test("a claim by shell variable binds beside another actor's next --claim", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("By variable"), other = await ticketRef("Of the other");
+  await claim(ref);
+  await claimResult(a, `kata next --claim --ttl 1h --as other --agent; kata claim "$ref" --agent`, 0, `${nextLine(other, true)}OK claim ${ref.split("#")[1]} changed=true\n`);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("next --claim in a project with a space in its name binds before its name was read", async () => {
+  const project = `My Queue ${unique()}`;
+  await kata(["projects", "create", project, "--json"]);
+  const ref = `${project}#${(await kata(["create", "Spaced next", "--project", project, "--force-new", "--json"])).issue.short_id}`;
+  await claim(ref);
+  const a = lead();
+  await claimResult(a, `kata next --claim --ttl 1h --json --project "${project}"`, 0, await nextJson(ref));
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+for (const form of ["--agent", "--json"]) test.skipIf(!testKataMeets("0.29.0"))(`what Kata's own next --claim prints is read as its claim (${form})`, async () => {
+  const a = lead(); await a.view();
+  const project = `next-real-${unique()}`;
+  await kata(["projects", "create", project, "--json"]);
+  const ref = `${project}#${(await kata(["create", "Free for next", "--project", project, "--force-new", "--json"])).issue.short_id}`;
+  const { stdout } = await run(["next", "--claim", "--ttl", "1h", "--project", project, form], cwd);
+  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  await claimResult(a, `kata next --claim --ttl 1h --project ${project} ${form}`, 0, stdout);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });

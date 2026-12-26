@@ -27,7 +27,7 @@ test("a command needs no lock only when it does not name Kata or surely only rea
   const needsNone = (command: string) => !namesKata(command, "kata") || codex.readsOnly(command);
   const free = [
     "source venv/bin/activate && pytest", ". ./env.sh && ls", "\"$PYTHON\" -m pytest", "eval \"$STEP\"", "$TOOL show demo#ab12", "npm test",
-    "kata show demo#ab12", "kata list --status all", "kata --agent ready --unowned", "kata next", "kata search kata", "kata brief ab12", "kata status ab12", "kata whoami", "kata labels", "kata --help", "kata --version",
+    "kata show demo#ab12", "kata list --status all", "kata --agent ready --unowned", "kata next", "kata next --claim=false", "kata search kata", "kata brief ab12", "kata status ab12", "kata whoami", "kata labels", "kata --help", "kata --version",
     "$KATA_CODEX_EXECUTABLE show ab12", "/usr/local/bin/kata show ab12", "env kata list", "timeout 5 kata show ab12", "kata show ab12 > out.txt", "kata show ab12 2>&1 | head -5",
     "cd /x/kata-plugin && ls", "cd kata && git log --oneline | head -5", "git -C ../kata-plugin status", "git diff -- core/kata.ts", "rg kata src | wc -l", "grep -r kata . | sort | tail -3",
     "sed -n '1,40p' core/kata.ts", "sed 's/kata/x/g' a.txt", "sed -n -e '/kata/,/end/p' f", "jq .name kata.json", "printf '%s' kata", "echo \"$(kata show demo#ab12)\"",
@@ -41,7 +41,7 @@ test("a command needs no lock only when it does not name Kata or surely only rea
     "printf -v out %s kata", "printf '%s' \"$kata\"", "for r in PATH $kata; do echo $r; done",
   ];
   const held = [
-    "kata claim demo#ab12", "kata close ab12 --done", "kata comment ab12 --body x", "kata --as other close ab12", "kata meta set ab12 work.attention stuck", "kata $VERB ab12", "kata show ab12 && kata close ab12",
+    "kata claim demo#ab12", "kata next --claim --ttl 1h", "kata close ab12 --done", "kata comment ab12 --body x", "kata --as other close ab12", "kata meta set ab12 work.attention stuck", "kata $VERB ab12", "kata show ab12 && kata close ab12",
     "K=kata; $K close ab12", "$(which kata) close ab12", "`which kata` close ab12", "mcp__kata_close ab12",
     "kata show \"ab12", "echo \"$(kata claim ab12)\"", "cat <<EOF\n$(kata close ab12)\nEOF", "cat <<< \"$(kata close ab12)\"", "cat <<EOF\nkata", "diff <(kata claim ab12) x",
     "eval \"kata close ab12\"", "source ./kata.sh", ". ./kata.sh", "./close-kata.sh", "python3 scripts/kata_close.py", "make kata-close", "cd kata && bun test",
@@ -966,4 +966,15 @@ test("the line names the newest 3 tests and 3 commits since the window opened, e
   expect(line.startsWith("Kata: ")).toBe(true);
   expect(line).toContain("test:yarn test (exit 0), test:pnpm test (exit 0), test:bun test (exit 0), commit:4444444, commit:3333333, commit:2222222.");
   expect(createSeen().line("a")).toBeUndefined();
+});
+
+test("next --claim is a claim whose issue only the output names; a plain next is a read", () => {
+  const claiming = shell.call("kata next --claim --ttl 1h --agent", "/w").calls[0];
+  expect(claiming).toMatchObject({ kind: "claim", takesNext: true, ttl: true, proven: true });
+  expect(claiming.target).toBeUndefined();
+  for (const command of ["kata next", "kata next --claim=false"]) {
+    const [read] = shell.call(command, "/w").calls;
+    expect(read.kind).toBe("next");
+    expect(read.takesNext).toBeUndefined();
+  }
 });
