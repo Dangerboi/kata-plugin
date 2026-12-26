@@ -107,7 +107,7 @@ function restoreMcp(root: KataCore, state: CodexState): void {
 // Whether a command sets a flag the shell route notes on a subagent's record.
 export const notesFlag = (command: string, cwd: string): boolean => parser().call(command, cwd).calls.some(call => call.flagged && call.proven);
 
-// The tools whose PreToolUse the hook refuses when it cannot run: run.sh's Bun-missing fallback spells them out in shell, and a test holds the two together.
+// The tools whose PreToolUse the hook refuses when it cannot run. run.sh's Bun-missing fallback spells them out in shell: change both.
 export const GUARDED_TOOLS = ["Bash", "apply_patch", "update_plan"] as const;
 // What Codex 0.174.0 answers an accepted update_plan with; the mirror runs only on it.
 export const PLAN_UPDATED = "Plan updated";

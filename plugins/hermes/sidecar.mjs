@@ -3167,6 +3167,10 @@ function mcpLearn(servers, tool, source, now) {
     servers.foreign.add(found.prefix);
 }
 var FITS = {
+  show: undefined,
+  search: undefined,
+  list: undefined,
+  next: undefined,
   create: ["title", "idempotency_key"],
   comment: ["ref", "body", "idempotency_key"],
   notify: ["ref", "message"],

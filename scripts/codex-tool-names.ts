@@ -19,16 +19,15 @@ const KATA_PART = /\(\?:\^\|\[\^a-z0-9\]\)kata_\(\?:[^)"]*\)\$/g;
 const files: Record<string, (text: string) => string> = {
 	"plugins/codex/hooks/hooks.json": text => ["PreToolUse", "PostToolUse"].reduce((out, event) => replaceOnce(out, new RegExp(`^ *"${event}": .*`, "gm"),
 		line => replaceOnce(line, KATA_PART, () => MCP_TOOL_PATTERN, `the Kata part of the ${event} matcher`), `the ${event} line of hooks.json`), text),
-	"plugins/codex/src/run.sh": text => replaceOnce(text, /^ *\*kata_[a-z_]+(?:\|\*kata_[a-z_]+)*\)/gm,
+	"plugins/codex/src/run.sh": text => replaceOnce(text, /^ *\*kata_[^|)\s]+(?:\|\*kata_[^|)\s]+)*\)/gm,
 		found => `${found.slice(0, found.indexOf("*"))}${MCP_WRITES.map(verb => `*kata_${verb}`).join("|")})`, "the case of Kata writes in run.sh"),
 };
 
-const stale: string[] = [];
-for (const [file, generate] of Object.entries(files)) {
-	const full = path.join(root, file), current = readFileSync(full, "utf8"), text = generate(current);
-	if (current === text) continue;
-	if (check) stale.push(file);
-	else writeFileSync(full, text);
-}
-if (stale.length) throw new Error(`${stale.join(", ")} ${stale.length === 1 ? "is" : "are"} stale; run bun run build:plugins.`);
+// Both are generated before either is written, so one that cannot be leaves neither changed.
+const stale = Object.entries(files).flatMap(([file, generate]) => {
+	const current = readFileSync(path.join(root, file), "utf8"), text = generate(current);
+	return current === text ? [] : [{ file, text }];
+});
+if (check && stale.length) throw new Error(`${stale.map(({ file }) => file).join(", ")} ${stale.length === 1 ? "is" : "are"} stale; run bun run build:plugins.`);
+for (const { file, text } of stale) writeFileSync(path.join(root, file), text);
 console.log(check ? "Codex's Kata tool names match core/mcp.ts." : "Wrote Codex's Kata tool names from core/mcp.ts.");

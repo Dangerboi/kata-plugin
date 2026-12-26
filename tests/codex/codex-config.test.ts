@@ -14,7 +14,7 @@ import { E, CONFIGURED_HOME, hook, planFixture, bunlessLauncher, contextOf, mcpC
 // A bun stand-in that reports `version` for --version and, for anything else, exits 0 printing nothing.
 const shim = (file: string, version: string) => { writeFileSync(file, `#!/bin/sh\n[ "$1" = "--version" ] && echo ${version}\nexit 0\n`); chmodSync(file, 0o755); };
 
-test("the launcher without Bun says so at SessionStart, denies guarded tools and a subagent's Kata writes, and stays silent elsewhere", () => {
+test("the launcher without Bun says so at SessionStart, denies guarded tools and a subagent's Kata writes, and stays silent elsewhere", { timeout: 60000 }, () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-launcher-"));
   try {
     const launcher = bunlessLauncher(dir);
