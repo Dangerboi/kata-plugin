@@ -6909,13 +6909,13 @@ function createSessionInbox(e) {
 var FINAL = new Set(["handed-back", "settled", "recorded"]);
 var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
 var resumable = (r) => !!(r.ref && r.binding || r.reportedOn || r.blockedOn);
-var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || r.held);
+var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || r.earlier);
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
-    return r.binding || r.reportedOn || r.held || r.itemDue || owesLine || unposted(r) ? [r] : [];
-  const { report: _report, restore: _restore, error: _error, ...ended } = r;
-  return resumable(r) || owesLine ? [ended] : [];
+    return r.binding || r.reportedOn || r.earlier || r.itemDue || owesLine || unposted(r) ? [r] : [];
+  const { report: _report, sent: _sent, restore: _restore, error: _error, ...ended } = r;
+  return resumable(r) || owesLine || r.earlier ? [ended] : [];
 };
 var nameOf = (r) => r.name || (r.runAgent === undefined ? r.id : `Workflow agent ${r.runAgent}`);
 var idles = (r) => !!r.isTeammate || !!r.waiting;
@@ -8094,12 +8094,12 @@ function createDelegates(env) {
     await clearMarks(job, ref, cwd, issue, { revision: (await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined })).revision, outcome: r.exited, release: true });
   }
   const REPLY_REFUSED = ["comment_not_found", "duplicate_reply", "issue_closed"];
-  async function commentOrReply(job, ref, cwd, args, target, input) {
+  async function commentOrReply(job, ref, cwd, args, target, input, evenClosed = false) {
     if (target) {
       try {
         return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input }), replied: target };
       } catch (error) {
-        if (isKataCode(error, "issue_closed"))
+        if (!evenClosed && isKataCode(error, "issue_closed"))
           return { out: "{}" };
         if (!REPLY_REFUSED.some((code) => isKataCode(error, code)))
           throw error;
@@ -8108,41 +8108,39 @@ function createDelegates(env) {
     return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input }) };
   }
   const replyTarget = (r, ref) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
-  const sending = new WeakMap;
-  async function commentReport(job, r, ref, cwd, note, replying = false, repeats = false, text = r.report) {
-    const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", text)}:`;
-    const keyed = replying || repeats;
-    const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
-    const after = !keyed ? undefined : landed ? r.finding.after : replyTarget(r, ref);
-    const target = replying ? after : undefined;
-    const key = landed ? r.finding.key : `${keyPrefix}${after ?? ""}`;
-    const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
+  async function commentReport(job, r, ref, cwd, note, replying = false, repeats = false, text = r.report, entry) {
+    const holder = entry ?? (text === r.report ? r : undefined);
+    let sent = holder?.sent && sameRef(holder.sent.ref, ref) ? holder.sent : undefined;
+    if (!sent) {
+      const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", text)}:`;
+      const keyed = replying || repeats;
+      const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
+      const after = !keyed ? undefined : landed ? r.finding.after : replyTarget(r, ref);
+      sent = { ref, workspace: cwd, note, after, reply: replying || undefined, key: landed ? r.finding.key : `${keyPrefix}${after ?? ""}` };
+      if (holder) {
+        holder.sent = sent;
+        save(job, r);
+      }
+    }
+    const { key, after, reply } = sent;
+    const body = `${REPORT_HEADING} ${nameOf(r)}${sent.note ? ` (${sent.note})` : ""}:
 
 ${text}`;
     const long = body.length > ARGV_REPORT_MAX;
     let posted;
-    const post = text === r.report ? { text } : undefined;
-    if (post)
-      sending.set(r, post);
     try {
-      posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...long ? ["--body-stdin"] : ["--body", body]], target, long ? body : undefined);
+      posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...long ? ["--body-stdin"] : ["--body", body]], reply ? after : undefined, long ? body : undefined, !!entry);
     } catch (error) {
-      if (isKataCode(error, "idempotency_mismatch"))
-        return { uid: undefined, key, after: undefined };
-      if (post) {
-        sending.delete(r);
-        if (post.left && !FINAL.has(r.state) && !r.held?.includes(text)) {
-          r.held = [text, r.held].filter(Boolean).join(`
-
-`);
-          save(job, r);
-        }
-      }
-      throw error;
+      if (!isKataCode(error, "idempotency_mismatch"))
+        throw error;
     }
-    const { out } = posted, answered = replying ? posted.replied : after;
+    if (dropEntries(r, (e) => e.sent?.key === key))
+      save(job, r);
+    if (!posted)
+      return { uid: undefined, key, after: undefined };
+    const answered = reply ? posted.replied : after;
     try {
-      return { uid: JSON.parse(out).comment?.uid, key, after: answered };
+      return { uid: JSON.parse(posted.out).comment?.uid, key, after: answered };
     } catch {
       return { uid: undefined, key, after: answered };
     }
@@ -8166,22 +8164,23 @@ ${text}`;
       env.debug(error);
     }
   }
-  function commentedSince(r, comments) {
-    if (!kept(r) || !r.followUp || !r.finding)
-      return false;
-    const reported = comments.findIndex((c) => c.uid === r.finding.uid);
-    return reported >= 0 && comments.slice(reported + 1).some((c) => ownComment(c, r.teammate));
-  }
-  async function postReport(job, r, ref, cwd, shown, outcome) {
+  const failedReport = (reason) => `Failed: ${reason}`;
+  const saysFailure = (r) => !!r.failure && r.report === failedReport(r.failure.reason);
+  async function postReport(job, r, ref, cwd, shown, outcome, post = true) {
     const comments = shown.comments ?? [];
     const mine = comments.filter((c) => c.teammate === r.teammate && !!r.teammate);
-    const commented = commentedSince(r, comments);
-    if (r.report && !commented && (r.followUp || !mine.some((c) => ownComment(c, r.teammate))))
-      return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own", r.followUp));
+    const later = kept(r) && r.followUp;
+    const reported = later && r.finding ? comments.findIndex((c) => c.uid === r.finding.uid) : -1;
+    const commented = later && reported >= 0 && comments.slice(reported + 1).some((c) => ownComment(c, r.teammate));
+    const own = mine.some((c) => ownComment(c, r.teammate));
+    if (post && r.report && (saysFailure(r) || !commented && (r.followUp || !own)))
+      return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : own ? "it failed" : "it left no comment of its own", r.followUp));
     if ((!r.followUp || commented) && !shown.comments_truncated)
       noteFinding(job, r, ref, outcome, shown, mine.at(-1));
   }
   async function reportOn(job, r, ref, cwd, note, finding, replying = false, repeats = false) {
+    if (!r.report)
+      return;
     let posted;
     try {
       posted = await commentReport(job, r, ref, cwd, note, replying, repeats);
@@ -8206,6 +8205,8 @@ ${text}`;
     r.reportedOn = { ref: where.parent, workspace: where.workspace };
     save(job, r);
     await describeRun(job, r, where);
+    if (!r.report)
+      return;
     await readFinding(job, r, where.parent, where.workspace, exited, await commentReport(job, r, where.parent, where.workspace));
   }
   async function settleUntracked(job, r, exited) {
@@ -8230,7 +8231,7 @@ ${text}`;
   const endedSince = new WeakSet;
   async function settleOne(job, r) {
     if (r.itemDue) {
-      if (!(r.lostExit && !r.ranTool && !r.report && !r.held)) {
+      if (!(r.lostExit && !r.ranTool && !r.report && !r.earlier)) {
         await assign(job, r);
         if (r.itemDue && !r.binding)
           throw new Error(`Subagent ${nameOf(r)}'s item is still to be made.`);
@@ -8239,29 +8240,12 @@ ${text}`;
     }
     await env.workflow?.replay(job, r);
     const ref = refOf(r);
-    let earlier, own;
-    const foldHeld = () => {
-      if (!r.held)
-        return;
-      if (r.lostExit) {
-        if (earlier === undefined)
-          own = r.report;
-        earlier = [earlier, r.held].filter(Boolean).join(`
-
-`);
-      }
-      const newer = r.report ?? "", room = Math.max(0, REPORT_LIMIT - newer.length - 2 - CUT_NOTE.length);
-      r.report = newer ? `${r.held.length > room ? `${clip(r.held, room)}${CUT_NOTE}` : r.held}
-
-${newer}` : cut(r.held);
-      r.held = undefined;
-      r.posted = undefined;
-    };
     if (r.failure && r.ranTool && !r.report)
-      r.report = `Failed: ${r.failure.reason}`;
+      r.report = failedReport(r.failure.reason);
+    const own = r.report;
     const exited = r.exited ?? "ended";
-    if (r.state === "untracked" || !ref || !r.binding && !!(r.report || r.held)) {
-      foldHeld();
+    if (r.state === "untracked" || !ref || !r.binding && !!(r.report || r.earlier)) {
+      await postEntries(job, r);
       return settleUntracked(job, r, exited);
     }
     const settled = () => {
@@ -8284,16 +8268,13 @@ ${newer}` : cut(r.held);
     const issue = shown.issue;
     const mine = (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate);
     const found = r.finding ? mine.findIndex((c) => c.uid === r.finding.uid) : -1;
-    const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!(r.report || r.held) && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
-    const silent = issue.status === "closed" ? r.state === "assigned" && (kept(r) || !!r.followUp) && !unanswered : commentedSince(r, shown.comments ?? []);
-    if (!silent)
-      foldHeld();
-    else if (r.held)
-      await postHeld(job, r);
+    const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
+    await postEntries(job, r);
     if (issue.status === "closed") {
       env.plan.patchItem(ref, issue);
       env.workflow?.closed(r);
-      if (unanswered)
+      const tell = unanswered || saysFailure(r) && answer(r) && r.state === "assigned" && (kept(r) || !!r.followUp);
+      if (tell)
         await reportOn(job, r, ref, cwd, "after a follow-up", exited);
       if (holding(r, issue))
         await returnExited(job, r, ref, cwd, issue);
@@ -8301,7 +8282,7 @@ ${newer}` : cut(r.held);
         if (answer(r))
           await reportOn(job, r, ref, cwd, "its assignment failed", exited);
       } else if (kept(r) || r.followUp) {
-        if (!unanswered && !shown.comments_truncated)
+        if (!tell && !shown.comments_truncated)
           noteFinding(job, r, ref, exited, shown, mine.at(-1));
       } else
         await postReport(job, r, ref, cwd, shown, exited);
@@ -8320,14 +8301,14 @@ ${newer}` : cut(r.held);
       return settled();
     }
     if (idles(r) && r.state === "assigned" && exited === "completed") {
-      const posted = r.report;
-      await postReport(job, r, ref, cwd, shown, exited);
+      const posted = r.report, newer = !!r.keep && posted !== own;
+      await postReport(job, r, ref, cwd, shown, exited, !newer);
       r.followUp = true;
       r.idled = true;
-      const next = r.queuedExit, unchanged = r.report === posted;
+      const next = r.queuedExit, unchanged = !newer && r.report === posted;
       r.queuedExit = undefined;
       if (unchanged)
-        r.report = undefined;
+        clearReport(r);
       if (next) {
         endedSince.add(r);
         r.exited = next.outcome;
@@ -8346,17 +8327,6 @@ ${newer}` : cut(r.held);
       const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
       if (await env.workflow?.drop(job, r, ref, cwd, issue))
         return settled();
-      if (earlier && r.lostExit && r.state === "assigned") {
-        r.report = earlier;
-        try {
-          await postReport(job, r, ref, cwd, shown, exited);
-        } catch (error) {
-          r.held = earlier;
-          r.report = own;
-          throw error;
-        }
-        r.report = own;
-      }
       if (r.followUp || answer(r))
         await postOnce(job, r, ref, cwd, shown, exited);
       if (idle && r.restore && ours)
@@ -8451,64 +8421,103 @@ ${newer}` : cut(r.held);
       }
     }
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
-      if (!r.held || !FINAL.has(r.state) || which && which !== "all" && which !== r)
-        continue;
+      if (r.earlier && FINAL.has(r.state) && (!which || which === "all" || which === r))
+        await postEntries(job, r);
+    }
+  }
+  function dropEntries(r, gone) {
+    const left = r.earlier?.filter((entry) => !gone(entry));
+    if (left?.length === r.earlier?.length)
+      return false;
+    r.earlier = left?.length ? left : undefined;
+    return true;
+  }
+  async function postEntries(job, r) {
+    for (const entry of r.earlier?.slice() ?? []) {
       try {
-        await postHeld(job, r);
+        if (!r.earlier?.includes(entry) || await postEntry(job, r, entry))
+          continue;
       } catch (error) {
         env.debug(error);
+        if (isKataCode(error, "sibling_throttle"))
+          env.retryLater();
       }
+      return;
     }
   }
-  async function postHeld(job, r) {
-    const held = r.held;
-    try {
-      if (!await postEarlier(job, r, cut(held)))
-        return;
-    } catch (error) {
-      if (!lastingRefusal(error) || r.leadSessionId !== env.sessionId())
-        throw error;
-      env.debug(error);
-      env.notices.tell(`report-refused:${r.id}:${digest(held)}`, refusedReportLine(nameOf(r), r.reportedOn?.ref ?? r.ref, reasonOf(error), oneLine(held)), r.leadSessionId, true);
-    }
-    if (r.held?.startsWith(held)) {
-      r.held = r.held.slice(held.length + 2) || undefined;
+  async function placesOf(job, r) {
+    if (r.refused)
+      return (r.refused.targets ?? []).map((ref) => ({ ref, workspace: r.workspace ?? env.cwd() }));
+    const known = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
+    if (known)
+      return [known];
+    const where = await reportPlace(job, r);
+    if (!where)
+      return;
+    const at = { ref: where.parent, workspace: where.workspace };
+    if (r.state === "recorded") {
+      r.reportedOn = at;
       save(job, r);
     }
+    return [at];
   }
-  async function postEarlier(job, r, report, lost = false) {
-    let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
-    if (!at) {
-      const where = await reportPlace(job, r);
-      if (!where)
+  async function postEntry(job, r, entry) {
+    if (!entry.refused) {
+      const places = entry.sent ? [entry.sent] : await placesOf(job, r);
+      if (!places)
         return false;
-      at = { ref: where.parent, workspace: where.workspace };
-      if (r.state === "recorded") {
-        r.reportedOn = at;
-        save(job, r);
+      try {
+        for (const { ref, workspace } of places)
+          await commentReport(job, r, ref, workspace, "an earlier turn", false, false, entry.text, places.length === 1 ? entry : { ...entry });
+      } catch (error) {
+        if (!lastingRefusal(error))
+          throw error;
+        env.debug(error);
+        if (!isKataCode(error, "issue_not_found")) {
+          entry.refused = oneLine(reasonOf(error));
+          save(job, r);
+        }
       }
     }
-    const before = r.report;
-    try {
-      if (lost) {
-        r.report = report;
-        try {
-          await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
-        } finally {
-          r.report = before;
+    if (entry.refused) {
+      if (r.leadSessionId !== env.sessionId()) {
+        if (!r.earlier?.includes(entry)) {
+          (r.earlier ??= []).push(entry);
+          save(job, r);
         }
-      } else
-        await commentReport(job, r, at.ref, at.workspace, "an earlier turn", false, false, report);
-    } catch (error) {
-      if (!isKataCode(error, "issue_not_found"))
-        throw error;
-      env.debug(error);
+        return true;
+      }
+      env.notices.tell(`report-refused:${r.id}:${env.clock()}:${digest(entry.text)}`, refusedReportLine(nameOf(r), entry.sent?.ref ?? r.reportedOn?.ref ?? r.ref, entry.refused, oneLine(entry.text)), r.leadSessionId, true);
     }
-    if (lost) {
-      clearExit(r);
-      judgeExit(r, "ended");
+    if (dropEntries(r, (e) => e === entry))
       save(job, r);
+    return true;
+  }
+  async function postLost(job, r, report) {
+    const at = (await placesOf(job, r))?.[0];
+    if (!at)
+      return false;
+    const before = r.report;
+    r.report = report;
+    r.sent = undefined;
+    try {
+      await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
+    } catch (error) {
+      if (!isKataCode(error, "issue_not_found")) {
+        if (r.sent) {
+          giveWay(r);
+          save(job, r);
+        }
+        throw error;
+      }
+      env.debug(error);
+    } finally {
+      r.report = before;
+      r.sent = undefined;
     }
+    clearExit(r);
+    judgeExit(r, "ended");
+    save(job, r);
     return true;
   }
   function fresh(event, into) {
@@ -8517,10 +8526,10 @@ ${newer}` : cut(r.held);
     let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
     if (into) {
       keepLines(into);
-      const { end, runNo, endedRun } = into;
+      const { end, runNo, endedRun, earlier } = into;
       for (const key of Object.keys(into))
         delete into[key];
-      r = Object.assign(into, r, end ? { end } : {}, { runNo, endedRun });
+      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, { runNo, endedRun });
       spawnOf.delete(r);
     }
     if (reserved?.shares)
@@ -8564,14 +8573,17 @@ ${newer}` : cut(r.held);
     r.queuedExit = undefined;
     r.lostExit = undefined;
   };
+  const clearReport = (r) => {
+    r.report = undefined;
+    r.sent = undefined;
+    r.posted = undefined;
+  };
   const answer = (r) => !!r.report?.trim() && !r.reportSynthetic && !r.lostExit && !r.posted;
   const keepReport = (r) => {
-    if (r.state === "untracked" || answer(r))
+    if (r.state === "untracked" || r.sent || answer(r))
       giveWay(r);
-    else {
-      r.report = undefined;
-      r.posted = undefined;
-    }
+    else
+      clearReport(r);
     if (r.state === "assigned")
       r.followUp = true;
   };
@@ -8618,7 +8630,7 @@ ${newer}` : cut(r.held);
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -8701,15 +8713,12 @@ ${newer}` : cut(r.held);
     }, job, !!r.itemDue).catch(env.debug));
   }
   function giveWay(r) {
-    const post = sending.get(r);
-    if (post && post.text === r.report)
-      post.left = true;
-    else if (r.report && !r.posted)
-      r.held = [r.held, r.report].filter(Boolean).join(`
-
-`);
-    r.report = undefined;
-    r.posted = undefined;
+    if (r.report && !r.posted) {
+      (r.earlier ??= []).push({ text: r.report, sent: r.sent });
+      if (!r.reportSynthetic && !r.lostExit)
+        r.answered = true;
+    }
+    clearReport(r);
     r.reportSynthetic = undefined;
   }
   function note(job, event, r) {
@@ -8751,7 +8760,7 @@ ${newer}` : cut(r.held);
           r.end = event.end;
         if (taken || r.queuedExit)
           exitRun.set(r, event.runNo ?? 0);
-        if (event.unstarted && !r.ranTool && !r.report && !r.held) {
+        if (event.unstarted && !r.ranTool && !r.report && !r.earlier) {
           r.neverRan = true;
           r.itemDue = undefined;
         }
@@ -8760,9 +8769,11 @@ ${newer}` : cut(r.held);
       case "reported": {
         const report = cut(event.text.trim());
         if (r && report) {
-          if (event.turn && r.keep && r.report !== report)
-            giveWay(r);
-          sending.delete(r);
+          if (r.report !== report) {
+            if (event.turn && r.keep)
+              giveWay(r);
+            r.sent = undefined;
+          }
           r.report = report;
           r.posted = undefined;
           r.reportSynthetic = event.synthetic || undefined;
@@ -8921,11 +8932,10 @@ ${newer}` : cut(r.held);
   });
   function hold(delegate, text, within = NO_JOB) {
     const r = resolve(delegate), report = cut(text.trim());
-    if (!r || !report || r.held?.includes(report))
+    if (!r || !report || r.earlier?.some((e) => e.text === report))
       return;
-    r.held = [r.held, report].filter(Boolean).join(`
-
-`);
+    (r.earlier ??= []).push({ text: report });
+    r.answered = true;
     save(within, r);
   }
   return {
@@ -9038,7 +9048,9 @@ ${newer}` : cut(r.held);
           hold(r, report, job);
           return true;
         }
-        return postEarlier(job, r, report, own && !!r.lostExit);
+        if (own && r.lostExit)
+          return postLost(job, r, report);
+        return postEntry(job, r, r.earlier?.find((e) => e.text === report) ?? { text: report });
       }, within);
     },
     holdReport: hold,
@@ -9218,21 +9230,22 @@ ${newer}` : cut(r.held);
     itemsOwed: () => unfinished().some((r) => !!r.itemDue),
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
-    owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.held || unposted(r)),
+    owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.earlier || unposted(r)),
     reportsOnParent(id, report, failed) {
       const r = env.store.get(id);
       if (!r || FINAL.has(r.state) || r.refused || hasItem(r))
         return false;
       if (r.reportedOn || r.blockedOn || r.waitsOn || r.parent && r.workspace)
         return false;
-      return !!(report?.trim() || r.report || r.held || (failed || r.failure) && r.ranTool);
+      return !!(report?.trim() || r.report || r.earlier || (failed || r.failure) && r.ranTool);
     },
     saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live, ends = []) {
+      const upgraded = ({ held, ...r }) => held ? { ...r, earlier: [{ text: cut(held) }, ...r.earlier ?? []] } : r;
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true, endedRun: r.runNo ?? 0 } : {} });
       const known = new Set(records.map((r) => r.id));
       const extra = new Map(ends.flatMap((end) => end.record && !known.has(end.id) ? [[end.id, end.record]] : []));
-      const lost = [...records, ...extra.values()].filter((r) => !env.store.get(r.id));
+      const lost = [...records, ...extra.values()].filter((r) => !env.store.get(r.id)).map(upgraded);
       if (lost.length)
         env.began();
       for (const r of lost)

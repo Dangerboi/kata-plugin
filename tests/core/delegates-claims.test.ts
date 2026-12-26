@@ -641,25 +641,25 @@ test("a late report of an earlier turn for a record whose run is still waiting f
   fault.failing = args => args[0] === "create";
   await a.scout("nu-scout", "The run's own finding.");
   expect(await a.delegates.lateReport("nu-scout", "An earlier turn's finding.")).toBe(true);
-  expect(savedDelegates(a.entries).map(r => r.held)).toEqual(["An earlier turn's finding."]);
+  expect(savedDelegates(a.entries).map(r => r.earlier)).toEqual([[{ text: "An earlier turn's finding." }]]);
   fault.failing = undefined;
   const b = await resume(a);
   await b.view();
   const [parent] = await sessionParents("omp", a.id, true);
-  const posted = (await reportsOf(parent.qualified_id)).map(c => c.body).join("\n");
-  expect(posted).toContain("An earlier turn's finding.\n\nThe run's own finding.");
+  const posted = (await reportsOf(parent.qualified_id)).map(c => c.body.slice(c.body.indexOf("\n\n") + 2));
+  expect(posted).toEqual(["An earlier turn's finding.", "The run's own finding."]);
 });
 
-test("several held reports posted together on a finished record are cut to the comment limit", async () => {
+test("several held reports on a finished record are each a comment of their own, oldest first", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget", "Lead step"]);
   const ref = await childRef(parent, "Build the rho widget");
   await a.delegates.apply(a.started("rho", "Build the rho widget"));
   await a.delegates.apply({ type: "ranTool", id: "rho" });
   await a.delegates.apply({ type: "exited", id: "rho", outcome: "completed" });
-  for (const letter of ["x", "y"]) a.delegates.holdReport("rho", letter.repeat(LIMITS.reportChars * 0.6));
+  for (const text of ["The first held answer.", "The second held answer."]) a.delegates.holdReport("rho", text);
   await a.core.session.settle(a.ctx);
-  expect((await reportsOf(ref)).map(c => c.body).join("\n")).toContain(`(cut at ${LIMITS.reportChars} characters)`);
-  expect(a.store.get("rho")?.held).toBeUndefined();
+  expect((await reportsOf(ref)).map(c => c.body.slice(c.body.indexOf("\n\n") + 2))).toEqual(["The first held answer.", "The second held answer."]);
+  expect(a.store.get("rho")?.earlier).toBeUndefined();
 });
 
 test("a late report of an earlier turn for a settled record that never bound posts on the plan parent and leaves it a tracked record", async () => {

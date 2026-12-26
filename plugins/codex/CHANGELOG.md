@@ -30,9 +30,9 @@
 
 #### Delegates
 
-- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
-- An earlier answer of a subagent that could not be posted is posted also when its next run comments for itself and the issue has closed. Before, it was lost.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle: the lead is told, with the answer's first words.
+- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+- A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
 - While a subagent is being started on an item, an `update_plan` that completes it or leaves it out is refused and told to try again; before, the refusal asked for a close, and a ticket item's completion went through. One that starts it is let through and writes nothing to it until a later list finds that no subagent took the item.
 
 ## [0.9.0] - 2026-12-24

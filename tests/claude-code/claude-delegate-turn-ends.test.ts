@@ -215,10 +215,11 @@ test("an exit that arrives while an idle settle is posting is queued behind it a
 	await Promise.all([idling, ending, woke]);
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
-	// The idle settle read the newest report when it posted (a report is the latest turn's answer), and the queued exit settled without posting it again.
+	// Each turn's answer is a comment of its own, once, in the order of the turns.
 	const reports = await reportsOn(ref);
-	expect(reports).toHaveLength(1);
-	expect(reports[0]).toContain("Second turn: build passed.");
+	expect(reports).toHaveLength(2);
+	expect(reports[0]).toContain("First turn: build started.");
+	expect(reports[1]).toContain("Second turn: build passed.");
 }, 30_000);
 
 test("a non-Workflow agent the engine's list does not show (an agent type that is remote itself) is untracked: its task is rolled back and it does not keep the session busy", async () => {

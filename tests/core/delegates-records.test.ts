@@ -348,6 +348,6 @@ test("a delegate woken after its end was queued behind the settle of an idle tur
 });
 
 test("an untracked run's report still to be posted is saved once its exit was taken back", () => {
-  const record = { id: "sigma", sessionId: "sigma", leadSessionId: "lead", state: "untracked", text: "", held: "FIRST-REPORT" } as any;
-  expect(savedForm(record)).toMatchObject([{ id: "sigma", held: "FIRST-REPORT" }]);
+  const record = { id: "sigma", sessionId: "sigma", leadSessionId: "lead", state: "untracked", text: "", earlier: [{ text: "FIRST-REPORT" }] } as any;
+  expect(savedForm(record)).toMatchObject([{ id: "sigma", earlier: [{ text: "FIRST-REPORT" }] }]);
 });
