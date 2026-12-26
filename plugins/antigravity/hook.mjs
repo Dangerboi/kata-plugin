@@ -1098,6 +1098,12 @@ function taskMarker(text) {
 }
 var taskMarkers = (text) => [...text.matchAll(new RegExp(TASK_LINE, "gm"))].map((match) => match[1]);
 
+// core/status.ts
+var OPEN = new Set(["pending", "in_progress", "blocked"]);
+var WORKING = new Set(["in_progress", "blocked"]);
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var asRecord = (value) => isRecord(value) ? value : undefined;
+
 // core/sha256.ts
 var K = new Uint32Array([
   1116352408,
@@ -1215,6 +1221,18 @@ var closedTaskStatus = (closedReason) => NO_PROOF_REASONS.has(closedReason ?? ""
 var PROOF_MIN = 40;
 var WONTFIX_MIN = 60;
 var squeeze = (text) => text.replace(/\s+/g, " ").trim();
+function stepsOf(metadata) {
+  const list = metadata?.checklist;
+  if (!Array.isArray(list))
+    return;
+  const steps = list.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.text !== "string" || typeof entry.done !== "boolean")
+      return [];
+    const text = squeeze(entry.text);
+    return text ? [{ id: entry.id, text, done: entry.done }] : [];
+  });
+  return steps.length ? steps : undefined;
+}
 function proofMessage(change) {
   const said = squeeze(change.message || "");
   if (said.length >= PROOF_MIN)
@@ -1498,6 +1516,7 @@ function tasksOf(children, parent, rule) {
       uid: c.uid,
       url: webUrl(c.web_url),
       content: c.title,
+      steps: stepsOf(c.metadata),
       phase: typeof phase === "string" ? phase : "",
       revision: c.revision,
       at: Date.parse(c.created_at),
@@ -2253,10 +2272,8 @@ var expiryDroppedLine = (ref) => `Kata: the plugin removed the ttl expiry of you
 var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it and claim ${claimed}) in a new session before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
 var LOOKALIKE_TITLE_MAX = 80;
-var quotedTitle = (title) => {
-  const text = title.replace(/\s+/g, " ").trim();
-  return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
-};
+var shortened = (text) => text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text;
+var quotedTitle = (title) => `"${escapeMarkup(shortened(title.replace(/\s+/g, " ").trim()))}"`;
 var namedIssues = (issues) => issues.slice(0, LOOKALIKES_NAMED).map((a) => `${a.ref} (${quotedTitle(a.title)})`).join(", ");
 function lookalikeLine(made, alike, kind = "new task") {
   const open = alike.filter((a) => a.status === "open"), closed = alike.filter((a) => a.status === "closed");
@@ -2417,6 +2434,15 @@ function prSuffix(t) {
     return `waiting on merge of ${urls.join(", ")}${t.prState ? ` (${urls[0]} recorded ${t.prState})` : ""}`;
   return `${t.prState === "closed" ? "PR closed, not merged:" : t.prState === "merged" ? "PR merged, close it:" : "waiting on merge of"} ${urls[0]}`;
 }
+var STEPS_LISTED = 10;
+function openSteps(steps) {
+  const open = steps.filter((step) => !step.done), left = open.length - STEPS_LISTED;
+  return { count: open.length, listed: open.slice(0, STEPS_LISTED).map((step) => shortened(step.text)), more: left > 0 ? [`+${left} more`] : [] };
+}
+function closedWithStepsLine(task) {
+  const { count, listed, more } = openSteps(task.steps ?? []);
+  return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${[...listed, ...more].join(", ")}.` : undefined;
+}
 function render(plan, wording, delegation, isDelegated, order = []) {
   if (plan.error)
     return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -2435,11 +2461,20 @@ function render(plan, wording, delegation, isDelegated, order = []) {
   const active = phases.find((p) => p.tasks.some(open));
   if (active && active.tasks.filter(open).every(isDelegated))
     lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
+  const listedTickets = new Set;
   for (const phase of phases) {
     lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-    for (const t of phase.tasks)
-      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, `
+    for (const t of phase.tasks) {
+      const steps = !plan.local && open(t) ? t.steps : undefined;
+      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${steps ? ` — steps ${steps.filter((step) => step.done).length}/${steps.length}` : ""}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, `
     `)}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+      if (!steps || t.status !== "in_progress" || isDelegated(t) || t.holder || t.owner || t.ticket && listedTickets.has(t.ticket))
+        continue;
+      if (t.ticket)
+        listedTickets.add(t.ticket);
+      const { listed, more } = openSteps(steps);
+      lines.push(...listed.map((text) => `      - ${text}`), ...more.map((text) => `      ${text}`));
+    }
   }
   return lines.join(`
 `);
@@ -2740,12 +2775,6 @@ var replayFailedReason = (status, why) => `Replaying "${status}" from the local 
 var replayFlagComment = (reason, list) => `${reason}
 The task stays open: check it, then set it in ${list}.`;
 var taskTail = (kind, content, ref) => `(${kind}: ${content}; ${ref})`;
-
-// core/status.ts
-var OPEN = new Set(["pending", "in_progress", "blocked"]);
-var WORKING = new Set(["in_progress", "blocked"]);
-var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var asRecord = (value) => isRecord(value) ? value : undefined;
 
 // core/kata-cli.ts
 class KataError extends Error {
@@ -3086,6 +3115,7 @@ var MCP_VERBS = [
   "next",
   "comment",
   "notify",
+  "checklist",
   "edit",
   "edit_comment",
   "move",
@@ -3156,6 +3186,7 @@ var FITS = {
   notify: ["ref", "message"],
   claim: ["ref"],
   close: ["ref", "reason", "message"],
+  checklist: ["ref", "action"],
   edit: ["ref"],
   edit_comment: ["ref", "comment_ref", "body"],
   move: ["ref", "to_project"],
@@ -14015,11 +14046,13 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         const url = webUrl(read.web_url);
         await learnActor(job, cwd, ticket, [shown]);
         const owner = delegates.holds(ticket) ? undefined : issues.elsewhere(shown, ticket, true);
+        const steps = stepsOf(shown.metadata);
         for (const task of state.named)
           if (task.ticket === ticket) {
             task.url = url;
             task.owner = owner;
             task.uid = shown.uid;
+            task.steps = steps;
           }
         if (shown.status !== "closed") {
           reopenNamed(ticket);
@@ -17296,8 +17329,12 @@ ${view}` : view;
                 cite(task, false);
               throw error;
             }
-            if (!task.ticket || task.shut)
-              cite(task, true);
+            if (task.ticket && !task.shut)
+              return;
+            cite(task, true);
+            const left = op === "done" ? closedWithStepsLine(task) : undefined;
+            if (left)
+              call.lines.push(left);
           });
         } finally {
           await relink(job, cwd).catch(debug);

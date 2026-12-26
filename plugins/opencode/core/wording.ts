@@ -1,6 +1,6 @@
 // Generated from core/wording.ts; edit there.
 import type { Kept } from "./engine-state";
-import { clip, docbankClash, EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
+import { clip, docbankClash, EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Step, type Successor, type Task } from "./model";
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
@@ -332,11 +332,9 @@ export const fixedClaimLine = (claimed: string, parent: string, w: ToolWording) 
 
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;
+const shortened = (text: string) => text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text;
 // Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
-const quotedTitle = (title: string) => {
-	const text = title.replace(/\s+/g, " ").trim();
-	return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
-};
+const quotedTitle = (title: string) => `"${escapeMarkup(shortened(title.replace(/\s+/g, " ").trim()))}"`;
 const namedIssues = (issues: { ref: string; title: string }[]) => issues.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quotedTitle(a.title)})`).join(", ");
 // An issue Kata found alike a new one.
 export type Lookalike = { ref: string; title: string; status: "open" | "closed" };
@@ -575,7 +573,21 @@ function prSuffix(t: Task): string {
 	return `${t.prState === "closed" ? "PR closed, not merged:" : t.prState === "merged" ? "PR merged, close it:" : "waiting on merge of"} ${urls[0]}`;
 }
 
+const STEPS_LISTED = 10;
+// The open steps as they are listed: the first STEPS_LISTED, then `+N more`.
+function openSteps(steps: readonly Step[]): { count: number; listed: string[]; more: string[] } {
+	const open = steps.filter(step => !step.done), left = open.length - STEPS_LISTED;
+	return { count: open.length, listed: open.slice(0, STEPS_LISTED).map(step => shortened(step.text)), more: left > 0 ? [`+${left} more`] : [] };
+}
+
+// What a `done` that closed an item's issue says about the steps still open on it: nothing when there are none.
+export function closedWithStepsLine(task: Task): string | undefined {
+	const { count, listed, more } = openSteps(task.steps ?? []);
+	return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${[...listed, ...more].join(", ")}.` : undefined;
+}
+
 // `delegation` returns the mark for a task its subagent holds (empty for any other); `isDelegated` says whether an open task is held by a subagent.
+// An open item with a checklist says how many steps are done. The open ones are listed under an item in progress that this session works itself, a ticket's once.
 // Counts of delegated items show in the header, and per phase once the plan has two phases and a delegated item; a line names an active phase (the first with an open item) whose open items all are delegated.
 export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean, order: readonly string[] = []): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -591,9 +603,18 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	const open = (t: Task) => (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && !t.waiting;
 	const active = phases.find(p => p.tasks.some(open));
 	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
+	const listedTickets = new Set<string>();
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) {
+			const steps = !plan.local && open(t) ? t.steps : undefined;
+			lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${steps ? ` — steps ${steps.filter(step => step.done).length}/${steps.length}` : ""}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+			if (!steps || t.status !== "in_progress" || isDelegated(t) || t.holder || t.owner || (t.ticket && listedTickets.has(t.ticket))) continue;
+			if (t.ticket) listedTickets.add(t.ticket);
+			const { listed, more } = openSteps(steps);
+			// Six spaces keep the lines with their item (see `cutPlan`), and no checkbox keeps a copy of them out of a host's own list.
+			lines.push(...listed.map(text => `      - ${text}`), ...more.map(text => `      ${text}`));
+		}
 	}
 	return lines.join("\n");
 }
