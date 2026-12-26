@@ -3,7 +3,7 @@ import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonUnavailable } from "../support/kata-errors";
 import { kataWrapper } from "../support/kata-wrapper";
-import { codexReal, createdRef, E, contextOf, cutPlan, hook } from "./codex-host";
+import { codexReal, createdRef, E, contextOf, cutPlan, hook, replayed } from "./codex-host";
 
 // A cut-off update_plan: the next prompt, resume or list recovers it without reopening closed steps.
 
@@ -22,9 +22,7 @@ async function closedAfterCut(session: string, prompted: boolean) {
   if (prompted) expect(s.run(E.prompt({ prompt: "Continue" })).status).toBe(0);
   const call = s.plan(Object.fromEntries(closing.map(child => [child.title, "completed"])));
   expect(s.run(E.planPre(call)).stdout).toBe("");
-  expect(s.run(E.planPost(call)).status).toBe(0);
-  // A slow machine can cut the pass off before it has made every step; each later prompt goes on with it.
-  for (let tries = 0; tries < 5 && s.state().interrupted; tries++) expect(s.run(E.prompt({ prompt: "Continue" })).status).toBe(0);
+  replayed(s, E.planPost(call));
   expect(s.kw.kataCalls().filter(argv => argv.startsWith("reopen"))).toEqual([]);
   const after = await s.children();
   expect(after.map(child => child.title).sort()).toEqual([...s.steps].sort());
@@ -39,12 +37,11 @@ test("a whole list sent right after a cut-off update_plan never reopens a step c
 async function recoveredBy(session: string, event: () => Record<string, unknown>) {
   const s = await cutPlan(real, session);
   s.kw.forgetCalls();
-  const context = contextOf(s.run(event()).stdout);
+  const context = replayed(s, event());
   const after = await s.children();
   expect(after.map(child => child.title).sort()).toEqual([...s.steps].sort());
   for (const child of after) expect(context).toContain(`${child.title} (${child.ref})`);
   expect(context).not.toContain("did not take");
-  expect(s.state().interrupted).toBeUndefined();
   // Nothing is made again, by the next prompt or by a whole list that repeats the one accepted.
   s.kw.forgetCalls();
   s.run(E.prompt({ prompt: "Continue" }));
@@ -65,7 +62,7 @@ test("a prompt while Kata is out of reach recovers nothing and says nothing of t
   expect(during).not.toContain("did not take");
   expect(s.state().interrupted.list).toBeDefined();
   s.kw.kataDown(false);
-  const after = contextOf(s.run(E.prompt({ prompt: "Continue" })).stdout);
+  const after = replayed(s, E.prompt({ prompt: "Continue" }));
   expect(after).toContain(`${s.steps[6]} (`);
   expect((await s.children()).map(child => child.title).sort()).toEqual([...s.steps].sort());
 });

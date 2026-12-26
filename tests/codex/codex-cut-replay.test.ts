@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { federationOffline } from "../support/kata-errors";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { codexReal, E, hook, contextOf, OUT_OF_TIME, cutPlan, orderedLead } from "./codex-host";
+import { codexReal, E, hook, contextOf, OUT_OF_TIME, cutPlan, orderedLead, replayed } from "./codex-host";
 
 // A cut-off update_plan: which hooks replay it, what the lead is told and the order it keeps.
 
@@ -39,7 +39,7 @@ test("the lead is told once, across hook processes, which steps of a cut-off upd
   expect(s.state().interrupted.told).toBeDefined();
   expect(contextOf(s.run(E.prompt({ prompt: "Continue again" })).stdout)).not.toContain("did not take");
   s.kw.refuse(undefined);
-  const after = contextOf(s.run(E.prompt({ prompt: "Once more" })).stdout);
+  const after = replayed(s, E.prompt({ prompt: "Once more" }));
   expect(after).not.toContain("did not take");
   expect((await s.children()).map(child => child.title).sort()).toEqual([...s.steps].sort());
 });

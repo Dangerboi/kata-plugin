@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, startHook, planFixture, contextOf, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, childPre, type RunningHook } from "./codex-host";
+import { E, startHook, planFixture, contextOf, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, childPre, keptOut, type RunningHook } from "./codex-host";
 
 // Spawn reservations and children whose start was missed or replayed.
 
@@ -17,8 +17,7 @@ test("a spawn that names an item is denied while another hook holds the session 
     const output = JSON.parse(denied.stdout).hookSpecificOutput;
     expect(output.permissionDecision).toBe("deny");
     expect(output.permissionDecisionReason).toMatch(RESERVE_DENIED);
-    // The lock wait ran out, or, on a slow machine, the deadline came while the hook still waited for it.
-    expect(output.permissionDecisionReason).toMatch(/lock for \d+ ms|at its lock step after/);
+    keptOut(denied, /lock for \d+ ms/);
     holder.child.kill("SIGKILL");
     await holder.done;
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
@@ -43,7 +42,7 @@ async function missedStart(f: ReturnType<typeof planFixture>, kata: ReturnType<t
   const holder = await lockHolder(f, kata, session);
   try {
     const hooks = await Promise.all(children.map(([agentId, transcript]) => startHook(bounded(f.env), { ...E.subStart({ transcript_path: transcript, agent_id: agentId, agent_type: "default" }), session_id: session, cwd: f.root }).done));
-    for (const missed of hooks) expect(missed.stderr).toContain("skipped the SubagentStart hook");
+    for (const missed of hooks) keptOut(missed, /skipped the SubagentStart hook/);
   } finally { holder.child.kill("SIGKILL"); await holder.done; }
   for (const [agentId] of children) expect(f.state().delegates.some((record: any) => record.id === agentId)).toBe(false);
 }
