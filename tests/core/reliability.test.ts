@@ -82,6 +82,8 @@ test("a done child closed without evidence holds the parent with one comment nam
   expect(notes.length).toBe(1);
   expect(notes[0].body).toContain(parent.children[0].qualified_id ?? parent.children[0].short_id);
 });
+// A step as a plan of an older plugin version left it: pending and nobody's.
+const disown = (ref: string) => kata(["unassign", ref, "--json"]);
 for (const op of ["done", "drop", "rm"]) test(`${op} preserves foreign ownership and all issue state`, async () => {
   const a = app(); const ref = await child(await init(a), "First");
   await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
@@ -110,6 +112,7 @@ test("a delegate marker added during claim preserves the active task", async () 
     }
   } });
   const p = await init(a); const active = await child(p, "First"); ref = await child(p, "Second");
+  await disown(ref);
   const before = await issueOf(active);
   expect((await a.call({ op: "start", task: "Second" })).failed).toBeDefined();
   expect(await issueOf(active)).toEqual(before);
@@ -148,10 +151,10 @@ test("qualified full UID and short ref restore the same removed child", async ()
   const c = app({ sid, ref: p }); await init(c, ["Replay"]);
   expect(await child(p, "Replay")).toBe(first);
 });
-for (const failure of ["marker", "claim"]) test(`automatic parent setup recovers after failed ${failure}`, async () => {
+test("automatic parent setup recovers after a failed marker", async () => {
   let once = true;
   const a = app({ before: (args: string[]) => {
-    if (once && (failure === "marker" ? args[0] === "meta" && args[3] === "omp.auto_parent" : args[0] === "claim")) {
+    if (once && args[0] === "meta" && args[3] === "omp.auto_parent") {
       once = false; return { code: 1, stdout: "", stderr: "transport interrupted" };
     }
   } });
@@ -163,7 +166,7 @@ for (const failure of ["marker", "claim"]) test(`automatic parent setup recovers
 test("an unreachable hub on a start keeps the plan out of local mode, says so, and the next call succeeds", async () => {
   let offline = false;
   const b = app({ before: (args: string[]) => { if (offline && args[0] === "claim") { offline = false; return federationOffline(); } } });
-  await init(b, ["Hub", "Other"]);
+  await disown(await child(await init(b, ["Hub", "Other"]), "Other"));
   offline = true;
   const first = await b.call({ op: "start", task: "Other" });
   expect(first.outage).toBe(true);
@@ -195,7 +198,7 @@ test("an unreachable hub on a close says so and leaves the task open", async () 
 test("federation_offline with exit 1 (Kata 0.24-0.26) is a plain failure, not a hub outage", async () => {
   let offline = false;
   const b = app({ before: (args: string[]) => { if (offline && args[0] === "claim") { offline = false; return { ...federationOffline(), code: 1 }; } } });
-  await init(b, ["Hub", "Other"]);
+  await disown(await child(await init(b, ["Hub", "Other"]), "Other"));
   offline = true;
   const first = await b.call({ op: "start", task: "Other" });
   expect(first.failed).toBeDefined();
@@ -432,13 +435,15 @@ for (const invalid of ["missing proof", "short message"]) test(`rejected done wi
 });
 
 test("invalid typed proof preserves an unowned task", async () => {
-  const a = app(); const ref = await child(await init(a), "Second"), before = await issueOf(ref);
+  const a = app(); const ref = await child(await init(a), "Second"); await disown(ref);
+  const before = await issueOf(ref);
   expect(before.owner).toBeFalsy();
   expect((await a.call({ ...done, task: "Second", evidence: ["bogus"] })).failed).toBeDefined();
   expect(await issueOf(ref)).toEqual(before);
 });
 test("an unclaimed pending task can retire, re-add and complete without being claimed", async () => {
   const a = app(); const p = await init(a); const ref = await child(p, "Second");
+  await disown(ref);
   expect((await issueOf(ref)).owner).toBeFalsy();
   expect((await a.call({ op: "drop", task: "Second", message: "This planned task is no longer needed." })).failed).toBeUndefined();
   expect((await issueOf(ref)).owner).toBeFalsy();

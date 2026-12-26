@@ -38,7 +38,7 @@ test("every plan task carries the plan label, a task naming a ticket and the par
   const withoutPlan = await queue("--no-label", PLAN);
   expect(withoutPlan.some(title => title.startsWith("Backlog beside the plan"))).toBe(true);
   expect(withoutPlan).not.toContain("Labelled two");
-  expect(await queue()).toContain("Labelled two");
+  expect(await queue()).not.toContain("Labelled two");
 });
 
 test("plan tasks and the automatic parent take the [create] default priority; without one they take Kata's own", async () => {

@@ -30,7 +30,7 @@ test("each Antigravity event makes only the Kata calls it needs", async () => {
     const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls.', Role: "Counter", TypeName: "self" });
     const child = conversation(lead.id);
     expect(await calls(() => spawn.pre())).toBe(3);
-    expect(await calls(() => spawn.post(created(child.id)))).toBe(13);
+    expect(await calls(() => spawn.post(created(child.id)))).toBe(11);
     expect(await calls(() => shell(child, "ls").pre())).toBe(0);
     expect(await calls(() => child.event("Stop", { fullyIdle: true, continuationActive: false }))).toBe(14);
   });

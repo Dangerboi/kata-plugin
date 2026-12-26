@@ -30,7 +30,7 @@ import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { itemTitle } from "./spawn-match";
-import { attachmentEvidence, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, clip, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs, isSubagentPhase } from "./model";
+import { attachmentEvidence, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, endsInQuestion, closeReasonOf, doneCloseArgs, evidenceValue, forAnyTeammate, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, META, NEEDS_REVIEW, nextRevision, PLAN_LABEL, waitsOnPr, waitingOnReviewReason, isPrWaitMessage, wroteReviewWait, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, clip, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, repoLabel, byPhase, savedPhases, scheduledAhead, submittedPhases, settledLinks, handedBackOf, doneEntries, waitFlag, recordedPrState, CLAIM_EXPIRED, oursToChange, standingQuestion, asksPerson, SESSION_ENDED, parkedPrs, staleWait, waitOf, waitRecord, pendingWait, type Wait, waitedPrs, waitingOnMerge, waitPrs, isSubagentPhase } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, isRefValue, projectOf, qualify, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf, readItem, asksList, itemPrefix, ticketAction, type Names, type Reading } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -641,9 +641,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref),
 	});
 
-	// Who Kata says we are, asked once a session and only when an open item has an owner: until it answers, no item counts as somebody else's.
+	// Who Kata says we are, asked once a session and only when an open item's owner may be somebody else: until it answers, no item counts as somebody else's.
+	// An item under this session's own name that any teammate may take (`forAnyTeammate`) is no such item, so a plan nobody has started asks nothing.
 	async function learnActor(job: Job, cwd: string, ref: string, read: readonly KataIssue[]): Promise<void> {
-		if (!issues.confirmed(currentId) && read.some(i => i.status === "open" && i.owner)) await actor(job, cwd, ref).catch(debug);
+		if (!issues.confirmed(currentId) && read.some(i => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i, true)))) await actor(job, cwd, ref).catch(debug);
 	}
 
 	// `paired`: the ticket is also a plan task here (a pair an earlier release let in), so its close leaves a blocked item as it is.
@@ -1837,6 +1838,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }: NewTask): Promise<KataIssue | undefined> {
 		refuseUnread([[content, itemRead(job, content)]]);
 		const parent = state.plan.parent;
+		// Owned from the start, so `kata next --claim` offers a pending item to nobody. The teammate comes with the first start or block (`forAnyTeammate`).
+		const holder = owner ?? await actor(job, cwd, parent);
 		const due = blockersFor(phase, pool.filter(t => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map(t => t.ref);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || tickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
@@ -1844,7 +1847,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const base = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), ...(given === undefined ? [] : ["--body", given]),
-			"--meta", `${META.phase}=${phase}`, ...(meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`]), ...(owner ? ["--owner", owner] : []), "--meta", `${META.links}=${due.map(t => t.uid).join(",") || "none"}`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
+			"--meta", `${META.phase}=${phase}`, ...(meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`]), "--owner", holder, "--meta", `${META.links}=${due.map(t => t.uid).join(",") || "none"}`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...metaArgs(meta), ...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
 		];

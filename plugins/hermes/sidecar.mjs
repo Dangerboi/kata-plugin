@@ -1270,6 +1270,10 @@ function teammateOf(issue) {
   const teammate = issue.metadata?.teammate;
   return typeof teammate === "string" ? teammate : "";
 }
+var forAnyTeammate = (issue, ticket = false) => {
+  const meta = issue.metadata ?? {}, status = meta[META.status];
+  return typeof meta[META.phase] === "string" && !teammateOf(issue) && status !== "in_progress" && !(ticket && (status === "blocked" || status === "completed" && (meta[META.attention] === "needs-human" || mergeWaiting(meta))));
+};
 function ownedBy(issue, guard) {
   return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
 }
@@ -7331,7 +7335,7 @@ function createDelegates(env) {
       const shown = await env.kata.show(job, scope.parent, workspace);
       const actor = await env.guard.actor(job, workspace, scope.parent);
       const own = [scope.leadTeammate ?? "", scope.teammate ?? "", ...scope.leadImplicit ? [""] : []];
-      const foreign = (c) => heldBy(c.metadata) || !!c.owner && (c.owner !== actor || !own.includes(teammateOf(c)));
+      const foreign = (c) => heldBy(c.metadata) || !!c.owner && (c.owner !== actor || !(forAnyTeammate(c) || own.includes(teammateOf(c))));
       const tasks = tasksOf((shown.children ?? []).filter((c) => c.status === "open"), scope.parent, { delegated: foreign, holder: (c) => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
       return { tasks: unparked(tasks), parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
     }
@@ -7709,7 +7713,7 @@ function createDelegates(env) {
       return;
     }
     const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
-    const before = r.restore ?? (born ? { claimed: true, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
+    const before = r.restore ?? (born ? { claimed: false, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
     if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId)
       r.archived = { ref, id: r.archiveId };
     const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
@@ -10291,7 +10295,7 @@ function createIssueGuard(deps) {
     return !!parent && sameRef(parent, ref) || !!configured && sameRef(configured, ref);
   };
   const releasedItem = (i, takeover) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
-  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i))) && !deps.delegates().heldBy(i.metadata);
+  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i, o.ticket) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
   function elsewhere(issue, ref, ticket = false) {
     const session = deps.session(), me = confirmed.get(session.id);
     if (!me || issue.status !== "open" || !issue.owner || deps.delegates().heldBy(issue.metadata))
@@ -10301,7 +10305,7 @@ function createIssueGuard(deps) {
     if (!ticket && heldBySession(issue, session.ownSessions))
       return;
     const parental = parentRef(ref, session.parent);
-    if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false }))
+    if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false, ticket }))
       return;
     return teammateOf(issue) ? `${issue.owner}/${teammateOf(issue)}` : issue.owner;
   }
@@ -10327,7 +10331,7 @@ function createIssueGuard(deps) {
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
     const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
-    const fits = (i) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover });
+    const fits = (i) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
     const hint = async (i) => {
       const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
         return;
@@ -10358,6 +10362,8 @@ function createIssueGuard(deps) {
     }
     if (!Number.isInteger(issue.revision) || issue.revision < 0)
       throw new OwnershipRefused(ownership.noRevision(ref));
+    if (mayClaim === true && !parental && teammate && forAnyTeammate(issue, !!who?.ticket))
+      issue = await work(job, ref, META.teammate, teammate, cwd, issue);
     if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate)
       issue = await work(job, ref, META.teammate, teammate, cwd, issue);
     if (mayClaim === true)
@@ -10474,7 +10480,7 @@ function firstTaskTitle(request, readingOf) {
 }
 var sessionTitle = (namespace, sessionId) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;
 function createPlanOps(d) {
-  const { namespace, state, kata, debug, path, memory, issues: { owned, work } } = d;
+  const { namespace, state, kata, debug, path, memory, issues: { localActor, owned, work } } = d;
   const keys = sessionParentKeys(namespace);
   const flagKey = (task) => `${namespace}-done:${digest(task.ticket, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
   const noteKey = (task, verb) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket, task.phase, task.content, String(task.again ?? task.at ?? 0))}:${verb}`;
@@ -10594,11 +10600,13 @@ function createPlanOps(d) {
     return clip(request.message?.trim() || sessionName?.trim() || first && `Todo plan: ${first}` || d.firstRequest() || sessionTitle(namespace, sessionId), TITLE_MAX);
   };
   async function createAutomaticParent(job, sessionId, title, where, workspace, body, delegated = false, scope, lookalikes) {
+    const owner = localActor();
     const args = [
       ...where.project ? ["--project", where.project] : [],
       ...where.label ? ["--label", where.label] : [],
       "--body",
       body ?? planParentBody(namespace, sessionId),
+      ...owner ? ["--owner", owner] : [],
       "--meta",
       `${keys.session}=${sessionId}`,
       "--meta",
@@ -10615,8 +10623,10 @@ function createPlanOps(d) {
     for (const spent = new Set;; ) {
       const created = await d.keyedCreate(job, key, args, workspace, lookalikes, true);
       const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
-      if (past === undefined)
-        return created;
+      if (past === undefined) {
+        const made = created;
+        return { ...made, issue: await toAuthor(job, made.ref, made.issue, workspace) };
+      }
       if (spent.has(past)) {
         if ("deleted" in created)
           throw created.error;
@@ -10624,6 +10634,25 @@ function createPlanOps(d) {
       }
       spent.add(past);
       key = `${namespace}-session:${sessionId}:after:${past}`;
+    }
+  }
+  async function toAuthor(job, ref, issue, workspace) {
+    if (!issue.owner || !issue.author || issue.author === issue.owner || issue.owner !== localActor() || issue.metadata?.[keys.auto] !== undefined)
+      return issue;
+    const out = JSON.parse(await kata.run(job, ["assign", ref, issue.author], workspace, { bare: true }));
+    return { ...issue, owner: out.issue.owner, revision: out.issue.revision };
+  }
+  async function ownParent(job, ref, workspace) {
+    const check = () => owned(job, ref, workspace, { mayClaim: true, allowClosed: true });
+    try {
+      return await check();
+    } catch (error) {
+      if (!(error instanceof OwnershipRefused))
+        throw error;
+      const { issue } = await kata.show(kata.fresh(job), ref, workspace);
+      if (await toAuthor(job, ref, issue, workspace) === issue)
+        throw error;
+      return check();
     }
   }
   async function markAutomaticParent(job, ref, cwd, decision, attention = true, request) {
@@ -10692,7 +10721,7 @@ function createPlanOps(d) {
       const ref = state.plan.parent;
       let decision;
       try {
-        decision = state.plan.auto ? await owned(job, ref, state.plan.workspace, { mayClaim: true, allowClosed: true }) : undefined;
+        decision = state.plan.auto ? await ownParent(job, ref, state.plan.workspace) : undefined;
       } catch (error) {
         d.orForgotten(error, ref);
       }
@@ -14005,7 +14034,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref)
   });
   async function learnActor(job, cwd, ref, read) {
-    if (!issues.confirmed(currentId) && read.some((i) => i.status === "open" && i.owner))
+    if (!issues.confirmed(currentId) && read.some((i) => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i, true))))
       await actor(job, cwd, ref).catch(debug);
   }
   function closeNamed(ticket, shown, paired = state.plan.tasks.some((t) => !t.ticket && sameRef(t.ref, ticket))) {
@@ -15394,6 +15423,7 @@ ${task.content}` : task.ref || task.content;
   async function create(job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }) {
     refuseUnread([[content, itemRead(job, content)]]);
     const parent = state.plan.parent;
+    const holder = owner ?? await actor(job, cwd, parent);
     const due = blockersFor(phase, pool.filter((t) => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map((t) => t.ref);
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || tickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
     const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)) : [];
@@ -15407,7 +15437,8 @@ ${task.content}` : task.ref || task.content;
       "--meta",
       `${META.phase}=${phase}`,
       ...meta?.some(([key]) => key === META.status) ? [] : ["--meta", `${META.status}=pending`],
-      ...owner ? ["--owner", owner] : [],
+      "--owner",
+      holder,
       "--meta",
       `${META.links}=${due.map((t) => t.uid).join(",") || "none"}`,
       ...markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : [],

@@ -99,7 +99,8 @@ async function leftBehind(count: { resumable?: number; owing?: number }) {
 
 const statusOf = async (ref: string) => (await show(ref)).issue.status;
 
-const heldBy = async (ref: string): Promise<string | undefined> => (await show(ref)).issue.owner;
+// Who works the item for a subagent: its owner while the subagent's mark is on it. A handed-back item stays the lead's.
+const heldBy = async (ref: string): Promise<string | undefined> => { const { issue } = await show(ref); return issue.metadata?.["dsh.subagent_id"] ? issue.owner : undefined; };
 
 const sweeping = async (storage: Map<string, Map<string, unknown>>, behind = wrapper, config: Record<string, unknown> = {}) => {
 	const host = dshHost({ cwd, config: { executable: behind, contract: false, liveInbox: false, ...config }, storage });
@@ -265,7 +266,7 @@ test("records that keep failing do not hold back the ended sessions behind them"
 	const { storage, tasks } = await leftBehind({ owing: 7 });
 	// Kata refuses every hand-back in the first start: five sessions are tried and keep their records.
 	const outage = kataWrapper(store.scratch, { target: binary, name: "dsh-outage-for" });
-	outage.refuse("unassign*");
+	outage.refuse("meta unset * dsh.subagent_id*");
 	await sweeping(storage, outage.path);
 	expect(await Promise.all(tasks.map(heldBy))).toEqual(tasks.map(() => AUTHOR));
 	// The next start tries first the sessions it has not tried, so the last two are handed back whatever happens to the others.

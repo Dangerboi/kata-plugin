@@ -154,7 +154,7 @@ test("a task done natively while Kata was away stays open with needs-review and 
 
 test("with omp's queue, three rapid list changes during a slow mirror leave Kata at the final list", async () => {
   const { parser: parserTask, docs: docsTask, tests: testsTask } = names();
-  const hold = holdNext(args => args[0] === "claim");
+  const hold = holdNext(args => args[0] === "meta" && args[3] === "todo.status");
   // The fixture's `host` passes no `queuedReplace`, so this host is built on the fake directly.
   const sid = `v2-queued-${unique()}`;
   const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: hold.before, queuedReplace: true,
@@ -165,7 +165,7 @@ test("with omp's queue, three rapid list changes during a slow mirror leave Kata
   // Only one task is in progress at a time, as omp's list keeps it.
   const working = (title: string) => [{ name: "Tasks", tasks: [parserTask, docsTask, testsTask].map(content => ({ content, status: content === title ? "in_progress" as const : "pending" as const })) }];
   hold.arm();
-  // The first change's mirror claims the docs task and waits on Kata; the next two queue behind it and the third replaces the second.
+  // The first change's mirror starts the docs task and waits on Kata; the next two queue behind it and the third replaces the second.
   await app.edit(working(docsTask));
   await hold.entered;
   await app.edit(working(testsTask));
@@ -197,13 +197,13 @@ test("a /tree back to a branch with a task in progress, whose list arrives befor
 
 test("a task started natively on a plan made while Kata was away, whose replayed start Kata refuses, gets needs-review and one comment and is not blocked", async () => {
   const { parser: parserTask, docs: docsTask, tests: testsTask } = names();
-  let mode: "away" | "refusing" = "away", claims = 0;
+  let mode: "away" | "refusing" = "away";
   const refusal = { code: 1, stdout: "", stderr: '{"error":{"kind":"conflict","code":"claim_refused","message":"claim refused by a hook","exit_code":1}}\n' };
-  const app = host({ before: (args: string[]) => mode === "away" ? down() : args[0] === "claim" && ++claims > 1 ? refusal : undefined });
+  const app = host({ before: (args: string[]) => mode === "away" ? down() : args[0] === "meta" && args[3] === "todo.status" ? refusal : undefined });
   await app.event("session_start");
   expect((await app.call({ op: "init", items: [parserTask, docsTask] })).isError).toBeUndefined();
   expect((await app.call({ op: "start", task: parserTask })).isError).toBeUndefined();
-  // The replay claims the plan parent first (let through), then the started task (refused).
+  // The replay makes the plan parent and its tasks (let through), then starts the started one (refused).
   mode = "refusing";
   expect((await app.call({ op: "append", items: [testsTask] })).isError).toBeUndefined();
   const parent = (await planParentOf(parserTask));
@@ -236,7 +236,7 @@ const statusOf = async (ref: string) => (await show(ref)).issue.metadata?.["todo
 test("a session's newest list still lands when another session's list is mirrored after it, behind the same slow job", async () => {
   const { parser: parserTask, docs: docsTask } = names();
   const sessionA = `v2-core-a-${unique()}`, sessionB = `v2-core-b-${unique()}`;
-  const hold = holdNext(args => args[0] === "claim");
+  const hold = holdNext(args => args[0] === "meta" && args[3] === "todo.status");
   const entries: any[] = [];
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = ompCore({ entries, executable: kataBinary, exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input) });
@@ -326,7 +326,7 @@ test("a list captured while the session's previous mirror still runs is diffed a
 test("a mirror of the previous session still running when /new switches the session saves no snapshot of it into the new session's entries", async () => {
   const { parser: parserTask, docs: docsTask } = names();
   let armed = false;
-  const hold = holdKata((args) => armed && args[0] === "claim");
+  const hold = holdKata((args) => armed && args[0] === "meta" && args[3] === "todo.status");
   const sessionA = `v2-snap-a-${unique()}`;
   const { app, event, replace, switchTo } = rawOmpHost(sessionA, hold.before);
   await event("session_start");

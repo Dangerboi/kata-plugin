@@ -35,8 +35,8 @@ test("each Codex hook makes only the Kata calls it needs", { timeout: 120000 }, 
   expect(await s.bash(parent, "claim")).toEqual([3, 6]);
   expect(await s.bash(other, "claim")).toEqual([3, 5]);
   const update = (status: string, id: string) => ({ tool_use_id: id, tool_input: { plan: [{ step: "Count the files", status }, { step: "Write the docs", status: "pending" }] } });
-  expect([s.calls(E.planPre(update("pending", "p1"))), s.calls(E.planPost(update("pending", "p1")))]).toEqual([3, 7]);
-  expect([s.calls(E.planPre(update("in_progress", "p2"))), s.calls(E.planPost(update("in_progress", "p2")))]).toEqual([3, 9]);
+  expect([s.calls(E.planPre(update("pending", "p1"))), s.calls(E.planPost(update("pending", "p1")))]).toEqual([3, 8]);
+  expect([s.calls(E.planPre(update("in_progress", "p2"))), s.calls(E.planPost(update("in_progress", "p2")))]).toEqual([3, 7]);
   const ls = { tool_input: { command: "ls" } };
   expect([s.calls(E.bashPre(ls)), s.calls(E.bashPost({ ...ls, tool_response: "a\n" }))]).toEqual([0, 0]);
   const patch = { tool_input: { command: "*** Begin Patch\n*** Add File: notes.txt\n+note\n*** End Patch" } };
@@ -48,7 +48,7 @@ test("each Codex hook makes only the Kata calls it needs", { timeout: 120000 }, 
   writeFileSync(transcript, `${rolloutLine(`/root/${task}`, { id: "child-a", parent: "call-counts" })}\n`);
   expect(s.calls(E.spawnPre({ tool_use_id: "s1", tool_input: { task_name: task, message: "x" } }))).toBe(4);
   const child = { agent_id: "child-a", transcript_path: transcript, turn_id: "t1" };
-  expect(s.calls(E.subStart(child))).toBe(15);
+  expect(s.calls(E.subStart(child))).toBe(13);
   expect(s.calls(E.childBashPre({ ...child, tool_input: { command: "ls" } }))).toBe(0);
   expect(s.calls(E.bashPost({ ...child, tool_input: { command: "ls" }, tool_response: "a" }))).toBe(0);
   expect(s.calls(E.subStop({ agent_id: "child-a", agent_transcript_path: transcript, turn_id: "t1", last_assistant_message: "Done." }))).toBe(19);
