@@ -436,7 +436,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean; toolGone?()
 		async settle(job, r, ref, cwd, shown, exited) {
 			const issue = r.pluginIssue;
 			if (issue?.kind !== "item" || !issue.ref || r.leaveOpen || !(r.state === "assigned" || r.state === "failed" || r.state === "started")) return false;
-			if (!(r.ranTool || (!!r.report && !r.reportSynthetic))) return false;
+			if (!(r.ranTool || r.answered || (!!r.report && !r.reportSynthetic))) return false;
 			await settleItem(job, r, ref, cwd, shown, exited);
 			return true;
 		},

@@ -35,12 +35,20 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Delegates
 
+- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
+- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+- A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
+- A failed subagent that gave no answer has its reason posted also when it had commented on its issue itself.
 - A subagent's earlier question no longer stays up while it works again after Kata was slow and then failed.
 - While a subagent is being started on an item, a `todo_write` that completes or leaves it out is refused. Before, it closed the item or was refused in words that asked for a close.
 
 #### Inbox and attention
 
+- `kata meta set <ref> work.attention ok` on a ticket the lead was told to claim starts session attention also while Kata answers. Before, it did only after an outage.
 - Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
+- Ending one of several sessions of a dsh process no longer removes the `KATA_ATTENTION_HOST` marker of the rest: it goes back to the latest session still running, so a `pi` with Kata's hook started from that session's `bash` leaves its attention alone.
 
 ## [0.8.0] - 2026-12-24
 

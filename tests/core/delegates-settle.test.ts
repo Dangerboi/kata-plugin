@@ -6,11 +6,12 @@ import { delegateKeys, META, sessionParentKeys } from "../../core/model";
 import { findingLines, settled, todoText } from "./delegates-findings-helpers";
 import { strandedAttention } from "../../core/delegate-text";
 import { NO_JOB } from "../../core/kata-cli";
-import { carriesReport } from "../../core/pi-child";
+import { LIMITS } from "../../core/limits";
+import { owes } from "../../core/saved-state";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
-const { kata, show, run, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack, resume, reportsOf, heldByAnotherDelegate } = delegatesFixture();
+const { kata, show, run, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack, resume, reportsOf, heldByAnotherDelegate, sessionParents, withSnapshot, latestSnapshot } = delegatesFixture();
 
 for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
@@ -767,7 +768,7 @@ test("a report with a NUL is known again as the one its record holds", async () 
   const a = lead(); await a.plan([text, "Lead step"]);
   await a.delegates.apply(a.started("nul", text));
   await a.delegates.apply({ type: "reported", id: "nul", text: "before\0after" });
-  expect(carriesReport(a.store.get("nul")!, "before\0after")).toBe(true);
+  expect((a.store.get("nul") as any).report).toBe("beforeafter");
 });
 
 test("a follow-up takes up an item whose merge wait somebody cleared by hand", async () => {
@@ -1054,7 +1055,7 @@ test("a tool a continued delegate runs before its queued wake counts for the new
   expect(labels(await show(ref))).toContain("needs-review");
 });
 
-test("a report the refused settle never posted goes with the report of the run that goes on", async () => {
+test("a report the refused settle never posted goes ahead of the report of the run that goes on, as a comment of its own", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi2 widget", "Lead step"]);
   const ref = await childRef(parent, "Build the chi2 widget");
   await a.delegates.apply(a.started("chi2", "Build the chi2 widget"));
@@ -1064,7 +1065,7 @@ test("a report the refused settle never posted goes with the report of the run t
   fault.failing = undefined;
   await a.delegates.woken("chi2");
   await a.delegates.exit("chi2", { outcome: "completed", report: "Second run." });
-  expect(await reported(ref)).toEqual(["First run.\n\nSecond run."]);
+  expect(await reported(ref)).toEqual(["First run.", "Second run."]);
 });
 
 test("after a refused settle, a run that goes on posts its report beside the first run's own comment, and not the first run's report", async () => {
@@ -1226,4 +1227,465 @@ test("a question a person set while the subagent ran stays through its follow-up
   await a.delegates.apply(a.started("quizzed", text));
   await a.delegates.apply({ type: "ranTool", id: "quizzed" });
   expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which release is this for?" });
+});
+
+for (const lost of [false, true]) test(`a turn that ends while the settle posts the turn before leaves that report to its post${lost ? ", and a post that fails is made later" : ", which lands once"}`, async () => {
+  const name = `koppa-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  let arrived = false;
+  fault.holding = async args => { if (args[0] === "comment" && !arrived) { arrived = true; await a.delegates.apply({ type: "reported", id: name, text: "Later words.", turn: true }); } };
+  if (lost) fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "First words.", turn: true });
+  fault.holding = fault.failing = undefined;
+  await a.view();
+  expect(await reported(ref)).toEqual(lost ? ["First words.", "Later words."] : ["First words."]);
+});
+
+test("an answer held through a wake is posted by itself when the next run commented for itself and its issue closed", async () => {
+  const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the xi widget");
+  await a.delegates.apply(a.started("xi", "Build the xi widget"));
+  await a.delegates.used("xi");
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("xi", { outcome: "completed", report: "The answer." });
+  fault.failing = undefined;
+  await a.delegates.woken("xi");
+  await kata(["comment", ref, "--body", "Done, see the branch.", "--teammate", "mate-xi", "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-xi", "--json"]);
+  await a.delegates.exit("xi", { outcome: "completed", report: "Closed it." });
+  expect(await reported(ref)).toEqual(["The answer."]);
+});
+
+test("a held report Kata refuses for good is tried once, and the lead is told of it with its words", async () => {
+  const a = lead(); await a.plan(["Build the qoph widget", "Lead step"]);
+  await worked(a, "qoph", "Build the qoph widget", "First pass.");
+  let tries = 0;
+  fault.refuse = args => args[0] === "comment" ? (tries++, { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "this body is refused" } }) }) : undefined;
+  a.delegates.holdReport("qoph", "An earlier turn's findings.");
+  const told = `${(await a.view()).text}\n${(await a.view()).text}`;
+  expect(tries).toBe(1);
+  expect(told).toContain("this body is refused");
+  expect(told).toContain("An earlier turn's findings.");
+});
+
+const OVERLOADED = "the server is overloaded", FAILED = `Failed: ${OVERLOADED}`;
+
+for (const tracked of [true, false]) for (const lost of [false, true]) test(`a failed turn's reason goes behind the answer of the turn before it, ${tracked ? "on its item" : "for an untracked subagent"}${lost ? ", also when the first post fails" : ""}`, async () => {
+  const name = `sampi-${tracked ? "item" : "stray"}-${lost ? "lost" : "landed"}`, text = tracked ? `Build the ${name} widget` : "Look around the repository";
+  const a = lead(); const parent = await a.plan([tracked ? text : "Lead step"]);
+  const ref = tracked ? await childRef(parent, text) : parent;
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  await a.delegates.apply({ type: "reported", id: name, text: "The earlier answer.", turn: true });
+  if (lost) fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "failed", reason: OVERLOADED, turn: true });
+  fault.failing = undefined;
+  await a.view();
+  await a.view();
+  expect(await reported(ref)).toEqual(["The earlier answer.", FAILED]);
+});
+
+for (const lost of [false, true]) test(`a turn that fails while the answer before it is being posted ${lost ? "keeps that answer when the post fails" : "adds only its reason"}`, async () => {
+  const name = `stigma-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text, { isTeammate: true }));
+  await a.delegates.used(name);
+  let failed: Promise<void> | undefined;
+  // The exit queues behind the post it arrives during, so it is not waited for here.
+  fault.holding = async args => {
+    if (args[0] !== "comment" || failed) return;
+    failed = a.delegates.exit(name, { outcome: "failed", reason: OVERLOADED, turn: true });
+    if (lost) fault.failing = first => first[0] === "comment";
+  };
+  await a.delegates.exit(name, { outcome: "completed", report: "The earlier answer.", turn: true });
+  await failed;
+  fault.holding = fault.failing = undefined;
+  await a.view();
+  await a.view();
+  expect(await reported(ref)).toEqual(["The earlier answer.", FAILED]);
+});
+
+test("an answer held through a wake is posted by itself when a teammate's next turn commented for itself on its open issue", async () => {
+  const a = lead(); const parent = await a.plan(["Build the heta widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the heta widget");
+  await a.delegates.apply(a.started("heta", "Build the heta widget", { isTeammate: true }));
+  await a.delegates.used("heta");
+  await a.delegates.exit("heta", { outcome: "completed", report: "First turn." });
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("heta", { outcome: "completed", report: "Second turn." });
+  await a.delegates.woken("heta");
+  fault.failing = undefined;
+  await kata(["comment", ref, "--body", "My own note.", "--teammate", "mate-heta", "--json"]);
+  await a.delegates.exit("heta", { outcome: "completed", report: "Third turn." });
+  expect(await reported(ref)).toEqual(["First turn.", "Second turn."]);
+});
+
+for (const lost of [false, true]) test(`a use that takes the exit back while its settle posts the report ${lost ? "keeps the report when the post fails" : "does not post it again"}`, async () => {
+  const name = `koppa-use-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  let arrived = false;
+  fault.holding = async args => { if (args[0] === "comment" && !arrived) { arrived = true; await a.delegates.retryAssignment(name, { wake: false }); } };
+  if (lost) fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  fault.holding = fault.failing = undefined;
+  if (lost) await a.delegates.exit(name, { outcome: "completed" });
+  await a.view();
+  expect(await reported(ref)).toEqual(["First words."]);
+});
+
+
+const REFUSAL = { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "this body is refused" } }) };
+const ownNote = (ref: string, teammate: string) => kata(["comment", ref, "--body", "My own note.", "--teammate", teammate, "--json"]);
+
+test("an answer held from a first run is posted though the next turn commented for itself", async () => {
+  const a = lead(); const parent = await a.plan(["Build the san2 widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the san2 widget");
+  await a.delegates.apply(a.started("san2", "Build the san2 widget", { isTeammate: true }));
+  await a.delegates.used("san2");
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("san2", { outcome: "completed", report: "First turn." });
+  await a.delegates.woken("san2");
+  fault.failing = undefined;
+  await ownNote(ref, "mate-san2");
+  await a.delegates.exit("san2", { outcome: "completed", report: "Second turn." });
+  expect(await reported(ref)).toEqual(["First turn."]);
+});
+
+test("an answer Kata refuses for good is dropped and told, and the next run's report is posted and its item handed back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the samekh widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the samekh widget");
+  await a.delegates.apply(a.started("samekh", "Build the samekh widget"));
+  await a.delegates.used("samekh");
+  fault.refuse = args => args[0] === "comment" && args.some(arg => arg.includes("Refused words.")) ? REFUSAL : undefined;
+  await a.delegates.exit("samekh", { outcome: "completed", report: "Refused words." });
+  await a.delegates.woken("samekh");
+  await a.delegates.used("samekh");
+  await a.delegates.exit("samekh", { outcome: "completed", report: "Good words." });
+  const told = (await a.view()).text;
+  expect(await reported(ref)).toEqual(["Good words."]);
+  expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
+  expect(told).toContain("this body is refused");
+  expect(told).toContain("Refused words.");
+});
+
+test("an answer refused in the same words a second time is told a second time", async () => {
+  const a = lead(); await a.plan(["Build the ayin widget", "Lead step"]);
+  await worked(a, "ayin", "Build the ayin widget", "First pass.");
+  fault.refuse = args => args[0] === "comment" ? REFUSAL : undefined;
+  for (let time = 0; time < 2; time++) {
+    a.delegates.holdReport("ayin", "The same words.");
+    expect(`${(await a.view()).text}\n${(await a.view()).text}`).toContain("The same words.");
+  }
+});
+
+test("a refused answer of a session that was left is sent once and kept until that session can be told", async () => {
+  const a = lead(); const parent = await a.plan(["Build the pe widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the pe widget");
+  a.store.put({ id: "pe", sessionId: "pe", leadSessionId: "a-left-session", leadTeammate: LEAD, teammate: "mate-pe", state: "settled", exited: "completed", ref, binding: { parent, workspace: a.ctx.cwd }, text: "", earlier: [{ text: "Left words." }] } as any);
+  let tries = 0;
+  fault.refuse = args => args[0] === "comment" ? (tries++, REFUSAL) : undefined;
+  await a.view();
+  const told = (await a.view()).text;
+  expect(tries).toBe(1);
+  expect(told).not.toContain("Left words.");
+  expect((a.store.get("pe") as any).earlier).toMatchObject([{ text: "Left words." }]);
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
+});
+
+test("a refused plan parent is no refusal of the answer waiting for it", async () => {
+  const a = lead(); await a.view();
+  a.store.put({ id: "tsadi", sessionId: "tsadi", leadSessionId: a.id, leadTeammate: LEAD, teammate: "mate-tsadi", state: "settled", exited: "completed", text: "", earlier: [{ text: "Waiting words." }] } as any);
+  fault.refuse = args => args[0] === "create" ? REFUSAL : undefined;
+  await a.view();
+  fault.refuse = undefined;
+  expect((a.store.get("tsadi") as any).earlier).toEqual([{ text: "Waiting words." }]);
+  await a.view();
+  const [parent] = await sessionParents("omp", a.id, true);
+  expect(await reported(parent.qualified_id)).toEqual(["Waiting words."]);
+});
+
+test("the same failure reason twice, with an outage between, is posted twice", async () => {
+  const text = "Build the qof2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("qof2", text));
+  await a.delegates.used("qof2");
+  await a.delegates.exit("qof2", { outcome: "failed", reason: OVERLOADED });
+  await a.delegates.woken("qof2");
+  await a.delegates.used("qof2");
+  fault.failing = args => args[0] === "show";
+  await a.delegates.exit("qof2", { outcome: "failed", reason: OVERLOADED });
+  await a.delegates.woken("qof2");
+  fault.failing = undefined;
+  await a.delegates.used("qof2");
+  await a.delegates.exit("qof2", { outcome: "completed", report: "Third." });
+  expect(await reported(ref)).toEqual([FAILED, FAILED, "Third."]);
+});
+
+for (const landed of [true, false]) test(`an answer whose post a process died in is posted once by the next one when the comment ${landed ? "landed" : "did not land"}`, async () => {
+  const name = `resh-${landed ? "landed" : "lost"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  let saved: any[] | undefined;
+  // What the process had saved while the comment was out, after a use took the exit back.
+  fault.holding = async args => {
+    if (args[0] !== "comment" || saved) return;
+    await a.delegates.retryAssignment(name, { wake: false });
+    saved = structuredClone(a.entries);
+    if (!landed) fault.failing = first => first[0] === "comment";
+  };
+  await a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  fault.holding = fault.failing = undefined;
+  const b = await resume(a, { entries: saved });
+  await b.view();
+  expect(await reported(ref)).toEqual(["First words."]);
+});
+
+test("an answer whose post timed out after it landed is not posted again under another note", async () => {
+  const a = lead(); const parent = await a.plan(["Build the shin widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the shin widget");
+  await a.delegates.apply(a.started("shin", "Build the shin widget", { isTeammate: true }));
+  await a.delegates.used("shin");
+  fault.rewrite = (args, out) => args[0] === "comment" ? { code: 1, stdout: "", stderr: "timed out" } : out;
+  await a.delegates.exit("shin", { outcome: "completed", report: "First turn." });
+  await a.delegates.woken("shin");
+  fault.rewrite = undefined;
+  await a.delegates.exit("shin", { outcome: "completed", report: "Second turn." });
+  expect(await reported(ref)).toEqual(["First turn.", "Second turn."]);
+});
+
+test("a use that arrives before an untracked report is posted never posts an empty one, and the report lands once", async () => {
+  const a = lead(); await a.view();
+  let used = false;
+  // The plan parent is made between the settle's start and the comment.
+  fault.holding = async args => { if (args[0] === "create" && !used) { used = true; await a.delegates.retryAssignment("tav", { wake: false }); } };
+  await a.scout("tav", "The scout's finding.");
+  fault.holding = undefined;
+  const [parent] = await sessionParents("omp", a.id, true);
+  expect(await reported(parent.qualified_id)).toEqual(["The scout's finding."]);
+});
+
+test("an answer held behind a stop the host worded is posted", async () => {
+  const a = lead(); const parent = await a.plan(["Build the vav widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the vav widget");
+  await a.delegates.apply(a.started("vav", "Build the vav widget"));
+  await a.delegates.apply({ type: "reported", id: "vav", text: "The answer.", turn: true });
+  await a.delegates.exit("vav", { outcome: "aborted", report: "Failed: aborted", turn: true, synthetic: true });
+  expect(await reported(ref)).toEqual(["The answer."]);
+});
+
+test("a Workflow agent's item is not dropped when a stop the host worded follows its answer", async () => {
+  const a = lead(undefined, undefined, () => true); await a.plan(["Lead step"]);
+  await a.delegates.apply(a.started("zayin", "Look into the parser", { run: "wf_zayin", runAgent: 1 }));
+  const ref = a.delegates.agent("zayin")!.ref!;
+  await a.delegates.apply({ type: "reported", id: "zayin", text: "The answer.", turn: true });
+  await a.delegates.exit("zayin", { outcome: "aborted", report: "Failed: aborted", turn: true, synthetic: true });
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await reported(ref)).toContain("The answer.");
+});
+
+test("a failed turn's reason reaches the issue the subagent had commented on itself", async () => {
+  const text = "Build the het2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("het2", text));
+  await a.delegates.used("het2");
+  await ownNote(ref, "mate-het2");
+  await a.delegates.apply({ type: "reported", id: "het2", text: "The earlier answer.", turn: true });
+  await a.delegates.exit("het2", { outcome: "failed", reason: OVERLOADED, turn: true });
+  expect(await reported(ref)).toEqual(["The earlier answer.", FAILED]);
+});
+
+test("a turn that reports while the settle reads the issue is posted by its own exit, also beside an earlier comment", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tet widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the tet widget");
+  await a.delegates.apply(a.started("tet", "Build the tet widget", { isTeammate: true }));
+  await a.delegates.used("tet");
+  await a.delegates.exit("tet", { outcome: "completed", report: "First.", turn: true });
+  await ownNote(ref, "mate-tet");
+  let third: Promise<void> | undefined;
+  // The exit queues behind the settle it arrives during, so it is not waited for here.
+  fault.holding = async args => { if (args[0] === "show" && args[1] === ref && !third) third = a.delegates.exit("tet", { outcome: "completed", report: "Third.", turn: true }); };
+  await a.delegates.exit("tet", { outcome: "completed", report: "Second.", turn: true });
+  await third;
+  fault.holding = undefined;
+  await a.view();
+  expect(await reported(ref)).toEqual(["First.", "Second.", "Third."]);
+});
+
+test("answers an earlier release saved as one text are posted as one comment, cut to the report limit", async () => {
+  const a = lead(); const parent = await a.plan(["Build the yod widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the yod widget");
+  await a.delegates.apply(a.started("yod", "Build the yod widget"));
+  await a.delegates.used("yod");
+  const b = await resume(a, { entries: withSnapshot(a.entries, record => { record.held = `${"a".repeat(100_000)}\n\n${"b".repeat(100_000)}`; }) });
+  await b.view();
+  const [report, ...others] = await reported(ref);
+  expect(others).toEqual([]);
+  expect(report!.startsWith("a".repeat(100_000))).toBe(true);
+  expect(report!.endsWith(`\n\n(cut at ${LIMITS.reportChars} characters)`)).toBe(true);
+});
+
+test("a late answer Kata refuses for good is tried once and told, and the host need not keep it", async () => {
+  const a = lead(); await a.plan(["Build the dalet widget", "Lead step"]);
+  await worked(a, "dalet", "Build the dalet widget", "First pass.");
+  let tries = 0;
+  fault.refuse = args => args[0] === "comment" ? (tries++, REFUSAL) : undefined;
+  expect(await a.delegates.lateReport("dalet", "Late words.")).toBe(true);
+  expect(tries).toBe(1);
+  expect((await a.view()).text).toContain("Late words.");
+});
+
+test("a short answer held after a longer one that contains its words is posted too", async () => {
+  const a = lead(); const parent = await a.plan(["Build the gimel widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the gimel widget");
+  await worked(a, "gimel", "Build the gimel widget", "First pass.");
+  for (const text of ["Done. Tests pass.", "Done."]) a.delegates.holdReport("gimel", text);
+  await a.view();
+  expect((await reported(ref)).slice(-2)).toEqual(["Done. Tests pass.", "Done."]);
+});
+
+test("a finished record with an answer still to be sent keeps its session owed", async () => {
+  const a = lead(); await a.plan(["Build the lamed widget", "Lead step"]);
+  await worked(a, "lamed", "Build the lamed widget", "First pass.");
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
+  a.delegates.holdReport("lamed", "Owed words.");
+  fault.failing = args => args[0] === "comment";
+  await a.view();
+  expect((a.delegates as unknown as Delegates).owes()).toBe(true);
+  expect(owes(latestSnapshot(a.entries))).toBe(true);
+  fault.failing = undefined;
+  await a.view();
+  expect((a.delegates as unknown as Delegates).owes()).toBe(false);
+  expect(owes(latestSnapshot(a.entries))).toBe(false);
+});
+
+test("the same failure after a close, twice over a reopen, is two comments", async () => {
+  const text = "Build the mem widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "mem2", text, "First pass.");
+  for (let time = 0; time < 2; time++) {
+    if (time) await kata(["reopen", ref, "--json"]);
+    await a.delegates.apply(a.started("mem2", text));
+    await a.delegates.used("mem2");
+    await closeByDelegate(ref, "mate-mem2");
+    await a.delegates.exit("mem2", { outcome: "failed", reason: OVERLOADED });
+  }
+  expect((await reported(ref)).filter(body => body === FAILED)).toHaveLength(2);
+});
+
+test("a lost run's answer is kept once through failed tries, and told once when Kata refuses it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the nun widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the nun widget");
+  a.store.put({ id: "nun2", sessionId: "nun2", leadSessionId: a.id, leadTeammate: LEAD, teammate: "mate-nun2", state: "settled", exited: "aborted", lostExit: true, ref, binding: { parent, workspace: a.ctx.cwd }, text: "" } as any);
+  fault.failing = args => args[0] === "comment";
+  for (let time = 0; time < 2; time++) await expectRejection(a.delegates.lateReport("nun2", "Lost words.", undefined, true), /permission denied/);
+  expect((a.store.get("nun2") as any).earlier).toHaveLength(1);
+  fault.failing = undefined;
+  fault.refuse = args => args[0] === "comment" ? REFUSAL : undefined;
+  expect(await a.delegates.lateReport("nun2", "Lost words.", undefined, true)).toBe(true);
+  expect((a.store.get("nun2") as any).earlier).toBeUndefined();
+  expect((await a.view()).text.match(/Lost words\./g)).toHaveLength(1);
+});
+
+test("a settle retried after an earlier answer landed still names the subagent's own comment as its finding", async () => {
+  const text = "Build the kaf widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("kaf2", text));
+  await a.delegates.used("kaf2");
+  await ownNote(ref, "mate-kaf2");
+  const own = (await show(ref)).comments.at(-1).uid;
+  a.delegates.holdReport("kaf2", "Earlier words.");
+  fault.failing = args => args[0] === "label";
+  await a.delegates.exit("kaf2", { outcome: "completed", report: "Answer." });
+  fault.failing = undefined;
+  await a.view();
+  expect((a.store.get("kaf2") as any).finding.uid).toBe(own);
+});
+
+test("a failure is posted on the closed issue after a host-worded stop was taken back", async () => {
+  const text = "Build the samekh2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, "stale", text, "First pass.");
+  await a.delegates.apply(a.started("stale", text));
+  await a.delegates.used("stale");
+  fault.unreachable = () => true;
+  await a.delegates.exit("stale", { outcome: "aborted", report: "Failed: aborted", synthetic: true });
+  await a.delegates.woken("stale");
+  fault.unreachable = undefined;
+  await a.delegates.used("stale");
+  await closeByDelegate(ref, "mate-stale");
+  await a.delegates.exit("stale", { outcome: "failed", reason: OVERLOADED });
+  expect(await reported(ref)).toContain(FAILED);
+});
+
+test("a report a plugin that knows no `sent` replaced is posted under a key of its own", async () => {
+  const text = "Build the ayin2 widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("older", text));
+  await a.delegates.used("older");
+  fault.rewrite = (args, out) => args[0] === "comment" ? { code: 1, stdout: "", stderr: "timed out" } : out;
+  await a.delegates.exit("older", { outcome: "completed", report: "Old words." });
+  fault.rewrite = undefined;
+  (a.store.get("older") as any).report = "New words.";
+  await a.view();
+  expect(await reported(ref)).toEqual(["Old words.", "New words."]);
+});
+
+test("a retried settle of a report that landed saves nothing new, and notes its end once", async () => {
+  const a = lead(); const parent = await a.plan(["Build the qoph widget", "Lead step"]);
+  await a.delegates.apply(a.started("qoph", "Build the qoph widget", { parent, workspace: a.ctx.cwd }));
+  await a.delegates.used("qoph");
+  fault.failing = args => args[0] === "meta" && args[1] === "unset" && args[3] === DELEGATE.subagent;
+  await a.delegates.exit("qoph", { outcome: "completed", report: "Landed words.", end: "end-1" });
+  await a.view();
+  const saved = JSON.stringify(a.store.get("qoph"));
+  await a.view();
+  fault.failing = undefined;
+  expect(JSON.stringify(a.store.get("qoph"))).toBe(saved);
+  expect((a.store.get("qoph") as any).landed).toEqual(["end-1"]);
+});
+
+test("a report whose reply a closed issue refused is not noted as taken", async () => {
+  const a = lead(); const parent = await a.plan(["Build the resh2 widget", "Lead step"]);
+  await a.delegates.apply(a.started("resh2", "Build the resh2 widget", { parent, workspace: a.ctx.cwd, isTeammate: true }));
+  await a.delegates.used("resh2");
+  await a.delegates.exit("resh2", { outcome: "completed", report: "First words.", end: "end-1" });
+  await a.delegates.woken("resh2");
+  fault.refuse = args => args[0] === "comment" && args.includes("--reply") && args.some(arg => arg.includes("Second words.")) ? { code: 4, stdout: "", stderr: JSON.stringify({ error: { code: "issue_closed", message: "the issue is closed" } }) } : undefined;
+  await a.delegates.exit("resh2", { outcome: "completed", report: "Second words.", end: "end-2" });
+  fault.refuse = undefined;
+  expect((a.store.get("resh2") as any).landed).toEqual(["end-1"]);
+});
+
+test("an answer the lead recorded from an end file is told once when a notice brings it again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau2 widget", "Lead step"]);
+  await a.delegates.apply(a.started("tau2", "Build the tau2 widget", { parent, workspace: a.ctx.cwd }));
+  await a.delegates.used("tau2");
+  const record = structuredClone(a.store.get("tau2")) as any;
+  fault.failing = args => args[0] === "comment";
+  a.delegates.restore([record], NO_JOB, undefined, [{ id: "tau2", end: "end-1", outcome: "completed", report: "Replayed words.", record }]);
+  await a.view();
+  await a.delegates.woken("tau2");
+  a.delegates.restore([{ ...record, earlier: [{ text: "Replayed words.", refused: "this body is refused", end: "end-1" }] }], NO_JOB, undefined, [{ id: "tau2", end: "end-2", outcome: "ended", recorded: true }]);
+  await a.view();
+  expect((a.store.get("tau2") as any).earlier).toHaveLength(1);
+  fault.failing = undefined;
+  fault.refuse = args => args[0] === "comment" && args.some(arg => arg.includes("Replayed words.")) ? REFUSAL : undefined;
+  await a.delegates.exit("tau2", { outcome: "completed", report: "Next words." });
+  const told = `${(await a.view()).text}\n${(await a.view()).text}`;
+  expect(told.split("Replayed words.")).toHaveLength(2);
 });

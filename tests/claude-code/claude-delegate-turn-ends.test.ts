@@ -215,10 +215,11 @@ test("an exit that arrives while an idle settle is posting is queued behind it a
 	await Promise.all([idling, ending, woke]);
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
-	// The idle settle read the newest report when it posted (a report is the latest turn's answer), and the queued exit settled without posting it again.
+	// Each turn's answer is a comment of its own, once, in the order of the turns.
 	const reports = await reportsOn(ref);
-	expect(reports).toHaveLength(1);
-	expect(reports[0]).toContain("Second turn: build passed.");
+	expect(reports).toHaveLength(2);
+	expect(reports[0]).toContain("First turn: build started.");
+	expect(reports[1]).toContain("Second turn: build passed.");
 }, 30_000);
 
 test("a non-Workflow agent the engine's list does not show (an agent type that is remote itself) is untracked: its task is rolled back and it does not keep the session busy", async () => {
@@ -358,6 +359,22 @@ test("the report of a turn end that was cancelled stays ahead of the next turn's
 	const reports = (await reportsOn(ref)).join("\n");
 	expect(reports).toContain("Interim words.");
 	expect(reports.indexOf("Final words.")).toBeGreaterThan(reports.indexOf("Interim words."));
+});
+
+test("a failed turn's reason is posted behind the answer of the turn before it, whose end was cancelled", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-cancelled-failure");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-cancelled-failure", "Read");
+	await h.agentTurn("agent-cancelled-failure", "Started the build.", { hold: true });
+	await h.turnStart("agent-cancelled-failure");
+	h.agents[0]!.status = "completed";
+	await h.fire("classic.StopFailure", { agent_id: "agent-cancelled-failure", error: "server_error", last_assistant_message: "API Error: the server is overloaded" });
+	await h.agentTurn("agent-cancelled-failure", "", { reason: "error" });
+	await h.idle();
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Started the build.");
+	expect(reports.indexOf("Failed: API Error: the server is overloaded")).toBeGreaterThan(reports.indexOf("Started the build."));
 });
 
 test("a delegate's done, drop or block of its own issue by its full id or title is refused", async () => {

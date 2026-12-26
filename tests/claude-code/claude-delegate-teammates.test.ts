@@ -220,7 +220,7 @@ test("a drop of a phase that holds a delegated task changes none of the phase's 
 	expect((await show(delegated)).issue.status).toBe("open");
 }, 30_000);
 
-test("a held report trimmed to make room for the next turn's report carries the cut marker, and the newer report stays whole", async () => {
+test("a held report and the next turn's report are two comments, each whole", async () => {
 	let failFor = "";
 	const h = host({ before: async (argv: string[]) => failFor && argv.includes("show") && argv.includes(failFor) ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
 	await h.start();
@@ -235,9 +235,9 @@ test("a held report trimmed to make room for the next turn's report carries the 
 	const second = `SECOND ${"b".repeat(90_000)}`;
 	await h.agentTurn("agent-held-cut", second);
 	const comments = (await commentsOf(ref)).join("\n");
-	expect(comments).toContain("(cut at 160000 characters)");
+	expect(comments).not.toContain("(cut at 160000 characters)");
 	expect(comments).toContain(second);
-	expect(comments).toContain("FIRST");
+	expect(comments.indexOf(second)).toBeGreaterThan(comments.indexOf(`FIRST ${"a".repeat(100_000)}`));
 }, 30_000);
 
 test("a subagent's issue gets its archive id once the spawn returns; a teammate's gets none; a resumed run keeps the id it had", async () => {

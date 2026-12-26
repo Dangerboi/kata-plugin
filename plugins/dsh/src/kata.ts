@@ -65,8 +65,9 @@ const PROGRAM = "run_code";
 const str = (value: unknown) => typeof value === "string" && value ? value : undefined;
 
 export async function apply(ctx: Context, config: Record<string, unknown> | undefined) {
-	// dsh's settings come from the plugin row's `config` in the profile's cordis.patch.yml first, then the environment dsh was started with. dsh hands every agent's shell a scrubbed copy of that
-	// environment (no name containing KEY, PASSWORD, SECRET or TOKEN), so the options apply to the plugin's own Kata calls, not to the model's shell.
+	// dsh's settings come from the plugin row's `config` in the profile's cordis.patch.yml first, then the environment dsh was started with. The options are not put into the environment, so they apply to the
+	// plugin's own Kata calls, not to the model's shell. That shell gets `process.env` as it is when the shell starts (at each `bash` call, or once for the persistent shell), so it sees the host attention
+	// marker; names containing KEY, PASSWORD, SECRET or TOKEN and `DSH_*` are left out.
 	const settings = hostSettings(NAMESPACE, { options: config ?? {}, variable: name => process.env[name] });
 	const agents = new Map<string, Agent>();
 	const report = createReporter(settings);

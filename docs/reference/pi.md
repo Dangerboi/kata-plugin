@@ -2,7 +2,7 @@
 type: Reference
 title: Pi extension settings and behavior
 description: Reference for the pi Kata extension, covering its package and entry point, what it does on each pi event, the /todo and /kata commands, the guard on Kata refs in repository content and AgentsView labels.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-26T22:36:15Z" }
 ---
 
 # Pi reference
@@ -91,7 +91,7 @@ Live delivery is on by default and runs with nobody watching: a request delivere
 
 While a session that reads its inbox per prompt works, its tool results check the inbox too, as on [OMP](oh-my-pi.md#inbox-on-tool-results): in a delegate (child pi process) and in a print or JSON main session (`pi -p`), or in an interactive or RPC main session with `KATA_PI_LIVE_INBOX` off. At most one read runs every 15 seconds (`KATA_INBOX_POLL_SECONDS`, `0` for every result); it is never waited for, and only a change since what this plugin last showed the agent is appended as a `<kata_inbox>` text part to a later result once that read has answered, with one notice when the inbox clears. A nested call a script made carries no block, and the result keeps its `structuredContent`. A main session whose live follower runs is never checked on its tool results: it gets each request from the stream, so none is delivered twice. A child process that falls back to main mode (Kata does not answer from the lead's workspace) reads no inbox at all, also after a session switch: no follower, no `<kata_inbox>` section, no tool-result block, and nothing in `/kata inbox`.
 
-A child whose join failed because Kata was unreachable joins at its next tool call, which waits for it only briefly, and its assignment comes with that call's result; until then its shell commands that run no Kata go on, untracked. A child that ends before Kata has recorded its end saves the end and its report under `kata-ends/<lead session>` in pi's agent folder (`$PI_CODING_AGENT_DIR`, else `~/.pi/agent`), a child's own child under the same lead; the lead records it once, at its next start, prompt, shutdown or `subagent` result. A child whose join has not succeeded is not assigned anything as it ends. A file is removed once its end is recorded, or after 30 days.
+A child whose join failed because Kata was unreachable joins at its next tool call, which waits for it only briefly, and its assignment comes with that call's result; until then its shell commands that run no Kata go on, untracked. A child that ends before Kata has recorded its end saves the end and its report under `kata-ends/<lead session>` in pi's agent folder (`$PI_CODING_AGENT_DIR`, else `~/.pi/agent`), a child's own child under the same lead; the lead records it once, at its next start, prompt, shutdown or `subagent` result. A child whose join has not succeeded is not assigned anything as it ends. A file is removed once its end is recorded, when a later run of the child finds that Kata has taken or refused its answer, or after 30 days. The same folder holds the child's notices of answers Kata refused in its own process, each removed once the lead has saved it, or after 30 days.
 
 A pi lead gets no verdict lines for replies to its children's comments: it keeps no records of its running children, so it does not know whose comments are its children's ([limits](../explanation/limits.md)).
 

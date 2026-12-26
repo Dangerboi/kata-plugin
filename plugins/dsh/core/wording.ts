@@ -510,6 +510,8 @@ export function listRules(w: ListWords, lead: boolean): string {
 
 export const unresolvedRefLine = (ref: string) => `Kata: ${ref} in a subagent's task text is no Kata issue (a GitHub ref, say), so it was read as text and bound nothing. To have a subagent work a Kata ticket, write "task: <ref>".`;
 
+export const refusedReportLine = (name: string, ref: string | undefined, reason: string, report: string) => `Kata: the report of an earlier turn of subagent ${name}${ref ? ` could not be posted on ${ref}` : " could not be posted"}: Kata refused it (${reason}). It is not tried again, so post what you need of it yourself. It reads: ${report}`;
+
 /** Request text must not close `<kata_inbox>` or open a tag: `&`, `<`, `>` become entities. */
 export const escapeMarkup = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 

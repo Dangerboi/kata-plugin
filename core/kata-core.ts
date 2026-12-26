@@ -7,7 +7,7 @@ import { createSessionInbox, sessionName } from "./session-inbox";
 import { createLedger, LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import { createInboxSignals, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, type Delegates, type DelegateAssignment, type DelegateHost, type DelegateStore, type RunPlugin } from "./delegates";
-import { FINAL, type RawEnd, type StoredDelegate } from "./delegate-record";
+import { FINAL, type RawEnd, type StoredDelegate, owesWork } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
 import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, meetsMinimum, NO_JOB, outageKindOf, outageOf, lastingRefusal, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
@@ -506,7 +506,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
-		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), swept: mem.swept, verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], linkNotes: [...mem.linkNotes], native: savedNative(state.native), inboxName: mem.inboxName, moved: mem.moved,
+		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state) || owesWork(r)), lead: mem.lead.saved(), swept: mem.swept, verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], linkNotes: [...mem.linkNotes], native: savedNative(state.native), inboxName: mem.inboxName, moved: mem.moved,
 		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList), listed: kata.names().listed });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
@@ -4138,6 +4138,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// claim for a note's claim, which a plan made after it does not turn into a kept one.
 	const savedNext = (pinned: string, hinted: boolean, parent?: string, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned(), who: "step" | "hook" = "hook") => savedClaimNext({
 		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned, told, who });
+	// What a claim's own step does with `ref`, which `meta set ... work.attention ok` and the retry of a lost start ask too.
+	const stepNext = (ref: string, planned?: boolean) => savedNext(ref, hintedRef(ref), undefined, false, planned, "step");
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
 	// Kata chose the issue of a `next --claim`, so only its answer names it: one such call with one answer takes its issue. More answers than calls may hold a line another program printed.
@@ -4413,7 +4415,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (moves && note) note.hadPlan = false;
 					else if (kept && await closedExplicitParent(job).catch(debug)) kept.closed = true;
 				}
-				const next = savedNext(target, claiming && hintedRef(target), undefined, false, moves ? false : undefined, "step");
+				const next = stepNext(target, moves ? false : undefined);
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
 				if (next.how === "keep") {
 					if (next.tell && note) { note.outcome = "kept"; note.kept = kept; }
@@ -4605,7 +4607,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, httpTimeout: () => setting("KATA_HTTP_TIMEOUT"), now, dropExpiry, kata, detached: host.detached, owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),
 		delegateTeammates: id => delegates.roster(id).map(agent => agent.teammate), log: logFailure("Kata attention skipped"),
 		// Asked as the claim's own step asks: a claim nothing keeps adopts its issue, whose start this then is.
-		startFollows: ref => { const next = savedNext(ref, hintedRef(ref), undefined, false, undefined, "step"); return next.how === "keep" ? !next.plan : !!next.adopt; } });
+		startFollows: ref => { const next = stepNext(ref); return next.how === "keep" ? !next.plan : !!next.adopt; } });
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };
 

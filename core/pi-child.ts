@@ -1,6 +1,6 @@
-import { carries, teammateFor, TEAMMATE } from "./delegates";
+import { teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, refusedOf, type Reservation } from "./spawn-match";
-import { carried, FINAL, type DelegateRecord, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
+import { carried, FINAL, type DelegateRecord, type Entry, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable } from "./kata-cli";
 import { archiveId } from "./settings";
@@ -33,8 +33,15 @@ export const childEnd = (record: StoredDelegate, report: string | undefined, end
 };
 // Whether the record is settled with that very end.
 export const endRecorded = (record: StoredDelegate, end: string) => { const r = record as DelegateRecord; return FINAL.has(r.state) && r.end === end; };
-// Whether the report the record settled with holds `report`, an earlier run's.
-export const carriesReport = (record: StoredDelegate, report: string) => carries((record as DelegateRecord).report ?? "", report);
+// Whether the answer of the run that ended as `end` is no longer the lead's to post from its file: `refused` carries it to the lead, or
+// Kata took it and no entry of it is still owed (one answer can go on several issues).
+export const endDealtWith = (record: StoredDelegate, end: string, refused: readonly Entry[]) => {
+	const r = record as DelegateRecord;
+	return refused.some(e => e.end === end) || !!r.landed?.includes(end) && !r.earlier?.some(e => e.end === end);
+};
+// What tells the lead of the answers Kata refused in the child's process: the child's record with them, under the session that reads it.
+export const refusedEnd = (record: StoredDelegate, leadSessionId: string, refused: Entry[], end: string): ChildEnd =>
+	({ record: { ...carried(record), leadSessionId, earlier: refused }, end: { id: record.id, end, outcome: "ended", recorded: true } });
 
 interface PiChildDeps {
 	namespace: string;

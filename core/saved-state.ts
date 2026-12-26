@@ -1,6 +1,6 @@
 // The format of what the core saves for a session: its snapshot, the entry per finished delegate and the plan-parent binding. A host that keeps a
 // session's entries itself reads and filters them only through this module.
-import { FINAL, type SavedDelegate } from "./delegate-record";
+import { FINAL, owesWork, type SavedDelegate } from "./delegate-record";
 import type { SavedEntry } from "./host-types";
 import type { SavedLeadNotices } from "./lead-notices";
 import type { Plan, Task } from "./model";
@@ -49,10 +49,10 @@ export function decodeSnapshot(snapshot: Snapshot | undefined) {
 		parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined,
 	};
 }
-// Whether a saved session left work a later instance must finish: a pending close (a task's or a ticket's) or an unfinished
-// delegate. The automatic parent's close is not counted: a session owes it only once it ends (see session.end).
+// Whether a saved session left work a later instance must finish: a pending close (a task's or a ticket's), an unfinished
+// delegate or a finished one with an answer still to be sent. The automatic parent's close is not counted: a session owes it only once it ends (see session.end).
 export function owes(snapshot: Partial<Snapshot> | undefined): boolean {
-	return !!(snapshot?.retries?.length || snapshot?.pendingCloses?.length || snapshot?.delegates?.some(d => !FINAL.has(d.state)));
+	return !!(snapshot?.retries?.length || snapshot?.pendingCloses?.length || snapshot?.delegates?.some(d => !FINAL.has(d.state) || owesWork(d)));
 }
 export const withEntry = (entries: readonly SavedEntry[], customType: string, data: unknown): SavedEntry[] =>
 	[...entries.filter(entry => entry.customType !== customType), { type: "custom", customType, data: structuredClone(data) }];

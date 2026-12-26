@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../core/limits";
+import { testKataMeets } from "../support/kata-version";
 import { delegatesFixture } from "./delegates-fixture";
 
 const { lead, ticketRef, kata, show, fault, heldByAnotherDelegate } = delegatesFixture();
@@ -168,3 +169,22 @@ for (const form of ["a ticket item of the plan", "another ticket under KATA_REF"
     expect(starts).toEqual([]);
   } finally { if (fixed) delete process.env.KATA_REF; }
 });
+
+// Kata before 0.27.0 gives no hint to claim a ticket.
+test.if(testKataMeets("0.27.0"))("`meta set work.attention ok` on a ticket the lead was told to claim starts its attention with Kata up", async () => {
+  const a = lead();
+  await a.core.session.start(a.ctx);
+  await a.plan(["Own step"]);
+  const ref = await ticketRef("Hinted, then set ok");
+  await kata(["claim", ref, "--as", "someone-else", "--json"]);
+  await expect(a.delegates.check([`Work ${ref}: do the work`], "hinting-call", undefined)).rejects.toThrow(/kata claim/);
+  await kata(["claim", ref, "--force", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await kata(["meta", "set", ref, "work.attention", "ok", "--json"]);
+  const starts: string[][] = [];
+  fault.refuse = args => { if (args[0] === "agent-hook" && args[3] === "start" && args.includes(ref)) starts.push(args); return undefined; };
+  await a.core.tools.result(a.ctx, { shell: { command: `kata meta set ${ref} work.attention ok` }, content: "", isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(starts).toHaveLength(1);
+});
+

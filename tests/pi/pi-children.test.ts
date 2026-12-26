@@ -1649,6 +1649,36 @@ test("a child continued before the lead reads its first end has that report post
   expect((await show(task)).comments.filter((c: any) => c.body.includes("First run words."))).toHaveLength(1);
 });
 
+test("an earlier answer Kata refuses in the child's process is told to the lead, which does not post it", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement refused fixture", "Lead step"]);
+  const marker = process.env.KATA_PI_PARENT!;
+  let failing = false;
+  asChild(marker);
+  const first = await host({ before: () => failing ? daemonUnavailable() : undefined });
+  await first.event("session_start", { reason: "startup" });
+  await first.event("before_agent_start", { prompt: "Complete Implement refused fixture", systemPromptOptions: { sections: {} } });
+  const { ref: task } = delegateRecord(first);
+  said(first, "Refused run words.");
+  failing = true;
+  await first.event("session_shutdown", { reason: "quit" });
+  leaveChild();
+  asChild(marker);
+  const refuse = (args: string[]) => args[0] === "comment" && args.some(a => a.includes("Refused run words.")) ? { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "this body is refused" } }) } : undefined;
+  const next = await host({ sid: first.sid, entries: first.entries, before: refuse });
+  await next.event("session_start", { reason: "resume" });
+  await next.event("before_agent_start", { prompt: "Carry on", systemPromptOptions: { sections: {} } });
+  said(next, "Second run words.");
+  await next.event("session_shutdown", { reason: "quit" });
+  leaveChild();
+  await leadReads(parent);
+  const told = [await parent.call({ op: "view" }), await parent.call({ op: "view" })].map(r => r.content[0].text).join("\n");
+  expect(told).toContain("this body is refused");
+  expect(told).toContain("Refused run words.");
+  expect(readdirSync(endsFolder(parent.sid))).toHaveLength(0);
+  expect((await show(task)).comments.filter((c: any) => c.body.includes("Refused run words."))).toHaveLength(0);
+});
+
 test("a child that reloads and quits while Kata is away still leaves its end", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement reloaded fixture", "Lead step"]);
@@ -1694,4 +1724,86 @@ test("a long report a child posted with a later run's is not posted again by the
   expect(readdirSync(endsFolder(parent.sid))).toHaveLength(0);
   await leadReads(parent);
   expect((await show(task)).comments.filter((c: any) => c.body.includes("Long first run."))).toHaveLength(1);
+});
+
+const refusesBody = (words: string) => (args: string[]) => args[0] === "comment" && args.some(a => a.includes(words)) ? { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "this body is refused" } }) } : undefined;
+// A run of a child that says `text` and quits. `down`: Kata is away once the run has begun; `refuse`: what Kata refuses it.
+async function childRun(marker: string, first: any, text: string, { down, refuse, entries = first?.entries }: { down?: true; refuse?: (args: string[]) => any; entries?: any[] } = {}) {
+  let failing = false;
+  asChild(marker);
+  const child = await host({ ...(first ? { sid: first.sid, entries } : {}), before: (args: string[]) => failing ? daemonUnavailable() : refuse?.(args) });
+  await child.event("session_start", { reason: first ? "resume" : "startup" });
+  await child.event("before_agent_start", { prompt: first ? "Carry on" : "Complete Implement handed fixture", systemPromptOptions: { sections: {} } });
+  said(child, text);
+  failing = !!down;
+  await child.event("session_shutdown", { reason: "quit" });
+  leaveChild();
+  return child;
+}
+async function handingLead(entries?: any[]) {
+  const parent = await host(entries ? { entries } : {}); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement handed fixture", "Lead step"]);
+  return { parent, marker: process.env.KATA_PI_PARENT! };
+}
+const endFiles = (lead: string) => readdirSync(endsFolder(lead)).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(path.join(endsFolder(lead), name), "utf8")));
+
+test("an owed answer keeps its end file though an earlier one in the same words landed", async () => {
+  const { parent, marker } = await handingLead();
+  const first = await childRun(marker, undefined, "Done.");
+  const { ref: task } = delegateRecord(first);
+  await childRun(marker, first, "Done.", { down: true });
+  await childRun(marker, first, "Third run words.", { refuse: args => args[0] === "comment" && args.some(a => a.endsWith("Done.")) ? daemonUnavailable() : undefined });
+  expect(endFiles(parent.sid).map(file => file.end.report)).toEqual(["Done."]);
+  await leadReads(parent);
+  await eventually(async () => (await show(task)).comments.filter((c: any) => c.body.endsWith("Done.")).length, 2);
+});
+
+test("a lead that ends as soon as it has read a child's notice of a refused answer still tells it", async () => {
+  const atSave: { entries: any[]; files: number }[] = [];
+  const entries: any[] = [];
+  let lead = "";
+  entries.push = (...added: any[]) => {
+    const length = Array.prototype.push.apply(entries, added);
+    // A finished delegate's record is saved in an entry of its own.
+    if (!atSave.length && added.some(entry => entry.data?.record?.earlier?.some((e: any) => e.refused?.includes("this body is refused")))) atSave.push({ entries: structuredClone([...entries]), files: endFiles(lead).length });
+    return length;
+  };
+  const { parent, marker } = await handingLead(entries);
+  lead = parent.sid;
+  const first = await childRun(marker, undefined, "Refused run words.", { down: true });
+  await childRun(marker, first, "Second run words.", { refuse: refusesBody("Refused run words.") });
+  await leadReads(parent);
+  await parent.call({ op: "view" });
+  // The notice's file was still there when the words were saved, and is gone now.
+  expect(atSave[0]?.files).toBe(1);
+  expect(endFiles(lead)).toEqual([]);
+  const resumed = await host({ sid: lead, entries: atSave[0]!.entries });
+  await resumed.event("session_start", { reason: "resume" });
+  const told = [await resumed.call({ op: "view" }), await resumed.call({ op: "view" })].map(r => r.content[0].text).join("\n");
+  expect(told).toContain("this body is refused");
+  expect(told).toContain("Refused run words.");
+});
+
+test("a child gives up a refused answer only once its notice is written and the older file is gone", async () => {
+  const { parent, marker } = await handingLead();
+  const first = await childRun(marker, undefined, "Refused run words.", { down: true });
+  const saves: { owes: boolean; files: any[] }[] = [];
+  const entries: any[] = [...first.entries];
+  entries.push = (...added: any[]) => {
+    for (const entry of added) if (entry.customType === "io.kata.pi.delegate") saves.push({ owes: !!entry.data.earlier?.some((e: any) => e.refused), files: endFiles(parent.sid) });
+    return Array.prototype.push.apply(entries, added);
+  };
+  await childRun(marker, first, "Second run words.", { refuse: refusesBody("Refused run words."), entries });
+  const gaveUp = saves.findIndex((save, i) => !save.owes && !!saves[i - 1]?.owes);
+  expect(gaveUp).toBeGreaterThan(0);
+  expect(saves[gaveUp]!.files.map(file => [file.end.recorded, file.record.earlier?.map((e: any) => e.text)])).toEqual([[true, ["Refused run words."]]]);
+});
+
+test("a child reopened in an outage keeps the end it left unsettled beside its new one", async () => {
+  const { parent, marker } = await handingLead();
+  const first = await childRun(marker, undefined, "Run one words.", { down: true });
+  await childRun(marker, first, "Run two words.", { down: true });
+  const ends = endFiles(parent.sid).map(file => file.end);
+  expect(ends.map(end => end.report).sort()).toEqual(["Run one words.", "Run two words."]);
+  expect(new Set(ends.map(end => end.end)).size).toBe(2);
 });

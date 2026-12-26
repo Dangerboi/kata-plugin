@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createAttention, type KeptAttention } from "../../core/attention";
+import type { Platform } from "../../core/platform";
 import { HoldRefused, OwnershipRefused } from "../../core/issue-guard";
 import { KataError, type Job, type Kata } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
@@ -9,8 +10,11 @@ import { CLAIM_EXPIRED, SESSION_ENDED, type KataIssue } from "../../core/model";
 const JOB: Job = {};
 const issue = (ref: string) => ({ short_id: ref, title: ref, status: "open", owner: "builder", metadata: { "work.attention": "ok" } }) as unknown as KataIssue;
 
+/** The environment of one process over `env`: instances given the same one are the sessions of one host. */
+const environment = (env: Map<string, string>): Platform["env"] => ({ get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } });
+
 /** One instance: the attention calls it sent as `<mode> <ref>` (a held start once it lands), and gates that hold its ownership reads and start calls. */
-function instance(env = new Map<string, string>(), sent: string[] = [], detached = false) {
+function instance(env = new Map<string, string>(), sent: string[] = [], detached = false, shared = environment(env)) {
   const logged: string[] = [];
   let clock = 0, owner = "builder", unlocatable = false, expires: string | undefined;
   let outage: Error | undefined, refusal: Error | undefined, hanging = false, reads = 0, metadata: Record<string, string> = { "work.attention": "ok" }, starts: { ref: string; reached(): void; open: Promise<void> } | undefined, onEnd: { ref: string; sent(): void } | undefined;
@@ -22,14 +26,14 @@ function instance(env = new Map<string, string>(), sent: string[] = [], detached
     fresh: (job: Job) => job,
     show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; reading?.reached(); await reading?.open; return { issue: { ...issue(ref), owner, qualified_id: qualified, assignment_expires_on: expires } }; },
   } as unknown as Kata;
-  const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } } }, httpTimeout: () => undefined, now: () => clock, kata,
+  const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: shared }, httpTimeout: () => undefined, now: () => clock, kata,
     dropExpiry: async (_job, ref) => { if (racing) { racing = false; throw new OwnershipRefused("changed while its claim was held"); } sent.push(`drop-expiry ${ref}`); expires = undefined; },
     startFollows: () => follows,
     ...detached ? { detached: (_file: string, args: string[]) => { sent.push(`detached end ${args.at(-1)}`); } } : {},
     owned: async (_job, ref) => { if (outage ?? refusal) throw outage ?? refusal; if (gate) { reached(); await gate; } return { ...issue(ref), metadata, assignment_expires_on: expires }; }, delegateTeammates: () => [], log: error => { logged.push(String(error)); } });
   return {
     attention, sent, logged,
-    enter: (id: string, refs: { ref?: string; hostRef?: string; parent?: string } = {}) => attention.enter(JOB, { id, cwd: "/w", hostCwd: "/w", ...refs }, async () => refs.parent ? attention.startParent(JOB, refs.parent, "/w") : "skipped"),
+    enter: (id: string, refs: { ref?: string; hostRef?: string; parent?: string; hostCwd?: string } = {}) => attention.enter(JOB, { id, cwd: "/w", hostCwd: "/w", ...refs }, async () => refs.parent ? attention.startParent(JOB, refs.parent, "/w") : "skipped"),
     /** Holds the next ownership reads: `reached` settles at the first, `release` lets them go. */
     hold() {
       const open = Promise.withResolvers<void>(), first = Promise.withResolvers<void>();
@@ -171,6 +175,73 @@ for (const [form, prepare] of [
   await fork.enter("f", { ref: "p#ref", hostRef: "p#ref" });
   expect([...env.keys()]).toEqual(form === "attention is off" ? [] : ["KATA_ATTENTION_HOST"]);
   await fork.end();
+  expect([...env.keys()]).toEqual([]);
+});
+
+/** The leads of one process: instances on one environment, and the folder its host marker names. */
+function leads() {
+  const env = new Map<string, string>(), shared = environment(env);
+  return {
+    lead: () => instance(env, [], false, shared),
+    marked: () => { const marker = env.get("KATA_ATTENTION_HOST"); return marker === undefined ? undefined : JSON.parse(JSON.parse(marker).identity).cwd as string; },
+  };
+}
+const at = (hostCwd: string) => ({ ref: "p#ref", hostRef: "p#ref", hostCwd });
+
+test("the host marker two leads share is withdrawn by the end of the last one", async () => {
+  const { lead, marked } = leads(), first = lead(), second = lead();
+  await first.enter("a", at("/w")); await second.enter("b", at("/w"));
+  await first.quit();
+  expect(marked()).toBe("/w");
+  await second.quit();
+  expect(marked()).toBeUndefined();
+});
+
+test("the end of the lead that published last puts the marker of the latest one left back", async () => {
+  const { lead, marked } = leads(), first = lead(), second = lead(), third = lead();
+  await first.enter("a", at("/a")); await second.enter("b", at("/b")); await third.enter("c", at("/a"));
+  // Of two with the same text, the one that ends is taken out, not the other's later place.
+  await first.end();
+  expect(marked()).toBe("/a");
+  await third.end();
+  expect(marked()).toBe("/b");
+  await second.end();
+  expect(marked()).toBeUndefined();
+});
+
+test("a lead whose start failed leaves no marker to put back", async () => {
+  const { lead, marked } = leads(), first = lead(), failed = lead(), unlocated = lead(), last = lead();
+  await first.enter("a", at("/a"));
+  failed.hangs(); await failed.enter("b", at("/b"));
+  unlocated.losesDaemon(); await unlocated.enter("c", at("/c"));
+  await last.enter("d", at("/d"));
+  await last.end();
+  expect(marked()).toBe("/a");
+  await first.end();
+  expect(marked()).toBeUndefined();
+});
+
+test("a fork takes its source's place among the markers of its process", async () => {
+  const { lead, marked } = leads(), other = lead(), source = lead(), fork = lead();
+  await other.enter("a", at("/a"));
+  await source.enter("s", at("/s"));
+  fork.attention.takeOver(over(source.attention.handOver(true)));
+  await fork.enter("f", at("/f"));
+  await fork.end();
+  expect(marked()).toBe("/a");
+  await other.end();
+  expect(marked()).toBeUndefined();
+});
+
+test("a session handed to a reloaded module stays among the markers there", async () => {
+  const env = new Map<string, string>(), old = instance(env), shared = environment(env), next = instance(env, [], false, shared), other = instance(env, [], false, shared);
+  const marked = () => JSON.parse(JSON.parse(env.get("KATA_ATTENTION_HOST")!).identity).cwd;
+  await old.enter("s", at("/s"));
+  next.attention.takeOver(over(old.attention.handOver(true)));
+  await other.enter("o", at("/o"));
+  await other.end();
+  expect(marked()).toBe("/s");
+  await next.end();
   expect([...env.keys()]).toEqual([]);
 });
 

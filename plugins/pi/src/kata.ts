@@ -19,7 +19,7 @@ import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } fro
 import { registerKataCommand } from "../core/kata-command";
 import { guardCall } from "./guard-call";
 import { DESCRIPTION, TODO_WORDING } from "../core/wording";
-import { carriesReport, childEnd, createPiChild, endRecorded, type ChildEnd, type ChildParent } from "../core/pi-child";
+import { childEnd, createPiChild, endDealtWith, endRecorded, refusedEnd, type ChildEnd, type ChildParent } from "../core/pi-child";
 import { isUnusable, NO_JOB } from "../core/kata-cli";
 import { debugTo, transcriptEnv, waitAtMost, type Platform } from "../core/platform";
 import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
@@ -27,7 +27,7 @@ import { hostSettings, INTERNAL_ENV, type HostId } from "../core/settings";
 import { PLUGIN_VERSION } from "../core/version";
 import { execKata, nodePlatform, processAlive, spawnEvents } from "../core/node-host";
 import { recordStore, spawnText } from "../core/delegates";
-import { describe, type StoredDelegate } from "../core/delegate-record";
+import { describe, type StoredDelegate, type Entry } from "../core/delegate-record";
 import { delegateKeys, isSessionAddress, lastText, textOf } from "../core/model";
 import { isRecord } from "../core/status";
 import { provenSegments, quote } from "../core/shell-lex";
@@ -72,13 +72,15 @@ type PiParent = ChildParent & { pid: number; ends?: string; provider?: string; m
 const agentDir = () => process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 // Where a child leaves an end Kata has not recorded, for its lead session.
 const endsDir = (leadSession: string) => path.join(agentDir(), "kata-ends", encodeURIComponent(leadSession));
-// Removes this child's older files in `dir` whose reports `record`, now settled, posted with its own: the lead would post them a second time.
-function dropCarried(dir: string, record: StoredDelegate, debug: (error: unknown) => void) {
+// Removes this child's older files beside `current` whose answers it has posted since, or has handed to the lead as refused: the lead
+// would post them a second time. `current`, this run's file, goes only once its end is recorded.
+function dropCarried(current: string, record: StoredDelegate, refused: readonly Entry[], debug: (error: unknown) => void) {
 	try {
+		const dir = path.dirname(current), prefix = `${encodeURIComponent(record.id)}.`;
 		for (const name of readdirSync(dir)) {
-			if (!name.startsWith(`${encodeURIComponent(record.id)}.`) || !name.endsWith(".json")) continue;
-			const { end }: ChildEnd = JSON.parse(readFileSync(path.join(dir, name), "utf8"));
-			if (end.report && carriesReport(record, end.report)) rmSync(path.join(dir, name), { force: true });
+			// A notice's name holds more than an end id, so it is never taken for one.
+			if (name === path.basename(current) || !name.startsWith(prefix) || !name.endsWith(".json")) continue;
+			if (endDealtWith(record, name.slice(prefix.length, -".json".length), refused)) rmSync(path.join(dir, name), { force: true });
 		}
 	} catch (error) { debug(error); }
 }
@@ -292,9 +294,10 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		catch (error) { debug(error); }
 	};
 
-	// The child's end goes to a file before the settle is tried, so that neither an outage nor a killed process loses it.
+	// The child's end goes to a file before the settle is tried, so that neither an outage nor a killed process loses it. A notice of
+	// refused answers is a file of its own beside it, so neither replaces the other.
 	function saveEnd(leadSession: string, saved: ChildEnd): string | undefined {
-		const file = path.join(endsDir(leadSession), `${encodeURIComponent(saved.record.id)}.${saved.end.end}.json`);
+		const file = path.join(endsDir(leadSession), `${encodeURIComponent(saved.record.id)}.${saved.end.end}${saved.end.recorded ? ".refused" : ""}.json`);
 		try {
 			mkdirSync(path.dirname(file), { recursive: true });
 			writeFileSync(`${file}.tmp`, JSON.stringify({ pid: process.pid, ...saved }));
@@ -302,7 +305,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			return file;
 		} catch (error) { debug(error); return undefined; }
 	}
-	// Ends this process has handed to the core.
+	// The end files, by name, that this process has handed to the core.
 	const takenEnds = new Set<string>();
 	// `all`: the lead is shutting down, so it also takes the end of a child still exiting: a file is complete once it has its name.
 	function recordEnds(ctx: ExtensionContext, all = false) {
@@ -316,8 +319,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			try {
 				const { pid, record, end }: ChildEnd & { pid: number } = JSON.parse(readFileSync(file, "utf8"));
 				// A child still running is still settling it.
-				if (takenEnds.has(end.end) || !all && pid !== process.pid && processAlive(pid)) continue;
-				takenEnds.add(end.end);
+				if (takenEnds.has(name) || !all && pid !== process.pid && processAlive(pid)) continue;
+				takenEnds.add(name);
 				core.delegates.restore([record], NO_JOB, undefined, [{ ...end, done: () => rmSync(file, { force: true }) }]);
 			} catch (error) { debug(error); }
 		}
@@ -681,9 +684,17 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (event?.reason === "reload" || event?.reason === "fork") closing.keepAttention = kept => { keptAttention.value = kept; };
 		await core.session.shutdown(ctx, record ? { kind: "end", delegate: { settle } } : closing);
 		// Only whoever recorded this very end removes it; a child that never joined recorded nothing.
-		if (file && record && unjoined === undefined && endRecorded(record, end)) {
-			rmSync(file, { force: true });
-			dropCarried(path.dirname(file), record, debug);
+		if (file && record && unjoined === undefined) {
+			const recorded = endRecorded(record, end), reader = child!.ends ?? child!.sessionId;
+			// Read after the shutdown's wait; with the end not recorded by then, nothing is handed over and the refusals stay on the child.
+			// The notice is written first, then the files go, then the record gives the entries up: a process that ends in between tells the lead twice, never not at all.
+			core.delegates.takeRefused(record.id, refused => {
+				const owed = recorded ? refused : [];
+				const stored = !owed.length || !!saveEnd(reader, refusedEnd(record, reader, owed, end));
+				dropCarried(file, record, stored ? owed : [], debug);
+				if (recorded && stored) rmSync(file, { force: true });
+				return stored && !!owed.length;
+			});
 		}
 		if (!childParent() && !reloading && !shared) pruneEnds(ctx.sessionManager.getSessionId());
 	});
