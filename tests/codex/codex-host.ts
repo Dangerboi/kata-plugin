@@ -33,6 +33,8 @@ export function hookEnv(): NodeJS.ProcessEnv {
 export type Real = ReturnType<typeof codexReal>;
 /** A real Kata for a Codex test file: call it once at the top of the file, which gets its own store and daemon. */
 export const codexReal = () => realKata({ prefix: "codex-hook", author: AUTHOR, project: "codextest" });
+/** The qualified ref of the issue a `kata create --agent` made in codexReal's project: Kata 0.29.0 prints it so, an older one prints only the id. */
+export const createdRef = (made: { stdout: string }) => `codextest#${/OK create (?:codextest#)?(\w+)(?!\S)/.exec(made.stdout)![1]}`;
 
 export const E = {
   start: (over: Record<string, unknown> = {}) => payload("session-start.json", over),
@@ -371,7 +373,7 @@ export async function claimedTwice(real: Real, session: string, { wrapMs = 0, fi
   if (wrapMs) slowed.slow(wrapMs);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: wrapMs || wrapped ? slowed.path : real.binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
-  const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
+  const issue = async (title: string) => createdRef(await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env));
   const [first, second] = [await issue("First"), await issue("Second")];
   let n = 0;
   const claim = async (ref: string, answer?: string, bare = false, ttl = false) => {
@@ -402,7 +404,7 @@ export async function cutPlan(real: Real, session: string) {
   chmodSync(afterScript, 0o755);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: afterScript };
   const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
-  const parent = `codextest#${/OK create (\w+)/.exec((await real.run(["create", `Cut parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env)).stdout)![1]}`;
+  const parent = createdRef(await real.run(["create", `Cut parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env));
   const claimed = await real.run(["claim", parent], root, undefined, real.env);
   expect(claimed.code).toBe(0);
   const steps = Array.from({ length: 7 }, (_, at) => `Cut step ${at} ${session}`);

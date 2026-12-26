@@ -4,7 +4,7 @@ import path from "node:path";
 import { notifyHas } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { rolloutLine } from "./codex-fixtures";
-import { codexReal, E, holdLock, hook } from "./codex-host";
+import { codexReal, createdRef, E, holdLock, hook } from "./codex-host";
 
 // How many Kata calls each hook makes, and what a hook that needs none still does.
 
@@ -19,7 +19,7 @@ async function session(name: string) {
   // nor a `notify` flag Kata 0.24.0 refuses: the call is made again without it.
   const refused = await notifyHas({ run: real.run, cwd: root }, "--if-from") ? undefined : /^notify .*--(?:if-from|no-replace)\b/;
   const calls = (event: Record<string, unknown>) => { kw.forgetCalls(); run(event); return kw.kataCalls().filter(argv => !argv.startsWith("events ") && !refused?.test(argv)).length; };
-  const make = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${name}`, "--agent", "--idempotency-key", `${name}-${title}`], root, undefined, env)).stdout)![1]}`;
+  const make = async (title: string) => createdRef(await real.run(["create", `${title} ${name}`, "--agent", "--idempotency-key", `${name}-${title}`], root, undefined, env));
   const bash = async (ref: string, verb: "claim" | "show") => {
     const out = (await real.run([verb, ref, "--agent"], root, undefined, env)).stdout;
     const call = { tool_use_id: `exec-${verb}-${ref}`, tool_input: { command: `kata ${verb} ${ref}` } };
