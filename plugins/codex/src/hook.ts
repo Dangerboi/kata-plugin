@@ -1,4 +1,4 @@
-import { noteTurn, notesFlag, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, noteRan, mcpSource, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta, keptStopAgents } from "./codex-runtime";
+import { noteTurn, notesFlag, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, keepReset, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, noteRan, mcpSource, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta, keptStopAgents } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -106,9 +106,13 @@ const RESET_SOURCES = ["compact", "clear", "resume"];
 // The recipient this hook speaks for in the core's ledger: the lead's, or the child's under its agent_id.
 const recipient = agentId ?? LEAD_RECIPIENT;
 
-// The recipient's context was reset (a resume, a clear, a compaction, a subagent's thread starting): what it was sent is no longer there. Forgetting only makes more due, so it is applied
-// at once, before anything slow, and a hook cut off later still saves it.
-const resetRecipient = (_state: CodexState, ledger: Ledger) => ledger.forget(recipient);
+// The recipient's context was reset (a resume, a clear, a compaction, a subagent's thread starting): what it was sent is no longer there. The reset is kept beside the session before anything slow,
+// and this hook, or a later one, forgets it under the lock (see `withCore`). Only where it cannot be kept does this hook forget by itself, with the callback returned for `withCore` to run.
+let resetKept = false;
+async function resetRecipient(): Promise<((state: CodexState, ledger: Ledger) => void) | undefined> {
+  resetKept = await keepReset(rootId, recipient);
+  return resetKept ? undefined : (_state, ledger) => ledger.forget(recipient);
+}
 
 // What a prompt carries for this recipient, and the mark that it was sent (the inbox poll, the told sections): the caller sets it in the step that sets the answer, after every wait, so a
 // hook cut off before that leaves everything still due.
@@ -224,6 +228,8 @@ async function run() {
 
   if (name === "SubagentStart") {
     if (!agentId) return;
+    // A first start has nothing to reset, but the event does not tell it from a thread starting again.
+    const forget = await resetRecipient();
     const agentPath = (await rolloutMeta(event.transcript_path))?.path;
     await withCore(event, async (core, ctx, state, _save, root) => {
       // The same turn again is a replay of a start the hook took: nothing is started twice, and the child hears its assignment again.
@@ -239,7 +245,7 @@ async function run() {
       const prompt = await promptContext(core, ctx, root.session.ledger);
       prompt.mark();
       context("SubagentStart", prompt.text);
-    }, resetRecipient);
+    }, forget);
     return;
   }
 
@@ -374,6 +380,7 @@ async function run() {
   }
 
   if (name === "UserPromptSubmit" || name === "SessionStart") {
+    const forget = name === "SessionStart" && RESET_SOURCES.includes(String(event.source)) ? await resetRecipient() : undefined;
     if (name === "SessionStart" && !agentId) await Promise.all([sessionStore().pruneSessions(rootId), pruneRecords(dataRoot(), rootId)]);
     await withCore(event, async (core, ctx, state, save, root) => {
       if (!agentId) { if (name === "UserPromptSubmit") core.session.input(typeof event.prompt === "string" ? event.prompt : undefined); else root.session.ledger.progress(); }
@@ -398,7 +405,7 @@ async function run() {
       if (name === "SessionStart" && !agentId) await sweepEnds(root, ctx);
       // The check of the PRs the plan waits on ends with this process, so the hook waits for it.
       if (name === "SessionStart" && !agentId) await core.tools.prsChecked(hookLeft(name, 2_500));
-    }, (state, ledger) => { if (name === "SessionStart" && RESET_SOURCES.includes(String(event.source))) resetRecipient(state, ledger); });
+    }, forget);
     return;
   }
 
@@ -434,7 +441,7 @@ async function run() {
 
   // The chat was compacted: the model no longer holds what it was told, so the rules, plan and assignment go out again with the next prompt.
   if (name === "PostCompact") {
-    await withCore(event, async () => undefined, resetRecipient);
+    await withCore(event, async () => undefined, await resetRecipient());
     return;
   }
 
@@ -546,7 +553,7 @@ catch (error) {
     // A stop's report is kept for a later hook of the session that takes it in.
     const kept = await keepStop(), keptList = await keepAccepted();
     // Say what this hook did not do, since Kata never sees it.
-    notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.${kept ? " The report is kept for the session's next hook." : ""}${keptList ? " The plan is kept for the session's next hook." : ""}\n`);
+    notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.${kept ? " The report is kept for the session's next hook." : ""}${keptList ? " The plan is kept for the session's next hook." : ""}${resetKept ? " The reset is kept for the session's next hook." : ""}\n`);
   } else notes.push(`${message}\n`);
 }
 decided = true;
