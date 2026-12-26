@@ -1264,8 +1264,8 @@ function teammateOf(issue) {
   return typeof teammate === "string" ? teammate : "";
 }
 var forAnyTeammate = (issue, ticket = false) => {
-  const status = issue.metadata?.[META.status];
-  return typeof issue.metadata?.[META.phase] === "string" && !teammateOf(issue) && (ticket ? status === "pending" : status !== "in_progress");
+  const meta = issue.metadata ?? {}, status = meta[META.status];
+  return typeof meta[META.phase] === "string" && !teammateOf(issue) && status !== "in_progress" && !(ticket && (status === "blocked" || mergeWaiting(meta)));
 };
 function ownedBy(issue, guard) {
   return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));

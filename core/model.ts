@@ -91,10 +91,10 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 }
 // A plan task that names no teammate and is not in progress: it has its owner from its create, and a start adds the teammate, so any session or delegate of that actor may take it (`todo.session` still says who holds it).
 // A session without a teammate adds none, so a task it started and then paused, blocked or closed is one of these too.
-// `ticket`: a ticket item of another plan works it, and nothing asks who holds it: only a pending one, or a running session would lose the task it blocked.
+// `ticket`: a ticket item of another plan works it, and nothing asks who holds it: not one that is blocked or waits on a merge, or a running session would lose it.
 export const forAnyTeammate = (issue: KataIssue, ticket = false): boolean => {
-	const status = issue.metadata?.[META.status];
-	return typeof issue.metadata?.[META.phase] === "string" && !teammateOf(issue) && (ticket ? status === "pending" : status !== "in_progress");
+	const meta = issue.metadata ?? {}, status = meta[META.status];
+	return typeof meta[META.phase] === "string" && !teammateOf(issue) && status !== "in_progress" && !(ticket && (status === "blocked" || mergeWaiting(meta)));
 };
 // One rule for the awaited end and the detached script, which embeds its source and `teammateOf`'s: it uses nothing else.
 export function ownedBy(issue: { owner?: string; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[] }): boolean {

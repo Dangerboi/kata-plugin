@@ -153,9 +153,11 @@ for (const chosen of ["other-mate", undefined]) test(`a step a running session b
   expect({ teammate, session }).toEqual({ teammate: undefined, session: a.id });
 });
 
-test("a ticket item may take another plan's pending step, also under the same KATA_TEAMMATE", async () => {
+// `completed`: finished without a start, then opened again.
+for (const status of ["pending", "completed"]) test(`a ticket item may take another plan's step that nobody started and that is marked ${status}, also under the same KATA_TEAMMATE`, async () => {
   const a = lead();
-  const ref = await childRef(await a.plan(["First", "Pending"]), "Pending");
+  const ref = await childRef(await a.plan(["First", "Not started"]), "Not started");
+  await kata(["meta", "set", ref, "todo.status", status, "--json"]);
   const b = lead();
   await b.core.todo.apply(b.ctx, "init", { items: [`${ref}: check it`] });
   const started = await b.core.todo.apply(b.ctx, "start", { task: `${ref}: check it` });
