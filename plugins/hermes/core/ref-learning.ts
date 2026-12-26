@@ -44,7 +44,9 @@ interface RefLearningEngine {
 
 // A tool result as a host hands it over. A Kata MCP result carries its structure where the host puts it: `structuredContent`, `result`, `details` or JSON in `content`.
 // `shell`: the result is a shell call's (`command`, the folder it ran in when the host names one, whether it ran in the background); `mcp`: it is the Kata MCP tool of that name's. A host maps its own tool names and field spellings to one of the two.
-export type ToolResult = { shell?: { command: string; cwd?: string; background?: boolean }; mcp?: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown;
+// `cwdAssumed`: set by the dsh adapter for its persistent shell, whose result names no folder. `cwd` is then the one the shell was opened in, good for looking up a bare
+// claim or close, but an earlier `cd` may have left it: a test run is recorded without a folder.
+export type ToolResult = { shell?: { command: string; cwd?: string; cwdAssumed?: boolean; background?: boolean }; mcp?: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown;
 	// When the host's event must be answered (epoch ms, the core's clock): every wait of the result, the adopting claim and close bounds and the pin wait, ends by it. A host with no deadline keeps each wait's own bound.
 	deadline?: number };
 export type MoreRefs = () => Promise<Known | undefined> | Known | undefined;
@@ -184,7 +186,7 @@ export function createRefLearning(e: RefLearningEngine) {
 			if (actor !== undefined) {
 				try {
 					// The record keeps only a folder the host gives with the call: a host without one may have left the session's folder.
-					e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwd));
+					e.ran.record(actor, provenRuns(shell, event.shell.command, event.shell.cwdAssumed ? undefined : event.shell.cwd));
 					adviseCall(ctx, { shell: { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd } }, true);
 				} catch (error) { debug(error); }
 			}
