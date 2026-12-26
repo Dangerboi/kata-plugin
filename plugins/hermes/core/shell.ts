@@ -32,6 +32,7 @@ export function shellOptions(words: ShellWord[]) {
 // `--dry-run`, or its hidden alias `--dry`: the call changes nothing. Off for every value Go's `strconv.ParseBool` reads as false.
 export const DRY_FLAGS = new Set(["--dry-run", "--dry"]);
 const flagOn = ({ options, value }: ReturnType<typeof shellOptions>, flag: string) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!);
+const claimsNext = (parsed: ReturnType<typeof shellOptions>) => parsed.args[0] === "next" && flagOn(parsed, "--claim");
 export const isDryRun = (parsed: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => flagOn(parsed, flag));
 // A read across projects, or of a project named by id: Kata refuses `--project` or `--workspace` beside it.
 // `wait --all` means every ref and `cron export --all` every job of the project, not every project.
@@ -69,7 +70,7 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // `projects`: the call makes, renames or merges a project.
 // `flagged`: what a `meta set` of `work.attention` or its message writes; empty for a `meta unset`.
 // `word`: what a claim named before its output told the ref (`kata claim "$ref"`).
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -256,7 +257,8 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 
 	function call(command: string, cwd: string): { calls: KataCall[]; lone: boolean } {
 		const calls = commands(command, cwd).map(invocation => {
-			const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
+			const parsed = shellOptions(invocation.words), [verb, first, second, third, fourth] = parsed.args;
+			const takesNext = claimsNext(parsed), kind = takesNext ? "claim" : verb;
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
 			const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" as const : third === "work.attention_msg" ? "message" as const : undefined : undefined;
 			const written = first === "unset" ? "" : fourth;
@@ -264,7 +266,8 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 				...(key && second && written !== undefined ? { flagged: { ref: second, key, value: written } } : {}),
 				kind, refs: callRefs(invocation.words, names?.()), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
 				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
-				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
+				...(takesNext ? { takesNext } : {}),
+				target: verb === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
 				ttl: kind === "claim" && parsed.options.has("--ttl"),
 			};
@@ -289,8 +292,8 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			}
 			const word = words[context.index].value, args = words.slice(context.index + 1);
 			if (!isKata(word)) return readerRuns(word, args, command);
-			const verb = shellOptions(args).args[0];
-			return verb === undefined || READ_VERBS.has(verb);
+			const parsed = shellOptions(args), verb = parsed.args[0];
+			return verb === undefined || (READ_VERBS.has(verb) && !claimsNext(parsed));
 		});
 	}
 

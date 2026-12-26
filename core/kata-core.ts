@@ -208,7 +208,7 @@ const CLAIM_ERROR = /^\s*ERR claim\b/m;
 // `ERR claim` lines name no issue, so each ref is judged by its own success line.
 // Kata prints a bare short id even for a qualified claim, so one command's claims are judged together: a bare line proves a claim only when no other claim in the command has its short id, a qualified line (`--json`) proves its own claim unless a bare twin could be the same line's, or a qualified twin is the issue the line names. A twin is another claim with the same short id; the same ref run twice from one folder is the same issue, not a twin.
 type ResultCall = { ref: string; folder: string | undefined };
-type ResultRow = { issue?: { qualified_id?: unknown; short_id?: unknown; uid?: unknown }; event?: { type?: unknown }; changed?: unknown };
+type ResultRow = { issue?: { qualified_id?: unknown; short_id?: unknown; uid?: unknown }; event?: { type?: unknown }; changed?: unknown; held?: unknown };
 const jsonRow = (line: string): ResultRow | undefined => { if (!line.startsWith("{")) return undefined; try { return JSON.parse(line) ?? undefined; } catch { return undefined; } };
 const jsonRef = (issue: ResultRow["issue"]): string | undefined => typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
 // Whether a row of `text`, read by `named` as the issue it reports success for, is `call`'s own and no twin's (`others`: the command's other calls of the same verb).
@@ -221,7 +221,13 @@ const landed = (text: string, call: ResultCall, others: readonly ResultCall[], n
 		return twins.length === 0;
 	});
 };
-const printedClaim = (line: string): string | undefined => /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
+// `next --claim` prints the issue it chose, also when this actor no longer holds it. The title comes before `held=`, quoted when it has a space, so only the end of the line counts.
+const heldNext = (line: string): string | undefined => {
+	const printed = /^OK next issue=(\S+) .*\bheld=true(?: assignment_expires_on=\S+)?$/.exec(line)?.[1];
+	const row = printed ? undefined : jsonRow(line);
+	return printed ?? (row?.held === true ? jsonRef(row.issue) : undefined);
+};
+const printedClaim = (line: string): string | undefined => heldNext(line) ?? /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
 // A JSON line a claim printed: it says `changed`, with an assignment event if any.
 const claimRow = (row: ResultRow) => row.changed !== undefined && String(row.event?.type ?? "issue.assigned").startsWith("issue.assign");
 // Once Kata refused a claim of the same output, only a claim's own JSON line names an issue: a later `kata show --json` prints the issue too.
@@ -4046,7 +4052,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// A claim whose ref the command does not spell (a shell variable, a substitution) takes it from Kata's answer, when one claim of the command is unread and
 	// one issue is left for it. Otherwise the lead is told that the plan did not move. A refusal in the output is read first: then nothing is taken.
-	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
+	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string; takesNext?: true }>(seen: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
+		// Kata chose the issue of a `next --claim`: its own line names it. With none held (or several such calls) it stays without a target, and binds nothing.
+		const taken = quoted ? [] : text.split("\n").flatMap(line => heldNext(line.trim()) ?? []);
+		const calls = taken.length === 1 && seen.filter(call => call.takesNext).length === 1 ? seen.map(call => call.takesNext ? { ...call, target: taken[0] } : call) : seen;
 		const readable = (ref: string) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
 		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as);
 		const unread = claims.filter(call => !readable(qualify(call.target!, call.project)));

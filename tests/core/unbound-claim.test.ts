@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
 import { unique } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
@@ -465,4 +466,52 @@ test("a claim spelled with a spaced project name, seen before the list was read,
   const { text } = await a.view();
   expect(text).toContain(`Kata parent ${ref}`);
   expect(text).not.toContain("could not read");
+});
+
+// What Kata prints for `next --claim`, by output form.
+const nextLine = (ref: string, held: boolean, title = "Next") => `OK next issue=${ref.split("#")[1]} owner=lead-actor title=${title} changed=${held} held=${held}${held ? " assignment_expires_on=2099-01-01T00:00:00.000Z" : ""}\n`;
+for (const form of ["agent", "json"] as const) test(`next --claim that says held becomes the plan parent (${form})`, async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef(`Next held ${form}`);
+  await claim(ref);
+  const { uid, short_id } = (await show(ref)).issue;
+  const out = form === "agent" ? nextLine(ref, true) : `${JSON.stringify({ issue: { uid, short_id, qualified_id: ref }, changed: true, held: true })}\n`;
+  await claimResult(a, `kata next --claim --ttl 1h --${form}`, 0, out);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("next --claim that holds nothing binds nothing, whatever the title says", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Next not held");
+  await claim(ref);
+  const { uid, short_id } = (await show(ref)).issue;
+  for (const [command, out] of [
+    ["kata next --claim --ttl 1h --agent", nextLine(ref, false, '"changed=true held=true"')],
+    ["kata next --claim --ttl 1h --json", `${JSON.stringify({ issue: { uid, short_id, qualified_id: ref }, changed: false, held: false })}\n`],
+    ["kata next --claim --ttl 1h --agent", "OK next found=false changed=false held=false\n"],
+    ["kata next --agent", `OK next issue=${short_id} title=Next\n`],
+    ["kata next --claim --ttl 1h --as other --agent", nextLine(ref, true)],
+  ] as const) await claimResult(a, command, 0, out);
+  const { text } = await a.view();
+  expect(text).not.toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read which ticket");
+});
+
+test("next --claim binds without an exit code when its own line says held", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Next without an exit code");
+  await claim(ref);
+  await a.core.tools.result(a.ctx, { shell: { command: "kata next --claim --ttl 1h --agent" }, content: nextLine(ref, true), isError: false, details: { exitCode: null } } as never);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test.skipIf(!testKataMeets("0.29.0"))("what Kata's own next --claim prints is read as its claim", async () => {
+  const a = lead(); await a.view();
+  await ticketRef("Free for next");
+  const out = await kata(["next", "--claim", "--ttl", "1h", "--json"]);
+  expect(out.held).toBe(true);
+  const ref = out.issue.qualified_id as string;
+  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  await claimResult(a, "kata next --claim --ttl 1h --json", 0, `${JSON.stringify(out)}\n`);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });

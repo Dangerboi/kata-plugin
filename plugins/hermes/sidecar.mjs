@@ -3995,6 +3995,7 @@ function shellOptions(words) {
 }
 var DRY_FLAGS = new Set(["--dry-run", "--dry"]);
 var flagOn = ({ options, value }, flag) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag));
+var claimsNext = (parsed) => parsed.args[0] === "next" && flagOn(parsed, "--claim");
 var isDryRun = (parsed) => [...DRY_FLAGS].some((flag) => flagOn(parsed, flag));
 var spansProjects = (parsed) => parsed.options.has("--project-id") || flagOn(parsed, "--all") && parsed.args[0] !== "wait" && !(parsed.args[0] === "cron" && parsed.args[1] === "export");
 var REF_AFTER = Object.fromEntries([
@@ -4243,7 +4244,8 @@ function kataShell({ basename, executable, vars, names }) {
   }
   function call(command, cwd) {
     const calls = commands(command, cwd).map((invocation) => {
-      const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
+      const parsed = shellOptions(invocation.words), [verb, first, second, third, fourth] = parsed.args;
+      const takesNext = claimsNext(parsed), kind = takesNext ? "claim" : verb;
       const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
       const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" : third === "work.attention_msg" ? "message" : undefined : undefined;
       const written = first === "unset" ? "" : fourth;
@@ -4255,7 +4257,8 @@ function kataShell({ basename, executable, vars, names }) {
         proven: invocation.proven,
         as: parsed.options.has("--as"),
         ...kind === "init" || kind === "projects" && (first === "create" || first === "rename" || first === "merge") ? { projects: true } : {},
-        target: kind === "claim" ? first : attention ? second : undefined,
+        ...takesNext ? { takesNext } : {},
+        target: verb === "claim" ? first : attention ? second : undefined,
         closes: kind === "close" && !isDryRun(parsed) ? first : undefined,
         reply: kind === "comment" ? parsed.value("--reply") : undefined,
         folder: folderOf(invocation, parsed, cwd),
@@ -4281,8 +4284,8 @@ function kataShell({ basename, executable, vars, names }) {
       const word = words[context.index].value, args = words.slice(context.index + 1);
       if (!isKata(word))
         return readerRuns(word, args, command);
-      const verb = shellOptions(args).args[0];
-      return verb === undefined || READ_VERBS.has(verb);
+      const parsed = shellOptions(args), verb = parsed.args[0];
+      return verb === undefined || READ_VERBS.has(verb) && !claimsNext(parsed);
     });
   }
   function variableCommand(command) {
@@ -13468,7 +13471,12 @@ var landed = (text, call, others, named) => {
     return twins.length === 0;
   });
 };
-var printedClaim = (line) => /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
+var heldNext = (line) => {
+  const printed = /^OK next issue=(\S+) .*\bheld=true(?: assignment_expires_on=\S+)?$/.exec(line)?.[1];
+  const row = printed ? undefined : jsonRow(line);
+  return printed ?? (row?.held === true ? jsonRef(row.issue) : undefined);
+};
+var printedClaim = (line) => heldNext(line) ?? /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
 var claimRow = (row) => row.changed !== undefined && String(row.event?.type ?? "issue.assigned").startsWith("issue.assign");
 var claimLanded = (text, claim, others = []) => {
   const strict = CLAIM_ERROR.test(text);
@@ -17863,7 +17871,10 @@ ${planText}` : planText;
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
       persist(NO_JOB);
   };
-  function readClaimWords(calls, text, quoted, ctx) {
+  function readClaimWords(seen, text, quoted, ctx) {
+    const taken = quoted ? [] : text.split(`
+`).flatMap((line) => heldNext(line.trim()) ?? []);
+    const calls = taken.length === 1 && seen.filter((call) => call.takesNext).length === 1 ? seen.map((call) => call.takesNext ? { ...call, target: taken[0] } : call) : seen;
     const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
     const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
     const unread = claims.filter((call) => !readable(qualify(call.target, call.project)));
