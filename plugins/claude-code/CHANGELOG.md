@@ -31,6 +31,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
+- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- A teammate's report is no longer posted twice when its next turn ends while the report is being posted.
+- A subagent's turn that fails right after a turn it went on from has its reason posted behind that turn's answer. Before, only the answer was posted.
+- An earlier answer of a subagent that could not be posted is posted also when its next run comments for itself and the issue has closed. Before, it was lost.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle: the lead is told, with the answer's first words.
 - A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
 - During Kata outages, a question a subagent asked while it waited between turns stays up, and an earlier one goes once the subagent has really ended and starts again.
 - Another plugin's slow hook at the end of a subagent's turn no longer gets the subagent's task handed back while its next turn is running.

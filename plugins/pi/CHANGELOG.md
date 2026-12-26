@@ -31,10 +31,14 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
+- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- An earlier answer of a subagent that could not be posted is posted also when its next run comments for itself and the issue has closed. Before, it was lost.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
 
 #### Inbox and attention
 
+- With `KATA_PI_ATTENTION` on, `kata meta set <ref> work.attention ok` on a ticket the lead was told to claim starts session attention also while Kata answers. Before, it did only after an outage.
 - With `KATA_PI_ATTENTION` on, a `/reload` or `/fork` right after a `kata claim` no longer leaves the claimed ticket without attention, and one before the session has finished starting no longer marks its ticket as ended, as long as Kata's answers to the work still queued fit in the ten seconds the plugin waits ([#870](https://github.com/Dangerboi/kata-plugin/issues/870)).
 - With `KATA_PI_ATTENTION` on, session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, also after `/reload` or `/fork`, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
 - `/new` while Kata is slow no longer lets the old session remove the new session's attention marker.

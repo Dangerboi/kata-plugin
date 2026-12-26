@@ -1957,6 +1957,7 @@ function listRules(w, lead) {
 `);
 }
 var unresolvedRefLine = (ref) => `Kata: ${ref} in a subagent's task text is no Kata issue (a GitHub ref, say), so it was read as text and bound nothing. To have a subagent work a Kata ticket, write "task: <ref>".`;
+var refusedReportLine = (name, ref, reason, report) => `Kata: the report of an earlier turn of subagent ${name}${ref ? ` could not be posted on ${ref}` : " could not be posted"}: Kata refused it (${reason}). It is not tried again, so post what you need of it yourself. It reads: ${report}`;
 var escapeMarkup = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 var MARK = { pending: "[ ]", in_progress: "[/]", completed: "[x]", abandoned: "[~]", blocked: "[!]" };
 var withRef = (task) => `${task.content} (${task.ticket ?? task.ref})`;
@@ -8241,8 +8242,9 @@ function createDelegates(env) {
     return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input }) };
   }
   const replyTarget = (r, ref) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
-  async function commentReport(job, r, ref, cwd, note, replying = false, repeats = false) {
-    const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report)}:`;
+  const sending = new WeakMap;
+  async function commentReport(job, r, ref, cwd, note, replying = false, repeats = false, text = r.report) {
+    const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", text)}:`;
     const keyed = replying || repeats;
     const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
     const after = !keyed ? undefined : landed ? r.finding.after : replyTarget(r, ref);
@@ -8250,14 +8252,26 @@ function createDelegates(env) {
     const key = landed ? r.finding.key : `${keyPrefix}${after ?? ""}`;
     const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
 
-${r.report}`;
+${text}`;
     const long = body.length > ARGV_REPORT_MAX;
     let posted;
+    const post = text === r.report ? { text } : undefined;
+    if (post)
+      sending.set(r, post);
     try {
       posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...long ? ["--body-stdin"] : ["--body", body]], target, long ? body : undefined);
     } catch (error) {
       if (isKataCode(error, "idempotency_mismatch"))
         return { uid: undefined, key, after: undefined };
+      if (post) {
+        sending.delete(r);
+        if (post.left && !FINAL.has(r.state) && !r.held?.includes(text)) {
+          r.held = [text, r.held].filter(Boolean).join(`
+
+`);
+          save(job, r);
+        }
+      }
       throw error;
     }
     const { out } = posted, answered = replying ? posted.replied : after;
@@ -8286,12 +8300,16 @@ ${r.report}`;
       env.debug(error);
     }
   }
+  function commentedSince(r, comments) {
+    if (!kept(r) || !r.followUp || !r.finding)
+      return false;
+    const reported = comments.findIndex((c) => c.uid === r.finding.uid);
+    return reported >= 0 && comments.slice(reported + 1).some((c) => ownComment(c, r.teammate));
+  }
   async function postReport(job, r, ref, cwd, shown, outcome) {
     const comments = shown.comments ?? [];
     const mine = comments.filter((c) => c.teammate === r.teammate && !!r.teammate);
-    const later = kept(r) && r.followUp;
-    const reported = later && r.finding ? comments.findIndex((c) => c.uid === r.finding.uid) : -1;
-    const commented = later && reported >= 0 && comments.slice(reported + 1).some((c) => ownComment(c, r.teammate));
+    const commented = commentedSince(r, comments);
     if (r.report && !commented && (r.followUp || !mine.some((c) => ownComment(c, r.teammate))))
       return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own", r.followUp));
     if ((!r.followUp || commented) && !shown.comments_truncated)
@@ -8375,10 +8393,11 @@ ${newer}` : cut(r.held);
     };
     if (r.failure && r.ranTool && !r.report)
       r.report = `Failed: ${r.failure.reason}`;
-    foldHeld();
     const exited = r.exited ?? "ended";
-    if (r.state === "untracked" || !ref || !r.binding && !!r.report)
+    if (r.state === "untracked" || !ref || !r.binding && !!(r.report || r.held)) {
+      foldHeld();
       return settleUntracked(job, r, exited);
+    }
     const settled = () => {
       r.state = "settled";
       save(job, r);
@@ -8396,14 +8415,18 @@ ${newer}` : cut(r.held);
         return settled();
       throw error;
     }
-    foldHeld();
     const issue = shown.issue;
+    const mine = (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate);
+    const found = r.finding ? mine.findIndex((c) => c.uid === r.finding.uid) : -1;
+    const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!(r.report || r.held) && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
+    const silent = issue.status === "closed" ? r.state === "assigned" && (kept(r) || !!r.followUp) && !unanswered : commentedSince(r, shown.comments ?? []);
+    if (!silent)
+      foldHeld();
+    else if (r.held)
+      await postHeld(job, r);
     if (issue.status === "closed") {
       env.plan.patchItem(ref, issue);
       env.workflow?.closed(r);
-      const mine = (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate);
-      const found = r.finding ? mine.findIndex((c) => c.uid === r.finding.uid) : -1;
-      const unanswered = !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
       if (unanswered)
         await reportOn(job, r, ref, cwd, "after a follow-up", exited);
       if (holding(r, issue))
@@ -8562,19 +8585,29 @@ ${newer}` : cut(r.held);
       }
     }
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
-      const held = r.held;
-      if (!held || !FINAL.has(r.state) || which && which !== "all" && which !== r)
+      if (!r.held || !FINAL.has(r.state) || which && which !== "all" && which !== r)
         continue;
       try {
-        if (!await postEarlier(job, r, cut(held)))
-          continue;
-        if (r.held?.startsWith(held)) {
-          r.held = r.held.slice(held.length + 2) || undefined;
-          save(job, r);
-        }
+        await postHeld(job, r);
       } catch (error) {
         env.debug(error);
       }
+    }
+  }
+  async function postHeld(job, r) {
+    const held = r.held;
+    try {
+      if (!await postEarlier(job, r, cut(held)))
+        return;
+    } catch (error) {
+      if (!lastingRefusal(error) || r.leadSessionId !== env.sessionId())
+        throw error;
+      env.debug(error);
+      env.notices.tell(`report-refused:${r.id}:${digest(held)}`, refusedReportLine(nameOf(r), r.reportedOn?.ref ?? r.ref, reasonOf(error), oneLine(held)), r.leadSessionId, true);
+    }
+    if (r.held?.startsWith(held)) {
+      r.held = r.held.slice(held.length + 2) || undefined;
+      save(job, r);
     }
   }
   async function postEarlier(job, r, report, lost = false) {
@@ -8590,18 +8623,20 @@ ${newer}` : cut(r.held);
       }
     }
     const before = r.report;
-    r.report = report;
     try {
-      if (lost)
-        await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
-      else
-        await commentReport(job, r, at.ref, at.workspace, "an earlier turn");
+      if (lost) {
+        r.report = report;
+        try {
+          await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
+        } finally {
+          r.report = before;
+        }
+      } else
+        await commentReport(job, r, at.ref, at.workspace, "an earlier turn", false, false, report);
     } catch (error) {
       if (!isKataCode(error, "issue_not_found"))
         throw error;
       env.debug(error);
-    } finally {
-      r.report = before;
     }
     if (lost) {
       clearExit(r);
@@ -8665,12 +8700,12 @@ ${newer}` : cut(r.held);
   };
   const answer = (r) => !!r.report?.trim() && !r.reportSynthetic && !r.lostExit && !r.posted;
   const keepReport = (r) => {
-    if (r.state === "untracked" ? !!r.report && !r.posted : answer(r))
-      r.held = [r.held, r.report].filter(Boolean).join(`
-
-`);
-    r.report = undefined;
-    r.posted = undefined;
+    if (r.state === "untracked" || answer(r))
+      giveWay(r);
+    else {
+      r.report = undefined;
+      r.posted = undefined;
+    }
     if (r.state === "assigned")
       r.followUp = true;
   };
@@ -8701,10 +8736,7 @@ ${newer}` : cut(r.held);
         env.debug(error);
         if (exitIsOf(r, run))
           return;
-        r.held = [r.held, r.report].filter(Boolean).join(`
-
-`) || undefined;
-        r.report = undefined;
+        giveWay(r);
         if (dropExit(job, r, run))
           await unmark(job, r, run);
       }
@@ -8802,6 +8834,18 @@ ${newer}` : cut(r.held);
         await assign(queued, r);
     }, job, !!r.itemDue).catch(env.debug));
   }
+  function giveWay(r) {
+    const post = sending.get(r);
+    if (post && post.text === r.report)
+      post.left = true;
+    else if (r.report && !r.posted)
+      r.held = [r.held, r.report].filter(Boolean).join(`
+
+`);
+    r.report = undefined;
+    r.posted = undefined;
+    r.reportSynthetic = undefined;
+  }
   function note(job, event, r) {
     switch (event.type) {
       case "archived":
@@ -8827,6 +8871,8 @@ ${newer}` : cut(r.held);
         if (r.lostExit && !FINAL.has(r.state))
           clearExit(r);
         const taken = !r.exited || idleTeammate(r);
+        if (taken && event.reason && r.keep)
+          giveWay(r);
         if (r.exited) {
           if (idleTeammate(r))
             r.queuedExit = { outcome: event.outcome, waiting, reason: event.reason && oneLine(event.reason) };
@@ -8848,10 +8894,9 @@ ${newer}` : cut(r.held);
       case "reported": {
         const report = cut(event.text.trim());
         if (r && report) {
-          if (event.turn && r.keep && r.report && r.report !== report)
-            r.held = [r.held, r.report].filter(Boolean).join(`
-
-`);
+          if (event.turn && r.keep && r.report !== report)
+            giveWay(r);
+          sending.delete(r);
           r.report = report;
           r.posted = undefined;
           r.reportSynthetic = event.synthetic || undefined;
@@ -13346,11 +13391,14 @@ function createShellRoute(deps) {
 
 // core/attention.ts
 var HOST_MARKER = "KATA_ATTENTION_HOST";
+var published = new WeakMap;
 var RETRIES = 3;
 var flagged = (issue) => issue.metadata?.[META.attention] === "stuck" || issue.metadata?.[META.attention] === "needs-human" && !sweepMarked(issue);
 var flaggedForRetry = (issue) => flagged(issue) && !(issue.metadata?.[META.attention] === "needs-human" && issue.metadata[META.attentionMsg] === SESSION_ENDED);
 function createAttention(deps) {
   const { kata, platform } = deps;
+  const markers = published.get(platform.env) ?? new Map;
+  published.set(platform.env, markers);
   let harness = deps.harness;
   let hookOwnsRef = false;
   let current;
@@ -13418,8 +13466,11 @@ function createAttention(deps) {
       session.starting.delete(ref);
   };
   const withdrawMarker = (session) => {
-    if (session.marker && platform.env.get(HOST_MARKER) === session.marker)
-      platform.env.set(HOST_MARKER, undefined);
+    if (!session.marker)
+      return;
+    markers.delete(session.attended);
+    if (platform.env.get(HOST_MARKER) === session.marker)
+      platform.env.set(HOST_MARKER, [...markers.values()].at(-1));
     session.marker = undefined;
   };
   async function run(job, mode, session, attempt, known) {
@@ -13451,7 +13502,9 @@ function createAttention(deps) {
         const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
         if (daemon && !stopped && !session.closed) {
           const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
-          platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
+          markers.delete(session.attended);
+          markers.set(session.attended, session.marker = JSON.stringify({ pid: platform.pid, identity }));
+          platform.env.set(HOST_MARKER, session.marker);
         }
       }
       if (marks && stopped)
@@ -13729,10 +13782,14 @@ function createAttention(deps) {
       stopped ||= last;
       if (current)
         current.kept = true;
+      if (last && current)
+        markers.delete(current.attended);
       return current;
     },
     takeOver(session) {
       current = session;
+      if (session.marker)
+        markers.set(session.attended, session.marker);
     },
     release() {
       closing = false;
@@ -18383,6 +18440,7 @@ ${planText}` : planText;
     told,
     who
   });
+  const stepNext = (ref, planned) => savedNext(ref, hintedRef(ref), undefined, false, planned, "step");
   const settle = (memory, key, entry, how) => {
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
       persist(NO_JOB);
@@ -18686,7 +18744,7 @@ ${planText}` : planText;
           else if (kept && await closedExplicitParent(job).catch(debug))
             kept.closed = true;
         }
-        const next = savedNext(target, claiming && hintedRef(target), undefined, false, moves ? false : undefined, "step");
+        const next = stepNext(target, moves ? false : undefined);
         const finished = () => {
           if (savedEntry)
             settle(memory, key, savedEntry, "finish");
@@ -18942,7 +19000,7 @@ ${planText}` : planText;
     delegateTeammates: (id) => delegates.roster(id).map((agent) => agent.teammate),
     log: logFailure("Kata attention skipped"),
     startFollows: (ref) => {
-      const next = savedNext(ref, hintedRef(ref), undefined, false, undefined, "step");
+      const next = stepNext(ref);
       return next.how === "keep" ? !next.plan : !!next.adopt;
     }
   });

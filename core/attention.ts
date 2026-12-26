@@ -67,6 +67,9 @@ export type KeptAttention = Session;
 export type NativeAttention = { harness: string; session: string; hostPid?: number; launcher?: string; ref?: string; generation?: string; cwd?: string; timeoutMs?: number };
 
 const HOST_MARKER = "KATA_ATTENTION_HOST";
+// Sessions of one process share that variable (dsh runs several leads): the marker of each live one, the latest published last.
+// Keyed by the session's `attended`, which a fork and a hand-over keep.
+const published = new WeakMap<Platform["env"], Map<Attended, string>>();
 const RETRIES = 3;
 
 // Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
@@ -76,6 +79,8 @@ const flaggedForRetry = (issue: KataIssue) => flagged(issue) && !(issue.metadata
 
 export function createAttention(deps: AttentionDeps) {
 	const { kata, platform } = deps;
+	const markers: Map<Attended, string> = published.get(platform.env) ?? new Map();
+	published.set(platform.env, markers);
 	let harness = deps.harness;
 	// Kata's own hook writes attention for the host's ref (`KATA_REF`); this plugin writes it for every other ref it starts attention on.
 	let hookOwnsRef = false;
@@ -132,7 +137,10 @@ export function createAttention(deps: AttentionDeps) {
 		if (count > 0) session.starting.set(ref, count); else session.starting.delete(ref);
 	};
 	const withdrawMarker = (session: Session) => {
-		if (session.marker && platform.env.get(HOST_MARKER) === session.marker) platform.env.set(HOST_MARKER, undefined);
+		if (!session.marker) return;
+		markers.delete(session.attended);
+		// Another process's value stays.
+		if (platform.env.get(HOST_MARKER) === session.marker) platform.env.set(HOST_MARKER, [...markers.values()].at(-1));
 		session.marker = undefined;
 	};
 
@@ -164,7 +172,10 @@ export function createAttention(deps: AttentionDeps) {
 				const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
 				if (daemon && !stopped && !session.closed) {
 					const identity = JSON.stringify({ ref: session.hostRef!.trim(), daemon, cwd: session.hostCwd });
-					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
+					// Deleted first, so that a session publishing again counts as the latest.
+					markers.delete(session.attended);
+					markers.set(session.attended, session.marker = JSON.stringify({ pid: platform.pid, identity }));
+					platform.env.set(HOST_MARKER, session.marker);
 				}
 			}
 			// A marker the last hand-over cut off leaves the start owed, for the next instance to publish it.
@@ -389,10 +400,15 @@ export function createAttention(deps: AttentionDeps) {
 			leaving = true;
 			stopped ||= last;
 			if (current) current.kept = true;
+			// The next instance lists it: a reloaded module has a list of its own.
+			if (last && current) markers.delete(current.attended);
 			return current;
 		},
 
-		takeOver(session: KeptAttention) { current = session; },
+		takeOver(session: KeptAttention) {
+			current = session;
+			if (session.marker) markers.set(session.attended, session.marker);
+		},
 
 		release(): (job: Job) => Promise<void> {
 			closing = false;

@@ -29,11 +29,15 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- An earlier answer of a subagent that could not be posted is posted also when its next run comments for itself and the issue has closed. Before, it was lost.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, the lead's `todo` `done`, `drop` and `rm` on it are refused; before, `drop` and `rm` closed it and a ticket item's `done` went through. A `todo` `start` of it writes nothing and says nothing; the next list change writes it if no subagent took the item.
   - A `task` call that another extension or the approval prompt refused no longer keeps its item reserved.
 
 #### Inbox and attention
 
+- `kata meta set <ref> work.attention ok` on a ticket the lead was told to claim starts session attention also while Kata answers. Before, it did only after an outage.
 - Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
 
 ## [6.5.0] - 2026-12-24

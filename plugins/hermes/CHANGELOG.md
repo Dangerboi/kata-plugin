@@ -27,6 +27,9 @@
 
 #### Delegates
 
+- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- An earlier answer of a subagent that could not be posted is posted also when its next run comments for itself and the issue has closed. Before, it was lost.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, a `todo_list` write that completes or cancels it is refused; before, a cancel closed it and a ticket item's completion went through. A write that starts it writes nothing to it; a later one does if no subagent took the item.
 
 #### Inbox and attention

@@ -360,6 +360,22 @@ test("the report of a turn end that was cancelled stays ahead of the next turn's
 	expect(reports.indexOf("Final words.")).toBeGreaterThan(reports.indexOf("Interim words."));
 });
 
+test("a failed turn's reason is posted behind the answer of the turn before it, whose end was cancelled", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-cancelled-failure");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-cancelled-failure", "Read");
+	await h.agentTurn("agent-cancelled-failure", "Started the build.", { hold: true });
+	await h.turnStart("agent-cancelled-failure");
+	h.agents[0]!.status = "completed";
+	await h.fire("classic.StopFailure", { agent_id: "agent-cancelled-failure", error: "server_error", last_assistant_message: "API Error: the server is overloaded" });
+	await h.agentTurn("agent-cancelled-failure", "", { reason: "error" });
+	await h.idle();
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Started the build.");
+	expect(reports.indexOf("Failed: API Error: the server is overloaded")).toBeGreaterThan(reports.indexOf("Started the build."));
+});
+
 test("a delegate's done, drop or block of its own issue by its full id or title is refused", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-full-id");

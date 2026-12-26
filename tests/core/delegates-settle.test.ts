@@ -1227,3 +1227,115 @@ test("a question a person set while the subagent ran stays through its follow-up
   await a.delegates.apply({ type: "ranTool", id: "quizzed" });
   expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which release is this for?" });
 });
+
+for (const lost of [false, true]) test(`a turn that ends while the settle posts the turn before leaves that report to its post${lost ? ", and a post that fails is made later" : ", which lands once"}`, async () => {
+  const name = `koppa-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  let arrived = false;
+  fault.holding = async args => { if (args[0] === "comment" && !arrived) { arrived = true; await a.delegates.apply({ type: "reported", id: name, text: "Later words.", turn: true }); } };
+  if (lost) fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "First words.", turn: true });
+  fault.holding = fault.failing = undefined;
+  await a.view();
+  expect(await reported(ref)).toEqual([lost ? "First words.\n\nLater words." : "First words."]);
+});
+
+test("an answer held through a wake is posted by itself when the next run commented for itself and its issue closed", async () => {
+  const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the xi widget");
+  await a.delegates.apply(a.started("xi", "Build the xi widget"));
+  await a.delegates.used("xi");
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("xi", { outcome: "completed", report: "The answer." });
+  fault.failing = undefined;
+  await a.delegates.woken("xi");
+  await kata(["comment", ref, "--body", "Done, see the branch.", "--teammate", "mate-xi", "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-xi", "--json"]);
+  await a.delegates.exit("xi", { outcome: "completed", report: "Closed it." });
+  expect(await reported(ref)).toEqual(["The answer."]);
+});
+
+test("a held report Kata refuses for good is tried once, and the lead is told of it with its words", async () => {
+  const a = lead(); await a.plan(["Build the qoph widget", "Lead step"]);
+  await worked(a, "qoph", "Build the qoph widget", "First pass.");
+  let tries = 0;
+  fault.refuse = args => args[0] === "comment" ? (tries++, { code: 3, stdout: "", stderr: JSON.stringify({ error: { code: "validation", message: "this body is refused" } }) }) : undefined;
+  a.delegates.holdReport("qoph", "An earlier turn's findings.");
+  const told = `${(await a.view()).text}\n${(await a.view()).text}`;
+  expect(tries).toBe(1);
+  expect(told).toContain("this body is refused");
+  expect(told).toContain("An earlier turn's findings.");
+});
+
+const OVERLOADED = "the server is overloaded", FAILED = `Failed: ${OVERLOADED}`;
+
+for (const tracked of [true, false]) for (const lost of [false, true]) test(`a failed turn's reason goes behind the answer of the turn before it, ${tracked ? "on its item" : "for an untracked subagent"}${lost ? ", also when the first post fails" : ""}`, async () => {
+  const name = `sampi-${tracked ? "item" : "stray"}-${lost ? "lost" : "landed"}`, text = tracked ? `Build the ${name} widget` : "Look around the repository";
+  const a = lead(); const parent = await a.plan([tracked ? text : "Lead step"]);
+  const ref = tracked ? await childRef(parent, text) : parent;
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  await a.delegates.apply({ type: "reported", id: name, text: "The earlier answer.", turn: true });
+  if (lost) fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "failed", reason: OVERLOADED, turn: true });
+  fault.failing = undefined;
+  await a.view();
+  await a.view();
+  expect(await reported(ref)).toEqual([`The earlier answer.\n\n${FAILED}`]);
+});
+
+for (const lost of [false, true]) test(`a turn that fails while the answer before it is being posted ${lost ? "keeps that answer when the post fails" : "adds only its reason"}`, async () => {
+  const name = `stigma-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text, { isTeammate: true }));
+  await a.delegates.used(name);
+  let failed: Promise<void> | undefined;
+  // The exit queues behind the post it arrives during, so it is not waited for here.
+  fault.holding = async args => {
+    if (args[0] !== "comment" || failed) return;
+    failed = a.delegates.exit(name, { outcome: "failed", reason: OVERLOADED, turn: true });
+    if (lost) fault.failing = first => first[0] === "comment";
+  };
+  await a.delegates.exit(name, { outcome: "completed", report: "The earlier answer.", turn: true });
+  await failed;
+  fault.holding = fault.failing = undefined;
+  await a.view();
+  await a.view();
+  expect(await reported(ref)).toEqual(["The earlier answer.", FAILED]);
+});
+
+test("an answer held through a wake is posted by itself when a teammate's next turn commented for itself on its open issue", async () => {
+  const a = lead(); const parent = await a.plan(["Build the heta widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the heta widget");
+  await a.delegates.apply(a.started("heta", "Build the heta widget", { isTeammate: true }));
+  await a.delegates.used("heta");
+  await a.delegates.exit("heta", { outcome: "completed", report: "First turn." });
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit("heta", { outcome: "completed", report: "Second turn." });
+  await a.delegates.woken("heta");
+  fault.failing = undefined;
+  await kata(["comment", ref, "--body", "My own note.", "--teammate", "mate-heta", "--json"]);
+  await a.delegates.exit("heta", { outcome: "completed", report: "Third turn." });
+  expect(await reported(ref)).toEqual(["First turn.", "Second turn."]);
+});
+
+for (const lost of [false, true]) test(`a use that takes the exit back while its settle posts the report ${lost ? "keeps the report when the post fails" : "does not post it again"}`, async () => {
+  const name = `koppa-use-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  let arrived = false;
+  fault.holding = async args => { if (args[0] === "comment" && !arrived) { arrived = true; await a.delegates.retryAssignment(name, { wake: false }); } };
+  if (lost) fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  fault.holding = fault.failing = undefined;
+  if (lost) await a.delegates.exit(name, { outcome: "completed" });
+  await a.view();
+  expect(await reported(ref)).toEqual(["First words."]);
+});
+

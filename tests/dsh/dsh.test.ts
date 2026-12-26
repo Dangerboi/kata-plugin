@@ -125,6 +125,24 @@ test("Kata's attention hook is told a harness it accepts, never dsh", async () =
 	expect(attention.some(call => call.includes(`--session ${id}`))).toBe(true);
 });
 
+test("a lead that ends leaves the attention marker to another lead of the process on the same ref", async () => {
+	const ticket = `${PROJECT}#${await store.issue("Shared attention ticket")}`;
+	await kata(["claim", ticket, "--json"]);
+	const { host, id } = await startLead({ ref: ticket });
+	const other = `session-${unique()}`;
+	await host.createLead(other);
+	const marker = process.env.KATA_ATTENTION_HOST;
+	expect(marker).toBeDefined();
+	// A lead's marker is withdrawn before its end is called.
+	const ended = (session: string) => until(() => kataCalls().some(call => call.startsWith("agent-hook attention-native pi end ") && call.includes(`--session ${session} `)));
+	host.dispose(other);
+	expect(await ended(other)).toBe(true);
+	expect(process.env.KATA_ATTENTION_HOST).toBe(marker);
+	host.dispose(id);
+	expect(await ended(id)).toBe(true);
+	expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
+});
+
 test("a lead derives a session inbox from a daemon-confirmed actor", async () => {
 	const confirmed = kataWrapper(store.scratch, { target: binary, name: "dsh-confirmed-kata" });
 	confirmed.answer("whoami*", daemonWhoami(AUTHOR));

@@ -30,6 +30,9 @@
 
 #### Delegates
 
+- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- An earlier answer of a subagent that could not be posted is posted also when its next run comments for itself and the issue has closed. Before, it was lost.
+- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, an `update_plan` that completes it or leaves it out is refused and told to try again; before, the refusal asked for a close, and a ticket item's completion went through. One that starts it is let through and writes nothing to it until a later list finds that no subagent took the item.
 
 ## [0.9.0] - 2026-12-24
