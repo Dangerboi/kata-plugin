@@ -34,7 +34,7 @@ export type Real = ReturnType<typeof codexReal>;
 /** A real Kata for a Codex test file: call it once at the top of the file, which gets its own store and daemon. */
 export const codexReal = () => realKata({ prefix: "codex-hook", author: AUTHOR, project: "codextest" });
 /** The qualified ref of the issue a `kata create --agent` made in codexReal's project: Kata 0.29.0 prints it so, an older one prints only the id. */
-export const createdRef = (made: { stdout: string }) => `codextest#${/OK create (?:\S+#)?(\w+)/.exec(made.stdout)![1]}`;
+export const createdRef = (made: { stdout: string }) => `codextest#${/OK create (?:codextest#)?(\w+)(?!\S)/.exec(made.stdout)![1]}`;
 
 export const E = {
   start: (over: Record<string, unknown> = {}) => payload("session-start.json", over),

@@ -656,11 +656,10 @@ test("an adversarial command lexes in linear time", async () => {
   // growth() times 8 calls at n against one at 8n, so the 8n input is 40,000 levels for the widest shapes. A fifth of the sizes
   // keeps the test fast: `((`, `!` and `( )` are 25,000, `$( )` 24,000 (a fifth is 4,800 levels), the others 3,000 to 16,666.
   // The segments of `((` and `$((` have a size of their own: their cost per level steps up about 1.5x between 12,800 and 25,600 levels and is
-  // flat on both sides, up to 204,800. With n below that step and 8n above it they read 1.16 to 1.27 idle and passed 1.3 on a CI runner; at 8,000
-  // both are below it. Injecting n^2/50 extra steps
-  // (a 1 ns loop, n the input's length in characters) read 1.45 to 1.9 on every shape here, the lowest being `(( )) commands`
-  // and `$(( commands`, and 1.52 to 1.53 on `$( )` (linear reads 0.95 to 1.26, best of 3 medians, on a machine at load 25). The shapes
-  // costing the most per character (`|| {`, `[ -d`) read 1.7 to 1.9. The heavier rescans a real regression adds read about 2.
+  // flat on both sides, up to 204,800. With n below that step and 8n above it they averaged 1.16 and 1.27 idle, single medians up to 1.38, and
+  // `((` read 1.32 on a CI runner; at 8,000 both n and 8n are below it. `(( ))` is 6,000 because its commands read up to 1.32 idle at 12,000.
+  // Injecting n^2/50 extra steps (a 1 ns loop, n the input's length in characters) read 1.44 or more on every shape here, the lowest being
+  // `(( )) commands`; the rest read 1.64 or more. Linear reads up to 1.21 idle. The heavier rescans a real regression adds read about 2.
   const SHRINK = 5;
   const cases = shapes.flatMap(([name, make, size, segmentsSize = size]): [string, () => Promise<number>][] => [
     [`${name} segments`, () => growth(n => commandSegments(make(n)), Math.round(segmentsSize / SHRINK))],
@@ -702,7 +701,7 @@ test("a variable set from nested forms is read in linear time", async () => {
   // n^2/50 extra steps (a 1 ns loop, n the input's length in characters) read 1.53 to 1.92 at these sizes. Linear reads 0.8 to 1.2.
   // `K=$(K=$(` has the largest size, since a Set lookup that hashes the nested text at every level costs little per character: with one it
   // read 1.49 to 1.52 at 8,000 levels and 1.27 to 1.42 at 2,000. Without one it reads 1.08 to 1.22 at 8,000, also at a load of 41 on 12 CPUs.
-  // `$(realpath ` has the smallest: from 1,000 on it read up to 1.27 idle, and at 500 it stays under 1 and reads 1.73 with the extra steps.
+  // `$(realpath ` has the smallest: at 1,000 and 2,000 it read up to 1.27 idle (why is not known), and at 500 it stays under 1 and reads 1.73 with the extra steps.
   const grown: Record<string, number> = {
     "K=$(K=$(": 8_000, "$(echo ": 3_000, "$(realpath ": 500, "${K:-": 2_000, "${K:-$(": 2_000,
     "| head": 1_500, "|| echo": 1_500, "A=$(x) ×": 2_000, "K=$(which git) ×": 1_500,
