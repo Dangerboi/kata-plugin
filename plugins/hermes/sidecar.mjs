@@ -10292,7 +10292,7 @@ function createIssueGuard(deps) {
     return !!parent && sameRef(parent, ref) || !!configured && sameRef(configured, ref);
   };
   const releasedItem = (i, takeover) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
-  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
+  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i) && !(o.ticket && heldBySession(i, deps.session().ownSessions)) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
   function elsewhere(issue, ref, ticket = false) {
     const session = deps.session(), me = confirmed.get(session.id);
     if (!me || issue.status !== "open" || !issue.owner || deps.delegates().heldBy(issue.metadata))
@@ -10302,7 +10302,7 @@ function createIssueGuard(deps) {
     if (!ticket && heldBySession(issue, session.ownSessions))
       return;
     const parental = parentRef(ref, session.parent);
-    if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false }))
+    if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false, ticket }))
       return;
     return teammateOf(issue) ? `${issue.owner}/${teammateOf(issue)}` : issue.owner;
   }
@@ -10328,7 +10328,7 @@ function createIssueGuard(deps) {
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
     const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
-    const fits = (i) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover });
+    const fits = (i) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
     const hint = async (i) => {
       const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
         return;

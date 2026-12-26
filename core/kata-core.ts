@@ -642,7 +642,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 
 	// Who Kata says we are, asked once a session and only when an open item's owner may be somebody else: until it answers, no item counts as somebody else's.
-	// An item nobody has started under this session's own name is no such item, so a plan of pending items asks nothing.
+	// An item under this session's own name that is open to every teammate (`forAnyTeammate`) is no such item, so a plan of pending items asks nothing.
 	async function learnActor(job: Job, cwd: string, ref: string, read: readonly KataIssue[]): Promise<void> {
 		if (!issues.confirmed(currentId) && read.some(i => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i)))) await actor(job, cwd, ref).catch(debug);
 	}
@@ -1838,7 +1838,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function create(job: Job, { phase, content, cwd, pool, status = "pending", given, keyed, meta, owner, made, tickets = [], since = 0, order = loadedPhases }: NewTask): Promise<KataIssue | undefined> {
 		refuseUnread([[content, itemRead(job, content)]]);
 		const parent = state.plan.parent;
-		// Owned from the start, so `kata next --claim` offers a pending item to nobody. The teammate comes with the start (`forAnyTeammate`).
+		// Owned from the start, so `kata next --claim` offers a pending item to nobody. The teammate comes with the first start or block (`forAnyTeammate`).
 		const holder = owner ?? await actor(job, cwd, parent);
 		const due = blockersFor(phase, pool.filter(t => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map(t => t.ref);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
