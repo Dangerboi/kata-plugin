@@ -200,6 +200,21 @@ async function keptPlans(session: string): Promise<{ files: string[]; newest?: {
   }
   return { files, ...newest ? { newest } : {} };
 }
+// A reset of what a recipient holds (a resume, clear or compaction, a subagent's thread starting) is written beside the session without the lock, before its hook does anything slow: `<session>.reset/<time>-<pid>.json`.
+const resetsDir = (session: string) => `${safeId(session)}.reset`;
+// False when it cannot be written: the hook then has to forget the recipient itself, under the lock.
+export async function keepReset(session: string, recipient: string): Promise<boolean> {
+  return sessionStore().write(path.join(resetsDir(session), `${Math.round(STARTED)}-${process.pid}.json`), JSON.stringify({ recipient })).then(() => true, () => false);
+}
+async function keptResets(session: string): Promise<{ file: string; recipient: string }[]> {
+  const dir = path.join(sessionStore().dir, resetsDir(session)), found: { file: string; recipient: string }[] = [];
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!name.endsWith(".json")) continue;
+    const file = path.join(dir, name);
+    try { const { recipient } = JSON.parse(await readFile(file, "utf8")) ?? {}; if (typeof recipient === "string") found.push({ file, recipient }); } catch { /* read by a later hook */ }
+  }
+  return found;
+}
 // When the recorded list was accepted; a time later than now comes from a clock that has since been set back, and counts for nothing.
 export const planAt = (state: CodexState): number => state.planAt !== undefined && state.planAt <= Date.now() ? state.planAt : 0;
 
@@ -388,6 +403,14 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       else if (run) (state.runs ??= {})[child] = run;
       else delete state.runs?.[child];
     }
+    // The saves the hook's work makes midway (its `save`) leave the Kata client running: the bind and drain after the work still write. The saves that end the hook go through `end`, which freezes the Kata client and then saves.
+    const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
+    const end = (entries?: SavedEntry[]) => { root.todo.recovery.freeze(); return persist(entries); };
+    atDeadline.save = persist;
+    // Kept resets are saved, and their files removed, before anything is sent: a hook cut off later neither loses one nor has it applied again over what it sent. Only the files read here are removed.
+    const resets = await keptResets(id);
+    for (const { recipient } of resets) root.session.ledger.forget(recipient);
+    if (resets.length && await persist()) for (const { file: taken } of resets) await rm(taken, { force: true }).catch(() => undefined);
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
     before?.(state, root.session.ledger, root);
     const ctx = file.contextOf({ cwd, id: agent ?? id, ...(agent ? { delegate: agent } : {}) });
@@ -395,10 +418,6 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
     const tool = String(event.tool_name || "");
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
-    // The saves the hook's work makes midway (its `save`) leave the Kata client running: the bind and drain after the work still write. The saves that end the hook go through `end`, which freezes the Kata client and then saves.
-    const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
-    const end = (entries?: SavedEntry[]) => { root.todo.recovery.freeze(); return persist(entries); };
-    atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first. So does the recovery of a child whose start was missed (a child event with no record, or one
     // that starts a turn its record has not seen), and the posting of stops that could not get the lock.
     const leadCtx = () => file.contextOf({ cwd, id });

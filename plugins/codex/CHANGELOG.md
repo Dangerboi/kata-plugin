@@ -21,6 +21,12 @@
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
+### Fixed
+
+#### Plans
+
+- A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, now makes the next prompt send again what that agent was told. Before, the rules, plan, assignment and inbox still counted as sent.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
