@@ -7,8 +7,8 @@ import { shownStep } from "./wording";
 export const CHECKLIST_FROM = "0.29.0";
 
 // The issue whose checklist is written. `read` is a fresh read of it that refuses it unless this session may write it. Every
-// write names the revision it stands on (`--if-match`), of that read or of the write before it, so a write refused or lost is
-// read again, ownership included, before it is sent once more.
+// write names the revision it stands on (`--if-match`), of that read or of the write before it. When a write
+// conflicts or its answer is lost, the issue is read again, ownership included, before it is sent once more.
 export type ChecklistTarget = { kata: Kata; job: Job; ref: string; cwd: string; read: () => Promise<KataIssue> };
 // What became of each step, filled as the writes go, so a failure part way can still say what was written, what failed and what was not tried.
 export type StepsAdded = { added: string[]; there: string[]; failed: string[]; untried: string[] };

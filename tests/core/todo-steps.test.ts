@@ -257,6 +257,23 @@ writes("a step reworded under a tick is not ticked when its text named it, and i
   expect(await states(ref)).toEqual([["Other words", false], ["New words", true]]);
 });
 
+writes("steps changed while an earlier one is ticked are not written: one ticked by then, one removed and one reworded", async () => {
+  const { a, ref } = await working("Moved on", ["First", false], ["Ticked", false], ["Removed", false], ["Reworded", false]);
+  const written: string[] = [];
+  fault.holding = async args => {
+    if (args[0] !== "checklist") return;
+    written.push(args[3]!);
+    if (written.length > 1) return;
+    const now = [["First", false, 0], ["Ticked", true, 1], ["Other words", false, 3]].map(([text, done, i]) => ({ id: id(i as number), text, done }));
+    await kata(["meta", "set", ref, "checklist", JSON.stringify(now), "--json-value", "--json"]);
+  };
+  const result = await ok(a, "tick", { items: ["First", "Ticked", "Removed", "Reworded"] });
+  expect(written).toEqual([id(0), id(0)]);
+  expect(result.text).toMatch(/ticked on Moved on \([^)]+\): "First"\./);
+  expect(result.text).toMatch(/already done on Moved on \([^)]+\): "Ticked"\./);
+  expect(result.text).toMatch(/no longer on Moved on \([^)]+\), not ticked: "Removed", "Reworded"\./);
+});
+
 writes("a step gone at the write is said so, and the others are still ticked", async () => {
   const { a, ref } = await working("Removed under it", ["Goes", false], ["Stays", false]);
   fault.holding = async args => {
