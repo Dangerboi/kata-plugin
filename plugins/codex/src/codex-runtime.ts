@@ -13,7 +13,7 @@ import { ID_CHAR } from "../core/refs";
 import { hostSettings, settingByName, varsOf } from "../core/settings";
 import type { Supplier } from "../core/agent-hook";
 import { wordingFor } from "./host-wording";
-import { mcpVerb } from "../core/mcp";
+import { mcpVerb, MCP_WRITES } from "../core/mcp";
 import { kataShell, READ_VERBS } from "../core/shell";
 import { dropFinishedRuns, hostRun, hostRunGone, loseHostRuns, recordRun, sameRun, type HostRun } from "../core/node-host";
 import { SPAWN_PHASE } from "../core/model";
@@ -107,10 +107,8 @@ function restoreMcp(root: KataCore, state: CodexState): void {
 // Whether a command sets a flag the shell route notes on a subagent's record.
 export const notesFlag = (command: string, cwd: string): boolean => parser().call(command, cwd).calls.some(call => call.flagged && call.proven);
 
-// The tools whose PreToolUse the hook refuses when it cannot run, and the Kata MCP writes a delegate's hook must put under its teammate: run.sh's Bun-missing fallback
-// spells both out in shell, and a test holds the two together.
+// The tools whose PreToolUse the hook refuses when it cannot run: run.sh's Bun-missing fallback spells them out in shell, and a test holds the two together.
 export const GUARDED_TOOLS = ["Bash", "apply_patch", "update_plan"] as const;
-export const MCP_WRITES = ["create", "comment", "notify", "close", "claim", "edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 // What Codex 0.174.0 answers an accepted update_plan with; the mirror runs only on it.
 export const PLAN_UPDATED = "Plan updated";
 
@@ -226,7 +224,7 @@ async function ranChildren(session: string): Promise<{ file: string; agent: stri
 function takesSpill(name: string, tool: string, agent: string | undefined, fast: boolean): boolean {
   if (fast || name === "SessionEnd") return false;
   if (!agent) return ["UserPromptSubmit", "Stop", "SessionStart"].includes(name);
-  return !(name === "PreToolUse" && ((GUARDED_TOOLS as readonly string[]).includes(tool) || (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? "")));
+  return !(name === "PreToolUse" && ((GUARDED_TOOLS as readonly string[]).includes(tool) || MCP_WRITES.includes(mcpVerb(tool) ?? "")));
 }
 
 // What the hook does for a child it holds no record of, because its SubagentStart never ran (the lock wait ran out): hook.ts sets it. `rollout` is the child's own rollout file.

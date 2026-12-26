@@ -1,4 +1,4 @@
-import { noteTurn, notesFlag, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, noteRan, mcpSource, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta, keptStopAgents } from "./codex-runtime";
+import { noteTurn, notesFlag, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, assistantMessage, codexSpawnText, trackFreeSpawns, keepPlan, planAt, STARTED, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, noteRan, mcpSource, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState, rolloutMeta, keptStopAgents } from "./codex-runtime";
 import { inboxSection, LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
@@ -6,7 +6,7 @@ import { addNotice, markEnding, pruneRecords, recordStart, sameIssue, settleEnds
 import { kataWait } from "../core/limits";
 import { updatePlanEnabled } from "./codex-config";
 import type { NativePhase } from "../core/native-mirror";
-import { mcpVerb } from "../core/mcp";
+import { mcpVerb, MCP_WRITES } from "../core/mcp";
 import { OPEN } from "../core/status";
 import { quote } from "../core/shell-lex";
 import path from "node:path";
@@ -474,7 +474,7 @@ const keepAccepted = (): Promise<boolean> => {
   const list = name === "PostToolUse" && tool === "update_plan" && !agentId && event.tool_response === PLAN_UPDATED ? planOf(inputOf.plan) : undefined;
   return list ? keepPlan(rootId, list).then(() => true, () => false) : Promise.resolve(false);
 };
-const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || reservesSpawn() || (!!agentId && (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? ""));
+const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || reservesSpawn() || (!!agentId && MCP_WRITES.includes(mcpVerb(tool) ?? ""));
 
 // The answer slot: before any work starts it holds the fail-safe answer (a guarded tool refused, anything else no answer), and the work only replaces it.
 // There is one deadline timer. Whatever the work is stuck on (the state file, Kata, a lock), it saves what it can, gives up the lock, and prints what stands.

@@ -10,7 +10,7 @@ import { META } from "./model";
 // that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
 
 // Kata takes `teammate` on create, comment and notify; from 0.27.0 (`TEAMMATE_SINCE`) on every other issue write too.
-const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify",
+export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify",
 	"edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
 const TEAMMATE_SINCE = "0.27.0";
@@ -73,6 +73,8 @@ const FITS: Partial<Record<McpVerb, string[]>> = {
 	set_deadline: ["ref"], set_label: ["ref", "label"], set_metadata: ["ref"], set_schedule: ["ref"], delete: ["ref", "confirm"], reopen: ["ref"], restore: ["ref"],
 	assign: ["ref", "owner"], unassign: ["ref"],
 };
+// The writes: the verbs that take a teammate. Codex's matchers and `run.sh` are generated from these lists (`scripts/codex-tool-names.ts`).
+export const MCP_WRITES: readonly string[] = MCP_VERBS.filter(verb => FITS[verb]);
 
 // Whether a tool's listed input schema declares `teammate`: the host's own proof that its Kata takes the field.
 export const schemaDeclaresTeammate = (schema: unknown): boolean => isRecord(schema) && isRecord(schema.properties) && "teammate" in schema.properties;

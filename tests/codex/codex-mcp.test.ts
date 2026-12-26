@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { kataMcp } from "../support/mcp-fixture";
 import { LIMITS } from "../../plugins/codex/core/limits";
+import { MCP_VERBS } from "../../plugins/codex/core/mcp";
 import { payload } from "./codex-fixtures";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -109,12 +110,12 @@ test("every Codex tool hook matches Kata's MCP tools by the shared name rule", (
   const hooks = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../../plugins/codex/hooks/hooks.json"), "utf8")).hooks;
   for (const event of ["PreToolUse", "PostToolUse"]) {
     const matcher = new RegExp(hooks[event][0].matcher);
-    for (const tool of ["mcp__kata__kata_create", "mcp__kata__kata_comment", "mcp__kata_prod__kata_notify", "mcp__other__kata_close", "mcp__kata__kata_set_label", "mcp__kata__kata_edit_comment"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(true);
+    for (const tool of MCP_VERBS.flatMap(verb => [`mcp__kata__kata_${verb}`, `mcp__kata_prod__kata_${verb}`])) expect(matcher.test(tool), `${event} ${tool}`).toBe(true);
     for (const tool of ["mcp__kata__kata_skills", "mcp__kata__kata_bridge_bind", "mcp__kata__kata_label", "mcp__fs__read_file", "collaborationlist_agents"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(false);
   }
-  // The tools the hook refuses or rewrites for a subagent (and the launcher refuses without Bun) are all reached by PreToolUse.
+  // The tools the hook refuses when it cannot run are all reached by PreToolUse.
   const pre = new RegExp(hooks.PreToolUse[0].matcher);
-  for (const tool of ["Bash", "apply_patch", "update_plan", ...["create", "comment", "notify", "close", "claim", "edit", "set_metadata", "unassign"].map(verb => `mcp__kata__kata_${verb}`)]) expect(pre.test(tool), tool).toBe(true);
+  for (const tool of ["Bash", "apply_patch", "update_plan"]) expect(pre.test(tool), tool).toBe(true);
 });
 
 test("a subagent's Kata MCP write is refused when the hook cannot judge it, and the lead's call is not", { timeout: 30000 }, () => {

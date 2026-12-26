@@ -3165,6 +3165,7 @@ var FITS = {
   assign: ["ref", "owner"],
   unassign: ["ref"]
 };
+var MCP_WRITES = MCP_VERBS.filter((verb) => FITS[verb]);
 var schemaDeclaresTeammate = (schema) => isRecord(schema) && isRecord(schema.properties) && "teammate" in schema.properties;
 function mcpCarriesTeammate(tool, input, evidence = {}) {
   const verb = mcpVerb(tool);
