@@ -435,7 +435,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			kept: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
 		},
 		plan: {
-			current: () => state.plan, parentAliases: () => state.aliases, load, drain, patchItem, taken: ref => nativeMirror.itemTaken(ref), leads: task => leads(task),
+			current: () => state.plan, parentAliases: () => state.aliases, load, drain, patchItem, leads: task => leads(task),
 			// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
 			async append(job, item) {
 				const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
@@ -3972,7 +3972,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// A claim of the lead's that is not the plan parent and whose outcome `why` has not been told.
 	// An unchecked `next --claim` may come from copied output: only a failed lookup is told of it, or a folder that leaves nowhere to look it up from.
-	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => (!note.unchecked || why === "outage" || why === "folder") && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
+	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => (!note.unchecked || why === "outage" || !note.workspace) && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
 	function claimNotice(note: ClaimNote, why: ClaimWhy): Extract<TodoNotice, { kind: "claim" }> {
 		// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 		const itemRef = isRefValue(note.ref, names().earlier) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
@@ -4604,7 +4604,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// What the latest session start decided about attention, for /kata status.
 	let attentionRead: AgentHook | undefined;
 	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, httpTimeout: () => setting("KATA_HTTP_TIMEOUT"), now, dropExpiry, kata, detached: host.detached, owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),
-		delegateTeammates: id => delegates.roster(id).map(agent => agent.teammate), log: logFailure("Kata attention skipped") });
+		delegateTeammates: id => delegates.roster(id).map(agent => agent.teammate), log: logFailure("Kata attention skipped"),
+		// Asked as the claim's own step asks: a claim nothing keeps adopts its issue, whose start this then is.
+		startFollows: ref => { const next = savedNext(ref, hintedRef(ref), undefined, false, undefined, "step"); return next.how === "keep" ? !next.plan : !!next.adopt; } });
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };
 

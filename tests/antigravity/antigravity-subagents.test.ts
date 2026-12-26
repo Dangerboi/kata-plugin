@@ -7,7 +7,8 @@ import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn
 
 // Subagents under the Antigravity hook: binding a spawn to its plan item, resuming, handing back and the report of a child with no item.
 
-const { kata, show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, spawning, wrapKata, withKata } = antigravityHost();
+const { kata, show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, written, spawning, wrapKata, withKata } = antigravityHost();
+const writtenTask = (lead: Conversation, content: string) => written(lead, writeTask(lead, content), content, "Updated file.");
 
 test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
   const lead = await planned("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n");
@@ -43,6 +44,27 @@ test("a child's next tool call retries a ticket assignment that failed at its st
   expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
   await shell(child, "ls").pre();
   expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeDefined();
+});
+
+test("a start skipped for a reservation is not written after the child's own hook took the ticket and handed it back", async () => {
+  const ref = await ticketRef("Skipped ticket");
+  const lead = await planned(`- [ ] ${ref}: count files\n`);
+  const child = conversation(lead.id);
+  const status = async () => (await show(ref)).issue.metadata["todo.status"];
+  const spawn = await spawning(lead, `Work "${ref}: count files" and report back.`);
+  await writtenTask(lead, `- [/] ${ref}: count files\n`);
+  expect(await status()).not.toBe("in_progress");
+  const refusing = wrapKata("refuse-skipped-assign");
+  refusing.refuse("meta set * antigravity.subagent_id*", internalFailure("Kata is busy"));
+  try { await withKata(refusing.path, () => spawn.bind(child)); } finally { refusing.refuse(undefined); }
+  await child.event("SessionStart");
+  await shell(child, "ls").pre();
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeDefined();
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect(await status()).toBe("pending");
+  await writtenTask(lead, `- [/] ${ref}: count files\n\n`);
+  expect(await status()).toBe("pending");
 });
 
 // The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.

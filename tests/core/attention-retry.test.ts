@@ -146,3 +146,25 @@ test("a session's first claim whose ownership read meets an outage gets its atte
   await a.view();
   expect(starts).toHaveLength(1);
 });
+
+for (const form of ["a ticket item of the plan", "another ticket under KATA_REF"] as const) test(`a claim of ${form} whose pin met an outage gets no attention start later`, async () => {
+  const fixed = form === "another ticket under KATA_REF";
+  if (fixed) process.env.KATA_REF = await ticketRef("The fixed parent");
+  try {
+    const a = lead();
+    await a.core.session.start(a.ctx);
+    const ref = await ticketRef(`Pin lost, ${form}`);
+    await a.plan(fixed ? ["Own step"] : ["Own step", `${ref}: wire it`]);
+    await kata(["claim", ref, "--json"]);
+    await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+    const starts: string[][] = [];
+    fault.refuse = args => { if (args[0] === "agent-hook" && args[3] === "start" && args.includes(ref)) starts.push(args); return undefined; };
+    const short = ref.split("#")[1]!;
+    fault.unreachable = args => args[0] === "show" && args.includes(short);
+    await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${short}` }, content: "", isError: false, details: { exitCode: 0 } });
+    await a.core.tools.idle(5000);
+    fault.unreachable = undefined;
+    await a.view();
+    expect(starts).toEqual([]);
+  } finally { if (fixed) delete process.env.KATA_REF; }
+});

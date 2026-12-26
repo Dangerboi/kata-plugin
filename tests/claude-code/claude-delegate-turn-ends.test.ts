@@ -4,6 +4,7 @@ import { assignmentOf, EVIDENCE, eventually, holdNext, MESSAGE } from "../suppor
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { delegatesKata, tagged } from "./claude-delegates-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // When a subagent's turn end is its exit on the Claude mod, against a real Kata: the settle window and the reports of the turns around it.
 const fixture = delegatesKata();
@@ -138,6 +139,53 @@ test("an answer held back is posted for a subagent that finished in a session th
 	await h.agentTurn("agent-held-left", "Done.");
 	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
 	await release();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+});
+
+test("an answer held back whose post met an outage is posted at the lead's next settle", async () => {
+	let down = false;
+	const h = host({ before: argv => down && argv.includes("comment") ? Promise.resolve(daemonUnavailable()) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-outage");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-outage", "Read");
+	const release = heldEnd(h, "agent-held-outage", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-outage");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-held-outage", "Done.");
+	down = true;
+	await release();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).not.toContain("The parser handles nested input.");
+	down = false;
+	await h.turnComplete();
+	await h.idle();
+	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+});
+
+test("an answer that arrives while the final settle is posting is posted behind it", async () => {
+	let gateRef = "";
+	const gate = holdNext(argv => argv.includes("comment") && argv.includes(gateRef));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-posting");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-posting", "Read");
+	const release = heldEnd(h, "agent-held-posting", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-posting");
+	h.agents[0]!.status = "completed";
+	gateRef = ref;
+	gate.arm();
+	const ending = h.agentTurn("agent-held-posting", "Done.");
+	await gate.entered;
+	const released = release();
+	// The late end reaches its choice while the settle waits on the held comment.
+	for (let tick = 0; tick < 2; tick++) await new Promise(resolve => setImmediate(resolve));
+	gate.release();
+	await Promise.all([ending, released]);
 	await h.idle();
 	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
 });

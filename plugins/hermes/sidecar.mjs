@@ -7839,7 +7839,7 @@ function createDelegates(env) {
       issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
     r.ref = ref;
     r.state = "assigned";
-    env.plan.taken(ref);
+    r.takes = (r.takes ?? 0) + 1;
     r.reportedOn = undefined;
     await unmark(job, r);
   }
@@ -8561,6 +8561,54 @@ ${newer}` : cut(r.held);
           env.retryLater();
       }
     }
+    for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
+      const held = r.held;
+      if (!held || !FINAL.has(r.state) || which && which !== "all" && which !== r)
+        continue;
+      try {
+        if (!await postEarlier(job, r, held))
+          continue;
+        if (r.held?.startsWith(held)) {
+          r.held = r.held.slice(held.length + 2) || undefined;
+          save(job, r);
+        }
+      } catch (error) {
+        env.debug(error);
+      }
+    }
+  }
+  async function postEarlier(job, r, report, lost = false) {
+    let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
+    if (!at) {
+      const where = await reportPlace(job, r);
+      if (!where)
+        return false;
+      at = { ref: where.parent, workspace: where.workspace };
+      if (r.state === "recorded") {
+        r.reportedOn = at;
+        save(job, r);
+      }
+    }
+    const before = r.report;
+    r.report = report;
+    try {
+      if (lost)
+        await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
+      else
+        await commentReport(job, r, at.ref, at.workspace, "an earlier turn");
+    } catch (error) {
+      if (!isKataCode(error, "issue_not_found"))
+        throw error;
+      env.debug(error);
+    } finally {
+      r.report = before;
+    }
+    if (lost) {
+      clearExit(r);
+      judgeExit(r, "ended");
+      save(job, r);
+    }
+    return true;
   }
   function fresh(event, into) {
     const { type: _type, call, index, untracked, context, runNo: _run, ...fields } = event;
@@ -8672,7 +8720,7 @@ ${newer}` : cut(r.held);
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -9075,38 +9123,11 @@ ${newer}` : cut(r.held);
       if (!r || !report)
         return true;
       return env.serial(async (job) => {
-        const lost = own && !!r.lostExit && FINAL.has(r.state);
-        let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
-        if (!at) {
-          const where = await reportPlace(job, r);
-          if (!where)
-            return false;
-          at = { ref: where.parent, workspace: where.workspace };
-          if (r.state === "recorded") {
-            r.reportedOn = at;
-            save(job, r);
-          }
+        if (!FINAL.has(r.state)) {
+          hold(r, report, job);
+          return true;
         }
-        const before = r.report;
-        r.report = report;
-        try {
-          if (lost)
-            await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
-          else
-            await commentReport(job, r, at.ref, at.workspace, "an earlier turn");
-        } catch (error) {
-          if (!isKataCode(error, "issue_not_found"))
-            throw error;
-          env.debug(error);
-        } finally {
-          r.report = before;
-        }
-        if (lost) {
-          clearExit(r);
-          judgeExit(r, "ended");
-          save(job, r);
-        }
-        return true;
+        return postEarlier(job, r, report, own && !!r.lostExit);
       }, within);
     },
     holdReport: hold,
@@ -9268,6 +9289,7 @@ ${newer}` : cut(r.held);
     },
     holds: holdsRef,
     reserves: reservesRef,
+    takes: (ref) => env.store.records().flatMap((r) => r.takes && r.ref && sameRef(r.ref, ref) ? [`${r.id}:${r.takes}`] : []),
     liveHolder,
     tookRef,
     renewed(job, ref, expires) {
@@ -11812,9 +11834,12 @@ function createNativeMirror(e) {
           const shown = await kata.show(job, ref, cwd);
           const now = await kata.qualify(job, shown.issue, cwd, ref);
           task = state.plan.tasks.find((t) => !t.ticket && t.ref === now);
-          if (task)
+          if (task) {
             refs.set(content, task.ref);
-          else {
+            const mark = state.native.skipped.get(content);
+            if (mark && sameRef(mark.ref, ref))
+              state.native.skipped.set(content, { ...mark, ref: task.ref });
+          } else {
             const under = shown.parent?.qualified_id, open = shown.issue.status === "open";
             if (fresh.has(content) && !open)
               refs.delete(content);
@@ -11859,11 +11884,6 @@ function createNativeMirror(e) {
     }
     return { adopted, twins };
   }
-  function itemTaken(ref) {
-    for (const [content, mark] of state.native.skipped)
-      if (sameRef(mark.ref, ref))
-        state.native.skipped.delete(content);
-  }
   function rekey(from, to) {
     const { prev, phase, refs, owed, past, offline, order } = state.native;
     const ref = refs.get(from);
@@ -11880,13 +11900,16 @@ function createNativeMirror(e) {
       refs.set(to, ref);
     state.native.order = order.includes(to) ? order.filter((content) => content !== from) : order.map((content) => content === from ? to : content);
   }
+  const moveRefs = (memory, moved) => {
+    for (const [title, mark] of memory.skipped)
+      memory.skipped.set(title, { ...mark, ref: moved(mark.ref) });
+    for (const [title, ref] of memory.refs)
+      memory.refs.set(title, moved(ref));
+    if (memory.refParent)
+      memory.refParent = moved(memory.refParent);
+  };
   function renameRefs(moved) {
-    for (const [title, mark] of state.native.skipped)
-      state.native.skipped.set(title, { ...mark, ref: moved(mark.ref) });
-    for (const [title, ref] of state.native.refs)
-      state.native.refs.set(title, moved(ref));
-    if (state.native.refParent)
-      state.native.refParent = moved(state.native.refParent);
+    moveRefs(state.native, moved);
     for (const [title, ref] of Object.entries(interrupted?.refs ?? {}))
       interrupted.refs[title] = moved(ref);
   }
@@ -11931,7 +11954,11 @@ function createNativeMirror(e) {
     return [refusal, ...renamed, ...twins.map(([from, title, ref]) => sameIssueLine(from, title, ref)), ...moved].filter(Boolean).join(`
 `) || undefined;
   }
-  const reservedItems = () => new Map(listedTasks().flatMap((t) => OPEN.has(t.status) && !delegatedTask(t) && delegates.reserves(t.ticket ?? t.ref) ? [[t.content, t.ticket ?? t.ref]] : []));
+  const reservedItems = () => new Map(listedTasks().flatMap((t) => {
+    const ref = t.ticket ?? t.ref;
+    return OPEN.has(t.status) && !delegatedTask(t) && delegates.reserves(ref) ? [[t.content, { ref, takes: delegates.takes(ref), handedBack: t.handedBack }]] : [];
+  }));
+  const takenSince = (mark, task) => delegatedTask(task) || delegates.takes(mark.ref).some((take) => !mark.takes.includes(take)) || !!task.handedBack && task.handedBack !== mark.handedBack;
   async function mirrorList(job, ctx, phases, renames) {
     const refusedAtStart = kata.refused();
     const plainOpenRefs = () => new Set(state.plan.tasks.filter((t) => !t.ticket && OPEN.has(t.status)).map((t) => t.ref));
@@ -11947,10 +11974,10 @@ function createNativeMirror(e) {
       const reserved = reservedItems(), skipped = new Map;
       for (const [content, status] of next) {
         const old = state.native.skipped.get(content), was = state.native.prev.get(content);
-        const ref = reserved.get(content) ?? (waiting.has(content) && !delegates.holds(waiting.get(content)) ? waiting.get(content) : undefined);
+        const before = waiting.get(content), held = reserved.has(content) || before && !delegates.holds(before.ref) ? before ?? reserved.get(content) : undefined;
         const from = old && old.status === was ? old.from : was;
-        if (ref && status !== "abandoned" && from !== status)
-          skipped.set(content, { ref, status, from });
+        if (held && status !== "abandoned" && from !== status)
+          skipped.set(content, { ...held, status, from });
         else if (old && old.status === status && failed.has(content))
           skipped.set(content, old);
       }
@@ -12152,9 +12179,12 @@ function createNativeMirror(e) {
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
     for (const [content, mark] of state.native.skipped) {
-      if (asked.get(content) !== mark.status || known.get(content) !== mark.status || !listedTasks().some((t) => t.content === content && sameRef(t.ticket ?? t.ref, mark.ref)))
+      const task = asked.get(content) === mark.status && known.get(content) === mark.status ? listedTasks().find((t) => t.content === content && sameRef(t.ticket ?? t.ref, mark.ref)) : undefined;
+      if (!task)
         continue;
-      if (mark.from === undefined)
+      if (takenSince(mark, task))
+        state.native.skipped.delete(content);
+      else if (mark.from === undefined)
         known.delete(content);
       else
         known.set(content, mark.from);
@@ -12404,11 +12434,7 @@ function createNativeMirror(e) {
       state.lastSnapshot = undefined;
     const parent = state.plan.parent, former = parent && [...state.aliases].find((ref) => projectOf(ref) !== projectOf(parent) && shortIdOf(ref) === shortIdOf(parent));
     if (former) {
-      const moved = (ref) => isQualifiedRef(ref) && projectOf(ref) === projectOf(former) ? qualify(shortIdOf(ref), projectOf(parent)) : ref;
-      for (const [title, ref] of saved.refs)
-        saved.refs.set(title, moved(ref));
-      if (saved.refParent)
-        saved.refParent = moved(saved.refParent);
+      moveRefs(saved, (ref) => isQualifiedRef(ref) && projectOf(ref) === projectOf(former) ? qualify(shortIdOf(ref), projectOf(parent)) : ref);
     }
     state.native = saved;
   }
@@ -12843,7 +12869,6 @@ function createNativeMirror(e) {
     moved,
     made,
     renameRefs,
-    itemTaken,
     recovery,
     sending,
     mirror,
@@ -13359,7 +13384,7 @@ function createAttention(deps) {
       sent.set(ref, Promise.allSettled([sent.get(ref), call]));
     return call;
   };
-  const owe = ({ owed: { starts } }, ref, cwd, leaves) => !starts.has(ref) && !!starts.set(ref, { cwd, tries: 0, leaves });
+  const owe = ({ owed: { starts }, ref: own }, ref, cwd, leaves) => !starts.has(ref) && !!starts.set(ref, { cwd, tries: 0, leaves, own: ref === own });
   const failedStart = (session, ref, cwd, err, unstarted, leaves, attempt) => {
     deps.log(err);
     if (err instanceof HoldRefused) {
@@ -13479,8 +13504,12 @@ function createAttention(deps) {
     try {
       const issue = await deps.owned(job, parent, cwd, known && { known });
       const debt = session.owed.starts.get(parent);
+      if (attempt && session.closed)
+        return "skipped";
       if (debt?.claim && issue.assignment_expires_on)
-        await deps.dropExpiry(job, parent, cwd);
+        await deps.dropExpiry(job, parent, cwd).catch((err) => {
+          throw err instanceof OwnershipRefused ? new Error(err.message, { cause: err }) : err;
+        });
       unstarted = true;
       if (leaves(issue)) {
         session.owed.starts.delete(parent);
@@ -13596,11 +13625,10 @@ function createAttention(deps) {
       return session?.harness ? attend(job, session, parent, cwd, flagged, restoring ? flagged : flaggedForRetry) : "skipped";
     },
     owe(ref, cwd, claim) {
-      if (!current?.harness)
+      if (!current?.harness || ref === current.ref)
         return false;
       const added = owe(current, ref, cwd, flagged);
-      if (claim)
-        current.owed.starts.get(ref).claim = true;
+      current.owed.starts.get(ref).claim ||= claim;
       return added;
     },
     rekey(from, to) {
@@ -13621,14 +13649,17 @@ function createAttention(deps) {
       if (!session?.harness || !due(session))
         return;
       const { owed } = session;
-      for (const [key, { cwd, leaves }] of [...owed.starts]) {
+      for (const key of [...owed.starts.keys()]) {
         if (stopped || session.closed)
           return;
-        if (key === session.ref && session.hookOwnsRef) {
+        const debt = owed.starts.get(key);
+        if (!debt)
+          continue;
+        if (debt.own && (session.hookOwnsRef || session.ref && key !== session.ref)) {
           owed.starts.delete(key);
           continue;
         }
-        const attempt = { leaves };
+        const own = debt.own && !!session.ref, { cwd, leaves } = debt, attempt = { leaves };
         let ref = key;
         try {
           const { issue } = await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) });
@@ -13636,15 +13667,22 @@ function createAttention(deps) {
             owed.starts.delete(ref);
             continue;
           }
-          const named = issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
-          if (named !== ref) {
-            const debt = owed.starts.get(ref);
-            owed.starts.delete(ref);
+          const named = own ? ref : issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
+          if (!owed.starts.has(key))
+            continue;
+          if (named !== key) {
+            owed.starts.delete(key);
             ref = named;
+            if (!owed.starts.has(ref) && session.attended.get(ref)?.sessions.has(session.id))
+              continue;
             if (!owed.starts.has(ref))
               owed.starts.set(ref, debt);
           }
-          if (ref === session.ref)
+          if (debt.claim !== undefined && !deps.startFollows(ref)) {
+            owed.starts.delete(ref);
+            continue;
+          }
+          if (own)
             await run(job, "start", session, attempt, issue);
           else
             await attend(job, session, ref, cwd, leaves, leaves, attempt, issue);
@@ -14176,7 +14214,6 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
       load,
       drain,
       patchItem,
-      taken: (ref) => nativeMirror.itemTaken(ref),
       leads: (task) => leads(task),
       async append(job, item) {
         const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
@@ -18165,7 +18202,7 @@ ${planText}` : planText;
     const outcome = await todoCall(params, ctx, within, { quiet, force });
     return outcome.failed === "identity" ? outcome : { ...outcome, view: view() };
   }
-  const untoldClaim = (note, why) => (!note.unchecked || why === "outage" || why === "folder") && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
+  const untoldClaim = (note, why) => (!note.unchecked || why === "outage" || !note.workspace) && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
   function claimNotice(note, why) {
     const itemRef = isRefValue(note.ref, names().earlier) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
     return { kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason };
@@ -18896,7 +18933,11 @@ ${planText}` : planText;
     detached: host.detached,
     owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),
     delegateTeammates: (id) => delegates.roster(id).map((agent) => agent.teammate),
-    log: logFailure("Kata attention skipped")
+    log: logFailure("Kata attention skipped"),
+    startFollows: (ref) => {
+      const next = savedNext(ref, hintedRef(ref), undefined, false, undefined, "step");
+      return next.how === "keep" ? !next.plan : !!next.adopt;
+    }
   });
   const startParentAttention = async (job) => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
   const adoptParent = async (job, ref, ctx, workspace) => {

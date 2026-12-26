@@ -15,14 +15,16 @@ function instance(env = new Map<string, string>(), sent: string[] = [], detached
   let clock = 0, owner = "builder", unlocatable = false, expires: string | undefined;
   let outage: Error | undefined, refusal: Error | undefined, hanging = false, reads = 0, metadata: Record<string, string> = { "work.attention": "ok" }, starts: { ref: string; reached(): void; open: Promise<void> } | undefined, onEnd: { ref: string; sent(): void } | undefined;
   let gate: Promise<void> | undefined, reached = () => {}, locating: { reached(): void; open: Promise<void> } | undefined;
+  let qualified: string | undefined, racing = false, reading: { reached(): void; open: Promise<void> } | undefined;
   const kata = {
     run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") { locating?.reached(); await locating?.open; if (unlocatable) throw new KataError("the look-up timed out", { exit: -1, killed: true }); return '{"address":"unix:///d"}'; } if (args[3] === "start" && hanging) throw new KataError("the start timed out", { exit: -1, killed: true }); if (args[3] === "start" && starts && args.at(-1) === starts.ref) { starts.reached(); await starts.open; } sent.push(`${args[3]} ${args.at(-1)}`); if (args[3] === "end" && onEnd && args.at(-1) === onEnd.ref) onEnd.sent(); return ""; },
     argv: (args: string[]) => args,
     fresh: (job: Job) => job,
-    show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; return { issue: { ...issue(ref), owner } }; },
+    show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; reading?.reached(); await reading?.open; return { issue: { ...issue(ref), owner, qualified_id: qualified } }; },
   } as unknown as Kata;
   const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } } }, httpTimeout: () => undefined, now: () => clock, kata,
-    dropExpiry: async (_job, ref) => { sent.push(`drop-expiry ${ref}`); expires = undefined; },
+    dropExpiry: async (_job, ref) => { if (racing) { racing = false; throw new OwnershipRefused("changed while its claim was held"); } sent.push(`drop-expiry ${ref}`); expires = undefined; },
+    startFollows: () => true,
     ...detached ? { detached: (_file: string, args: string[]) => { sent.push(`detached end ${args.at(-1)}`); } } : {},
     owned: async (_job, ref) => { if (outage ?? refusal) throw outage ?? refusal; if (gate) { reached(); await gate; } return { ...issue(ref), metadata, assignment_expires_on: expires }; }, delegateTeammates: () => [], log: error => { logged.push(String(error)); } });
   return {
@@ -62,6 +64,16 @@ function instance(env = new Map<string, string>(), sent: string[] = [], detached
     losesDaemon: () => { unlocatable = true; },
     recovers: () => { outage = refusal = undefined; hanging = unlocatable = false; },
     reads: () => reads,
+    /** Kata resolves every ref to `to` from now on. */
+    resolves: (to: string) => { qualified = to; },
+    /** Holds the next read of an issue. */
+    holdShow() {
+      const open = Promise.withResolvers<void>(), first = Promise.withResolvers<void>();
+      reading = { reached: first.resolve, open: open.promise };
+      return { reached: first.promise, release: open.resolve };
+    },
+    /** Another write lands on the ticket while the next expiry drop is under way. */
+    races: () => { racing = true; },
     /** Every ticket carries a claim expiry until it is dropped. */
     expires: () => { expires = "2099-01-01T00:00:00Z"; },
     flags: (attention_msg: string | undefined, attention = "needs-human") => { metadata = { "work.attention": attention, ...attention_msg ? { "work.attention_msg": attention_msg } : {} }; },
@@ -500,4 +512,64 @@ test("a retried claim start drops the claim's expiry first", async () => {
   it.expires();
   await it.retry();
   expect(it.sent).toEqual(["drop-expiry p#t", "start p#t"]);
+});
+
+/** An instance owing the start of a claim of p#t, which carries an expiry. */
+async function claimedWithExpiry(detached = false) {
+  const it = instance(new Map(), [], detached);
+  await it.enter("s");
+  it.attention.owe("p#t", "/w", true);
+  it.expires();
+  return it;
+}
+
+for (const [form, ref] of [["short", "ab12"], ["renamed", "old#ab12"]] as const) test(`a ${form} KATA_REF keeps its own start and host marker when Kata resolves it to another ref`, async () => {
+  const env = new Map<string, string>(), it = instance(env);
+  it.fails();
+  await it.enter("s", { ref, hostRef: ref });
+  it.recovers();
+  it.resolves("demo#ab12");
+  await it.retry();
+  expect([it.sent, it.attention.owed]).toEqual([[`start ${ref}`], false]);
+  expect([...env.keys()]).toEqual(["KATA_ATTENTION_HOST"]);
+});
+
+test("a claim's short id owed beside a start already made under the full ref sends no second start", async () => {
+  const it = instance();
+  await it.enter("s");
+  it.attention.owe("t", "/w", true);
+  await it.attention.startParent(JOB, "p#t", "/w");
+  it.resolves("p#t");
+  await it.retry();
+  expect([it.sent, it.attention.owed]).toEqual([["start p#t"], false]);
+});
+
+test("a quit while a retry is reading a claim with an expiry leaves the expiry", async () => {
+  const it = await claimedWithExpiry(true);
+  const held = it.hold(), retrying = it.retry();
+  await held.reached;
+  const ending = it.quit();
+  held.release(); await retrying; await ending;
+  expect(it.sent).toEqual([]);
+});
+
+test("another write during the expiry drop leaves the claim's start owed", async () => {
+  const it = await claimedWithExpiry();
+  it.races();
+  await it.retry();
+  expect(it.attention.owed).toBe(true);
+  await it.retry();
+  expect(it.sent).toEqual(["drop-expiry p#t", "start p#t"]);
+});
+
+test("a debt another instance settled during the retry's read is skipped", async () => {
+  const it = instance();
+  await it.enter("s");
+  it.attention.owe("t", "/w", true);
+  it.resolves("p#t");
+  const held = it.holdShow(), retrying = it.retry();
+  await held.reached;
+  it.attention.forget("t");
+  held.release(); await retrying;
+  expect([it.sent, it.attention.owed]).toEqual([[], false]);
 });

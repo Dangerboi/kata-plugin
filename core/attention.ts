@@ -30,6 +30,8 @@ interface AttentionDeps {
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	// Takes a claim's expiry off, so Kata's sweep does not take the claim back.
 	dropExpiry(job: Job, ref: string, cwd: string): Promise<unknown>;
+	// Whether a claim of `ref` is followed by an attention start, by the plan as it is now.
+	startFollows(ref: string): boolean;
 	// The teammates of a lead session's delegates, which a ticket the lead claimed may carry when its session ends and still be the lead's to end.
 	delegateTeammates(leadSession: string): string[];
 	log(error: unknown): void;
@@ -43,8 +45,8 @@ type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string
 type Attended = Map<string, Entry>;
 // Which issues' flags an owed start leaves alone.
 type Leaves = (issue: KataIssue) => boolean;
-// `tries`: the retries Kata answered but did not take. `claim`: the lead claimed it, so its start also drops the claim's expiry.
-type Debt = { cwd: string; tries: number; leaves: Leaves; claim?: boolean };
+// `tries`: the retries Kata answered but did not take. `own`: the session's configured ref. `claim`: set by a claim's step (sent only while that claim gets a start), true where the lead claimed it.
+type Debt = { cwd: string; tries: number; leaves: Leaves; own: boolean; claim?: boolean };
 // The starts a session owes, by ref, and no retry of them before `retryAfter`. A reload and a fork share it.
 type Owed = { starts: Map<string, Debt>; retryAfter: number };
 // One retry of one owed ref: what `failedStart` found.
@@ -109,7 +111,7 @@ export function createAttention(deps: AttentionDeps) {
 		return call;
 	};
 	// Answers whether the debt is new.
-	const owe = ({ owed: { starts } }: Session, ref: string, cwd: string, leaves: Leaves) => !starts.has(ref) && !!starts.set(ref, { cwd, tries: 0, leaves });
+	const owe = ({ owed: { starts }, ref: own }: Session, ref: string, cwd: string, leaves: Leaves) => !starts.has(ref) && !!starts.set(ref, { cwd, tries: 0, leaves, own: ref === own });
 	// `unstarted`: Kata answered the ownership read and the start has not landed, so what failed is the start.
 	const failedStart = (session: Session, ref: string, cwd: string, err: unknown, unstarted: boolean, leaves: Leaves, attempt?: Attempt) => {
 		deps.log(err);
@@ -206,7 +208,9 @@ export function createAttention(deps: AttentionDeps) {
 		try {
 			const issue = await deps.owned(job, parent, cwd, known && { known });
 			const debt = session.owed.starts.get(parent);
-			if (debt?.claim && issue.assignment_expires_on) await deps.dropExpiry(job, parent, cwd);
+			// A retry writes nothing once the shutdown began. Another write during the drop is no verdict on the claim.
+			if (attempt && session.closed) return "skipped";
+			if (debt?.claim && issue.assignment_expires_on) await deps.dropExpiry(job, parent, cwd).catch(err => { throw err instanceof OwnershipRefused ? new Error(err.message, { cause: err }) : err; });
 			unstarted = true;
 			if (leaves(issue)) { session.owed.starts.delete(parent); return "skipped"; }
 			// The read found no flag to leave alone, so one there at a retry is newer than this start.
@@ -292,11 +296,11 @@ export function createAttention(deps: AttentionDeps) {
 		},
 
 		// A claim of the lead's owes its start before the first read of it, so that a step Kata stops answering loses none; `startParent`, `forget` or `retry` settles it.
-		// A bare id is owed with its folder. Answers whether this claim added the debt. `retry` checks who owns the ref before it sends a start.
+		// A bare id is owed with its folder; the session's own ref is owed by its own start alone. Answers whether this claim added the debt. `retry` checks who owns the ref before it sends a start.
 		owe(ref: string, cwd: string, claim: boolean): boolean {
-			if (!current?.harness) return false;
+			if (!current?.harness || ref === current.ref) return false;
 			const added = owe(current, ref, cwd, flagged);
-			if (claim) current.owed.starts.get(ref)!.claim = true;
+			current.owed.starts.get(ref)!.claim ||= claim;
 			return added;
 		},
 		// Kata resolved a bare id. False when the ref it names already had a debt, which stands.
@@ -318,25 +322,31 @@ export function createAttention(deps: AttentionDeps) {
 			const session = current;
 			if (!session?.harness || !due(session)) return;
 			const { owed } = session;
-			for (const [key, { cwd, leaves }] of [...owed.starts]) {
+			for (const key of [...owed.starts.keys()]) {
 				if (stopped || session.closed) return;
-				// A fork may find Kata's own hook writing it now.
-				if (key === session.ref && session.hookOwnsRef) { owed.starts.delete(key); continue; }
-				const attempt: Attempt = { leaves };
+				// Another instance on the shared map may settle it, before this turn or during a wait below.
+				const debt = owed.starts.get(key);
+				if (!debt) continue;
+				// A fork may find Kata's own hook writing it now, or its ref spelled anew, which its own start covers.
+				if (debt.own && (session.hookOwnsRef || (session.ref && key !== session.ref))) { owed.starts.delete(key); continue; }
+				const own = debt.own && !!session.ref, { cwd, leaves } = debt, attempt: Attempt = { leaves };
 				let ref = key;
 				try {
 					const { issue } = await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) });
 					// A closed one takes no start, whatever marks a subagent left on it.
 					if (issue.status !== "open") { owed.starts.delete(ref); continue; }
-					// A bare id is kept under the ref Kata resolves it to in its folder, as its claim's pin would have.
-					const named = issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
-					if (named !== ref) {
-						const debt = owed.starts.get(ref)!;
-						owed.starts.delete(ref);
+					// A bare id is kept under the ref Kata resolves it to in its folder, as its claim's pin would have. The session's own ref stays as configured.
+					const named = own ? ref : issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
+					if (!owed.starts.has(key)) continue;
+					if (named !== key) {
+						owed.starts.delete(key);
 						ref = named;
+						// A later hook may have finished the claim under its full ref, which this session then attends.
+						if (!owed.starts.has(ref) && session.attended.get(ref)?.sessions.has(session.id)) continue;
 						if (!owed.starts.has(ref)) owed.starts.set(ref, debt);
 					}
-					if (ref === session.ref) await run(job, "start", session, attempt, issue);
+					if (debt.claim !== undefined && !deps.startFollows(ref)) { owed.starts.delete(ref); continue; }
+					if (own) await run(job, "start", session, attempt, issue);
 					else await attend(job, session, ref, cwd, leaves, leaves, attempt, issue);
 				} catch (err) {
 					failedStart(session, ref, cwd, err, false, leaves, attempt);

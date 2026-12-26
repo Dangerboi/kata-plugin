@@ -104,8 +104,6 @@ interface PlanPort {
 	// The refs the plan parent had before `kata move`.
 	parentAliases(): ReadonlySet<string>;
 	patchItem(ref: string, issue?: KataIssue): void;
-	// A subagent has been assigned `ref`.
-	taken(ref: string): void;
 	load(job: Job, cwd: string): Promise<unknown>;
 	// `own`: the one record whose exit this drain is for, else every record but those still waiting for their own job (see `Delegates.settle`).
 	drain(job: Job, own?: StoredDelegate): Promise<void>;
@@ -306,6 +304,8 @@ export interface Delegates {
 	holds(ref: string): boolean;
 	// Whether a spawn whose delegate has not started has `ref` reserved (see `check`), which `holds` does not count.
 	reserves(ref: string): boolean;
+	// One token for each record of a delegate that was assigned `ref`, finished ones included; a later assignment of the same delegate gives a new one.
+	takes(ref: string): string[];
 	// The name of this session's delegate that started and did not fail and holds `ref`: a failed assignment holds nothing.
 	liveHolder(ref: string): string | undefined;
 	// This session's delegate was assigned `ref` and exited normally, or still runs: it did not fail, abort, hand the issue back or roll back, so a closed `ref` is its close.
@@ -382,7 +382,8 @@ export interface Delegates {
 	loseRuns(gone: (id: string) => boolean): void;
 	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record and posted ahead of the next report, with no exit for the run that goes on.
 	holdReport(delegate: string | StoredDelegate, text: string, within?: Job): void;
-	// A report of an earlier run of an agent whose record has finished: posted where that record's reports go (its issue, the parent its reports went on, or else the lead's plan parent, which an untracked record then keeps as where its reports go), once. Resolves false when there is no such place yet (the plan has no parent), true once posted; rejects when the post fails.
+	// A report of an earlier run of an agent. Which of holding and posting it gets is decided behind the settle of the record's exit: a record still unfinished holds it (see `holdReport`), a finished one posts it
+	// where that record's reports go (its issue, the parent its reports went on, or else the lead's plan parent, which an untracked record then keeps as where its reports go), once. Resolves false when there is no such place yet (the plan has no parent), true once held or posted; rejects when the post fails.
 	// `own`: the report is the finished run's own; on a run judged lost it is posted as that run's end would post it, and the record ends with it.
 	lateReport(delegate: string | StoredDelegate, text: string, within?: Job, own?: boolean): Promise<boolean>;
 	// A known agent runs again as the delegate its record saved: on what that holds, or anew when it holds nothing.
@@ -892,7 +893,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
-		env.plan.taken(ref);
+		r.takes = (r.takes ?? 0) + 1;
 		// A switch away while the agent had no item yet noted a parent for its report (`leave`): it has its item now.
 		r.reportedOn = undefined;
 		await unmark(job, r);
@@ -1605,6 +1606,39 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}
+		// An earlier turn's report that a finished record still holds: its post failed, or had no plan parent to go on.
+		for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
+			const held = r.held;
+			if (!held || !FINAL.has(r.state) || (which && which !== "all" && which !== r)) continue;
+			try {
+				if (!await postEarlier(job, r, held)) continue;
+				// Only what landed goes: a report held while the post was out is appended behind it, and waits for the next settle.
+				if (r.held?.startsWith(held)) { r.held = r.held.slice(held.length + 2) || undefined; save(job, r); }
+			} catch (error) { env.debug(error); }
+		}
+	}
+
+	// Posts an earlier turn's report on a finished record. `lost`: it is the report of a run judged lost, posted as that run's end would post it.
+	// False when there is no plan parent to put it on yet.
+	async function postEarlier(job: Job, r: DelegateRecord, report: string, lost = false): Promise<boolean> {
+		let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
+		if (!at) {
+			const where = await reportPlace(job, r);
+			if (!where) return false;
+			at = { ref: where.parent, workspace: where.workspace };
+			if (r.state === "recorded") { r.reportedOn = at; save(job, r); }
+		}
+		const before = r.report;
+		r.report = report;
+		// An issue that is gone takes no comment, as for any report.
+		try {
+			if (lost) await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
+			else await commentReport(job, r, at.ref, at.workspace, "an earlier turn");
+		}
+		catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; env.debug(error); }
+		finally { r.report = before; }
+		if (lost) { clearExit(r); judgeExit(r, "ended"); save(job, r); }
+		return true;
 	}
 
 	type Started = Extract<DelegateEvent, { type: "started" }>;
@@ -1711,7 +1745,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (FINAL.has(r.state)) {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, report: undefined, posted: undefined, held: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+			Object.assign(r, { idled: undefined, report: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
 					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
 					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
 					: { state: "started", restore: undefined, error: undefined });
@@ -2004,32 +2038,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// Put without a save: this runs before a bind has restored the saved snapshot, which a save now would not carry.
 			for (const r of unfinished()) if (!r.exited && gone(r.id)) { judgeExit(r, "aborted"); r.lostExit = true; env.store.put(r); }
 		},
-		// A finished record has no step that posts what it holds, so an earlier turn's report is posted at once: on its item or the parent its reports went on, else on the plan parent
-		// it would use (an untracked record keeps that parent as where its reports go; a tracked one that never bound keeps its kind). False when there is no plan parent yet: the caller keeps the report.
+		// A finished record has no exit left to post what it holds, so an earlier turn's report is posted at once (an untracked record keeps the plan parent it goes on; a tracked one that never bound keeps its kind).
 		async lateReport(delegate, text, within = NO_JOB, own = false) {
 			const r = resolve(delegate), report = cut(text.trim());
 			if (!r || !report) return true;
 			return env.serial(async job => {
+				// Still unfinished once the settles queued ahead have run: its next report takes this one along.
+				if (!FINAL.has(r.state)) { hold(r, report, job); return true; }
 				// The run's own stop, after it was judged lost and settled: this is its report, posted as a settle would.
-				const lost = own && !!r.lostExit && FINAL.has(r.state);
-				let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
-				if (!at) {
-					const where = await reportPlace(job, r);
-					if (!where) return false;
-					at = { ref: where.parent, workspace: where.workspace };
-					if (r.state === "recorded") { r.reportedOn = at; save(job, r); }
-				}
-				const before = r.report;
-				r.report = report;
-				// An issue that is gone takes no comment, as for any report.
-				try {
-					if (lost) await postReport(job, r, at.ref, at.workspace, await env.kata.show(job, at.ref, at.workspace), "ended");
-					else await commentReport(job, r, at.ref, at.workspace, "an earlier turn");
-				}
-				catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; env.debug(error); }
-				finally { r.report = before; }
-				if (lost) { clearExit(r); judgeExit(r, "ended"); save(job, r); }
-				return true;
+				return postEarlier(job, r, report, own && !!r.lostExit);
 			}, within);
 		},
 		holdReport: hold,
@@ -2160,6 +2177,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		holds: holdsRef,
 		reserves: reservesRef,
+		takes: ref => env.store.records().flatMap(r => r.takes && r.ref && sameRef(r.ref, ref) ? [`${r.id}:${r.takes}`] : []),
 		liveHolder,
 		tookRef,
 		renewed(job, ref, expires) {

@@ -670,6 +670,29 @@ test("a start skipped for a reservation is not written after its subagent worked
   await eventually(async () => (await labels()).includes("needs-review"), true);
   await app.call({ op: "append", phase: "Later", items: ["Noted meanwhile"] });
   expect((await item()).metadata["todo.status"]).toBe("pending");
+  // That hand-back says nothing of a start skipped after it: with a new spawn gone before its subagent, the start is written.
+  await app.call({ op: "start", task: "Lead's first step" });
+  await spawnCall(app, "back-again", "Handed back");
+  await app.call({ op: "start", task: "Handed back" });
+  await refusedSpawn(app, "back-again");
+  await app.call({ op: "append", phase: "Later", items: ["Noted after"] });
+  expect((await item()).metadata["todo.status"]).toBe("in_progress");
+});
+
+test("a start skipped for a reservation is still written after a /tree past a move of the plan", async () => {
+  const app = host(); await app.event("session_start"); const ref = await app.init(["Lead's first step", "Moved while skipped"]);
+  await spawnCall(app, "moving", "Moved while skipped");
+  await app.call({ op: "start", task: "Moved while skipped" });
+  const skipped = structuredClone(app.entries), target = "v2skipmoved";
+  await kata(["projects", "create", target, "--json"]);
+  await kata(["move", ref, target, "--json"]);
+  const moved = `${target}#${ref.split("#")[1]}`;
+  await app.call({ op: "append", phase: "Later", items: ["Noted after the move"] });
+  app.entries.splice(0, app.entries.length, ...skipped);
+  await app.event("session_tree");
+  await refusedSpawn(app, "moving");
+  await app.call({ op: "append", phase: "Later", items: ["Noted after the tree"] });
+  expect((await show(moved)).children.find((c: any) => c.title === "Moved while skipped").metadata["todo.status"]).toBe("in_progress");
 });
 
 test("the pass after a reserved item's subagent started says nothing of the start it skipped", async () => {

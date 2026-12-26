@@ -636,21 +636,18 @@ test("a late report of an earlier turn for a record whose issue is gone is dropp
   await a.delegates.lateReport("mu", "An earlier turn's answer.");
 });
 
-test("a late report of an earlier turn for a finished record whose plan parent cannot be made throws and holds nothing, and posts on the plan parent once there is one", async () => {
+test("a late report of an earlier turn for a record whose run is still waiting for a plan parent is held, and posted ahead of that run's report once there is one", async () => {
   const a = lead(); await a.view();
   fault.failing = args => args[0] === "create";
   await a.scout("nu-scout", "The run's own finding.");
-  let threw = false;
-  try { await a.delegates.lateReport("nu-scout", "An earlier turn's finding."); } catch { threw = true; }
-  expect(threw).toBe(true);
-  expect(savedDelegates(a.entries).filter(r => r.held)).toEqual([]);
+  expect(await a.delegates.lateReport("nu-scout", "An earlier turn's finding.")).toBe(true);
+  expect(savedDelegates(a.entries).map(r => r.held)).toEqual(["An earlier turn's finding."]);
   fault.failing = undefined;
   const b = await resume(a);
   await b.view();
-  expect(await b.delegates.lateReport("nu-scout", "An earlier turn's finding.")).toBe(true);
   const [parent] = await sessionParents("omp", a.id, true);
   const posted = (await reportsOf(parent.qualified_id)).map(c => c.body).join("\n");
-  expect(posted).toContain("An earlier turn's finding.");
+  expect(posted).toContain("An earlier turn's finding.\n\nThe run's own finding.");
 });
 
 test("a late report of an earlier turn for a settled record that never bound posts on the plan parent and leaves it a tracked record", async () => {

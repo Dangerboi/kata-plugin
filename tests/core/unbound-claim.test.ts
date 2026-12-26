@@ -617,6 +617,17 @@ for (const project of ['--project "$P"', "--project=$P", "--project ${P}", "--pr
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });
 
+test("a held next --claim in a folder the plugin cannot read is told that KATA_REF fixes the parent", async () => {
+  process.env.KATA_REF = await ticketRef("Parent fixed over an unread claim");
+  try {
+    const a = await openPlan();
+    const ref = await ticketRef("Claimed unread under KATA_REF");
+    await claim(ref);
+    await claimResult(a, `cd "$X" && kata next --claim --ttl 1h --agent | tee n`, 0, nextLine(ref, true));
+    expect((await a.view()).text).toContain("KATA_REF fixes it");
+  } finally { delete process.env.KATA_REF; }
+});
+
 // A lead whose plan has an open step under an issue it claimed.
 async function openPlan() {
   const a = lead(); await a.view();

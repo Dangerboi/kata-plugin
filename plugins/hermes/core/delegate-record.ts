@@ -107,6 +107,8 @@ export interface DelegateRecord {
 	// Tickets its spawn cited without working them (see Reservation.context); saved, so a resumed delegate is told again.
 	contextRefs?: string[];
 	ref?: string;
+	// How often it has been assigned an issue (see `Delegates.takes`).
+	takes?: number;
 	binding?: Binding;
 	error?: string;
 	restore?: Restore;
