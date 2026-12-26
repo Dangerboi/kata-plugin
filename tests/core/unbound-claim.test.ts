@@ -745,3 +745,13 @@ for (const form of ["--agent", "--json"]) test.skipIf(!testKataMeets("0.29.0"))(
   await claimResult(a, `kata next --claim --ttl 1h --project ${project} ${form}`, 0, stdout);
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });
+
+// The command moves to a folder the plugin cannot read before it claims. A full ref is checked from the session's folder; a short one has nowhere to be looked up.
+for (const form of ["json", "agent"] as const) test(`a held next --claim (${form}) in a folder the plugin cannot read is told`, async () => {
+  const a = await openPlan();
+  const ref = await ticketRef(`Claimed somewhere unread ${form}`);
+  await claim(ref);
+  await claimResult(a, `cd "$X" && kata next --claim --ttl 1h --${form}`, 0, form === "json" ? await nextJson(ref) : nextLine(ref, true));
+  if (form === "json") expect(await a.core.tools.keptClaim(a.ctx)).toContain(ref);
+  else expect((await a.view()).text).toContain("did not know the folder");
+});

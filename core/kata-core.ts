@@ -434,7 +434,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			kept: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
 		},
 		plan: {
-			current: () => state.plan, parentAliases: () => state.aliases, load, drain, patchItem, leads: task => leads(task),
+			current: () => state.plan, parentAliases: () => state.aliases, load, drain, patchItem, taken: ref => nativeMirror.itemTaken(ref), leads: task => leads(task),
 			// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
 			async append(job, item) {
 				const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
@@ -3970,8 +3970,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// A claim of the lead's that is not the plan parent and whose outcome `why` has not been told.
-	// An unchecked `next --claim` may come from copied output: only a failed lookup is told of it.
-	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => (!note.unchecked || why === "outage") && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
+	// An unchecked `next --claim` may come from copied output: only a failed lookup is told of it, or a folder that leaves nowhere to look it up from.
+	const untoldClaim = (note: ClaimNote, why: ClaimWhy): boolean => (!note.unchecked || why === "outage" || why === "folder") && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
 	function claimNotice(note: ClaimNote, why: ClaimWhy): Extract<TodoNotice, { kind: "claim" }> {
 		// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 		const itemRef = isRefValue(note.ref, names().earlier) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
@@ -3991,6 +3991,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
+		// Nothing checked it, so it is not told as kept.
+		if (note.unchecked && !note.workspace) return "folder";
 		if (note.hadPlan || note.outcome === "kept") return "kept";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
@@ -4102,7 +4104,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// attention started, which `recoverClaim` replaces only when the start did not apply, as in `adopt`. Attention is recorded in `attended`, so the session's end ends it
 	// under the owner guard. Only the lead's shell reaches this (`shellInvocation`), never a delegate's.
 	async function keepOwnClaim(job: Job, target: string, workspace: string, claiming = true, plan = false): Promise<"kept" | "refused" | "failed"> {
-		let tried = false;
 		try {
 			// A planned ticket's (or the configured parent's) claim brings its expiry back and recovers an expired claim, since no attention start follows.
 			if (plan) {
@@ -4114,21 +4115,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			const issue = await owned(job, target, workspace, { silent: true });
 			if (claiming) await dropExpiry(job, target, workspace, issue);
-			tried = true;
 			const started = await attention.startParent(job, target, workspace) === "started";
 			if (claiming && !started) await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
 			return "kept";
 		} catch (error) {
 			debug(error);
-			// Kata stopped answering before the start could be tried: it is owed all the same.
-			if (!plan && !tried && outageOf(error)) attention.owe(target, workspace);
 			if (!(error instanceof OwnershipRefused)) return "failed";
 			if (error instanceof HoldRefused) return "refused";
 			// A refusal is the claim not being ours to keep when this actor's other session or a delegate holds the issue (the claim is the actor's, and nothing is kept here), or another
 			// name does; the write races (the claim or its expiry changed under the check) and a closed or mismatched ticket are retried.
 			try {
 				const owner = (await kata.show(job, target, workspace)).issue.owner;
-				return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
+				if (!owner || owner === await actor(job, workspace, target)) return "failed";
+				attention.forget(target);
+				return "refused";
 			} catch (again) { debug(again); return "failed"; }
 		}
 	}
@@ -4338,22 +4338,28 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (claiming && isRefValue(ref, names().earlier)) touched.claimed.add(ref);
 			else if (pinning) touched.claimed.add(placeholder);
 			const adopts = !!workspace && found.proven && isRef;
+			// A qualified ref means the same from any folder, so the session's serves to check one a `next --claim` took in a folder the command does not say.
+			const checkIn = workspace ?? (isQualifiedRef(ref) ? invocation?.cwd ?? (ctx.cwd as string | undefined) : undefined);
 			// The issue of a `next --claim` comes from output that may be a copy, so its owner is checked even when the claim adopts nothing.
-			if (!pinning && !adopts && !(found.takesNext && note && workspace)) continue;
+			if (!pinning && !adopts && !(found.takesNext && note && checkIn)) continue;
 			const queuedFor = currentId, memory = mem;
 			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
 			const step = serial(job => stepOf(job).finally(() => { if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
 			const stepOf = async (job: Job): Promise<void> => {
 				if (queuedFor !== currentId) return;
 				let target = ref;
+				// Every proven claim owes its attention start from here, before Kata is first read for it: a step that meets an outage leaves it owed, and one that settles that
+				// no start follows forgets it. `owes`: this claim's step added the debt.
+				let owes = adopts && attention.owe(ref, workspace!, claiming);
+				const forget = () => { if (owes) attention.forget(target); };
 				// Whether this claim may move a plan that has had work: decided from the plan as Kata has it now.
 				const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
 				// Read beside the pin: the move check below shares the answer (see `Job.reads`), so a slow Kata is waited for once.
 				if (pinning && mayMove && state.plan.parent) void showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
 				const word = note?.word;
 				// An issue `next --claim` names that Kata cannot be asked about is not told as kept either.
-				const notOurs = (issueRef: string) => kata.show(job, issueRef, workspace!).then(async ({ issue }) => {
-					const other = issue.owner !== await actor(job, workspace!, issueRef);
+				const notOurs = (issueRef: string) => kata.show(job, issueRef, checkIn!).then(async ({ issue }) => {
+					const other = issue.owner !== await actor(job, checkIn!, issueRef);
 					if (!other && note) delete note.unchecked;
 					return other;
 				}, error => {
@@ -4363,6 +4369,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					return !!found.takesNext && !down;
 				});
 				const discardNote = () => {
+					forget();
 					if (memory.claimNotes.get(key) === note) memory.claimNotes.delete(key);
 					touched.claimed.delete(placeholder);
 					if (word !== undefined) tellUnread(word, ctx);
@@ -4376,6 +4383,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					// A bare id taken from Kata's answer was looked up in the claim's folder: the ticket may be another project's, so only one this actor owns there is it.
 					if ((word !== undefined || found.takesNext) && (pinned ? await notOurs(pinned) : !outageOf(pinError))) return discardNote();
 					if (!pinned) {
+						if (!outageOf(pinError)) forget();
 						// Kata did not answer: the claim stays unadopted, and the note says why, for the line that tells it and for the next spawn's `adoptClaimed`.
 						if (adopts && note) { if (outageOf(pinError)) note.outage = true; else note.reason = reasonOf(pinError); }
 						return;
@@ -4383,13 +4391,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					touched.claimed.delete(placeholder);
 					touched.claimed.add(pinned);
 					target = pinned;
+					if (owes) owes = attention.rekey(ref, pinned);
 					if (memory.ttlClaims.delete(ref)) memory.ttlClaims.add(pinned);
 					if (note && memory.claimNotes.get(key) === note) {
 						memory.claimNotes.delete(key);
 						// A claim of the plan parent needs no advice.
 						if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) { note.ref = pinned; noteClaim(memory.claimNotes, pinned, note); }
 					}
-				} else if (found.takesNext && workspace && await notOurs(ref)) return discardNote();
+				} else if (found.takesNext && checkIn && await notOurs(ref)) return discardNote();
 				if (!adopts) return;
 				// What the claim needs is `savedClaimNext`'s (asked as `step`; the hook loops ask as `hook`): a planned ticket's or the configured parent's claim brings its expiry back and recovers an expired one (no attention start follows);
 				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.
@@ -4408,17 +4417,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
 				if (next.how === "keep") {
 					if (next.tell && note) { note.outcome = "kept"; note.kept = kept; }
+					// A planned ticket's claim is followed by no attention start.
+					if (next.plan) forget();
 					// The claim is still the session's work (see `keepOwnClaim`).
 					if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed") finished();
 					return;
 				}
-				if (!next.adopt) { finished(); return; }
+				if (!next.adopt) { forget(); finished(); return; }
 				let applied = false;
 				const left = moves ? [...state.plan.tasks] : [];
 				try {
 					await owned(job, target, workspace, { silent: true });
 					applied = await adoptParent(job, target, ctx, workspace);
 				} catch (error) {
+					if (error instanceof OwnershipRefused && !(error instanceof HoldRefused)) forget();
 					if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } }
 					// Somebody else holds the issue: the claim's own result says why the plan stays.
 					if (moves && error instanceof OwnershipRefused) {
@@ -4429,6 +4441,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					throw error;
 				}
 				// The parent is adopted: a hinted record of this claim ends here, and no hook keeps it again.
+				if (applied) forget();
 				finished();
 				if (moves) {
 					nativeMirror.moved(left);
@@ -4589,7 +4602,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// What the latest session start decided about attention, for /kata status.
 	let attentionRead: AgentHook | undefined;
-	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, httpTimeout: () => setting("KATA_HTTP_TIMEOUT"), now, kata, detached: host.detached, owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),
+	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, httpTimeout: () => setting("KATA_HTTP_TIMEOUT"), now, dropExpiry, kata, detached: host.detached, owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),
 		delegateTeammates: id => delegates.roster(id).map(agent => agent.teammate), log: logFailure("Kata attention skipped") });
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };

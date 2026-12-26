@@ -337,16 +337,15 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		const { rt, record } = found;
 		const outcome: DelegateOutcome = e.isAborted || e.reason === "aborted" ? "aborted" : e.reason === "answer" ? "completed" : "failed";
 		const answer = e.answer.trim();
-		const teammate = rt.core.delegates.agent(record)?.isTeammate;
-		if (late) {
-			// Only the answer of the turn right before a running one still comes ahead of that turn's report.
-			if (latest.ended || (latest.previous ?? e.turnId) !== e.turnId) return;
-			// Nothing is handed back from under a running turn: the answer is held apart to go ahead of that turn's report, so it does not stand in
-			// for the reason of a failed one, which has no answer of its own. A teammate's completed turn hands nothing back.
-			if (!(teammate && outcome === "completed")) {
-				rt.core.delegates.holdReport(record.id, answer);
-				return;
-			}
+		const view = rt.core.delegates.agent(record), teammate = view?.isTeammate;
+		// Nothing is handed back for a late end. Only a teammate's completed turn, right before a running one, hands nothing back by itself and goes on below.
+		if (late && !(teammate && outcome === "completed" && !latest.ended && (latest.previous ?? e.turnId) === e.turnId)) {
+			// The answer is held apart to go ahead of the next report, so it does not stand in for the reason of a failed turn, which has no answer of
+			// its own. A finished record has no next report: it is posted at once, as an earlier turn's.
+			if (!answer) return;
+			if (view?.finished) await waitFor($, rt, rt.core.delegates.lateReport(record, answer), EVENT_MS);
+			else rt.core.delegates.holdReport(record, answer);
+			return;
 		}
 		// A failed turn with no answer has no report of its own: the core words one from its reason when the delegate ran a tool, and tells the lead instead when it ran none.
 		const reason = outcome === "failed" && !answer ? why ?? e.reason : undefined;

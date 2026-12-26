@@ -646,8 +646,30 @@ test("a start skipped for a reservation is written once the spawn has failed", a
   expect((await app.call({ op: "start", task: "Started for a spawn" })).isError).toBeUndefined();
   expect(await status()).not.toBe("in_progress");
   await refusedSpawn(app, "refused-later");
+  // A second spawn takes the item up before the next list: the start stays owed until that one fails too.
+  await spawnCall(app, "refused-again", "Started for a spawn");
   await app.call({ op: "append", phase: "Later", items: ["Noted meanwhile"] });
+  expect(await status()).not.toBe("in_progress");
+  await refusedSpawn(app, "refused-again");
+  await app.call({ op: "append", phase: "Later", items: ["Noted after"] });
   expect(await status()).toBe("in_progress");
+});
+
+test("a start skipped for a reservation is not written after its subagent worked the item and handed it back", async () => {
+  const app = host(); await app.event("session_start"); const ref = await app.init(["Lead's first step", "Handed back"]);
+  const item = async () => (await show(ref)).children.find((c: any) => c.title === "Handed back");
+  const labels = async () => (await show(`v2test#${(await item()).short_id}`)).labels.map((l: any) => l.label);
+  await spawnCall(app, "back", "Handed back");
+  await app.call({ op: "start", task: "Handed back" });
+  const sessionFile = `${scratch}/back.jsonl`;
+  await app.emit("task:subagent:lifecycle", { id: "back", status: "started", sessionFile, parentToolCallId: "back", index: 0 });
+  await eventually(() => boundTo(ref, "Handed back"), "back");
+  await ran(app, "back", sessionFile);
+  await app.emit("task:subagent:lifecycle", { id: "back", status: "failed", sessionFile });
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await labels()).includes("needs-review"), true);
+  await app.call({ op: "append", phase: "Later", items: ["Noted meanwhile"] });
+  expect((await item()).metadata["todo.status"]).toBe("pending");
 });
 
 test("the pass after a reserved item's subagent started says nothing of the start it skipped", async () => {

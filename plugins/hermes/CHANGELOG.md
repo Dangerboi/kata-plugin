@@ -27,7 +27,7 @@
 
 #### Delegates
 
-- While a subagent is being started on an item, a `todo_list` write that completes or cancels it is refused; before, a cancel closed it and a ticket item's completion went through. A write that starts it writes nothing to it; a later one does if no subagent started.
+- While a subagent is being started on an item, a `todo_list` write that completes or cancels it is refused; before, a cancel closed it and a ticket item's completion went through. A write that starts it writes nothing to it; a later one does if no subagent took the item.
 
 #### Inbox and attention
 

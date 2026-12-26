@@ -5,6 +5,7 @@ import { locateDaemon, outageOf, type Job, type Kata } from "./kata-cli";
 import { kataWait, LIMITS } from "./limits";
 import { ownedBy, META, SESSION_ENDED, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { OwnerGuard, Platform } from "./platform";
+import { isQualifiedRef } from "./refs";
 
 // Session attention: Kata owns its semantics; the harness name only selects payload parsing and the session token. A main
 // session's attention starts when it begins, follows the plan's explicit parent, and ends when the session switches or ends.
@@ -28,6 +29,8 @@ interface AttentionDeps {
 	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
+	// Takes a claim's expiry off, so Kata's sweep does not take the claim back.
+	dropExpiry(job: Job, ref: string, cwd: string): Promise<unknown>;
 	// The teammates of a lead session's delegates, which a ticket the lead claimed may carry when its session ends and still be the lead's to end.
 	delegateTeammates(leadSession: string): string[];
 	log(error: unknown): void;
@@ -41,13 +44,15 @@ type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string
 type Attended = Map<string, Entry>;
 // Which issues' flags an owed start leaves alone.
 type Leaves = (issue: KataIssue) => boolean;
-// Refs whose start failed on an outage or a timeout, with the retries Kata answered but did not take.
-type Owed = Map<string, { cwd: string; tries: number; leaves: Leaves }>;
+// `tries`: the retries Kata answered but did not take. `claim`: the lead claimed it, so its start also drops the claim's expiry.
+type Debt = { cwd: string; tries: number; leaves: Leaves; claim?: boolean };
+// The starts a session owes, by ref, and no retry of them before `retryAfter`. A reload and a fork share it.
+type Owed = { starts: Map<string, Debt>; retryAfter: number };
 // One retry of one owed ref: what `failedStart` found.
 type Attempt = { leaves: Leaves; failed?: boolean; outage?: boolean };
 // `entering`: its own starts are not known to be all made; an instance that is handed it like that makes them. `sent`: the start calls of each ref, which its ends wait for.
-// `closed`: its host shut it down without a hand-over, so it publishes no host marker any more and retries nothing. `retryAfter`: no retry before then.
-type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; owed: Owed; sent: Map<string, Promise<unknown>>; starting: Map<string, number>; kept?: boolean; entering?: boolean; closed?: boolean; retryAfter?: number };
+// `closed`: its host shut it down without a hand-over, so it publishes no host marker any more and retries nothing.
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; owed: Owed; sent: Map<string, Promise<unknown>>; starting: Map<string, number>; kept?: boolean; entering?: boolean; closed?: boolean };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
 export type KeptAttention = Session;
 
@@ -104,20 +109,21 @@ export function createAttention(deps: AttentionDeps) {
 		if (mode === "start") sent.set(ref, Promise.allSettled([sent.get(ref), call]));
 		return call;
 	};
-	const owe = ({ owed }: Session, ref: string, cwd: string, leaves: Leaves) => { if (!owed.has(ref)) owed.set(ref, { cwd, tries: 0, leaves }); };
+	// Answers whether the debt is new.
+	const owe = ({ owed: { starts } }: Session, ref: string, cwd: string, leaves: Leaves) => !starts.has(ref) && !!starts.set(ref, { cwd, tries: 0, leaves });
 	// `unstarted`: Kata answered the ownership read and the start has not landed, so what failed is the start.
 	const failedStart = (session: Session, ref: string, cwd: string, err: unknown, unstarted: boolean, leaves: Leaves, attempt?: Attempt) => {
 		deps.log(err);
-		// A subagent or another of the actor's sessions holds it: the claim is still the actor's, so the start stays owed.
-		if (err instanceof HoldRefused) return;
-		if (err instanceof OwnershipRefused) return void session.owed.delete(ref);
+		// A subagent or another of the actor's sessions holds it: the claim is still the actor's, so the start stays owed, uncounted, and waits as after a failed try.
+		if (err instanceof HoldRefused) { if (attempt) attempt.failed = true; return; }
+		if (err instanceof OwnershipRefused) return void session.owed.starts.delete(ref);
 		const outage = outageOf(err);
 		if (attempt) { attempt.failed = true; attempt.outage = outage; }
-		const debt = session.owed.get(ref);
+		const debt = session.owed.starts.get(ref);
 		if (!debt) { if (outage) owe(session, ref, cwd, leaves); return; }
 		// Only a retry counts, and an outage met by the read or after the start landed says nothing of the start: the debt lasts as long as the outage.
 		if (!attempt || (!unstarted && outage) || ++debt.tries < RETRIES) return;
-		session.owed.delete(ref);
+		session.owed.starts.delete(ref);
 		deps.log(new Error(`the start of ${ref} is given up after ${RETRIES} retries`));
 	};
 	const starting = (session: Session, ref: string, by: 1 | -1) => {
@@ -147,7 +153,7 @@ export function createAttention(deps: AttentionDeps) {
 			const issue = await deps.owned(job, ref, session.cwd, known && { known });
 			unstarted = true;
 			session.guard = ownGuard(ref, session.cwd, issue);
-			if (attempt?.leaves(issue)) { session.owed.delete(ref); return; }
+			if (attempt?.leaves(issue)) { session.owed.starts.delete(ref); return; }
 			// A retry sends nothing once the shutdown began: nothing might be left to end it.
 			if (mode === "start" && (stopped || (attempt && session.closed))) return;
 			await hook(job, session, mode, session.id, ref, session.cwd, session.harness);
@@ -162,7 +168,7 @@ export function createAttention(deps: AttentionDeps) {
 			}
 			// A marker the last hand-over cut off leaves the start owed, for the next instance to publish it.
 			if (marks && stopped) owe(session, ref, session.cwd, attempt?.leaves ?? flaggedForRetry);
-			else if (mode === "start") session.owed.delete(ref);
+			else if (mode === "start") session.owed.starts.delete(ref);
 		} catch (err) {
 			if (mode === "start") failedStart(session, ref, session.cwd, err, unstarted, attempt?.leaves ?? flaggedForRetry, attempt); else deps.log(err);
 		} finally {
@@ -200,8 +206,12 @@ export function createAttention(deps: AttentionDeps) {
 		let unstarted = false;
 		try {
 			const issue = await deps.owned(job, parent, cwd, known && { known });
+			const debt = session.owed.starts.get(parent);
+			if (debt?.claim && issue.assignment_expires_on) await deps.dropExpiry(job, parent, cwd);
 			unstarted = true;
-			if (leaves(issue)) { session.owed.delete(parent); return "skipped"; }
+			if (leaves(issue)) { session.owed.starts.delete(parent); return "skipped"; }
+			// The read found no flag to leave alone, so one there at a retry is newer than this start.
+			if (debt) debt.leaves = later;
 			// Owed to the instance that goes on with the session.
 			if (stopped) { owe(session, parent, cwd, later); return "skipped"; }
 			if (attempt && session.closed) return "skipped";
@@ -211,14 +221,15 @@ export function createAttention(deps: AttentionDeps) {
 			held.guard = guard;
 			held.sessions.add(session.id); session.attended.set(parent, held);
 			await hook(job, session, "start", session.id, parent, cwd, session.harness!);
-			session.owed.delete(parent);
+			session.owed.starts.delete(parent);
 			return "started";
 		} catch (err) {
-			failedStart(session, parent, cwd, err, unstarted, later, attempt);
+			// A start whose read never answered leaves the flags the first one would have.
+			failedStart(session, parent, cwd, err, unstarted, unstarted ? later : leaves, attempt);
 			return "failed";
 		} finally { starting(session, parent, -1); }
 	}
-	const due = (session: Session) => !stopped && !session.closed && !!session.owed.size && deps.now() >= (session.retryAfter ?? 0);
+	const due = (session: Session) => !stopped && !session.closed && !!session.owed.starts.size && deps.now() >= session.owed.retryAfter;
 
 	return {
 		get enabled() { return !!harness; },
@@ -249,7 +260,7 @@ export function createAttention(deps: AttentionDeps) {
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
-			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map(), owed: source?.owed ?? new Map(), sent: source?.sent ?? new Map(), starting: new Map(), entering: true, closed: closing };
+			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map(), owed: source?.owed ?? { starts: new Map(), retryAfter: 0 }, sent: source?.sent ?? new Map(), starting: new Map(), entering: true, closed: closing };
 			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
 			for (const ref of marked) starting(session, ref, 1);
 			await run(job, "start", session);
@@ -281,31 +292,57 @@ export function createAttention(deps: AttentionDeps) {
 			return session?.harness ? attend(job, session, parent, cwd, flagged, restoring ? flagged : flaggedForRetry) : "skipped";
 		},
 
-		// A start the caller could not get as far as trying, as Kata stopped answering; `retry` checks who owns the ref before it sends one.
-		owe(parent: string, cwd: string) { if (current?.harness) owe(current, parent, cwd, flaggedForRetry); },
+		// A claim of the lead's owes its start before the first read of it, so that a step Kata stops answering loses none; `startParent`, `forget` or `retry` settles it.
+		// A bare id is owed with its folder. Answers whether this claim added the debt. `retry` checks who owns the ref before it sends a start.
+		owe(ref: string, cwd: string, claim: boolean): boolean {
+			if (!current?.harness) return false;
+			const added = owe(current, ref, cwd, flagged);
+			if (claim) current.owed.starts.get(ref)!.claim = true;
+			return added;
+		},
+		// Kata resolved a bare id. False when the ref it names already had a debt, which stands.
+		rekey(from: string, to: string): boolean {
+			const starts = current?.owed.starts, debt = starts?.get(from);
+			if (!starts || !debt || from === to) return !!debt;
+			starts.delete(from);
+			return !starts.has(to) && !!starts.set(to, debt);
+		},
+		// No start follows this claim.
+		forget(ref: string) { current?.owed.starts.delete(ref); },
 
 		// Whether a `retry` has anything to do now.
 		get owed() { return !!current && due(current); },
 
 		// Tries the starts that an outage lost again; the configured ref's goes with its host marker. Each begins with a short read. The first that meets an outage or a timeout ends the pass,
-		// and a pass that met a failure is not followed by another for `LIMITS.attentionRetryMs`.
+		// and a pass that met a failure or a hold is not followed by another for `LIMITS.attentionRetryMs`.
 		async retry(job: Job): Promise<void> {
 			const session = current;
 			if (!session?.harness || !due(session)) return;
-			for (const [ref, { cwd, leaves }] of [...session.owed]) {
+			const { owed } = session;
+			for (const [key, { cwd, leaves }] of [...owed.starts]) {
 				if (stopped || session.closed) return;
-				const configured = ref === session.ref;
 				// A fork may find Kata's own hook writing it now.
-				if (configured && session.hookOwnsRef) { session.owed.delete(ref); continue; }
+				if (key === session.ref && session.hookOwnsRef) { owed.starts.delete(key); continue; }
 				const attempt: Attempt = { leaves };
+				let ref = key;
 				try {
 					const { issue } = await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) });
-					if (configured) await run(job, "start", session, attempt, issue);
+					// A closed one takes no start, whatever marks a subagent left on it.
+					if (issue.status !== "open") { owed.starts.delete(ref); continue; }
+					// A bare id is kept under the ref Kata resolves it to in its folder, as its claim's pin would have.
+					const named = issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
+					if (named !== ref) {
+						const debt = owed.starts.get(ref)!;
+						owed.starts.delete(ref);
+						ref = named;
+						if (!owed.starts.has(ref)) owed.starts.set(ref, debt);
+					}
+					if (ref === session.ref) await run(job, "start", session, attempt, issue);
 					else await attend(job, session, ref, cwd, leaves, leaves, attempt, issue);
 				} catch (err) {
 					failedStart(session, ref, cwd, err, false, leaves, attempt);
 				}
-				if (attempt.failed) session.retryAfter = deps.now() + LIMITS.attentionRetryMs;
+				if (attempt.failed) owed.retryAfter = deps.now() + LIMITS.attentionRetryMs;
 				if (attempt.outage) return;
 			}
 		},

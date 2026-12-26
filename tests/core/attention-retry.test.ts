@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { LIMITS } from "../../core/limits";
 import { delegatesFixture } from "./delegates-fixture";
 
 const { lead, ticketRef, kata, show, fault, heldByAnotherDelegate } = delegatesFixture();
@@ -70,6 +71,16 @@ const ownership: [string, (ref: string) => Promise<() => Promise<unknown>>, drop
       await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
     };
   }, false],
+  ["closed under a dead subagent's marks", async ref => {
+    const before = Object.keys((await show(ref)).issue.metadata ?? {});
+    await heldByAnotherDelegate(ref, "holder");
+    await kata(["close", ref, "--wontfix", "--message", "Closed by hand in this test, so the owed start finds the ticket closed.", "--json"]);
+    return async () => {
+      await kata(["reopen", ref, "--json"]);
+      for (const key of Object.keys((await show(ref)).issue.metadata ?? {})) if (!before.includes(key)) await kata(["meta", "unset", ref, key, "--json"]);
+      await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+    };
+  }, true],
 ];
 for (const [form, take, dropped] of ownership) test(`an owed start of a ticket that was ${form} is not sent, and is ${dropped ? "dropped" : "kept"}`, async () => {
   const { a, ref, starts } = await lostClaim(`Owed, then ${form}`);
@@ -77,6 +88,8 @@ for (const [form, take, dropped] of ownership) test(`an owed start of a ticket t
   await a.view();
   expect(starts).toEqual([]);
   await back();
+  // Past the wait a hold leaves.
+  fault.skew = LIMITS.attentionRetryMs;
   await a.view();
   expect(starts).toHaveLength(dropped ? 0 : 1);
 });
@@ -90,6 +103,7 @@ test("a claim whose expiry write met an outage gets its attention start later", 
   fault.unreachable = undefined;
   await a.view();
   expect(starts).toHaveLength(1);
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
 });
 
 for (const command of ["claim", "meta set"] as const) test(`a ${command} whose first ownership read met an outage gets its attention start later`, async () => {
@@ -97,6 +111,35 @@ for (const command of ["claim", "meta set"] as const) test(`a ${command} whose f
   if (command === "meta set") await kata(["meta", "set", ref, "work.attention", "ok", "--json"]);
   fault.unreachable = args => args[0] === "show" && args.includes(ref);
   await a.core.tools.result(a.ctx, { shell: { command: command === "claim" ? `kata claim ${ref}` : `kata meta set ${ref} work.attention ok` }, content: "", isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(starts).toEqual([]);
+  fault.unreachable = undefined;
+  await a.view();
+  expect(starts).toHaveLength(1);
+});
+
+test("a claim by bare id whose pin meets an outage gets its attention start later", async () => {
+  const { a, ref, starts } = await openLead("Pin lost");
+  const short = ref.split("#")[1]!;
+  fault.unreachable = args => args[0] === "show" && args.includes(short);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${short}` }, content: "", isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(starts).toEqual([]);
+  fault.unreachable = undefined;
+  await a.view();
+  expect(starts).toHaveLength(1);
+});
+
+test("a session's first claim whose ownership read meets an outage gets its attention start later", async () => {
+  const a = lead();
+  await a.core.session.start(a.ctx);
+  const ref = await ticketRef("First claim lost");
+  await kata(["claim", ref, "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const starts: string[][] = [];
+  fault.refuse = args => { if (args[0] === "agent-hook" && args[3] === "start" && args.includes(ref)) starts.push(args); return undefined; };
+  fault.unreachable = args => args[0] === "show" && args.includes(ref);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ref}` }, content: "", isError: false, details: { exitCode: 0 } });
   await a.core.tools.idle(5000);
   expect(starts).toEqual([]);
   fault.unreachable = undefined;

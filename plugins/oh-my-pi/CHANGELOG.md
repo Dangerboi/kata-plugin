@@ -29,7 +29,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- While a subagent is being started on an item, the lead's `todo` `done`, `drop` and `rm` on it are refused; before, `drop` and `rm` closed it and a ticket item's `done` went through. A `todo` `start` of it writes nothing and says nothing; the next list change writes it if no subagent started.
+- While a subagent is being started on an item, the lead's `todo` `done`, `drop` and `rm` on it are refused; before, `drop` and `rm` closed it and a ticket item's `done` went through. A `todo` `start` of it writes nothing and says nothing; the next list change writes it if no subagent took the item.
   - A `task` call that another extension or the approval prompt refused no longer keeps its item reserved.
 
 #### Inbox and attention

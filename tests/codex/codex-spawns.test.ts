@@ -141,3 +141,41 @@ test("a cut-off list is replayed against the saved reservation", { timeout: 6000
     expect(f.log().slice(before).filter(line => /^(claim|meta set|meta unset) demo#ab12\b/.test(line))).toEqual([]);
   } finally { f.close(); }
 });
+
+// Each hook is a process of its own, so what one skipped is read by a later one from the saved state.
+test("a start skipped for a reservation is written by a later hook once the spawn is gone", { timeout: 60000 }, () => {
+  const f = planFixture("skipped-start");
+  try {
+    const list = (status: string) => ({ tool_input: { plan: [{ step: "Count the files", status }, { step: "Write the docs", status: "pending" }] } });
+    const starts = (from: number) => f.log().slice(from).filter(line => /^(claim demo#ab12|meta set demo#ab12 todo\.(status|session))\b/.test(line));
+    expect(f.run(E.planPost(list("pending"))).status).toBe(0);
+    f.spawn("c1", "demo_ab12");
+    expect(f.run(E.planPost(list("in_progress"))).status).toBe(0);
+    expect(starts(0)).toEqual([]);
+    // Codex rejected the spawn: its reservation ages out, and the lead sends the same list again.
+    const saved = f.state();
+    writeFileSync(f.stateFile, JSON.stringify({ ...saved, pending: saved.pending.map((call: any) => ({ ...call, at: 0 })) }));
+    const from = f.log().length;
+    expect(f.run(E.planPost(list("in_progress"))).status).toBe(0);
+    expect(starts(from)).not.toEqual([]);
+  } finally { f.close(); }
+});
+
+test("a start skipped for a reservation is not written after its subagent handed the item back", { timeout: 60000 }, async () => {
+  const session = "skipped-taken", f = await freeSpawnLead(real, session);
+  const docs = `Write the docs ${session}`, ref = f.refOf(docs), name = ref.replace(/[^a-z0-9]/g, "_");
+  const list = { tool_input: { plan: [{ step: `Count the files ${session}`, status: "pending" }, { step: docs, status: "in_progress" }] } };
+  const item = async () => JSON.parse(await f.show(ref));
+  f.spawn("c1", name);
+  expect(f.run(E.planPost(list)).status).toBe(0);
+  expect((await item()).issue.metadata["todo.status"]).not.toBe("in_progress");
+  f.start("worker-1", name);
+  f.run(E.childBashPre({ agent_id: "worker-1", tool_input: { command: "ls" } }));
+  expect(f.run(E.subStop({ agent_id: "worker-1", last_assistant_message: "Stopped part way." })).status).toBe(0);
+  expect(f.run(E.stop()).status).toBe(0);
+  const back = await item();
+  expect(back.labels.map((l: any) => l.label)).toContain("needs-review");
+  expect(back.issue.metadata["todo.status"]).toBe("pending");
+  expect(f.run(E.planPost(list)).status).toBe(0);
+  expect((await item()).issue.metadata["todo.status"]).toBe("pending");
+});

@@ -105,6 +105,8 @@ interface PlanPort {
 	// The refs the plan parent had before `kata move`.
 	parentAliases(): ReadonlySet<string>;
 	patchItem(ref: string, issue?: KataIssue): void;
+	// A subagent has been assigned `ref`.
+	taken(ref: string): void;
 	load(job: Job, cwd: string): Promise<unknown>;
 	// `own`: the one record whose exit this drain is for, else every record but those still waiting for their own job (see `Delegates.settle`).
 	drain(job: Job, own?: StoredDelegate): Promise<void>;
@@ -380,10 +382,10 @@ export interface Delegates {
 	// The process that ran these unfinished runs is gone: each is exited as aborted, for the next drain to settle.
 	loseRuns(gone: (id: string) => boolean): void;
 	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record and posted ahead of the next report, with no exit for the run that goes on.
-	holdReport(id: string, text: string, within?: Job): void;
+	holdReport(delegate: string | StoredDelegate, text: string, within?: Job): void;
 	// A report of an earlier run of an agent whose record has finished: posted where that record's reports go (its issue, the parent its reports went on, or else the lead's plan parent, which an untracked record then keeps as where its reports go), once. Resolves false when there is no such place yet (the plan has no parent), true once posted; rejects when the post fails.
 	// `own`: the report is the finished run's own; on a run judged lost it is posted as that run's end would post it, and the record ends with it.
-	lateReport(id: string, text: string, within?: Job, own?: boolean): Promise<boolean>;
+	lateReport(delegate: string | StoredDelegate, text: string, within?: Job, own?: boolean): Promise<boolean>;
 	// A known agent runs again as the delegate its record saved: on what that holds, or anew when it holds nothing.
 	resume(id: string, text: string, within?: Job): Promise<void>;
 	// This lead's agents, by teammate, with the name a message calls each.
@@ -891,6 +893,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
+		env.plan.taken(ref);
 		// A switch away while the agent had no item yet noted a parent for its report (`leave`): it has its item now.
 		r.reportedOn = undefined;
 		await unmark(job, r);
@@ -1934,8 +1937,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });
 
 	// Keeps a report of an earlier run with the record, to be posted ahead of the next report.
-	function hold(id: string, text: string, within: Job = NO_JOB) {
-		const r = env.store.get(id), report = cut(text.trim());
+	function hold(delegate: string | StoredDelegate, text: string, within: Job = NO_JOB) {
+		const r = resolve(delegate), report = cut(text.trim());
 		if (!r || !report || r.held?.includes(report)) return;
 		r.held = [r.held, report].filter(Boolean).join("\n\n");
 		save(within, r);
@@ -2004,8 +2007,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		// A finished record has no step that posts what it holds, so an earlier turn's report is posted at once: on its item or the parent its reports went on, else on the plan parent
 		// it would use (an untracked record keeps that parent as where its reports go; a tracked one that never bound keeps its kind). False when there is no plan parent yet: the caller keeps the report.
-		async lateReport(id, text, within = NO_JOB, own = false) {
-			const r = env.store.get(id), report = cut(text.trim());
+		async lateReport(delegate, text, within = NO_JOB, own = false) {
+			const r = resolve(delegate), report = cut(text.trim());
 			if (!r || !report) return true;
 			return env.serial(async job => {
 				// The run's own stop, after it was judged lost and settled: this is its report, posted as a settle would.

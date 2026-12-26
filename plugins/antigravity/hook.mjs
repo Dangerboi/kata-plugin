@@ -7705,6 +7705,7 @@ function createDelegates(env) {
       issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
     r.ref = ref;
     r.state = "assigned";
+    env.plan.taken(ref);
     r.reportedOn = undefined;
     await unmark(job, r);
   }
@@ -8825,8 +8826,8 @@ ${newer}` : cut(r.held);
     parentLabel: r.parentLabel,
     refused: r.refused
   });
-  function hold(id, text, within = NO_JOB) {
-    const r = env.store.get(id), report = cut(text.trim());
+  function hold(delegate, text, within = NO_JOB) {
+    const r = resolve(delegate), report = cut(text.trim());
     if (!r || !report || r.held?.includes(report))
       return;
     r.held = [r.held, report].filter(Boolean).join(`
@@ -8935,8 +8936,8 @@ ${newer}` : cut(r.held);
           env.store.put(r);
         }
     },
-    async lateReport(id, text, within = NO_JOB, own = false) {
-      const r = env.store.get(id), report = cut(text.trim());
+    async lateReport(delegate, text, within = NO_JOB, own = false) {
+      const r = resolve(delegate), report = cut(text.trim());
       if (!r || !report)
         return true;
       return env.serial(async (job) => {
@@ -11127,11 +11128,11 @@ var sameStatuses = (a, b) => a.size === b.size && [...a].every(([content, status
 var savedNative = (memory, withLeaf = false) => {
   const leaf = withLeaf ? memory.leaf : undefined;
   const submitted = memory.submitted && !sameStatuses(memory.submitted, memory.prev) ? memory.submitted : undefined;
-  return submitted || memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || memory.past.size || memory.fresh.size || memory.offline.size || memory.refs.size || leaf ? { prev: Object.fromEntries(memory.prev), ...submitted ? { submitted: Object.fromEntries(submitted) } : {}, phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: Object.fromEntries(memory.past) } : {}, ...memory.fresh.size ? { fresh: [...memory.fresh] } : {}, ...memory.offline.size ? { offline: [...memory.offline] } : {}, ...memory.refs.size ? { refs: Object.fromEntries(memory.refs), refParent: memory.refParent, refUid: memory.refUid } : {}, ...leaf ? { leaf } : {} } : undefined;
+  return submitted || memory.prev.size || memory.phase.size || memory.listed || memory.owed.size || memory.past.size || memory.fresh.size || memory.offline.size || memory.refs.size || memory.skipped.size || leaf ? { prev: Object.fromEntries(memory.prev), ...submitted ? { submitted: Object.fromEntries(submitted) } : {}, phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...memory.owed.size ? { owed: Object.fromEntries(memory.owed) } : {}, ...memory.past.size ? { past: Object.fromEntries(memory.past) } : {}, ...memory.fresh.size ? { fresh: [...memory.fresh] } : {}, ...memory.offline.size ? { offline: [...memory.offline] } : {}, ...memory.refs.size ? { refs: Object.fromEntries(memory.refs), refParent: memory.refParent, refUid: memory.refUid } : {}, ...memory.skipped.size ? { skipped: Object.fromEntries(memory.skipped) } : {}, ...leaf ? { leaf } : {} } : undefined;
 };
 var nativeMemory = (saved, leaf) => {
   const prev = mapOf(saved?.prev);
-  return { prev, ...saved?.submitted ? { submitted: mapOf(saved.submitted) } : {}, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: mapOf(saved?.past), fresh: new Set(Array.isArray(saved?.fresh) ? saved.fresh : []), offline: new Set(Array.isArray(saved?.offline) ? saved.offline : []), refs: mapOf(saved?.refs), refParent: saved?.refParent, refUid: saved?.refUid, leaf };
+  return { prev, skipped: mapOf(saved?.skipped), ...saved?.submitted ? { submitted: mapOf(saved.submitted) } : {}, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, owed: mapOf(saved?.owed), past: mapOf(saved?.past), fresh: new Set(Array.isArray(saved?.fresh) ? saved.fresh : []), offline: new Set(Array.isArray(saved?.offline) ? saved.offline : []), refs: mapOf(saved?.refs), refParent: saved?.refParent, refUid: saved?.refUid, leaf };
 };
 var CHECKED_OPS = new Set(["init", "rm", "start", "done", "drop"]);
 var STATUS_OPS = new Map([["start", "in_progress"], ["done", "completed"], ["drop", "abandoned"]]);
@@ -11559,7 +11560,7 @@ function createNativeMirror(e) {
         if (note.qualifying)
           continue;
         const why = claimWhy(note);
-        if (note.unchecked && why !== "outage")
+        if (note.unchecked && why !== "outage" && why !== "folder")
           continue;
         memory().claimNotes.delete(key);
         if (note.failed || hintedRef(note.ref))
@@ -11724,12 +11725,17 @@ function createNativeMirror(e) {
     }
     return { adopted, twins };
   }
+  function itemTaken(ref) {
+    for (const [content, mark] of state.native.skipped)
+      if (sameRef(mark.ref, ref))
+        state.native.skipped.delete(content);
+  }
   function rekey(from, to) {
     const { prev, phase, refs, owed, past, offline, order } = state.native;
     const ref = refs.get(from);
     if (offline.delete(from))
       offline.add(to);
-    for (const map of [prev, phase, refs, owed, past]) {
+    for (const map of [prev, phase, refs, owed, past, state.native.skipped]) {
       if (!map.has(from))
         continue;
       if (!map.has(to))
@@ -11741,6 +11747,8 @@ function createNativeMirror(e) {
     state.native.order = order.includes(to) ? order.filter((content) => content !== from) : order.map((content) => content === from ? to : content);
   }
   function renameRefs(moved) {
+    for (const [title, mark] of state.native.skipped)
+      state.native.skipped.set(title, { ...mark, ref: moved(mark.ref) });
     for (const [title, ref] of state.native.refs)
       state.native.refs.set(title, moved(ref));
     if (state.native.refParent)
@@ -11789,11 +11797,11 @@ function createNativeMirror(e) {
     return [refusal, ...renamed, ...twins.map(([from, title, ref]) => sameIssueLine(from, title, ref)), ...moved].filter(Boolean).join(`
 `) || undefined;
   }
-  const reservedContents = () => new Set(listedTasks().filter((t) => OPEN.has(t.status) && !delegatedTask(t) && delegates.reserves(t.ticket ?? t.ref)).map((t) => t.content));
+  const reservedItems = () => new Map(listedTasks().flatMap((t) => OPEN.has(t.status) && !delegatedTask(t) && delegates.reserves(t.ticket ?? t.ref) ? [[t.content, t.ticket ?? t.ref]] : []));
   async function mirrorList(job, ctx, phases, renames) {
     const refusedAtStart = kata.refused();
     const plainOpenRefs = () => new Set(state.plan.tasks.filter((t) => !t.ticket && OPEN.has(t.status)).map((t) => t.ref));
-    let waiting = new Set;
+    let waiting = new Map;
     const remember = (items, failed = new Set) => {
       const next = new Map, phaseOf = new Map;
       for (const item of items)
@@ -11802,8 +11810,17 @@ function createNativeMirror(e) {
           phaseOf.set(item.content, item.phase);
         }
       const theirs = [...groupsOf(listedTasks())].flatMap(([content, group]) => representative(group).owner && (next.get(content) === "completed" || next.get(content) === "abandoned") ? [content] : []);
-      const reserved = [...waiting, ...reservedContents()].filter((content) => next.has(content) && next.get(content) !== "abandoned");
-      for (const content of [...failed, ...theirs, ...reserved]) {
+      const reserved = reservedItems(), skipped = new Map;
+      for (const [content, status] of next) {
+        const old = state.native.skipped.get(content), was = state.native.prev.get(content);
+        const ref = reserved.get(content) ?? (waiting.has(content) && !delegates.holds(waiting.get(content)) ? waiting.get(content) : undefined);
+        const from = old && old.status === was ? old.from : was;
+        if (ref && status !== "abandoned" && from !== status)
+          skipped.set(content, { ref, status, from });
+        else if (old && old.status === status && failed.has(content))
+          skipped.set(content, old);
+      }
+      for (const content of [...failed, ...theirs]) {
         const old = state.native.prev.get(content), oldPhase = state.native.phase.get(content);
         if (old === undefined)
           next.delete(content);
@@ -11835,7 +11852,7 @@ function createNativeMirror(e) {
         refParent = parent;
         refUid = state.plan.uid;
       }
-      state.native = { prev: next, submitted: state.native.submitted, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, owed, past, fresh, offline: state.native.offline, refs, refParent, refUid, leaf: tipOf(own) };
+      state.native = { prev: next, skipped, submitted: state.native.submitted, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, owed, past, fresh, offline: state.native.offline, refs, refParent, refUid, leaf: tipOf(own) };
       markSeen(own);
     };
     if (entryRefusal(ctx))
@@ -12000,6 +12017,14 @@ function createNativeMirror(e) {
     for (const item of written)
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
+    for (const [content, mark] of state.native.skipped) {
+      if (asked.get(content) !== mark.status || known.get(content) !== mark.status || !listedTasks().some((t) => t.content === content && sameRef(t.ticket ?? t.ref, mark.ref)))
+        continue;
+      if (mark.from === undefined)
+        known.delete(content);
+      else
+        known.set(content, mark.from);
+    }
     for (const [content, left] of state.native.past) {
       const open = nativeOpen(asked.get(content));
       if (hasIssue(content) ? left || open : state.native.owed.has(content) || open && (state.native.fresh.has(content) || !left && !nativeOpen(state.native.prev.get(content))))
@@ -12008,7 +12033,7 @@ function createNativeMirror(e) {
         known.delete(content);
     }
     const isParent = (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent);
-    waiting = reservedContents();
+    waiting = reservedItems();
     const steps = diffNativeList(listedTasks(), known, written.filter((item) => !state.native.past.has(item.content)), leads, isParent, new Map(Object.entries(interrupted?.tried ?? {})), state.native.fresh, state.native.owed, (content) => readingOf(job, content));
     const unmade = new Set;
     const stayed = isLeadCall(job) && !state.plan.local ? listedTasks().filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
@@ -12540,7 +12565,7 @@ function createNativeMirror(e) {
       await enterPlan(job, ctx, { replay: false });
       await readItems(job, nativeItems(next).map((item) => item.content), ctx.cwd);
       if (e.native) {
-        const theirs = new Set([...listedTasks().filter((t) => t.owner).map((t) => t.content), ...reservedContents()]);
+        const theirs = new Set(listedTasks().filter((t) => t.owner).map((t) => t.content));
         const held = new Set(listedTasks().map((t) => t.content));
         const unwritten = (content) => mapped() && state.native.refs.has(content) && !held.has(content);
         const made = (content) => !refused(content) && !theirs.has(content) && !unwritten(content);
@@ -12684,6 +12709,7 @@ function createNativeMirror(e) {
     moved,
     made,
     renameRefs,
+    itemTaken,
     recovery,
     sending,
     mirror,
@@ -13199,22 +13225,22 @@ function createAttention(deps) {
       sent.set(ref, Promise.allSettled([sent.get(ref), call]));
     return call;
   };
-  const owe = ({ owed }, ref, cwd, leaves) => {
-    if (!owed.has(ref))
-      owed.set(ref, { cwd, tries: 0, leaves });
-  };
+  const owe = ({ owed: { starts } }, ref, cwd, leaves) => !starts.has(ref) && !!starts.set(ref, { cwd, tries: 0, leaves });
   const failedStart = (session, ref, cwd, err, unstarted, leaves, attempt) => {
     deps.log(err);
-    if (err instanceof HoldRefused)
+    if (err instanceof HoldRefused) {
+      if (attempt)
+        attempt.failed = true;
       return;
+    }
     if (err instanceof OwnershipRefused)
-      return void session.owed.delete(ref);
+      return void session.owed.starts.delete(ref);
     const outage = outageOf(err);
     if (attempt) {
       attempt.failed = true;
       attempt.outage = outage;
     }
-    const debt = session.owed.get(ref);
+    const debt = session.owed.starts.get(ref);
     if (!debt) {
       if (outage)
         owe(session, ref, cwd, leaves);
@@ -13222,7 +13248,7 @@ function createAttention(deps) {
     }
     if (!attempt || !unstarted && outage || ++debt.tries < RETRIES)
       return;
-    session.owed.delete(ref);
+    session.owed.starts.delete(ref);
     deps.log(new Error(`the start of ${ref} is given up after ${RETRIES} retries`));
   };
   const starting = (session, ref, by) => {
@@ -13254,7 +13280,7 @@ function createAttention(deps) {
       unstarted = true;
       session.guard = ownGuard(ref, session.cwd, issue);
       if (attempt?.leaves(issue)) {
-        session.owed.delete(ref);
+        session.owed.starts.delete(ref);
         return;
       }
       if (mode === "start" && (stopped || attempt && session.closed))
@@ -13272,7 +13298,7 @@ function createAttention(deps) {
       if (marks && stopped)
         owe(session, ref, session.cwd, attempt?.leaves ?? flaggedForRetry);
       else if (mode === "start")
-        session.owed.delete(ref);
+        session.owed.starts.delete(ref);
     } catch (err) {
       if (mode === "start")
         failedStart(session, ref, session.cwd, err, unstarted, attempt?.leaves ?? flaggedForRetry, attempt);
@@ -13318,11 +13344,16 @@ function createAttention(deps) {
     let unstarted = false;
     try {
       const issue = await deps.owned(job, parent, cwd, known && { known });
+      const debt = session.owed.starts.get(parent);
+      if (debt?.claim && issue.assignment_expires_on)
+        await deps.dropExpiry(job, parent, cwd);
       unstarted = true;
       if (leaves(issue)) {
-        session.owed.delete(parent);
+        session.owed.starts.delete(parent);
         return "skipped";
       }
+      if (debt)
+        debt.leaves = later;
       if (stopped) {
         owe(session, parent, cwd, later);
         return "skipped";
@@ -13335,16 +13366,16 @@ function createAttention(deps) {
       held.sessions.add(session.id);
       session.attended.set(parent, held);
       await hook(job, session, "start", session.id, parent, cwd, session.harness);
-      session.owed.delete(parent);
+      session.owed.starts.delete(parent);
       return "started";
     } catch (err) {
-      failedStart(session, parent, cwd, err, unstarted, later, attempt);
+      failedStart(session, parent, cwd, err, unstarted, unstarted ? later : leaves, attempt);
       return "failed";
     } finally {
       starting(session, parent, -1);
     }
   }
-  const due = (session) => !stopped && !session.closed && !!session.owed.size && deps.now() >= (session.retryAfter ?? 0);
+  const due = (session) => !stopped && !session.closed && !!session.owed.starts.size && deps.now() >= session.owed.retryAfter;
   return {
     get enabled() {
       return !!harness;
@@ -13391,7 +13422,7 @@ function createAttention(deps) {
         }
         return;
       }
-      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map, owed: source?.owed ?? new Map, sent: source?.sent ?? new Map, starting: new Map, entering: true, closed: closing };
+      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, marker: kept && current?.marker, attended: kept ?? new Map, owed: source?.owed ?? { starts: new Map, retryAfter: 0 }, sent: source?.sent ?? new Map, starting: new Map, entering: true, closed: closing };
       const marked = [session.ref, next.parent].filter((ref) => !!ref);
       for (const ref of marked)
         starting(session, ref, 1);
@@ -13430,9 +13461,23 @@ function createAttention(deps) {
       const session = current;
       return session?.harness ? attend(job, session, parent, cwd, flagged, restoring ? flagged : flaggedForRetry) : "skipped";
     },
-    owe(parent, cwd) {
-      if (current?.harness)
-        owe(current, parent, cwd, flaggedForRetry);
+    owe(ref, cwd, claim) {
+      if (!current?.harness)
+        return false;
+      const added = owe(current, ref, cwd, flagged);
+      if (claim)
+        current.owed.starts.get(ref).claim = true;
+      return added;
+    },
+    rekey(from, to) {
+      const starts = current?.owed.starts, debt = starts?.get(from);
+      if (!starts || !debt || from === to)
+        return !!debt;
+      starts.delete(from);
+      return !starts.has(to) && !!starts.set(to, debt);
+    },
+    forget(ref) {
+      current?.owed.starts.delete(ref);
     },
     get owed() {
       return !!current && due(current);
@@ -13441,18 +13486,31 @@ function createAttention(deps) {
       const session = current;
       if (!session?.harness || !due(session))
         return;
-      for (const [ref, { cwd, leaves }] of [...session.owed]) {
+      const { owed } = session;
+      for (const [key, { cwd, leaves }] of [...owed.starts]) {
         if (stopped || session.closed)
           return;
-        const configured = ref === session.ref;
-        if (configured && session.hookOwnsRef) {
-          session.owed.delete(ref);
+        if (key === session.ref && session.hookOwnsRef) {
+          owed.starts.delete(key);
           continue;
         }
         const attempt = { leaves };
+        let ref = key;
         try {
           const { issue } = await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) });
-          if (configured)
+          if (issue.status !== "open") {
+            owed.starts.delete(ref);
+            continue;
+          }
+          const named = issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
+          if (named !== ref) {
+            const debt = owed.starts.get(ref);
+            owed.starts.delete(ref);
+            ref = named;
+            if (!owed.starts.has(ref))
+              owed.starts.set(ref, debt);
+          }
+          if (ref === session.ref)
             await run(job, "start", session, attempt, issue);
           else
             await attend(job, session, ref, cwd, leaves, leaves, attempt, issue);
@@ -13460,7 +13518,7 @@ function createAttention(deps) {
           failedStart(session, ref, cwd, err, false, leaves, attempt);
         }
         if (attempt.failed)
-          session.retryAfter = deps.now() + LIMITS.attentionRetryMs;
+          owed.retryAfter = deps.now() + LIMITS.attentionRetryMs;
         if (attempt.outage)
           return;
       }
@@ -13984,6 +14042,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
       load,
       drain,
       patchItem,
+      taken: (ref) => nativeMirror.itemTaken(ref),
       leads: (task) => leads(task),
       async append(job, item) {
         const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
@@ -17972,7 +18031,7 @@ ${planText}` : planText;
     const outcome = await todoCall(params, ctx, within, { quiet, force });
     return outcome.failed === "identity" ? outcome : { ...outcome, view: view() };
   }
-  const untoldClaim = (note, why) => (!note.unchecked || why === "outage") && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
+  const untoldClaim = (note, why) => (!note.unchecked || why === "outage" || why === "folder") && !note.failed && !note.qualifying && why !== "pending" && !hintedRef(note.ref) && !mem.toldClaims.has(toldKey(note.ref, why)) && !namesPlanParent(state.plan.parent, state.aliases, note.ref) && !inPlan(note.ref);
   function claimNotice(note, why) {
     const itemRef = isRefValue(note.ref, names().earlier) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
     return { kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason };
@@ -17992,6 +18051,8 @@ ${planText}` : planText;
   function claimWhy(note) {
     if (configuredRef())
       return "fixed";
+    if (note.unchecked && !note.workspace)
+      return "folder";
     if (note.hadPlan || note.outcome === "kept")
       return "kept";
     if (!note.proven)
@@ -18101,7 +18162,6 @@ ${planText}` : planText;
     await learn(ctx, event);
   }
   async function keepOwnClaim(job, target, workspace, claiming = true, plan = false) {
-    let tried = false;
     try {
       if (plan) {
         if (claiming) {
@@ -18113,22 +18173,22 @@ ${planText}` : planText;
       const issue = await owned(job, target, workspace, { silent: true });
       if (claiming)
         await dropExpiry(job, target, workspace, issue);
-      tried = true;
       const started = await attention.startParent(job, target, workspace) === "started";
       if (claiming && !started)
         await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
       return "kept";
     } catch (error) {
       debug(error);
-      if (!plan && !tried && outageOf(error))
-        attention.owe(target, workspace);
       if (!(error instanceof OwnershipRefused))
         return "failed";
       if (error instanceof HoldRefused)
         return "refused";
       try {
         const owner = (await kata.show(job, target, workspace)).issue.owner;
-        return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
+        if (!owner || owner === await actor(job, workspace, target))
+          return "failed";
+        attention.forget(target);
+        return "refused";
       } catch (again) {
         debug(again);
         return "failed";
@@ -18348,7 +18408,8 @@ ${planText}` : planText;
       else if (pinning)
         touched.claimed.add(placeholder);
       const adopts = !!workspace && found.proven && isRef;
-      if (!pinning && !adopts && !(found.takesNext && note && workspace))
+      const checkIn = workspace ?? (isQualifiedRef(ref) ? invocation?.cwd ?? ctx.cwd : undefined);
+      if (!pinning && !adopts && !(found.takesNext && note && checkIn))
         continue;
       const queuedFor = currentId, memory = mem;
       const step = serial((job) => stepOf(job).finally(() => {
@@ -18359,12 +18420,17 @@ ${planText}` : planText;
         if (queuedFor !== currentId)
           return;
         let target = ref;
+        let owes = adopts && attention.owe(ref, workspace, claiming);
+        const forget = () => {
+          if (owes)
+            attention.forget(target);
+        };
         const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
         if (pinning && mayMove && state.plan.parent)
           showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
         const word = note?.word;
-        const notOurs = (issueRef) => kata.show(job, issueRef, workspace).then(async ({ issue }) => {
-          const other = issue.owner !== await actor(job, workspace, issueRef);
+        const notOurs = (issueRef) => kata.show(job, issueRef, checkIn).then(async ({ issue }) => {
+          const other = issue.owner !== await actor(job, checkIn, issueRef);
           if (!other && note)
             delete note.unchecked;
           return other;
@@ -18376,6 +18442,7 @@ ${planText}` : planText;
           return !!found.takesNext && !down;
         });
         const discardNote = () => {
+          forget();
           if (memory.claimNotes.get(key) === note)
             memory.claimNotes.delete(key);
           touched.claimed.delete(placeholder);
@@ -18398,6 +18465,8 @@ ${planText}` : planText;
           if ((word !== undefined || found.takesNext) && (pinned ? await notOurs(pinned) : !outageOf(pinError)))
             return discardNote();
           if (!pinned) {
+            if (!outageOf(pinError))
+              forget();
             if (adopts && note) {
               if (outageOf(pinError))
                 note.outage = true;
@@ -18409,6 +18478,8 @@ ${planText}` : planText;
           touched.claimed.delete(placeholder);
           touched.claimed.add(pinned);
           target = pinned;
+          if (owes)
+            owes = attention.rekey(ref, pinned);
           if (memory.ttlClaims.delete(ref))
             memory.ttlClaims.add(pinned);
           if (note && memory.claimNotes.get(key) === note) {
@@ -18418,7 +18489,7 @@ ${planText}` : planText;
               noteClaim(memory.claimNotes, pinned, note);
             }
           }
-        } else if (found.takesNext && workspace && await notOurs(ref))
+        } else if (found.takesNext && checkIn && await notOurs(ref))
           return discardNote();
         if (!adopts)
           return;
@@ -18447,11 +18518,14 @@ ${planText}` : planText;
             note.outcome = "kept";
             note.kept = kept;
           }
+          if (next.plan)
+            forget();
           if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed")
             finished();
           return;
         }
         if (!next.adopt) {
+          forget();
           finished();
           return;
         }
@@ -18461,6 +18535,8 @@ ${planText}` : planText;
           await owned(job, target, workspace, { silent: true });
           applied = await adoptParent(job, target, ctx, workspace);
         } catch (error) {
+          if (error instanceof OwnershipRefused && !(error instanceof HoldRefused))
+            forget();
           if (note) {
             if (outageOf(error))
               note.outage = true;
@@ -18476,6 +18552,8 @@ ${planText}` : planText;
           }
           throw error;
         }
+        if (applied)
+          forget();
         finished();
         if (moves) {
           nativeMirror.moved(left);
@@ -18679,6 +18757,7 @@ ${planText}` : planText;
     platform,
     httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
     now,
+    dropExpiry,
     kata,
     detached: host.detached,
     owned: (job, ref, cwd, options) => owned(job, ref, cwd, { ...options, silent: true }),

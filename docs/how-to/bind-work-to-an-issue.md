@@ -2,7 +2,7 @@
 type: Guide
 title: Bind a session to an existing Kata issue
 description: How to make an existing open Kata issue a session's plan parent with KATA_REF, /todo ref, a kata claim from the lead's shell or the OpenCode ref option.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-26T17:27:37Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-26T18:41:28Z" }
 ---
 
 # Bind work to an issue
@@ -16,7 +16,7 @@ The main ways to bind an existing open issue to a session:
   - `kata claim example#abcd; next` binds nothing, because the command's exit status is `next`'s, not the claim's; `make; kata claim example#abcd` binds.
   - `kata claim example#abcd | tee log` binds nothing.
   - `kata claim "$ref"` takes the ticket from Kata's success line, under the same shapes. When the command's output shows no such line, more than one could be it, the command also prints comments or bodies (`kata show`, `brief`, `events`), or a bare short id names no ticket of yours in the claim's folder, the next `todo` result says once that the plan did not move.
-  - `kata next --claim --ttl 1h --agent` (Kata 0.29.0) binds the issue Kata picked, under the same shapes, when the output says the claim is held. Use `--agent` or `--json`: plain output does not say it. With `--project "$P"` or another value the shell expands, it binds only when that is the folder's project; otherwise pass the project's name.
+  - `kata next --claim --ttl 1h --agent` (Kata 0.29.0) binds the issue Kata picked, under the same shapes, when the output says the claim is held. Use `--agent` or `--json`: plain output does not say it. With `--project "$P"` or another value the shell expands, `--json` binds in any project; `--agent` binds only when that is the folder's project, so otherwise use `--json` or pass the project's name.
 
   You can also use the plugin's `ref` option or `todowrite`'s top-level `ref` (OpenCode), or name the ticket in the plan (`<project>#<short_id>: <action>`).
 

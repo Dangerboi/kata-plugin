@@ -30,7 +30,7 @@
 
 #### Delegates
 
-- While a subagent is being started on an item, an `update_plan` that completes it or leaves it out is refused and told to try again; before, the refusal asked for a close, and a ticket item's completion went through. One that starts it is let through and writes nothing to it until a later list finds that no subagent started.
+- While a subagent is being started on an item, an `update_plan` that completes it or leaves it out is refused and told to try again; before, the refusal asked for a close, and a ticket item's completion went through. One that starts it is let through and writes nothing to it until a later list finds that no subagent took the item.
 
 ## [0.9.0] - 2026-12-24
 
