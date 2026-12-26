@@ -289,7 +289,8 @@ test("a new session does not inherit the plan the old one's result carried", asy
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   expect(textOf(await app.call({ op: "start", task: "Plan two" }))).toContain(PLAN);
-  await app.switchSession("omp-todo-plan-new");
+  // Past `boundMs` the new session's plan is still unread, and the prompt would say nothing whatever the old record holds.
+  await withBound(LIMITS, 10_000, () => app.switchSession("omp-todo-plan-new"));
   // The new session holds no plan; the old session's record must not announce a clear.
   expect((await prompt(app))?.message).toBeUndefined();
   await app.event("session_shutdown");
@@ -302,9 +303,9 @@ test("a plugin reload between the result and the prompt loses the record: the pl
   const entries = structuredClone(a.ctx.sessionManager.getBranch());
   await a.event("session_shutdown");
   const resumed = host({ sid: a.sid, entries });
-  await resumed.event("session_start"); await resumed.contractReady;
-  // The resumed session binds in the background; the prompt waits for that bind only `boundMs`, which a loaded machine may outrun.
-  try { await withBound(LIMITS, 10_000, async () => expect((await prompt(resumed)).message.content).toContain("Current plan")); }
+  // The start waits for the resumed session's bind only `boundMs`; a prompt while the bind still reads the plan carries none and does not wait for it.
+  await withBound(LIMITS, 10_000, () => resumed.event("session_start")); await resumed.contractReady;
+  try { expect((await prompt(resumed)).message.content).toContain("Current plan"); }
   finally { await resumed.event("session_shutdown"); }
 });
 

@@ -3,6 +3,7 @@ import { LIMITS } from "../../core/limits";
 import { claimPending } from "../support/kata-errors";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
+import type { ToolResult } from "../../core/ref-learning";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // Delegate claims: expired and swept claims, unassigns by a person, owner changes during a rollback, and the lead's TTL.
@@ -329,7 +330,7 @@ for (const spelling of ["qualified", "short"] as const) test(`a renewal the clai
   const renewed = Date.parse((await show(ref)).issue.assignment_expires_on);
   expect(renewed - expires).toBeGreaterThan(50 * 60_000);
   const named = spelling === "short" ? ref.split("#")[1] : ref;
-  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${named} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
+  await toolResult(a, { shell: { command: `kata claim ${named} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
   await a.delegates.apply({ type: "exited", id: "omicron", outcome: "ended" });
   const view = (await show(ref)).issue;
@@ -337,9 +338,14 @@ for (const spelling of ["qualified", "short"] as const) test(`a renewal the clai
   expect(view.metadata[DELEGATE.subagent]).toBeUndefined();
 });
 
+// A tool result waits only so long for its Kata steps and leaves them running: the reads that follow one wait for them to end.
+const toolResult = async (a: ReturnType<typeof lead>, event: ToolResult) => {
+  await a.core.tools.result(a.ctx, event);
+  await a.core.tools.idle(8000);
+};
 // Codex hands the hook a claim's output text and no exit code (`exitCode: null`): only Kata's own success line proves it took.
 const textOnly = (a: ReturnType<typeof lead>, command: string, content: string) =>
-  a.core.tools.result(a.ctx, { shell: { command }, content, details: { exitCode: null } });
+  toolResult(a, { shell: { command }, content, details: { exitCode: null } });
 
 const spyAssigns = () => { const seen: string[][] = []; fault.refuse = args => { if (args[0] === "assign") seen.push(args); return undefined; }; return seen; };
 
