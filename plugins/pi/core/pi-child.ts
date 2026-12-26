@@ -1,12 +1,12 @@
 // Generated from core/pi-child.ts; edit there.
-import { answerId, teammateFor, TEAMMATE } from "./delegates";
+import { teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, refusedOf, type Reservation } from "./spawn-match";
 import { carried, FINAL, type DelegateRecord, type Entry, type RawEnd, type Refused, type SavedDelegate, type StoredDelegate } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable } from "./kata-cli";
 import { archiveId } from "./settings";
 import type { ChildLead, KataCore } from "./core-api";
-import { clip, digest, slug, type Binding } from "./model";
+import { clip, slug, type Binding } from "./model";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	sessionName?: string;
@@ -34,10 +34,11 @@ export const childEnd = (record: StoredDelegate, report: string | undefined, end
 };
 // Whether the record is settled with that very end.
 export const endRecorded = (record: StoredDelegate, end: string) => { const r = record as DelegateRecord; return FINAL.has(r.state) && r.end === end; };
-// Whether `report`, an end's, is no longer the lead's to post: Kata took it, or refused it and `refused` carries it to the lead.
-export const answerDealtWith = (record: StoredDelegate, report: string, refused: readonly Entry[] = []) => {
-	const id = answerId(report);
-	return !!(record as DelegateRecord).landed?.includes(id) || refused.some(e => digest(e.text) === id);
+// Whether the answer of the run that ended as `end` is no longer the lead's to post from its file: `refused` carries it to the lead, or
+// Kata took it and no entry of it is still owed (one answer can go on several issues).
+export const endDealtWith = (record: StoredDelegate, end: string, refused: readonly Entry[]) => {
+	const r = record as DelegateRecord;
+	return refused.some(e => e.end === end) || !!r.landed?.includes(end) && !r.earlier?.some(e => e.end === end);
 };
 // What tells the lead of the answers Kata refused in the child's process: the child's record with them, under the session that reads it.
 export const refusedEnd = (record: StoredDelegate, leadSessionId: string, refused: Entry[], end: string): ChildEnd =>

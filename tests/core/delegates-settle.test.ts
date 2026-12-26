@@ -1644,3 +1644,29 @@ test("a report a plugin that knows no `sent` replaced is posted under a key of i
   await a.view();
   expect(await reported(ref)).toEqual(["Old words.", "New words."]);
 });
+
+test("a retried settle of a report that landed saves nothing new, and notes its end once", async () => {
+  const a = lead(); const parent = await a.plan(["Build the qoph widget", "Lead step"]);
+  await a.delegates.apply(a.started("qoph", "Build the qoph widget", { parent, workspace: a.ctx.cwd }));
+  await a.delegates.used("qoph");
+  fault.failing = args => args[0] === "meta" && args[1] === "unset" && args[3] === DELEGATE.subagent;
+  await a.delegates.exit("qoph", { outcome: "completed", report: "Landed words.", end: "end-1" });
+  await a.view();
+  const saved = JSON.stringify(a.store.get("qoph"));
+  await a.view();
+  fault.failing = undefined;
+  expect(JSON.stringify(a.store.get("qoph"))).toBe(saved);
+  expect((a.store.get("qoph") as any).landed).toEqual(["end-1"]);
+});
+
+test("a report whose reply a closed issue refused is not noted as taken", async () => {
+  const a = lead(); const parent = await a.plan(["Build the resh2 widget", "Lead step"]);
+  await a.delegates.apply(a.started("resh2", "Build the resh2 widget", { parent, workspace: a.ctx.cwd, isTeammate: true }));
+  await a.delegates.used("resh2");
+  await a.delegates.exit("resh2", { outcome: "completed", report: "First words.", end: "end-1" });
+  await a.delegates.woken("resh2");
+  fault.refuse = args => args[0] === "comment" && args.includes("--reply") && args.some(arg => arg.includes("Second words.")) ? { code: 4, stdout: "", stderr: JSON.stringify({ error: { code: "issue_closed", message: "the issue is closed" } }) } : undefined;
+  await a.delegates.exit("resh2", { outcome: "completed", report: "Second words.", end: "end-2" });
+  fault.refuse = undefined;
+  expect((a.store.get("resh2") as any).landed).toEqual(["end-1"]);
+});

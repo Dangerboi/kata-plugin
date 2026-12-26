@@ -6916,7 +6916,7 @@ var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
     return owesWork(r) || r.earlier || r.itemDue || owesLine ? [r] : [];
-  const { report: _report, sent: _sent, restore: _restore, error: _error, ...ended } = r;
+  const { report: _report, reportEnd: _reportEnd, sent: _sent, restore: _restore, error: _error, ...ended } = r;
   return resumable(r) || owesLine || r.earlier ? [ended] : [];
 };
 var nameOf = (r) => r.name || (r.runAgent === undefined ? r.id : `Workflow agent ${r.runAgent}`);
@@ -8102,7 +8102,7 @@ function createDelegates(env) {
         return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input }), replied: target };
       } catch (error) {
         if (!evenClosed && isKataCode(error, "issue_closed"))
-          return { out: "{}" };
+          return { out: "{}", closed: true };
         if (!REPLY_REFUSED.some((code) => isKataCode(error, code)))
           throw error;
       }
@@ -8125,6 +8125,7 @@ function createDelegates(env) {
       }
     }
     const { key, after, reply } = sent;
+    const end = entry ? entry.end : holder && r.reportEnd;
     const body = `${REPORT_HEADING} ${nameOf(r)}${sent.note ? ` (${sent.note})` : ""}:
 
 ${text}`;
@@ -8136,12 +8137,15 @@ ${text}`;
       if (!isKataCode(error, "idempotency_mismatch"))
         throw error;
     }
-    if (r.parent) {
-      (r.landed ??= []).push(digest(text));
-      save(job, r);
+    if (!posted?.closed) {
+      let changed = dropEntries(r, (e) => e.sent?.key === key);
+      if (r.parent && end && !r.landed?.includes(end)) {
+        (r.landed ??= []).push(end);
+        changed = true;
+      }
+      if (changed)
+        save(job, r);
     }
-    if (dropEntries(r, (e) => e.sent?.key === key))
-      save(job, r);
     if (!posted)
       return { uid: undefined, key, after: undefined };
     const answered = reply ? posted.replied : after;
@@ -8589,6 +8593,7 @@ ${text}`;
   };
   const clearReport = (r) => {
     r.report = undefined;
+    r.reportEnd = undefined;
     r.sent = undefined;
     r.posted = undefined;
     r.reportSynthetic = undefined;
@@ -8645,7 +8650,7 @@ ${text}`;
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, reportEnd: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -8729,7 +8734,7 @@ ${text}`;
   }
   function giveWay(r) {
     if (r.report && !r.posted) {
-      (r.earlier ??= []).push({ text: r.report, sent: r.sent });
+      (r.earlier ??= []).push({ text: r.report, sent: r.sent, end: r.reportEnd });
       if (!r.reportSynthetic && !r.lostExit)
         r.answered = true;
     }
@@ -8789,6 +8794,7 @@ ${text}`;
             r.sent = undefined;
           }
           r.report = report;
+          r.reportEnd = event.end;
           r.posted = undefined;
           r.reportSynthetic = event.synthetic || undefined;
           r.keep = event.turn || undefined;
@@ -9041,7 +9047,7 @@ ${text}`;
     },
     async exit(delegate, { outcome, report, turn, synthetic, waiting, reason, end, unstarted, runNo }, within = NO_JOB) {
       const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
-      const told = report?.trim() ? apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within) : undefined;
+      const told = report?.trim() ? apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {}, ...end ? { end } : {} }, within) : undefined;
       await Promise.all([told, apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {}, ...end ? { end } : {}, ...unstarted ? { unstarted } : {}, ...runNo === undefined ? {} : { runNo } }, within)]);
     },
     itemDue: (id) => !!env.store.get(id)?.itemDue,
@@ -9068,11 +9074,10 @@ ${text}`;
       }, within);
     },
     holdReport: hold,
-    takeRefused(delegate) {
+    takeRefused(delegate, hand) {
       const r = resolve(delegate), refused = r?.earlier?.filter((e) => e.refused) ?? [];
-      if (r && dropEntries(r, (e) => !!e.refused))
+      if (hand(refused) && r && dropEntries(r, (e) => refused.includes(e)))
         save(NO_JOB, r);
-      return refused;
     },
     resume(id, text, within = NO_JOB) {
       const r = env.store.get(id);
@@ -9267,7 +9272,7 @@ ${text}`;
       const extra = new Map(ends.flatMap((end) => end.record && !known.has(end.id) ? [[end.id, end.record]] : []));
       if (ends.some((end) => end.recorded))
         for (const r of records) {
-          const held = env.store.get(r.id), more = r.earlier?.filter((e) => e.refused && !held?.earlier?.some((h) => h.text === e.text));
+          const held = env.store.get(r.id), more = r.earlier?.filter((e) => e.refused && !held?.earlier?.some((h) => h.text === e.text && h.end === e.end));
           if (held && more?.length)
             held.earlier = [...held.earlier ?? [], ...more];
         }
@@ -9277,13 +9282,26 @@ ${text}`;
       for (const r of lost)
         if (FINAL.has(r.state))
           env.store.put(back(r));
+      const notices = ends.filter((end) => end.recorded);
       const replays = ends.filter((end) => {
+        if (end.recorded)
+          return false;
         const r = env.store.get(end.id) ?? lost.find((r) => r.id === end.id);
-        const unrecorded = !end.recorded && !!r && r.end !== end.end;
+        const unrecorded = !!r && r.end !== end.end;
         if (!unrecorded)
           end.done?.();
         return unrecorded;
       });
+      if (notices.length)
+        env.serial(async (job) => {
+          for (const end of notices) {
+            const r = env.store.get(end.id);
+            if (r)
+              save(job, r);
+            end.done?.();
+          }
+          await env.plan.drain(job);
+        }, within).catch(env.debug);
       const replayed = new Set(replays.map((end) => end.id));
       for (const r of lost)
         if (replayed.has(r.id) && !FINAL.has(r.state))

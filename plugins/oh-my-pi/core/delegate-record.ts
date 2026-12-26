@@ -29,7 +29,8 @@ export type RawEnd = { id: string; end: string; outcome: DelegateOutcome; report
 export type Sent = { ref: string; workspace: string; note?: string; after?: string; reply?: true; key: string; of: string };
 // An earlier turn's answer still to be posted, as a comment of its own. `refused`: why Kata refused it for good, while its lead is still
 // to be told.
-export type Entry = { text: string; sent?: Sent; refused?: string };
+// `end`: the raw end a host saved with this answer (see `RawEnd`), where there is one.
+export type Entry = { text: string; sent?: Sent; refused?: string; end?: string };
 
 // An issue a host's run plug-in made for an agent of its own. `child`: the agent shares the plan item `shares` with the agent that holds it and works `ref`, a child issue made under it
 // when the agent is decided. `item`: the agent named no item, so a plan item was made from its label. `key`: the idempotency key of the create; `asked`: the create went out and its answer
@@ -137,13 +138,16 @@ export interface DelegateRecord {
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;
+	// The raw end a host saved with `report`, where there is one; `end` below can be an earlier run's.
+	reportEnd?: string;
 	// What the post of `report` was sent with, once one began.
 	sent?: Sent;
 	// Earlier turns' answers still to be posted, oldest first; each goes ahead of the run's own report.
 	earlier?: Entry[];
 	// This run answered in a turn whose report has since given way: it did work, though its current report may be none.
 	answered?: true;
-	// A pi child's answers that Kata took, as digests of their texts: its lead may still hold an end file with one.
+	// The ends (see `reportEnd`) of a pi child whose answers Kata took: their files may still be there for the lead. At most one id
+	// for each of the child's runs, which its transcript outgrows by far, so none is dropped.
 	landed?: string[];
 	// Only read from a saved state: an earlier release kept the answers still to be posted as one text.
 	held?: string;
@@ -200,7 +204,7 @@ export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[
 	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
 	// `earlier`: answers still to be posted, on a record whose exit was taken back or whose post failed.
 	if (!FINAL.has(r.state)) return owesWork(r) || r.earlier || r.itemDue || owesLine ? [r] : [];
-	const { report: _report, sent: _sent, restore: _restore, error: _error, ...ended } = r;
+	const { report: _report, reportEnd: _reportEnd, sent: _sent, restore: _restore, error: _error, ...ended } = r;
 	return resumable(r) || owesLine || r.earlier ? [ended] : [];
 };
 
