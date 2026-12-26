@@ -90,7 +90,8 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 	const teammate = issue.metadata?.teammate;
 	return typeof teammate === "string" ? teammate : "";
 }
-// A plan task no teammate works: it has its owner from its create, and a start adds the teammate. Until then its teammate says nothing, so any session or delegate of that actor may take it (`todo.session` still says who holds it).
+// A plan task that names no teammate and is not in progress: it has its owner from its create, and a start adds the teammate, so any session or delegate of that actor may take it (`todo.session` still says who holds it).
+// A session without a teammate adds none, so a task it started and then paused, blocked or closed is one of these too.
 export const forAnyTeammate = (issue: KataIssue): boolean => typeof issue.metadata?.[META.phase] === "string" && issue.metadata[META.status] !== "in_progress" && !teammateOf(issue);
 // One rule for the awaited end and the detached script, which embeds its source and `teammateOf`'s: it uses nothing else.
 export function ownedBy(issue: { owner?: string; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[] }): boolean {

@@ -54,12 +54,14 @@ const tokenIdentity = () => {
   };
 };
 
-test("a daemon that names the actor itself owns the automatic parent and the steps, also when the first correction failed", async () => {
+for (const fails of [false, true]) test(`a daemon that names the actor itself owns the automatic parent and the steps${fails ? ", also when the first correction failed" : ""}`, async () => {
   const a = lead();
   tokenIdentity();
-  let failed = 0;
-  fault.failing = args => args.includes("assign") && !failed++;
-  expect((await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] })).failed).toBeTruthy();
+  if (fails) {
+    let failed = 0;
+    fault.failing = args => args.includes("assign") && !failed++;
+    expect((await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] })).failed).toBeTruthy();
+  }
   const parent = await a.plan(["Only step"]);
   fault.failing = undefined;
   expect((await show(parent)).issue.owner).toBe("token-actor");
@@ -85,9 +87,11 @@ test("with no name to make it under, the automatic parent is made unowned and cl
   }
 });
 
-test("a start gives the step the session's teammate; until then it has none", async () => {
+test("a start or a block gives the step the session's teammate; until then it has none", async () => {
   const a = lead();
-  const parent = await a.plan(["First", "Second"]);
+  const parent = await a.plan(["First", "Second", "Third"]);
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Third", reason: "waiting on the vendor" })).failed).toBeFalsy();
+  expect((await stepOf(parent, "Third")).metadata.teammate).toBe(LEAD);
   expect((await stepOf(parent, "First")).metadata.teammate).toBe(LEAD);
   expect((await stepOf(parent, "Second")).metadata.teammate).toBeUndefined();
 });
