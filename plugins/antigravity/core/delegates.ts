@@ -303,6 +303,8 @@ export interface Delegates {
 	offersTodo(ctx: any): boolean;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
+	// Whether a spawn whose delegate has not started has `ref` reserved (see `check`), which `holds` does not count.
+	reserves(ref: string): boolean;
 	// The name of this session's delegate that started and did not fail and holds `ref`: a failed assignment holds nothing.
 	liveHolder(ref: string): string | undefined;
 	// This session's delegate was assigned `ref` and exited normally, or still runs: it did not fail, abort, hand the issue back or roll back, so a closed `ref` is its close.
@@ -510,6 +512,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// The calls behind those reservations, and the ones a past process left that `replay` has not put back in force yet.
 	const pendingCalls = new Map<string, PendingSpawn>();
 	const unreplayed = new Set<string>();
+	const reservesRef = (ref: string) => [...reservations.values()].some(spawns => spawns.some(spawn => !!spawn?.ref && sameRef(spawn.ref, ref)));
 	// The check of each call whose result still counts: a release, or a newer check of the same call, ends it.
 	const checks = new Map<string, symbol>();
 	// The spawns of a call whose children started or were answered while it held no reservation (its check had not finished or Kata was out): the call's entry goes with the last of them.
@@ -2129,6 +2132,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return `Kata assignment failed: ${r.error || (r.state === "handed-back" || r.state === "settled" ? "its issue was handed back" : "no issue was assigned")}`;
 		},
 		holds: holdsRef,
+		reserves: reservesRef,
 		liveHolder,
 		tookRef,
 		renewed(job, ref, expires) {

@@ -28,7 +28,7 @@ export type Change = { message?: string; evidence?: string[]; reason?: string; r
 export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
 export const WONTFIX_MIN = 60;
-const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+export const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
 // The small steps inside an issue, Kata's own `metadata.checklist`: each text on one line, entries of another shape skipped, undefined when none is left.
 export function stepsOf(metadata: Record<string, unknown> | undefined): Step[] | undefined {
 	const list = metadata?.checklist;

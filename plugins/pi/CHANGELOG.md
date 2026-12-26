@@ -12,6 +12,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The plan shows the Kata checklist of its items (`kata checklist`, Kata 0.29.0): `steps 1/3` below each open item, and the open steps below the item in progress that the session works itself. Thanks to @salmonumbrella ([#875](https://github.com/Dangerboi/kata-plugin/issues/875)).
   - `todo done` that closes an issue with open steps still closes it, and names them.
   - A subagent's `kata_checklist` call gets its teammate, as its other Kata writes do.
+- `todo` has two new ops for the checklist inside an item: `step` adds steps and `tick` marks them done (Kata 0.29.0). Without `task` they mean the item in progress. Thanks to @salmonumbrella ([#875](https://github.com/Dangerboi/kata-plugin/issues/875)).
 
 ### Changed
 
