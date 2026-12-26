@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { realKata, SESSION_INBOX_VARS, until } from "../support/kata-fixture";
 import { assertIsolated, TEST_DEFAULTS } from "../support/isolation";
 import { SCRUBBED_ENV } from "../../scripts/scrubbed-env";
-import { kataWrapper } from "../support/kata-wrapper";
+import { kataWrapper, STOP_PARENT } from "../support/kata-wrapper";
 import { payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -90,8 +90,8 @@ export function acceptedByCodex(event: Record<string, unknown>, stdout: string) 
 // A hook running beside the test, for the scenarios in which hooks overlap or the test must act while one is held up: `done` settles with its result once it exits.
 export interface RunningHook { child: ChildProcess; done: Promise<{ status: number | null; stdout: string; stderr: string }> }
 
-export function startHook(env: NodeJS.ProcessEnv, event: Record<string, unknown>): RunningHook {
-  const child = spawn("sh", ["plugins/codex/src/run.sh", "hook"], { cwd: path.resolve(import.meta.dir, "../.."), env: { CODEX_HOME: CONFIGURED_HOME, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+export function startHook(env: NodeJS.ProcessEnv, event: Record<string, unknown>, shArgs = ["plugins/codex/src/run.sh", "hook"]): RunningHook {
+  const child = spawn("sh", shArgs, { cwd: path.resolve(import.meta.dir, "../.."), env: { CODEX_HOME: CONFIGURED_HOME, ...env }, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "", stderr = "";
   child.stdout.on("data", chunk => { stdout += chunk; });
   child.stderr.on("data", chunk => { stderr += chunk; });
@@ -300,11 +300,14 @@ export const mcpCall = (tool: string, input: Record<string, unknown>, over: Reco
 
 export const COMMENT = { ref: "demo#ab12", body: "Progress.", idempotency_key: "k-1" };
 
-// A hook that takes the session lock, waits on Kata, and is then stopped: a live process that holds the lock until the test kills it.
+// A hook that takes the session lock, calls Kata, and is stopped by that call: a live process that holds the lock until the test kills it. The stuck Kata stops it,
+// not this process, which hooks run synchronously by other tests can block past the holder's own deadline.
 export async function lockHolder(f: { root: string; env: NodeJS.ProcessEnv }, kata: { path: string; kataCalls(): string[] }, session: string): Promise<RunningHook> {
-  const holder = startHook({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }, { ...E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } }), session_id: session, cwd: f.root });
-  expect(await until(() => kata.kataCalls().length > 0)).toBe(true);
-  process.kill(holder.child.pid!, "SIGSTOP");
+  const before = kata.kataCalls().length;
+  // `$$` names the hook's own process: this shell, run.sh and Bun each exec the next.
+  const holder = startHook({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }, { ...E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } }), session_id: session, cwd: f.root },
+    ["-c", `export ${STOP_PARENT}=$$; exec sh plugins/codex/src/run.sh hook`]);
+  expect(await until(() => kata.kataCalls().length > before)).toBe(true);
   return holder;
 }
 
@@ -323,7 +326,7 @@ export const BUDGET_MS = 4500;
 export const bounded = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, KATA_CODEX_HOOK_BUDGET_MS: String(BUDGET_MS) });
 
 export function stuckKata(f: { root: string }) {
-  const kata = kataWrapper(f.root, { target: path.join(f.root, "kata"), name: "stuck" });
+  const kata = kataWrapper(f.root, { target: path.join(f.root, "kata"), name: "stuck", stopsParent: true });
   kata.holdCalls();
   return kata;
 }

@@ -244,6 +244,7 @@ test("a switch to a fork of the session hands it the tasks the source held, and 
   const ref = await childRef(parent, "Forked task");
   const fork = sessionCtx(a, `${a.id}-fork`, { parentSession: a.id });
   await a.core.session.start(fork);
+  await a.core.tools.idle(5000);
   expect((await meta(ref))[SESSION]).toBe(`${a.id}-fork`);
   await a.core.session.shutdown(fork);
   expect((await meta(ref))[SESSION]).toBeUndefined();

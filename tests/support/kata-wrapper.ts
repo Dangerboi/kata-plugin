@@ -6,6 +6,9 @@ import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 
 const sq = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
+/** For a `stopsParent` wrapper: the variable naming the one process its calls stop. */
+export const STOP_PARENT = "KATA_WRAPPER_STOP_PARENT";
+
 /**
  * The executable a host under test is given in place of Kata: a script that records every call and then runs `target` (the
  * real binary, or a fake) unless a switch says otherwise. The switches are files the test toggles while the host runs, all
@@ -18,8 +21,9 @@ const sq = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * - `slow(ms, only)`: each call (those of the verbs in `only`, when given) first waits `ms`, ending the moment the process that started it is gone, so a slow call never outlives its test.
  * - `options.docbank`: `docbank attachments link`, which the isolated store cannot run (no Docbank), is answered as `docbankLink` does:
  *   an attachment id derived from the selector, recorded on the issue through `target`'s `meta set`.
+ * - `options.stopsParent`: a call made by the process `STOP_PARENT` names in its environment sends it SIGSTOP before the call is recorded, so a recorded call means it is stopped.
  */
-export function kataWrapper(dir: string, options: { target: string; name?: string; docbank?: boolean }) {
+export function kataWrapper(dir: string, options: { target: string; name?: string; docbank?: boolean; stopsParent?: boolean }) {
   const name = options.name ?? "kata-wrapper", file = path.join(dir, `${name}.sh`), state = path.join(dir, `${name}.d`);
   mkdirSync(path.join(state, "answer"), { recursive: true });
   const at = (leaf: string) => path.join(state, leaf);
@@ -32,9 +36,11 @@ if [ "$1 $2 $3" = "docbank attachments link" ]; then
 	printf '{"attachment_id":"%s","attachment":%s}\\n' "$id" ${sq(JSON.stringify(attachmentDescriptor))}
 	exit 0
 fi` : "";
+  const stop = options.stopsParent ? `
+[ "$PPID" != "\${${STOP_PARENT}:-}" ] || kill -STOP "$PPID"` : "";
   const unavailable = daemonUnavailable(), throttled = siblingThrottle();
   // A held call blocks reading `gate`, a fifo `releaseCalls` writes to. The 1 s timeout only covers a release that lands between the hold check and the read.
-  writeFileSync(file, `#!/bin/bash
+  writeFileSync(file, `#!/bin/bash${stop}
 echo "$@" >> ${sq(calls)}
 held=
 while [ -e ${sq(hold)} ] && { [ "$(cat ${sq(hold)})" = "*" ] || [ "$(cat ${sq(hold)})" = "$1" ]; }; do held=1; read -r -t 1 _ <> ${sq(gate)} || true; done
