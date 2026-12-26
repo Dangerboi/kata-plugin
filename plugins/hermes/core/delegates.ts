@@ -1658,7 +1658,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		r.report = undefined; r.posted = undefined;
 		if (r.state === "assigned") r.followUp = true;
 	};
-	const idleTeammate = (r: DelegateRecord) => idles(r) && r.state === "assigned" && r.exited === "completed";
+	// An exit that is a turn's end and no real one: the same work goes on from it, whether or not the assignment got through.
+	const idleTurn = (r: Pick<DelegateRecord, "isTeammate" | "waiting" | "exited">) => idles(r) && r.exited === "completed";
+	const idleTeammate = (r: DelegateRecord) => idleTurn(r) && r.state === "assigned";
+	// Drops an unsettled exit for a run that goes on. The last end noted decides (one queued behind an idle turn's, else the record's own):
+	// after a real one that run is a follow-up's. True when the run used a tool before this, so none of its later ones is a first one that takes the marks off.
+	function dropExit(job: Job, r: DelegateRecord, run: number): boolean {
+		const queued = r.queuedExit;
+		const ended = !idleTurn(queued ? { isTeammate: r.isTeammate, waiting: queued.waiting, exited: queued.outcome } : r);
+		clearExit(r);
+		if (ended) {
+			r.followRun = run;
+			if (r.state === "assigned") r.followUp = true;
+		}
+		save(job, r);
+		return ended && (r.toolRun ?? -1) >= run;
+	}
 	// An exit not yet settled is taken back. A teammate's idle first posts its report: no wake drops a turn's.
 	// `run`: the run that goes on. An exit of its own, noted meanwhile, stands.
 	async function takeBackExit(job: Job, r: DelegateRecord, run: number) {
@@ -1667,17 +1682,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			try {
 				while (r.exited && idleTeammate(r) && await settleOne(job, r));
 				// What is left is the exit of a turn the run that starts now follows: it is taken back.
-				if (r.exited && !exitIsOf(r, run)) { clearExit(r); save(job, r); }
+				if (r.exited && !exitIsOf(r, run) && dropExit(job, r, run)) await unmark(job, r, run);
 			} catch (error) {
 				// The report stays queued for the exit of the run that starts now, and the exit is cleared so that exit is noted.
 				env.debug(error);
 				if (exitIsOf(r, run)) return;
-				r.held = [r.held, r.report].filter(Boolean).join("\n\n") || undefined; r.report = undefined; clearExit(r); save(job, r);
+				r.held = [r.held, r.report].filter(Boolean).join("\n\n") || undefined; r.report = undefined;
+				if (dropExit(job, r, run)) await unmark(job, r, run);
 			}
 			return;
 		}
 		keepReport(r);
-		clearExit(r); r.followRun = run; save(job, r);
+		if (dropExit(job, r, run)) await unmark(job, r, run);
 	}
 
 	// A run began for a delegate whose record goes on. It runs in the serial queue, after the settle of the earlier exit, so a
@@ -1806,7 +1822,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			case "nextUse":
 				// An idle teammate's exit stays for the settle queued behind it, which posts that turn's report.
-				if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) { keepReport(r); clearExit(r); r.followRun = event.runNo; save(job, r); }
+				if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) { keepReport(r); dropExit(job, r, event.runNo ?? 0); }
 				return r;
 		}
 	}
@@ -1823,8 +1839,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (pending) return pending.then(() => deliver(event, job));
 		if (event.type === "started") { const { record: _held, ...start } = event; return open(job, start, held); }
 		const firstTool = event.type === "ranTool" && !!known && isFirstTool(known, event.runNo ?? 0);
-		// Read before the event is noted, which can clear `itemDue`.
+		// Read before the event is noted, which can clear `itemDue` and the exit.
 		const behind = !!known?.itemDue && assigning.has(known);
+		const exitedBefore = !!known?.exited;
 		const r = note(job, event, known);
 		if (r && firstTool && r.followUp) return env.serial(queued => unmark(queued, r, event.runNo), job).catch(env.debug);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
@@ -1833,7 +1850,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// A queued attempt that leaves a running delegate unassigned gets one retry before this use goes on.
 			const queued = assigning.get(r);
 			if (queued) return queued.then(() => undecided(r) ? deliver(event, job) : undefined);
-			if (r.state !== "started" && r.state !== "failed") return Promise.resolve();
+			if (r.state !== "started" && r.state !== "failed") {
+				// The exit this use took back: a run that had already used a tool has no first one left to take the marks off.
+				const run = event.runNo ?? 0;
+				return exitedBefore && !r.exited && (r.toolRun ?? -1) >= run ? env.serial(queued => unmark(queued, r, run), job).catch(env.debug) : Promise.resolve();
+			}
 		}
 		const work = env.serial(async queued => {
 			// An exit whose item still waited drains for its own record alone (see `settle`).

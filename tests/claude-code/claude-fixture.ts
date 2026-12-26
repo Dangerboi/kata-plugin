@@ -121,6 +121,8 @@ function claudeHost(options: {
 	const userHome = env.HOME ? throwawayHome(env.HOME) : {};
 	// What `$.agent.list()` answers: a test sets the rows (`id`, `status`, `cwd`).
 	const agents: { id: string; status: string; cwd: string }[] = [];
+	// The id of the turn each loop started last: the engine's `turn.complete` carries the one its `turn.start` did.
+	const turnIds = new Map<string, string>();
 	// While set, `$.agent.list()` answers its rows (as they were when asked) only once this settles.
 	let listHold: Promise<void> | undefined;
 	// What `$.session.messages` answers: a test sets the newest rows; `$.ui` records its toasts and invalidations.
@@ -444,15 +446,19 @@ function claudeHost(options: {
 		/** A subagent's turn end. A turn that may be a wait is decided after a short window (`agentSettleMs`): here the window is over by the time this returns, unless `hold` is set (then `settled()` ends it). */
 		agentTurn: async (agentId: string, answer: string, extra: Record<string, unknown> = {}) => {
 			const { hold, ...event } = extra;
-			const done = await fire("turn.complete", { answer, durationMs: 1, isAborted: false, turnId: `turn-${unique()}`, reason: "answer", agentId, ...event });
+			const done = await fire("turn.complete", { answer, durationMs: 1, isAborted: false, turnId: turnIds.get(agentId) ?? `turn-${unique()}`, reason: "answer", agentId, ...event });
 			if (!hold) await decideNow();
 			return done;
 		},
 		/** Ends the window of every subagent turn end held with `hold`. */
 		settled: () => decideNow(),
-		turnStart: (agentId?: string) => fire("turn.start", { text: "", turnId: "t", ...(agentId ? { agentId } : {}) }),
+		turnStart: (agentId?: string) => {
+			const turnId = `turn-${unique()}`;
+			if (agentId) turnIds.set(agentId, turnId);
+			return fire("turn.start", { text: "", turnId, ...(agentId ? { agentId } : {}) });
+		},
 		turnComplete: (agentId?: string) =>
-			fire("turn.complete", { answer: "ok", durationMs: 1, isAborted: false, turnId: "t", reason: "answer", ...(agentId ? { agentId } : {}) }),
+			fire("turn.complete", { answer: "ok", durationMs: 1, isAborted: false, turnId: (agentId && turnIds.get(agentId)) || "t", reason: "answer", ...(agentId ? { agentId } : {}) }),
 		stop: (last = "Done for now.") => fire("classic.Stop", { stop_hook_active: false, last_assistant_message: last }),
 		end: (reason = "other") => fire("session.end", { reason, sessionId: state.session, resume: { id: state.session } }),
 		cancelTimers: () => {

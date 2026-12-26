@@ -25,6 +25,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Fixed
 
+#### Plans
+
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
 #### Inbox and attention
 
 - With `KATA_PI_ATTENTION` on, a `/reload` or `/fork` right after a `kata claim` no longer leaves the claimed ticket without attention, and one before the session has finished starting no longer marks its ticket as ended, as long as Kata's answers to the work still queued fit in the ten seconds the plugin waits ([#870](https://github.com/Dangerboi/kata-plugin/issues/870)).

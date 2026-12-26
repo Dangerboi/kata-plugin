@@ -4104,11 +4104,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return ref ? calls.map(call => call.takesNext ? { ...call, target: ref } : call) : calls;
 	}
 
+	// An unproven claim does not take the place of a proven one of the same issue, whose outcome is still to be told; a refused one gives way.
+	const noteClaim = (notes: Memory["claimNotes"], key: string, note: ClaimNote) => {
+		const older = notes.get(key);
+		if (note.proven || !older?.proven || older.outcome === "refused") notes.set(key, note);
+	};
+
 	// A claim whose ref the command does not spell (a shell variable, a substitution) takes it from Kata's answer, when one claim of the command is unread and
 	// one issue is left for it. Otherwise the lead is told that the plan did not move. A refusal in the output is read first: then nothing is taken.
 	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string; takesNext?: true }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
 		const readable = (ref: string) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
-		// A `next --claim` has its own answer line: it takes none from these, also when one of them claims the same issue.
+		// A next --claim is read from its own answer line, so it is neither unread nor a twin here.
 		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as && !call.takesNext);
 		const unread = claims.filter(call => !readable(qualify(call.target!, call.project)));
 		if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text)) return calls;
@@ -4197,7 +4203,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// `held`: Kata's own answer says the claim landed, so the failure is a later command's, whatever its exit code or output.
 			for (const { ref, folder, shell: viaShell, held } of [...shellClaims, ...mcpClaims]) {
 				if (hintedRef(ref)) { await hintedClaimVerdict(ref, folder, event.deadline, refused); continue; }
-				if (viaShell && (held || (exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref)) mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+				const older = mem.claimNotes.get(ref);
+				if (viaShell && (held || (exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && (!older || held && older.outcome === "refused")) {
+					// Deleted first: `adoptClaimed` takes the newest note, and a replaced key keeps its old place.
+					mem.claimNotes.delete(ref);
+					mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+				}
 			}
 			return;
 		}
@@ -4258,6 +4269,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const isRef = isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
 			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host unless the ref has its own success line (one command may claim several, judged together by `claimLanded`).
+			// A held `next --claim` is exempt from both: its own answer says the claim landed.
 			const text = textOf(event.content);
 			if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter(c => c.call !== found && !c.call.takesNext)) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) {
 				if (hintedRef(ref)) await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
@@ -4267,7 +4279,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
 			const key = pinning ? `${workspace}\0${ref}` : ref;
 			const note: ClaimNote | undefined = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true as const } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
-			if (note) mem.claimNotes.set(key, note);
+			if (note) noteClaim(mem.claimNotes, key, note);
 			const ttl = claiming && isRef && !!found.ttl;
 			if (ttl) mem.ttlClaims.add(ref);
 			// A hinted bare id has no note: its claim is saved as one record before any wait, so a hook that ends first still leaves the keep step to the next.
@@ -4280,7 +4292,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (claiming && isRefValue(ref, names().earlier)) touched.claimed.add(ref);
 			else if (pinning) touched.claimed.add(placeholder);
 			const adopts = !!workspace && found.proven && isRef;
-			if (!pinning && !adopts) continue;
+			// The issue of a `next --claim` comes from output that may be a copy, so its owner is checked even when the claim adopts nothing.
+			if (!pinning && !adopts && !(found.takesNext && note && workspace)) continue;
 			const queuedFor = currentId, memory = mem;
 			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
 			const step = serial(job => stepOf(job).finally(() => { if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
@@ -4291,6 +4304,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
 				// Read beside the pin: the move check below shares the answer (see `Job.reads`), so a slow Kata is waited for once.
 				if (pinning && mayMove && state.plan.parent) void showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
+				const word = note?.word;
+				// An issue `next --claim` names that Kata cannot be asked about is not told as kept either.
+				const notOurs = (issueRef: string) => kata.show(job, issueRef, workspace!).then(async ({ issue }) => issue.owner !== await actor(job, workspace!, issueRef), error => {
+					debug(error);
+					const down = outageOf(error);
+					if (down && note && found.takesNext) note.outage = true;
+					return !!found.takesNext && !down;
+				});
+				const discardNote = () => {
+					if (memory.claimNotes.get(key) === note) memory.claimNotes.delete(key);
+					touched.claimed.delete(placeholder);
+					if (word !== undefined) tellUnread(word, ctx);
+				};
 				if (pinning) {
 					let pinError: unknown;
 					const pinned = await kata.pin(job, ref, workspace!).catch(error => { debug(error); pinError = error; return undefined; });
@@ -4298,13 +4324,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (note) delete note.qualifying;
 					if (!savedHinted) memory.unqualified.delete(key);
 					// A bare id taken from Kata's answer was looked up in the claim's folder: the ticket may be another project's, so only one this actor owns there is it.
-					const word = note?.word;
-					if ((word !== undefined || found.takesNext) && (pinned ? await kata.show(job, pinned, workspace!).then(async ({ issue }) => issue.owner !== await actor(job, workspace!, pinned), error => { debug(error); return false; }) : !outageOf(pinError))) {
-						if (memory.claimNotes.get(key) === note) memory.claimNotes.delete(key);
-						touched.claimed.delete(placeholder);
-						if (word !== undefined) tellUnread(word, ctx);
-						return;
-					}
+					if ((word !== undefined || found.takesNext) && (pinned ? await notOurs(pinned) : !outageOf(pinError))) return discardNote();
 					if (!pinned) {
 						// Kata did not answer: the claim stays unadopted, and the note says why, for the line that tells it and for the next spawn's `adoptClaimed`.
 						if (adopts && note) { if (outageOf(pinError)) note.outage = true; else note.reason = reasonOf(pinError); }
@@ -4317,9 +4337,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (note && memory.claimNotes.get(key) === note) {
 						memory.claimNotes.delete(key);
 						// A claim of the plan parent needs no advice.
-						if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) { note.ref = pinned; memory.claimNotes.set(pinned, note); }
+						if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) { note.ref = pinned; noteClaim(memory.claimNotes, pinned, note); }
 					}
-				}
+				} else if (found.takesNext && workspace && await notOurs(ref)) return discardNote();
 				if (!adopts) return;
 				// What the claim needs is `savedClaimNext`'s (asked as `step`; the hook loops ask as `hook`): a planned ticket's or the configured parent's claim brings its expiry back and recovers an expired one (no attention start follows);
 				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.

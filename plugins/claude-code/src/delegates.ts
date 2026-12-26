@@ -163,6 +163,8 @@ async function spawnHook($: EngineInterface, e: Spawn, next: Next<"agent.spawn">
 	}
 }
 
+// The turn each subagent started last, by agent id, until that turn's own end: an end whose turn is not it comes while the agent works again.
+const latestTurn = new Map<string, string>();
 type TurnEnd = Parameters<Hook<"turn.complete">>[1];
 type Spawn = Parameters<Hook<"agent.spawn">>[1];
 
@@ -321,16 +323,25 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// The failure text of this turn is read once, whether or not the lead tracks the agent.
 		const why = runtime()?.failures.get(e.agentId);
 		runtime()?.failures.delete(e.agentId);
+		// Another plugin's slow `turn.complete` hook holds this one back, past the next turn's start. Read after the last wait before the exit.
+		const latest = latestTurn.get(e.agentId), goesOn = latest !== undefined && latest !== e.turnId;
+		if (!goesOn) latestTurn.delete(e.agentId);
 		if (!found?.record) return;
 		const { rt, record } = found;
 		const outcome: DelegateOutcome = e.isAborted || e.reason === "aborted" ? "aborted" : e.reason === "answer" ? "completed" : "failed";
 		const answer = e.answer.trim();
+		const teammate = rt.core.delegates.agent(record)?.isTeammate;
+		// Nothing is handed back from under a running turn: the answer is kept for that turn's end. A teammate's completed turn hands nothing back.
+		if (goesOn && !(teammate && outcome === "completed")) {
+			if (answer) await waitFor($, rt, reported(rt, record, answer), EVENT_MS);
+			return;
+		}
 		// A failed turn with no answer has no report of its own: the core words one from its reason when the delegate ran a tool, and tells the lead instead when it ran none.
 		const reason = outcome === "failed" && !answer ? why ?? e.reason : undefined;
 		const report = answer || (outcome === "completed" || outcome === "failed" ? "" : `Failed: ${e.reason}`);
 		// A subagent whose loop holds it for background work is no exit (a teammate's rule, which always idles): its next turn takes the issue up again, so the report is posted and the issue kept.
 		// Whether it is held is read after the engine finalized the turn.
-		if (outcome !== "completed" || rt.core.delegates.agent(record)?.isTeammate) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
+		if (outcome !== "completed" || teammate) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
 		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, waiting: true }), EVENT_MS);
 		else {
 			const told = report ? reported(rt, record, report) : undefined;
@@ -344,7 +355,10 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 }
 
 // A teammate woken by a message takes its handed-back issue up again.
-export async function delegateWoken($: EngineInterface, agentId: string) {
+export async function delegateWoken($: EngineInterface, agentId: string, turnId: string | undefined) {
+	// A start that names no turn leaves none to compare with: the earlier turn's end is decided.
+	if (turnId) latestTurn.set(agentId, turnId);
+	else latestTurn.delete(agentId);
 	try {
 		// The turn that ended was no exit after all: a wait the engine had not shown yet.
 		runtime()?.deciding.get(agentId)?.cancel();

@@ -609,6 +609,58 @@ test("next --claim in a project with a space in its name binds before its name w
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });
 
+test("next --claim in a project the shell expands binds the issue by its bare id", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Next in a project variable");
+  await claim(ref);
+  await claimResult(a, `kata next --claim --ttl 1h --project "$P" --agent`, 0, nextLine(ref, true));
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+// A lead whose plan has an open step under an issue it claimed.
+async function openPlan() {
+  const a = lead(); await a.view();
+  const parent = await ticketRef("Open plan parent");
+  await claim(parent);
+  await claimResult(a, `kata claim ${parent}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
+  return a;
+}
+
+test("a copied next --claim answer for an issue nobody owns is not told as kept over an open plan", async () => {
+  const a = await openPlan();
+  const ref = await ticketRef("Nobody's, over a plan");
+  await claimResult(a, "cat old.log; kata next --claim --ttl 1h --json > new.log", 0, await nextJson(ref));
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect((await a.view()).text).not.toContain(`${ref} is not the plan parent`);
+});
+
+test("a held next --claim before a failing command replaces a note whose adoption was refused", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Refused, then taken by next");
+  await kata(["assign", ref, "other-actor", "--json"]);
+  await claimResult(a, `kata claim ${ref}`);
+  await kata(["unassign", ref, "--json"]);
+  await claim(ref);
+  await claimResult(a, "kata next --claim --ttl 1h --json && ./later", 2, await nextJson(ref));
+  await a.scout("retaken-scout", "One folder.");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
+for (const order of ["before", "after"] as const) test(`a piped next --claim ${order} a proven claim of the same issue leaves the claim told as kept`, async () => {
+  const a = await openPlan();
+  const ref = await ticketRef(`Claimed and taken by next, ${order}`);
+  await claim(ref);
+  if (order === "before") await claimResult(a, `kata next --claim --ttl 1h --agent | tee n; kata claim ${ref} --agent`, 0, `${nextLine(ref, true)}OK claim ${ref.split("#")[1]} changed=false\n`);
+  else {
+    await claimResult(a, `kata claim ${ref} --json`, 0, `${JSON.stringify({ issue: { qualified_id: ref }, changed: true })}\n`);
+    await claimResult(a, "kata next --claim --ttl 1h --json | tee n", 0, await nextJson(ref));
+  }
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain(`claimed ${ref}`);
+});
+
 for (const form of ["--agent", "--json"]) test.skipIf(!testKataMeets("0.29.0"))(`what Kata's own next --claim prints is read as its claim (${form})`, async () => {
   const a = lead(); await a.view();
   const project = `next-real-${unique()}`;

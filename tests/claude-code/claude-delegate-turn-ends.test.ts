@@ -22,6 +22,30 @@ test("a subagent whose next turn starts inside the settle window never ended: no
 	expect(await reportsOn(ref)).toHaveLength(0);
 });
 
+test("a turn end that another plugin's hook holds past the next turn's start hands nothing back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-slow-hook");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-slow-hook", "Read");
+	const hook = Promise.withResolvers<void>();
+	const ending = h.fire("turn.complete", { answer: "Started the build.", durationMs: 1, isAborted: false, turnId: "turn-held", reason: "answer", agentId: "agent-slow-hook" }, async () => {
+		await hook.promise;
+		return { text: "" };
+	});
+	await h.turnStart("agent-slow-hook");
+	hook.resolve();
+	await ending;
+	await h.settled();
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect(await reportsOn(ref)).toHaveLength(0);
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-slow-hook", "Build passed.");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports.indexOf("Started the build.")).toBeGreaterThanOrEqual(0);
+	expect(reports.indexOf("Build passed.")).toBeGreaterThan(reports.indexOf("Started the build."));
+});
+
 test("an exit that arrives while an idle settle is posting is queued behind it and settles with its own report", async () => {
 	let gateRef = "";
 	const gate = holdNext(argv => argv.includes("show") && argv.includes(gateRef));

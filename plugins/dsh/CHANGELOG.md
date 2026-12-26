@@ -30,6 +30,11 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - The line about a plan parent nobody owns names the `kata claim` that makes it yours.
 - A `bash` call on this machine is judged in the folder it runs in: its `workdir`, or the folder dsh moved the session to. This holds for a commit, a `kata claim`, a subagent's Kata command, and a test run: a close that cites one with another folder (`cd <folder> && …`) is told so. Under a parent the plugin made, a call whose `workdir` is in another Kata project's folder now brings the line that says so, once per project.
 - The refusal of Kata refs in files and commit messages also covers the folder dsh moved the session to.
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
 
 ## [0.8.0] - 2026-12-24
 

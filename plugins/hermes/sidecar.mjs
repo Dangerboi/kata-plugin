@@ -4318,6 +4318,8 @@ function kataShell({ basename, executable, vars, names }) {
     const calls = commands(command, cwd).map((invocation) => {
       const parsed = shellOptions(invocation.words), [verb, first, second, third, fourth] = parsed.args;
       const takesNext = claimsNext(parsed), kind = takesNext ? "claim" : verb;
+      const projectWord = takesNext ? parsed.options.get("--project")?.at(-1) : undefined;
+      const unknownProject = !!projectWord && expands(command.slice(projectWord.start, projectWord.end));
       const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
       const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" : third === "work.attention_msg" ? "message" : undefined : undefined;
       const written = first === "unset" ? "" : fourth;
@@ -4325,7 +4327,7 @@ function kataShell({ basename, executable, vars, names }) {
         ...key && second && written !== undefined ? { flagged: { ref: second, key, value: written } } : {},
         kind,
         refs: callRefs(invocation.words, names?.()),
-        project: parsed.value("--project"),
+        project: unknownProject ? undefined : parsed.value("--project"),
         proven: invocation.proven,
         as: parsed.options.has("--as"),
         ...kind === "init" || kind === "projects" && (first === "create" || first === "rename" || first === "merge") ? { projects: true } : {},
@@ -8617,7 +8619,20 @@ ${newer}` : cut(r.held);
     if (r.state === "assigned")
       r.followUp = true;
   };
-  const idleTeammate = (r) => idles(r) && r.state === "assigned" && r.exited === "completed";
+  const idleTurn = (r) => idles(r) && r.exited === "completed";
+  const idleTeammate = (r) => idleTurn(r) && r.state === "assigned";
+  function dropExit(job, r, run) {
+    const queued = r.queuedExit;
+    const ended = !idleTurn(queued ? { isTeammate: r.isTeammate, waiting: queued.waiting, exited: queued.outcome } : r);
+    clearExit(r);
+    if (ended) {
+      r.followRun = run;
+      if (r.state === "assigned")
+        r.followUp = true;
+    }
+    save(job, r);
+    return ended && (r.toolRun ?? -1) >= run;
+  }
   async function takeBackExit(job, r, run) {
     if (!r.exited || exitIsOf(r, run))
       return;
@@ -8625,10 +8640,8 @@ ${newer}` : cut(r.held);
       try {
         while (r.exited && idleTeammate(r) && await settleOne(job, r))
           ;
-        if (r.exited && !exitIsOf(r, run)) {
-          clearExit(r);
-          save(job, r);
-        }
+        if (r.exited && !exitIsOf(r, run) && dropExit(job, r, run))
+          await unmark(job, r, run);
       } catch (error) {
         env.debug(error);
         if (exitIsOf(r, run))
@@ -8637,15 +8650,14 @@ ${newer}` : cut(r.held);
 
 `) || undefined;
         r.report = undefined;
-        clearExit(r);
-        save(job, r);
+        if (dropExit(job, r, run))
+          await unmark(job, r, run);
       }
       return;
     }
     keepReport(r);
-    clearExit(r);
-    r.followRun = run;
-    save(job, r);
+    if (dropExit(job, r, run))
+      await unmark(job, r, run);
   }
   async function wake(job, event, r, run = event.runNo ?? r.runNo ?? 0) {
     if (!FINAL.has(r.state))
@@ -8797,9 +8809,7 @@ ${newer}` : cut(r.held);
       case "nextUse":
         if (r?.exited && !exitIsOf(r, event.runNo ?? 0) && !FINAL.has(r.state) && !idleTeammate(r)) {
           keepReport(r);
-          clearExit(r);
-          r.followRun = event.runNo;
-          save(job, r);
+          dropExit(job, r, event.runNo ?? 0);
         }
         return r;
     }
@@ -8820,6 +8830,7 @@ ${newer}` : cut(r.held);
     }
     const firstTool = event.type === "ranTool" && !!known && isFirstTool(known, event.runNo ?? 0);
     const behind = !!known?.itemDue && assigning.has(known);
+    const exitedBefore = !!known?.exited;
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
       return env.serial((queued) => unmark(queued, r, event.runNo), job).catch(env.debug);
@@ -8831,8 +8842,10 @@ ${newer}` : cut(r.held);
       const queued = assigning.get(r);
       if (queued)
         return queued.then(() => undecided(r) ? deliver(event, job) : undefined);
-      if (r.state !== "started" && r.state !== "failed")
-        return Promise.resolve();
+      if (r.state !== "started" && r.state !== "failed") {
+        const run = event.runNo ?? 0;
+        return exitedBefore && !r.exited && (r.toolRun ?? -1) >= run ? env.serial((queued) => unmark(queued, r, run), job).catch(env.debug) : Promise.resolve();
+      }
     }
     const work = env.serial(async (queued) => {
       if (event.type === "exited")
@@ -18101,6 +18114,11 @@ ${planText}` : planText;
     const answers = nextAnswers(text, quoted), ref = answers.length === 1 ? answers[0].ref : undefined;
     return ref ? calls.map((call) => call.takesNext ? { ...call, target: ref } : call) : calls;
   }
+  const noteClaim = (notes, key, note) => {
+    const older = notes.get(key);
+    if (note.proven || !older?.proven || older.outcome === "refused")
+      notes.set(key, note);
+  };
   function readClaimWords(calls, text, quoted, ctx) {
     const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
     const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as && !call.takesNext);
@@ -18192,8 +18210,11 @@ ${planText}` : planText;
           await hintedClaimVerdict(ref, folder, event.deadline, refused);
           continue;
         }
-        if (viaShell && (held || exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text)) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
+        const older = mem.claimNotes.get(ref);
+        if (viaShell && (held || exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text)) && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref)) && (!older || held && older.outcome === "refused")) {
+          mem.claimNotes.delete(ref);
           mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+        }
       }
       return;
     }
@@ -18268,7 +18289,7 @@ ${planText}` : planText;
       const key = pinning ? `${workspace}\x00${ref}` : ref;
       const note = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
       if (note)
-        mem.claimNotes.set(key, note);
+        noteClaim(mem.claimNotes, key, note);
       const ttl = claiming && isRef && !!found.ttl;
       if (ttl)
         mem.ttlClaims.add(ref);
@@ -18285,7 +18306,7 @@ ${planText}` : planText;
       else if (pinning)
         touched.claimed.add(placeholder);
       const adopts = !!workspace && found.proven && isRef;
-      if (!pinning && !adopts)
+      if (!pinning && !adopts && !(found.takesNext && note && workspace))
         continue;
       const queuedFor = currentId, memory = mem;
       const step = serial((job) => stepOf(job).finally(() => {
@@ -18299,6 +18320,21 @@ ${planText}` : planText;
         const mayMove = claiming && main(ctx) && hasPlanned() && !configuredRef() && !state.plan.local;
         if (pinning && mayMove && state.plan.parent)
           showParent(job, state.plan.parent, state.plan.workspace).catch(debug);
+        const word = note?.word;
+        const notOurs = (issueRef) => kata.show(job, issueRef, workspace).then(async ({ issue }) => issue.owner !== await actor(job, workspace, issueRef), (error) => {
+          debug(error);
+          const down = outageOf(error);
+          if (down && note && found.takesNext)
+            note.outage = true;
+          return !!found.takesNext && !down;
+        });
+        const discardNote = () => {
+          if (memory.claimNotes.get(key) === note)
+            memory.claimNotes.delete(key);
+          touched.claimed.delete(placeholder);
+          if (word !== undefined)
+            tellUnread(word, ctx);
+        };
         if (pinning) {
           let pinError;
           const pinned = await kata.pin(job, ref, workspace).catch((error) => {
@@ -18312,18 +18348,8 @@ ${planText}` : planText;
             delete note.qualifying;
           if (!savedHinted)
             memory.unqualified.delete(key);
-          const word = note?.word;
-          if ((word !== undefined || found.takesNext) && (pinned ? await kata.show(job, pinned, workspace).then(async ({ issue }) => issue.owner !== await actor(job, workspace, pinned), (error) => {
-            debug(error);
-            return false;
-          }) : !outageOf(pinError))) {
-            if (memory.claimNotes.get(key) === note)
-              memory.claimNotes.delete(key);
-            touched.claimed.delete(placeholder);
-            if (word !== undefined)
-              tellUnread(word, ctx);
-            return;
-          }
+          if ((word !== undefined || found.takesNext) && (pinned ? await notOurs(pinned) : !outageOf(pinError)))
+            return discardNote();
           if (!pinned) {
             if (adopts && note) {
               if (outageOf(pinError))
@@ -18342,10 +18368,11 @@ ${planText}` : planText;
             memory.claimNotes.delete(key);
             if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) {
               note.ref = pinned;
-              memory.claimNotes.set(pinned, note);
+              noteClaim(memory.claimNotes, pinned, note);
             }
           }
-        }
+        } else if (found.takesNext && workspace && await notOurs(ref))
+          return discardNote();
         if (!adopts)
           return;
         let moves = false, kept;

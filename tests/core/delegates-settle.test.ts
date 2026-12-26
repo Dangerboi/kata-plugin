@@ -1165,6 +1165,56 @@ test("a finished record that starts over keeps the line the lead was not told", 
   expect(await todoText(a, "Lead step")).toContain("wanderer");
 });
 
+// A follow-up whose first tool use met an outage: the question its earlier run asked is still up.
+async function missedClear(slug: string) {
+  const resumed = await askedAndResumed(slug);
+  fault.unreachable = () => true;
+  await resumed.a.delegates.apply({ type: "ranTool", id: resumed.name });
+  return resumed;
+}
+
+for (const via of ["wake", "next use"] as const) test(`a tool run before the ${via} takes the earlier exit back still leaves the earlier question to be taken off`, async () => {
+  const { a, name, metadata } = await missedClear(`early-tool-${via.replace(" ", "-")}`);
+  await a.delegates.exit(name, { outcome: "completed" });
+  fault.unreachable = undefined;
+  const run = a.delegates.begins(name);
+  await a.delegates.used(name);
+  if (via === "wake") await a.delegates.woken(name, undefined, run);
+  else await a.delegates.retryAssignment(name, { wake: false });
+  expect((await metadata())["work.attention"]).toBe("ok");
+});
+
+test("a real end queued behind an idle turn's exit that never settled leaves the next turn a follow-up", async () => {
+  const { a, name, metadata } = await missedClear("dropped-end");
+  await a.delegates.exit(name, { outcome: "completed", waiting: true });
+  await a.delegates.exit(name, { outcome: "completed" });
+  await a.delegates.woken(name);
+  fault.unreachable = undefined;
+  await a.delegates.used(name);
+  expect((await metadata())["work.attention"]).toBe("ok");
+});
+
+test("a question an idle agent asked stays when its next turn works, though its follow-up was not assigned", async () => {
+  const text = "Build the unassigned-asker widget", name = "unassigned-asker";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await worked(a, name, text, "First pass.");
+  fault.failing = args => args[0] === "show" && args[1] === ref;
+  await a.delegates.apply(a.started(name, text));
+  fault.failing = undefined;
+  await a.delegates.apply({ type: "ranTool", id: name });
+  for (const [key, field, value] of [[META.attention, "attention", "needs-human"], [META.attentionMsg, "message", "Which API do I keep?"]] as const) {
+    a.delegates.noteFlagSet(undefined, name, { ref, key: field, value });
+    await kata(["meta", "set", ref, key, value, "--json"]);
+  }
+  fault.unreachable = () => true;
+  await a.delegates.exit(name, { outcome: "completed", waiting: true });
+  fault.unreachable = undefined;
+  await a.delegates.woken(name);
+  await a.delegates.used(name);
+  expect((await show(ref)).issue.metadata).toMatchObject(asked);
+});
+
 test("a question a person set while the subagent ran stays through its follow-up", async () => {
   const text = "Build the questioned widget";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);

@@ -18,6 +18,16 @@
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
+### Fixed
+
+#### Plans
+
+- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
