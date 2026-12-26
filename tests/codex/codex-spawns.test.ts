@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { rolloutLine } from "./codex-fixtures";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { codexReal, E, hook, planFixture, contextOf, freeSpawnLead } from "./codex-host";
 
@@ -122,6 +122,22 @@ test("a saved spawn reservation refuses a list that closes its item, and a list 
     expect(f.run(E.planPre(list("in_progress"))).stdout).toBe("");
     const before = f.log().length;
     expect(f.run(E.planPost(list("in_progress"))).status).toBe(0);
+    expect(f.log().slice(before).filter(line => /^(claim|meta set|meta unset) demo#ab12\b/.test(line))).toEqual([]);
+  } finally { f.close(); }
+});
+
+test("a cut-off list is replayed against the saved reservation", { timeout: 60000 }, () => {
+  const f = planFixture("reserved-replay");
+  try {
+    const list = (status: string) => ({ tool_input: { plan: [{ step: "Count the files", status }, { step: "Write the docs", status: "pending" }] } });
+    expect(f.run(E.planPost(list("pending"))).status).toBe(0);
+    f.spawn("c1", "demo_ab12");
+    // The hook that starts the item is cut before it mirrors anything.
+    writeFileSync(path.join(f.root, "slow-show"), "");
+    hook(f.root, { ...f.env, KATA_CODEX_HOOK_BUDGET_MS: "3000" }, { ...E.planPost(list("in_progress")), session_id: "reserved-replay", cwd: f.root });
+    rmSync(path.join(f.root, "slow-show"));
+    const before = f.log().length;
+    expect(f.run(E.prompt({ prompt: "Continue" })).status).toBe(0);
     expect(f.log().slice(before).filter(line => /^(claim|meta set|meta unset) demo#ab12\b/.test(line))).toEqual([]);
   } finally { f.close(); }
 });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { KEYS } from "./claude-fixture";
+import { KEYS, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdNext, MESSAGE } from "../support/kata-fixture";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -44,6 +44,49 @@ test("a turn end that another plugin's hook holds past the next turn's start han
 	const reports = (await reportsOn(ref)).join("\n");
 	expect(reports.indexOf("Started the build.")).toBeGreaterThanOrEqual(0);
 	expect(reports.indexOf("Build passed.")).toBeGreaterThan(reports.indexOf("Started the build."));
+});
+
+// A turn's end held by another plugin's hook: `release` lets it through.
+function heldEnd(h: ClaudeHost, agentId: string, end: { answer: string; isAborted: boolean; reason: string }) {
+	const hook = Promise.withResolvers<void>();
+	const ending = h.fire("turn.complete", { durationMs: 1, turnId: `held-${agentId}`, agentId, ...end }, async () => {
+		await hook.promise;
+		return { text: "" };
+	});
+	return () => { hook.resolve(); return ending; };
+}
+
+test("a turn end held back leaves the next turn's failure text to that turn's end", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-failure");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-failure", "Read");
+	const release = heldEnd(h, "agent-held-failure", { answer: "Started the build.", isAborted: false, reason: "answer" });
+	await h.turnStart("agent-held-failure");
+	await h.fire("classic.StopFailure", { agent_id: "agent-held-failure", error: "server_error", last_assistant_message: "API Error: the server is overloaded" });
+	await release();
+	await h.agentTurn("agent-held-failure", "", { reason: "error" });
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Started the build.");
+	expect(reports.indexOf("Failed: API Error: the server is overloaded")).toBeGreaterThan(reports.indexOf("Started the build."));
+});
+
+test("a turn end held past the whole next turn hands nothing back and reports nothing", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-past");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-past", "Read");
+	const release = heldEnd(h, "agent-held-past", { answer: "Started the build.", isAborted: true, reason: "aborted" });
+	await h.turnStart("agent-held-past");
+	h.agents[0]!.status = "waiting";
+	await h.agentTurn("agent-held-past", "Waiting on the suite.");
+	await release();
+	await h.idle();
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Waiting on the suite.");
+	expect(reports).not.toContain("Started the build.");
 });
 
 test("an exit that arrives while an idle settle is posting is queued behind it and settles with its own report", async () => {

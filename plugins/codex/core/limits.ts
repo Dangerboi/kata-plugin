@@ -38,6 +38,8 @@ export const LIMITS = {
 	shutdownMs: 10_000,
 	// OpenCode puts no limit of its own on a plugin's cleanup.
 	cleanupMs: 15_000,
+	// After a retry of owed attention starts that met a failure, no further one this soon: one todo call or batch runs the retry path several times.
+	attentionRetryMs: 30_000,
 	// The held Kata step of a bind retries after a hub outage no sooner than this, doubling at each failure up to the cap.
 	hubRetryMs: 15_000,
 	hubRetryMaxMs: 300_000,

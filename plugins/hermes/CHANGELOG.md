@@ -27,11 +27,11 @@
 
 #### Delegates
 
-- While a subagent is being started on an item, a `todo_list` write that completes or cancels it is refused. Before, it closed the item under the starting subagent.
+- While a subagent is being started on an item, a `todo_list` write that completes or cancels it is refused; before, a cancel closed it and a ticket item's completion went through. A write that starts it writes nothing to it; a later one does if no subagent started.
 
 #### Inbox and attention
 
-- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. It is given up only after Kata has answered three times without taking the start.
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
 
 ## [0.7.0] - 2026-12-24
 

@@ -1,5 +1,5 @@
 import type { AgentHook } from "./agent-hook";
-import { OwnershipRefused } from "./issue-guard";
+import { HoldRefused, OwnershipRefused } from "./issue-guard";
 import { locateDaemon, outageOf, type Job, type Kata } from "./kata-cli";
 import { kataWait, LIMITS } from "./limits";
 import { ownedBy, META, SESSION_ENDED, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
@@ -22,6 +22,7 @@ interface AttentionDeps {
 	platform: Pick<Platform, "pid" | "env">;
 	// Kata's own `KATA_HTTP_TIMEOUT`, when set: the one reading every Kata call of the core waits by.
 	httpTimeout(): string | undefined;
+	now(): number;
 	kata: Kata;
 	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
@@ -37,11 +38,15 @@ interface AttentionDeps {
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
+// Which issues' flags an owed start leaves alone.
+type Leaves = (issue: KataIssue) => boolean;
 // Refs whose start failed on an outage or a timeout, with the retries Kata answered but did not take.
-type Owed = Map<string, { cwd: string; tries: number }>;
+type Owed = Map<string, { cwd: string; tries: number; leaves: Leaves }>;
+// One retry of one owed ref: what `failedStart` found.
+type Attempt = { leaves: Leaves; failed?: boolean; outage?: boolean };
 // `entering`: its own starts are not known to be all made; an instance that is handed it like that makes them. `sent`: the start calls of each ref, which its ends wait for.
-// `closed`: its host shut it down without a hand-over, so it publishes no host marker any more.
-type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; owed: Owed; sent: Map<string, Promise<unknown>>; starting: Map<string, number>; kept?: boolean; entering?: boolean; closed?: boolean };
+// `closed`: its host shut it down without a hand-over, so it publishes no host marker any more and retries nothing. `retryAfter`: no retry before then.
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; owed: Owed; sent: Map<string, Promise<unknown>>; starting: Map<string, number>; kept?: boolean; entering?: boolean; closed?: boolean; retryAfter?: number };
 // A session's attention as one instance of the plugin hands it to the next in the same process.
 export type KeptAttention = Session;
 
@@ -59,7 +64,7 @@ const RETRIES = 3;
 
 // Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
 const flagged = (issue: KataIssue) => issue.metadata?.[META.attention] === "stuck" || (issue.metadata?.[META.attention] === "needs-human" && !sweepMarked(issue));
-// A retry also restarts what an ended session flagged: that flag may be newer than the start it owes.
+// A retry also restarts what an ended session flagged: that flag may be newer than the start it owes. A restored parent's is older, so its retry keeps the first start's rule.
 const flaggedForRetry = (issue: KataIssue) => flagged(issue) && !(issue.metadata?.[META.attention] === "needs-human" && issue.metadata[META.attentionMsg] === SESSION_ENDED);
 
 export function createAttention(deps: AttentionDeps) {
@@ -75,6 +80,8 @@ export function createAttention(deps: AttentionDeps) {
 	let stopped = false;
 	// The host is shutting down without a hand-over and `release` has not run yet: a session a queued bind makes meanwhile is closed from the start.
 	let closing = false;
+	// `enter` is starting the parent the session restores.
+	let restoring = false;
 	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
@@ -90,22 +97,25 @@ export function createAttention(deps: AttentionDeps) {
 	const stillOwned = async (job: Job, ref: string, cwd: string, guard: OwnerGuard) => {
 		try { return ownedBy((await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) })).issue, guard); } catch (err) { deps.log(err); return false; }
 	};
-	// The next instance's end must not overtake a start this one still has in flight; the start's own timeout bounds the wait.
-	const hook = async (job: Job, { sent }: Session, mode: "start" | "end", sessionId: string, ref: string, cwd: string, named: string) => {
-		if (mode === "end") await sent.get(ref);
+	// Start calls are kept: an end waits for those of its ref (`sent`), each bounded by its own timeout.
+	const hook = (job: Job, { sent }: Session, mode: "start" | "end", sessionId: string, ref: string, cwd: string, named: string) => {
 		const call = kata.run(job, args(mode, sessionId, ref, named), cwd, { timeout: wait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs), env: env() });
 		if (mode === "start") sent.set(ref, Promise.allSettled([sent.get(ref), call]));
 		return call;
 	};
-	const owe = ({ owed }: Session, ref: string, cwd: string) => { if (!owed.has(ref)) owed.set(ref, { cwd, tries: 0 }); };
-	// `read`: Kata answered the ownership read, so what failed is the start.
-	const failedStart = (session: Session, ref: string, cwd: string, err: unknown, read: boolean) => {
+	const owe = ({ owed }: Session, ref: string, cwd: string, leaves: Leaves) => { if (!owed.has(ref)) owed.set(ref, { cwd, tries: 0, leaves }); };
+	// `unstarted`: Kata answered the ownership read and the start has not landed, so what failed is the start.
+	const failedStart = (session: Session, ref: string, cwd: string, err: unknown, unstarted: boolean, leaves: Leaves, attempt?: Attempt) => {
 		deps.log(err);
+		// A subagent or another of the actor's sessions holds it: the claim is still the actor's, so the start stays owed.
+		if (err instanceof HoldRefused) return;
 		if (err instanceof OwnershipRefused) return void session.owed.delete(ref);
+		const outage = outageOf(err);
+		if (attempt) { attempt.failed = true; attempt.outage = outage; }
 		const debt = session.owed.get(ref);
-		if (!debt) { if (outageOf(err)) owe(session, ref, cwd); return; }
-		// An outage met by the read says nothing of the start: the debt lasts as long as the outage.
-		if ((!read && outageOf(err)) || ++debt.tries < RETRIES) return;
+		if (!debt) { if (outage) owe(session, ref, cwd, leaves); return; }
+		// Only a retry counts, and an outage met by the read or after the start landed says nothing of the start: the debt lasts as long as the outage.
+		if (!attempt || (!unstarted && outage) || ++debt.tries < RETRIES) return;
 		session.owed.delete(ref);
 		deps.log(new Error(`the start of ${ref} is given up after ${RETRIES} retries`));
 	};
@@ -119,34 +129,43 @@ export function createAttention(deps: AttentionDeps) {
 	};
 
 	// A start with a host ref publishes the marker omp's bash tool passes on.
-	async function run(job: Job, mode: "start" | "end", session: Session, leaves?: (issue: KataIssue) => boolean, known?: KataIssue) {
+	async function run(job: Job, mode: "start" | "end", session: Session, attempt?: Attempt, known?: KataIssue) {
 		const ref = session.ref;
 		if (!ref || !session.harness || session.hookOwnsRef) {
 			// It may carry the marker of the session it took over.
 			if (mode === "end") withdrawMarker(session);
 			return;
 		}
-		let read = false;
+		let unstarted = false;
+		// A shutdown meanwhile must not send this ref's end ahead of its start.
+		if (mode === "start") starting(session, ref, 1);
 		try {
+			// The owner is read once the start in flight has landed, however long that takes.
+			if (mode === "end") await session.sent.get(ref);
 			// The native hook guards revisions, not the actor or teammate.
 			const issue = await deps.owned(job, ref, session.cwd, known && { known });
-			read = true;
+			unstarted = true;
 			session.guard = ownGuard(ref, session.cwd, issue);
-			if (leaves?.(issue)) { session.owed.delete(ref); return; }
-			if (mode === "start" && stopped) return;
+			if (attempt?.leaves(issue)) { session.owed.delete(ref); return; }
+			// A retry sends nothing once the shutdown began: nothing might be left to end it.
+			if (mode === "start" && (stopped || (attempt && session.closed))) return;
 			await hook(job, session, mode, session.id, ref, session.cwd, session.harness);
-			if (mode === "start" && session.hostRef && platform.pid > 0) {
+			unstarted = false;
+			const marks = mode === "start" && !!session.hostRef && platform.pid > 0;
+			if (marks) {
 				const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
 				if (daemon && !stopped && !session.closed) {
-					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
+					const identity = JSON.stringify({ ref: session.hostRef!.trim(), daemon, cwd: session.hostCwd });
 					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
 				}
 			}
-			if (mode === "start") session.owed.delete(ref);
+			// A marker the last hand-over cut off leaves the start owed, for the next instance to publish it.
+			if (marks && stopped) owe(session, ref, session.cwd, attempt?.leaves ?? flaggedForRetry);
+			else if (mode === "start") session.owed.delete(ref);
 		} catch (err) {
-			if (mode === "start") failedStart(session, ref, session.cwd, err, read); else deps.log(err);
+			if (mode === "start") failedStart(session, ref, session.cwd, err, unstarted, attempt?.leaves ?? flaggedForRetry, attempt); else deps.log(err);
 		} finally {
-			if (mode === "end") withdrawMarker(session);
+			if (mode === "start") starting(session, ref, -1); else withdrawMarker(session);
 		}
 	}
 
@@ -154,6 +173,7 @@ export function createAttention(deps: AttentionDeps) {
 	async function endAttended(job: Job, session: Session) {
 		await Promise.all([...session.attended].map(async ([ref, entry]) => {
 			const { cwd, sessions } = entry;
+			await session.sent.get(ref);
 			if (!(await stillOwned(job, ref, cwd, claimedGuard(session, entry)))) return;
 			await Promise.all([...sessions].map(id => hook(job, session, "end", id, ref, cwd, entry.harness).catch(deps.log)));
 		}));
@@ -173,15 +193,17 @@ export function createAttention(deps: AttentionDeps) {
 		if (!ownStarting) withdrawMarker(session);
 	}
 
-	async function attend(job: Job, session: Session, parent: string, cwd: string, leaves: (issue: KataIssue) => boolean, known?: KataIssue): Promise<ParentStart> {
+	// `leaves` judges this attempt; `later`, the retries of a start it leaves owed.
+	async function attend(job: Job, session: Session, parent: string, cwd: string, leaves: Leaves, later: Leaves, attempt?: Attempt, known?: KataIssue): Promise<ParentStart> {
 		starting(session, parent, 1);
-		let read = false;
+		let unstarted = false;
 		try {
 			const issue = await deps.owned(job, parent, cwd, known && { known });
-			read = true;
+			unstarted = true;
 			if (leaves(issue)) { session.owed.delete(parent); return "skipped"; }
 			// Owed to the instance that goes on with the session.
-			if (stopped) { owe(session, parent, cwd); return "skipped"; }
+			if (stopped) { owe(session, parent, cwd, later); return "skipped"; }
+			if (attempt && session.closed) return "skipped";
 			// Recorded first: a start that times out after Kata wrote ok must still be ended.
 			const guard = ownedOf(parent, cwd, issue, session.id);
 			const held = session.attended.get(parent) ?? { cwd, sessions: new Set<string>(), guard, harness: session.harness! };
@@ -191,10 +213,11 @@ export function createAttention(deps: AttentionDeps) {
 			session.owed.delete(parent);
 			return "started";
 		} catch (err) {
-			failedStart(session, parent, cwd, err, read);
+			failedStart(session, parent, cwd, err, unstarted, later, attempt);
 			return "failed";
 		} finally { starting(session, parent, -1); }
 	}
+	const due = (session: Session) => !stopped && !session.closed && !!session.owed.size && deps.now() >= (session.retryAfter ?? 0);
 
 	return {
 		get enabled() { return !!harness; },
@@ -236,7 +259,9 @@ export function createAttention(deps: AttentionDeps) {
 			}
 			// A restored parent starts under the new attention session before the previous end runs: Kata keeps the newest attention session, so that end then does nothing to it.
 			// When the start may not have applied, the parent is carried with every attention session that may hold it.
+			restoring = true;
 			const failed = (await startParent()) === "failed";
+			restoring = false;
 			if (previous && failed && next.parent && previous.attended.has(next.parent)) {
 				const carried = previous.attended.get(next.parent)!;
 				const held = session.attended.get(next.parent);
@@ -252,28 +277,35 @@ export function createAttention(deps: AttentionDeps) {
 		// are skipped; `kata meta set <ref> work.attention ok` clears the flag and starts attention. A repeat start with the same attention session changes nothing.
 		async startParent(job: Job, parent: string, cwd: string): Promise<ParentStart> {
 			const session = current;
-			return session?.harness ? attend(job, session, parent, cwd, flagged) : "skipped";
+			return session?.harness ? attend(job, session, parent, cwd, flagged, restoring ? flagged : flaggedForRetry) : "skipped";
 		},
 
-		// Whether a `retry` has anything to do.
-		get owed() { return !stopped && !!current?.owed.size; },
+		// A start the caller could not get as far as trying, as Kata stopped answering; `retry` checks who owns the ref before it sends one.
+		owe(parent: string, cwd: string) { if (current?.harness) owe(current, parent, cwd, flaggedForRetry); },
 
-		// Tries the starts that an outage lost again; the configured ref's goes with its host marker. Each begins with a short read, and the first that meets an outage ends the pass.
+		// Whether a `retry` has anything to do now.
+		get owed() { return !!current && due(current); },
+
+		// Tries the starts that an outage lost again; the configured ref's goes with its host marker. Each begins with a short read. The first that meets an outage or a timeout ends the pass,
+		// and a pass that met a failure is not followed by another for `LIMITS.attentionRetryMs`.
 		async retry(job: Job): Promise<void> {
 			const session = current;
-			if (!session?.harness) return;
-			for (const [ref, { cwd }] of [...session.owed]) {
-				if (stopped) return;
-				let issue: KataIssue;
+			if (!session?.harness || !due(session)) return;
+			for (const [ref, { cwd, leaves }] of [...session.owed]) {
+				if (stopped || session.closed) return;
+				const configured = ref === session.ref;
+				// A fork may find Kata's own hook writing it now.
+				if (configured && session.hookOwnsRef) { session.owed.delete(ref); continue; }
+				const attempt: Attempt = { leaves };
 				try {
-					issue = (await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) })).issue;
+					const { issue } = await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) });
+					if (configured) await run(job, "start", session, attempt, issue);
+					else await attend(job, session, ref, cwd, leaves, leaves, attempt, issue);
 				} catch (err) {
-					failedStart(session, ref, cwd, err, false);
-					if (outageOf(err)) return;
-					continue;
+					failedStart(session, ref, cwd, err, false, leaves, attempt);
 				}
-				if (ref === session.ref && !session.hookOwnsRef) await run(job, "start", session, flaggedForRetry, issue);
-				else await attend(job, session, ref, cwd, flaggedForRetry, issue);
+				if (attempt.failed) session.retryAfter = deps.now() + LIMITS.attentionRetryMs;
+				if (attempt.outage) return;
 			}
 		},
 

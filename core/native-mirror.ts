@@ -632,6 +632,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// A bare claim the queue has not yet qualified stays until it has: its told mark is keyed by the qualified ref.
 			if (note.qualifying) continue;
 			const why = claimWhy(note);
+			// A `next --claim` whose issue Kata has not shown as this actor's stays, for `adoptClaimed` to check.
+			if (note.unchecked && why !== "outage") continue;
 			memory().claimNotes.delete(key);
 			if (note.failed || hintedRef(note.ref)) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
@@ -827,19 +829,26 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		return [refusal, ...renamed, ...twins.map(([from, title, ref]) => sameIssueLine(from, title, ref)), ...moved].filter(Boolean).join("\n") || undefined;
 	}
 
+	// The listed items a spawn has reserved and no subagent holds yet.
+	const reservedContents = () => new Set(listedTasks().filter(t => OPEN.has(t.status) && !delegatedTask(t) && delegates.reserves(t.ticket ?? t.ref)).map(t => t.content));
+
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
 	// `renames`: each one this pass settles (renamed, or skipped for good) leaves the array; what is left when the pass ends waits for the next.
 	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: NativeRename[]): Promise<MirrorFailure[]> {
 		const refusedAtStart = kata.refused();
 		const plainOpenRefs = () => new Set(state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status)).map(t => t.ref));
+		// Items a spawn had reserved when the steps were worked out: the pass writes nothing of them.
+		let waiting: ReadonlySet<string> = new Set();
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
 			const next = new Map<string, NativeStatus>(), phaseOf = new Map<string, string>();
 			for (const item of items) if (!next.has(item.content)) { next.set(item.content, item.status); phaseOf.set(item.content, item.phase); }
 			// A completion or drop of an item somebody else holds is not written, so it is not remembered: handed back, the item gets it.
 			const theirs = [...groupsOf(listedTasks())].flatMap(([content, group]) => representative(group).owner && (next.get(content) === "completed" || next.get(content) === "abandoned") ? [content] : []);
-			for (const content of [...failed, ...theirs]) {
+			// Nor is a start, pause or completion skipped for a spawn's reservation: if no subagent starts, the next pass writes it.
+			const reserved = [...waiting, ...reservedContents()].filter(content => next.has(content) && next.get(content) !== "abandoned");
+			for (const content of [...failed, ...theirs, ...reserved]) {
 				const old = state.native.prev.get(content), oldPhase = state.native.phase.get(content);
 				if (old === undefined) next.delete(content); else next.set(content, old);
 				if (oldPhase === undefined) phaseOf.delete(content); else phaseOf.set(content, oldPhase);
@@ -1015,6 +1024,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			else known.delete(content);
 		}
 		const isParent = (ticket: string) => !!state.plan.parent && sameRef(ticket, state.plan.parent);
+		waiting = reservedContents();
 		const steps = diffNativeList(listedTasks(), known, written.filter(item => !state.native.past.has(item.content)), leads, isParent, new Map(Object.entries(interrupted?.tried ?? {})), state.native.fresh, state.native.owed, content => readingOf(job, content));
 		// Creates Kata refused: left out of what was mirrored, so the next list asks again.
 		const unmade = new Set<string>();
@@ -1513,7 +1523,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (e.native) {
 				// A create Kata refused is left out of the comparison: the pass for the new list retries it, and a catch-up here would ask twice for one call.
 				// What somebody else holds is left out too: its completion or drop is not remembered (see `remember`), and would differ at every call.
-				const theirs = new Set(listedTasks().filter(t => t.owner).map(t => t.content));
+				const theirs = new Set([...listedTasks().filter(t => t.owner).map(t => t.content), ...reservedContents()]);
 				// So is a title whose issue no task of the plan stands for (moved, unread, or listed beside Kata's): its status is not remembered either.
 				const held = new Set(listedTasks().map(t => t.content));
 				const unwritten = (content: string) => mapped() && state.native.refs.has(content) && !held.has(content);

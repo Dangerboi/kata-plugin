@@ -1,3 +1,4 @@
+import type { Delegates } from "../../core/delegates";
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { EVIDENCE, MESSAGE } from "../support/kata-fixture";
@@ -208,6 +209,88 @@ test("a done of several items with one reserved is refused whole, and so is an i
   expect(replaced.failed).toBeTruthy();
   expect(replaced.notice).toContain(`init refused: A subagent is being started on ${second}.`);
   expect([await written(first), await written(second)]).toEqual(before);
+});
+
+test("a done with no task never closes another item than a reserved one the lead is on", async () => {
+  const a = lead();
+  const parent = await a.plan(["The lead's own", "Started beside it"]);
+  const done = () => call(a, "done", { message: MESSAGE, evidence: EVIDENCE });
+  const reserved = await childRef(parent, "The lead's own"), other = await childRef(parent, "Started beside it");
+  await reserve(a, "The lead's own");
+  expect((await done()).notice).toContain(being(reserved));
+  await ok(a, "start", { task: "Started beside it" });
+  const refused = await done();
+  expect(refused.failed).toBeTruthy();
+  expect(refused.notice).toContain("Several tasks are in progress");
+  expect((await issueOf(other)).status).toBe("open");
+});
+
+test("start of a reserved ticket item says its subagent starts it; block and drop are refused", async () => {
+  const ticket = await ticketRef("A ticket a spawn takes");
+  const a = lead();
+  const title = `${ticket}: build it`;
+  await a.plan(["Beside that ticket", title]);
+  await a.delegates.check([`Work ${ticket}`], "reserve-ticket-start", undefined);
+  const before = await written(ticket);
+  expect((await ok(a, "start", { task: title })).text).toContain("the subagent being started on it starts it");
+  for (const [op, params] of [["block", { reason: "waiting" }], ["drop", { message: "No longer needed." }]] as const)
+    expect((await call(a, op, { task: title, ...params })).notice, op).toContain(`being started on Kata ticket ${ticket}`);
+  expect(await written(ticket)).toEqual(before);
+});
+
+test("the view does not call an item another session holds reserved", async () => {
+  const { a, ref } = await working("Held, then reserved");
+  await reserve(a, "Held, then reserved");
+  await kata(["meta", "set", ref, "todo.session", "another-session", "--json"]);
+  const view = (await a.view()).view!;
+  expect("phases" in view && view.phases[0]!.tasks[0]).not.toHaveProperty("reserved");
+});
+
+// What the core asks of its delegates and the hosts' own interface leaves out.
+const innerOf = (a: ReturnType<typeof lead>) => a.delegates as unknown as Pick<Delegates, "reserves">;
+
+test("a takeover start answers from one reading of the reservation, also when the spawn ends during the takeover", async () => {
+  const { a, ref } = await working("Ends during a takeover");
+  await reserve(a, "Ends during a takeover");
+  await kata(["meta", "set", ref, "todo.session", "another-session", "--json"]);
+  await a.view();
+  const inner = innerOf(a), reserves = inner.reserves;
+  inner.reserves = held => {
+    const answer = reserves(held);
+    if (answer) a.delegates.release("reserve-Ends during a takeover");
+    return answer;
+  };
+  expect((await ok(a, "start", { task: "Ends during a takeover", takeover: true })).text).toContain("starts it");
+});
+
+test("a reservation whose check finished after its agent had ended is freed", async () => {
+  const a = lead();
+  const parent = await a.plan(["Aborted at once", "Lead step"]);
+  const ref = await childRef(parent, "Aborted at once");
+  const entered = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+  fault.holding = async args => { if (args[0] === "show") { entered.resolve(); await held.promise; } };
+  const checking = a.delegates.check(['Complete "Aborted at once"'], "aborted-call", undefined);
+  await entered.promise;
+  const starting = a.delegates.apply(a.started("aborted", 'Complete "Aborted at once"', { call: "aborted-call" }));
+  const exiting = a.delegates.apply({ type: "exited", id: "aborted", outcome: "aborted" });
+  fault.holding = undefined;
+  held.resolve();
+  await Promise.all([checking, starting, exiting]);
+  expect(innerOf(a).reserves(ref)).toBe(false);
+});
+
+test("an owed close waits out a reservation and is not given up for it", async () => {
+  const { a, ref } = await working("Owed close");
+  fault.throttled = args => args[0] === "close";
+  await call(a, "done", { task: "Owed close", message: MESSAGE, evidence: EVIDENCE });
+  fault.throttled = undefined;
+  await reserve(a, "Owed close");
+  const drainAt = async (minutes: number) => { fault.skew = minutes * 60_000; await a.core.session.settle(a.ctx); };
+  for (const minutes of [20, 40, 60]) await drainAt(minutes);
+  expect((await issueOf(ref)).status).toBe("open");
+  a.delegates.release("reserve-Owed close");
+  await drainAt(80);
+  expect((await issueOf(ref)).status).toBe("closed");
 });
 
 test("rm of a reserved ticket item is allowed, as for a delegated one", async () => {

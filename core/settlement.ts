@@ -56,6 +56,8 @@ interface SettlementDeps {
 	ticketDropped(job: Job, ticket: string, pending: PendingClose, reason: string, last?: boolean): Promise<void>;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
 	flag(job: Job, ref: string, cwd: string, error: unknown): Promise<void>;
+	// A spawn has reserved the item and its subagent has not started: an owed close waits, and the wait is no failed attempt.
+	reserved(task: Task): boolean;
 	debug(error: unknown): void;
 	// The session this core runs now.
 	session(): string | undefined;
@@ -220,7 +222,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		// Siblings share the throttle: after one refusal under a parent, its other children wait for the next drain.
 		const refusedParents = new Set<string>();
 		for (const [ref, pending] of retries) {
-			if (pending.at > clock() || (pending.parent && refusedParents.has(pending.parent))) continue;
+			if (pending.at > clock() || (pending.parent && refusedParents.has(pending.parent)) || deps.reserved(pending.task)) continue;
 			try {
 				const current: KataIssue = (await kata.show(job, ref, pending.cwd)).issue;
 				const edited = editedSince(current, pending.task.contentRevision);

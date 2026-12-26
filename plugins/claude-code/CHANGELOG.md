@@ -38,7 +38,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Inbox and attention
 
-- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. It is given up only after Kata has answered three times without taking the start.
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
 
 ## [3.13.0] - 2026-12-24
 

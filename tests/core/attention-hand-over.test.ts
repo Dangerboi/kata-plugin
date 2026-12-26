@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { createAttention, type KeptAttention } from "../../core/attention";
-import { OwnershipRefused } from "../../core/issue-guard";
+import { HoldRefused, OwnershipRefused } from "../../core/issue-guard";
 import { KataError, type Job, type Kata } from "../../core/kata-cli";
+import { LIMITS } from "../../core/limits";
 import { CLAIM_EXPIRED, SESSION_ENDED, type KataIssue } from "../../core/model";
 
 // Session attention across two instances of a plugin in one process (pi's /reload and /fork): which starts and ends each one sends, with every wait in the test's hands.
@@ -9,17 +10,19 @@ const JOB: Job = {};
 const issue = (ref: string) => ({ short_id: ref, title: ref, status: "open", owner: "builder", metadata: { "work.attention": "ok" } }) as unknown as KataIssue;
 
 /** One instance: the attention calls it sent as `<mode> <ref>` (a held start once it lands), and gates that hold its ownership reads and start calls. */
-function instance(env = new Map<string, string>(), sent: string[] = []) {
+function instance(env = new Map<string, string>(), sent: string[] = [], detached = false) {
   const logged: string[] = [];
+  let clock = 0, owner = "builder", unlocatable = false;
   let outage: Error | undefined, refusal: Error | undefined, hanging = false, reads = 0, metadata: Record<string, string> = { "work.attention": "ok" }, starts: { ref: string; reached(): void; open: Promise<void> } | undefined, onEnd: { ref: string; sent(): void } | undefined;
   let gate: Promise<void> | undefined, reached = () => {}, locating: { reached(): void; open: Promise<void> } | undefined;
   const kata = {
-    run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") { locating?.reached(); await locating?.open; return '{"address":"unix:///d"}'; } if (args[3] === "start" && hanging) throw new KataError("the start timed out", { exit: -1, killed: true }); if (args[3] === "start" && starts && args.at(-1) === starts.ref) { starts.reached(); await starts.open; } sent.push(`${args[3]} ${args.at(-1)}`); if (args[3] === "end" && onEnd && args.at(-1) === onEnd.ref) onEnd.sent(); return ""; },
+    run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") { locating?.reached(); await locating?.open; if (unlocatable) throw new KataError("the look-up timed out", { exit: -1, killed: true }); return '{"address":"unix:///d"}'; } if (args[3] === "start" && hanging) throw new KataError("the start timed out", { exit: -1, killed: true }); if (args[3] === "start" && starts && args.at(-1) === starts.ref) { starts.reached(); await starts.open; } sent.push(`${args[3]} ${args.at(-1)}`); if (args[3] === "end" && onEnd && args.at(-1) === onEnd.ref) onEnd.sent(); return ""; },
     argv: (args: string[]) => args,
     fresh: (job: Job) => job,
-    show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; return { issue: issue(ref) }; },
+    show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; return { issue: { ...issue(ref), owner } }; },
   } as unknown as Kata;
-  const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } } }, httpTimeout: () => undefined, kata,
+  const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } } }, httpTimeout: () => undefined, now: () => clock, kata,
+    ...detached ? { detached: (_file: string, args: string[]) => { sent.push(`detached end ${args.at(-1)}`); } } : {},
     owned: async (_job, ref) => { if (outage ?? refusal) throw outage ?? refusal; if (gate) { reached(); await gate; } return { ...issue(ref), metadata }; }, delegateTeammates: () => [], log: error => { logged.push(String(error)); } });
   return {
     attention, sent, logged,
@@ -50,10 +53,18 @@ function instance(env = new Map<string, string>(), sent: string[] = []) {
     hangs: () => { hanging = true; },
     /** Every ownership check refuses from now on: the ticket is no longer this session's. */
     refuses: () => { refusal = new OwnershipRefused("taken over"); },
-    recovers: () => { outage = undefined; hanging = false; },
+    /** Every ownership check finds a subagent holding the ticket from now on. */
+    holds: () => { refusal = new HoldRefused("held"); },
+    /** Somebody else owns every ticket from now on. */
+    reassigns: () => { owner = "somebody else"; },
+    /** Every daemon look-up times out from now on. */
+    losesDaemon: () => { unlocatable = true; },
+    recovers: () => { outage = refusal = undefined; hanging = unlocatable = false; },
     reads: () => reads,
     flags: (attention_msg: string | undefined, attention = "needs-human") => { metadata = { "work.attention": attention, ...attention_msg ? { "work.attention_msg": attention_msg } : {} }; },
-    retry: () => attention.retry(JOB),
+    /** A retry, after which the clock passes the wait a failed one leaves. */
+    retry: async () => { await attention.retry(JOB); clock += LIMITS.attentionRetryMs; },
+    elapse: (ms: number) => { clock += ms; },
     end: () => attention.release()(JOB),
     /** A shutdown with no hand-over, as the core runs it: what comes before the queued end, then the end. */
     quit: () => { attention.detachStarted(); return attention.release()(JOB); },
@@ -193,8 +204,8 @@ test("nothing starts after the last hand-over, also when the old instance is shu
 
 const started = { claim: (i: ReturnType<typeof instance>) => i.attention.startParent(JOB, "p#t", "/w"), "restored parent": (i: ReturnType<typeof instance>) => i.enter("s", { parent: "p#t" }), "KATA_REF": (i: ReturnType<typeof instance>) => i.enter("s", { ref: "p#t", hostRef: "p#t" }) };
 /** An instance whose start of p#t, made as `form` does, met an outage. */
-async function lost(form: keyof typeof started, env = new Map<string, string>()) {
-  const it = instance(env);
+async function lost(form: keyof typeof started, env = new Map<string, string>(), detached = false) {
+  const it = instance(env, [], detached);
   if (form === "claim") await it.enter("s");
   it.fails();
   await started[form](it);
@@ -323,4 +334,123 @@ test("the next instance's end waits for a start the last one still has in flight
   await quick;
   held.release(); await claiming; await ending;
   expect(log).toEqual(["start p#quick", "end p#quick", "start p#slow", "end p#slow"]);
+});
+
+test("a quit while a retry is still reading sends neither a start nor an end", async () => {
+  const it = await lost("claim", new Map(), true);
+  const held = it.hold(), retrying = it.retry();
+  await held.reached;
+  const ending = it.quit();
+  held.release(); await retrying; await ending;
+  expect(it.sent).toEqual([]);
+});
+
+test("a quit while a retry's KATA_REF start is in flight ends it only after it", async () => {
+  const it = await lost("KATA_REF", new Map(), true);
+  const held = it.holdStart("p#t"), retrying = it.retry();
+  await held.reached;
+  it.attention.detachStarted();
+  expect(it.sent).toEqual([]);
+  held.release(); await retrying;
+  await it.attention.release()(JOB);
+  expect(it.sent).toEqual(["start p#t", "detached end p#t"]);
+});
+
+test("a quit stops a retry before its next owed start", async () => {
+  const it = await lost("claim");
+  it.fails();
+  await it.attention.startParent(JOB, "p#u", "/w");
+  it.recovers();
+  const held = it.holdStart("p#t"), retrying = it.retry();
+  await held.reached;
+  it.attention.detachStarted();
+  held.release(); await retrying;
+  expect(it.sent).toEqual(["start p#t"]);
+});
+
+test("a start that times out ends the pass, and no pass follows it for a while", async () => {
+  const it = await lost("claim");
+  it.fails();
+  await it.attention.startParent(JOB, "p#u", "/w");
+  it.recovers(); it.hangs();
+  const before = it.reads();
+  await it.attention.retry(JOB);
+  await it.attention.retry(JOB);
+  it.elapse(LIMITS.attentionRetryMs - 1);
+  await it.attention.retry(JOB);
+  expect([it.reads() - before, it.attention.owed]).toEqual([1, false]);
+  it.elapse(1);
+  expect(it.attention.owed).toBe(true);
+  await it.attention.retry(JOB);
+  expect(it.reads() - before).toBe(2);
+});
+
+test("only retries count toward giving a start up", async () => {
+  const it = await lost("claim");
+  it.hangs();
+  for (let claim = 0; claim < 4; claim++) await it.attention.startParent(JOB, "p#t", "/w");
+  expect(it.attention.owed).toBe(true);
+});
+
+test("a start a subagent's hold refuses stays owed, uncounted", async () => {
+  const it = await lost("claim");
+  it.holds();
+  for (let prompt = 0; prompt < 4; prompt++) await it.retry();
+  it.recovers();
+  await it.retry();
+  expect(it.sent).toEqual(["start p#t"]);
+});
+
+test("a restored parent's owed start leaves an ended session's flag", async () => {
+  const it = instance();
+  it.fails();
+  await it.enter("s", { parent: "p#t" });
+  it.recovers();
+  it.flags(SESSION_ENDED);
+  await it.retry();
+  expect([it.sent, it.attention.owed]).toEqual([[], false]);
+});
+
+test("a marker the last hand-over cut off is published by the next instance", async () => {
+  const env = new Map<string, string>(), old = await lost("KATA_REF", env), next = instance(env);
+  const locate = old.holdLocate(), retrying = old.retry();
+  await locate.reached;
+  next.attention.takeOver(over(old.attention.handOver(true)));
+  locate.release(); await retrying;
+  expect([...env.keys()]).toEqual([]);
+  await next.enter("s", { ref: "p#t", hostRef: "p#t" });
+  await next.retry();
+  expect([...env.keys()]).toEqual(["KATA_ATTENTION_HOST"]);
+});
+
+test("a daemon look-up that fails is no refused start", async () => {
+  const env = new Map<string, string>(), it = await lost("KATA_REF", env);
+  it.losesDaemon();
+  for (let prompt = 0; prompt < 4; prompt++) await it.retry();
+  it.recovers();
+  await it.retry();
+  expect([...env.keys()]).toEqual(["KATA_ATTENTION_HOST"]);
+});
+
+test("a fork in which Kata's own hook writes KATA_REF drops the start the source owed", async () => {
+  const source = await lost("KATA_REF"), fork = instance();
+  fork.attention.takeOver(over(source.attention.handOver(true)));
+  fork.attention.use("pi", true);
+  await fork.enter("f", { ref: "p#t", hostRef: "p#t" });
+  await fork.retry();
+  expect([fork.sent, fork.attention.owed]).toEqual([[], false]);
+});
+
+test("an end reads the owner only after the start it waits for", async () => {
+  const log: string[] = [], old = instance(new Map(), log), next = instance(new Map(), log);
+  await old.enter("s");
+  const held = old.holdStart("p#slow"), claiming = old.attention.startParent(JOB, "p#slow", "/w");
+  await held.reached;
+  await old.attention.startParent(JOB, "p#quick", "/w");
+  next.attention.takeOver(over(old.attention.handOver(true)));
+  const quick = next.ended("p#quick"), ending = next.quit();
+  await quick;
+  next.reassigns();
+  held.release(); await claiming; await ending;
+  expect(log).toEqual(["start p#quick", "end p#quick", "start p#slow"]);
 });

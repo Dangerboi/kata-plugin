@@ -613,6 +613,63 @@ test("a task call another extension refuses after its check releases its plan ta
   expect(await app.event("tool_call", { toolName: "task", toolCallId: "retry", input })).toBeUndefined();
 });
 
+const spawnCall = (app: ReturnType<typeof host>, id: string, title: string) => app.event("tool_call", { toolName: "task", toolCallId: id, input: { task: `Complete "${title}"` } });
+// omp emits no `tool_result` for a call a `tool_call` handler blocked, only the end of its execution.
+const refusedSpawn = (app: ReturnType<typeof host>, id: string) => app.event("tool_execution_end", { toolName: "task", toolCallId: id, isError: true, result: { content: [{ type: "text", text: "Blocked." }] } });
+
+test("a mixed task call keeps what its background spawns reserved past the end of its execution", async () => {
+  let running: any[] = [];
+  const app = host({ snapshot: () => ({ running, recent: [] }) }); await app.event("session_start"); await app.init(["Write mixed tests"]);
+  const input = { task: 'Complete "Write mixed tests"' }, details = { async: { state: "running", jobId: "mixed-job", type: "task" }, progress: [{ id: "mixed-job" }] };
+  running = [{ id: "mixed-job", agentId: "mixed-job", type: "task", status: "running" }];
+  await spawnCall(app, "mixed", "Write mixed tests");
+  await app.event("tool_result", { toolName: "task", toolCallId: "mixed", isError: true, input, content: [], details });
+  await app.event("tool_execution_end", { toolName: "task", toolCallId: "mixed", isError: true, result: { content: [], details } });
+  expect(await spawnCall(app, "mixed-again", "Write mixed tests")).toMatchObject({ block: true, reason: expect.stringMatching(/already delegated/) });
+});
+
+test("the lead's done, drop and rm of a reserved item are refused", async () => {
+  const app = host(); await app.event("session_start"); const ref = await app.init(["Lead's own step", "Reserved for omp"]);
+  await spawnCall(app, "reserving", "Reserved for omp");
+  for (const op of ["done", "drop", "rm"]) {
+    const refused = await app.call({ op, task: "Reserved for omp" });
+    expect(refused.isError, op).toBe(true);
+    expect(refused.content[0]!.text, op).toContain('A subagent is being started on "Reserved for omp"');
+  }
+  expect((await show(ref)).children.find((c: any) => c.title === "Reserved for omp").status).toBe("open");
+});
+
+test("a start skipped for a reservation is written once the spawn has failed", async () => {
+  const app = host(); await app.event("session_start"); const ref = await app.init(["Lead's first step", "Started for a spawn"]);
+  const status = async () => (await show(ref)).children.find((c: any) => c.title === "Started for a spawn").metadata["todo.status"];
+  await spawnCall(app, "refused-later", "Started for a spawn");
+  expect((await app.call({ op: "start", task: "Started for a spawn" })).isError).toBeUndefined();
+  expect(await status()).not.toBe("in_progress");
+  await refusedSpawn(app, "refused-later");
+  await app.call({ op: "append", phase: "Later", items: ["Noted meanwhile"] });
+  expect(await status()).toBe("in_progress");
+});
+
+test("the pass after a reserved item's subagent started says nothing of the start it skipped", async () => {
+  const app = host(); await app.event("session_start"); const ref = await app.init(["Lead's first step", "Taken by its subagent"]);
+  await spawnCall(app, "taking", "Taken by its subagent");
+  await app.call({ op: "start", task: "Taken by its subagent" });
+  await app.emit("task:subagent:lifecycle", { id: "taking", status: "started", sessionFile: `${scratch}/taking.jsonl`, parentToolCallId: "taking", index: 0 });
+  await eventually(() => boundTo(ref, "Taken by its subagent"), "taking");
+  const after = await app.call({ op: "append", phase: "Later", items: ["Noted meanwhile"] });
+  expect(after.isError).toBeUndefined();
+  expect(after.content.map((c: any) => c.text).join("\n")).not.toMatch(/Kata: .*(could not|delegated|being started)/);
+});
+
+test("a person's edit that leaves out a reserved item does not mark it left out", async () => {
+  const app = host(); await app.event("session_start"); const ref = await app.init(["Lead's first step", "Edited away"]);
+  await spawnCall(app, "edited", "Edited away");
+  const list = app.list();
+  list[0]!.tasks = list[0]!.tasks.filter((t: any) => t.content !== "Edited away");
+  await app.edit(list);
+  expect((await show(ref)).children.find((c: any) => c.title === "Edited away").metadata["todo.left_out"]).toBeUndefined();
+});
+
 // The lead's plan task a task call named, bound to a delegate whose start is reported after the call returned.
 async function lateStart(app: ReturnType<typeof host>, ref: string, id: string, expected: string | undefined) {
   await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });

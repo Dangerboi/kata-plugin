@@ -1384,6 +1384,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A delegate that exited with no issue (untracked, or never decided) and a report leaves its run on record: a comment on the plan parent, or for
 	// a refused pi child its report on each item its refusal names. One with no report leaves nothing.
 	async function settleUntracked(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
+		// An agent that ended before its spawn's check finished was never decided: nothing else takes what that check reserved.
+		const own = spawnOf.get(r);
+		if (own) take(own.call, own.index);
 		const targets = r.refused?.targets ?? [];
 		if (r.report && !r.refused) await recordRun(job, r, exited);
 		else if (r.report) for (const ref of targets) await reportOn(job, r, ref, r.workspace ?? env.cwd(), r.refused!.taken ? "its item was already taken" : `its task named ${targets.join(" and ")}, so it worked none of them as its own`);

@@ -29,12 +29,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
+- While a subagent is being started on an item, the lead's `todo` `done`, `drop` and `rm` on it are refused; before, `drop` and `rm` closed it and a ticket item's `done` went through. A `todo` `start` of it writes nothing and says nothing; the next list change writes it if no subagent started.
   - A `task` call that another extension or the approval prompt refused no longer keeps its item reserved.
 
 #### Inbox and attention
 
-- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. It is given up only after Kata has answered three times without taking the start.
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
 
 ## [6.5.0] - 2026-12-24
 
