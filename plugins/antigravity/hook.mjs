@@ -2436,7 +2436,7 @@ function prSuffix(t) {
 }
 var STEPS_LISTED = 10;
 var STEPS_MARK = / — steps \d+\/\d+$/;
-var shownStep = (text) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )+/, "")));
+var shownStep = (text) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(?:(?:[-*+]|\d+[.)]) )*\[[ \/xX]\] (?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )*/, "")));
 function openSteps(steps) {
   const open = steps.filter((step) => !step.done), left = open.length - STEPS_LISTED;
   return { count: open.length, listed: open.slice(0, STEPS_LISTED).map((step) => shownStep(step.text)), more: left > 0 ? [`+${left} more`] : [] };
@@ -16509,16 +16509,21 @@ ${task.content}` : task.ref || task.content;
     }
     const moved = await pinned(name);
     const renamed = moved === undefined ? [] : tasks.filter((t) => t.ref === moved || t.ticket === moved);
-    const bare = name.replace(STEPS_MARK, "");
-    return renamed.length || bare === name ? renamed : namedBy(job, bare);
+    return renamed.length ? renamed : copiedRow(name);
+  }
+  function copiedRow(text) {
+    const row = text.replace(STEPS_MARK, "");
+    return row === text ? [] : state.plan.tasks.filter((t) => t.steps && spaced(listedName(t)) === spaced(row));
   }
   function withoutListedSuffix(content) {
-    const listed = (text) => state.plan.tasks.find((t) => t.content === text) ?? state.plan.tasks.find((t) => listedName(t) === text);
-    const task = listed(content) ?? listed(content.replace(STEPS_MARK, ""));
+    const task = state.plan.tasks.find((t) => t.content === content) ?? state.plan.tasks.find((t) => listedName(t) === content) ?? copiedRow(content)[0];
     if (task)
       return task.content;
-    const ref = itemPrefix(content), suffix = ` (${ref})`;
-    return ref && content.endsWith(suffix) ? content.slice(0, -suffix.length) : content;
+    const ref = itemPrefix(content);
+    if (!ref)
+      return content;
+    const text = content.replace(STEPS_MARK, ""), suffix = ` (${ref})`;
+    return text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
   }
   const ownPlanOps = createPlanOps({
     namespace,

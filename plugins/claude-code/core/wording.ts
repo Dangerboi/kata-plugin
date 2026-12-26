@@ -576,10 +576,10 @@ function prSuffix(t: Task): string {
 const STEPS_LISTED = 10;
 // The count `render` puts after an item's name, which a row copied from the plan carries along.
 export const STEPS_MARK = / — steps \d+\/\d+$/;
-// A step's text is written by others: no control character or bidi override, capped, markup-escaped, and no leading bullet or task box, as a
-// host's own list would take a copy for an item. One goes only with text after it, so a text that is all box keeps a bare one, which is no task.
+// A step's text is written by others: no control character or bidi override, capped, markup-escaped, and no leading task box (with the bullets
+// around it), as a host's own list would take a copy for an item. One goes only with text after it: a text that is all box is no task.
 const shownStep = (text: string) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim()
-	.replace(/^(?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )+/, "")));
+	.replace(/^(?:(?:[-*+]|\d+[.)]) )*\[[ \/xX]\] (?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )*/, "")));
 // The open steps as they are listed: the first STEPS_LISTED, then `+N more`.
 function openSteps(steps: readonly Step[]): { count: number; listed: string[]; more: string[] } {
 	const open = steps.filter(step => !step.done), left = open.length - STEPS_LISTED;

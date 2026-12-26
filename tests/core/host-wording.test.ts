@@ -215,10 +215,10 @@ describe("a plan item's checklist", () => {
   });
 
   test("a listed step is never a task of a host's list, whatever box it starts with, and keeps its text", () => {
-    const texts = ["[ ] Review logs", "[x] [/] - [ ] Twice", "- [X] Bulleted", "1. [ ] Numbered", "[ ]", "- [ ]", "[ ] [ ]"];
+    const texts = ["[ ] Review logs", "[x] [/] - [ ] Twice", "- [X] Bulleted", "1. [ ] Numbered", "[ ]", "- [ ]", "[ ] [ ]", "2. Tag it", "- Plain"];
     const steps = texts.map(text => entry(text));
     const listed = view([item("A", { steps })]).slice(1);
-    expect(listed).toEqual(["Review logs", "Twice", "Bulleted", "Numbered", "[ ]", "[ ]", "[ ]"].map(text => `      - ${text}`));
+    expect(listed).toEqual(["Review logs", "Twice", "Bulleted", "Numbered", "[ ]", "- [ ]", "[ ]", "2. Tag it", "- Plain"].map(text => `      - ${text}`));
     expect(parseTask(listed.join("\n"))).toEqual([]);
     expect(steps.map(step => step.text)).toEqual(texts);
   });

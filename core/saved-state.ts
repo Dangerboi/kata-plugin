@@ -18,8 +18,7 @@ export type Snapshot = SettlementSnapshot & { version: number; sessionId: string
 const SAVED_NAMES = 100;
 const SNAPSHOT_VERSION = 1;
 type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number; hinted?: true; ttl?: true }[]; hinted?: readonly string[]; linkNotes?: readonly string[]; native?: Snapshot["native"]; teammate?: string; inboxName?: string; moved?: string; names?: readonly string[]; listed?: ReadonlySet<string>; swept?: readonly string[] };
-// A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it.
-// A link and a finished item's checklist are not saved: the next read of Kata supplies them.
+// A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it. A finished item's checklist is shown nowhere.
 const saved = ({ url: _url, steps, ...task }: Task): Task => steps && OPEN.has(task.status) ? { ...task, steps } : task;
 export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, linkNotes, native, teammate, inboxName, moved, names, listed, swept }: SnapshotParts): Snapshot {
 	// The cap cuts from the start: the names Kata no longer lists, which only the saved list can tell, go last.

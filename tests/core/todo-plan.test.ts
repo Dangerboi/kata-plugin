@@ -619,6 +619,19 @@ test("a plan row copied with its step count names its item, for an op and for in
   expect((await show((await childOf(parent, "Split — steps 1/2")).qualified_id)).issue.status).toBe("closed");
 });
 
+test("a title that ends like a step count is a new item beside one the plan prints without a count, and a copied ticket row drops its count", async () => {
+  const ticket = await ticketRef("Handed over");
+  await setSteps(ticket, ["Add a test", false]);
+  const a = lead();
+  const parent = await a.plan(["Release"]);
+  await ok(a, "append", { items: ["Release — steps 2/2", `${ticket}: wire it — steps 0/1`] });
+  expect((await children(parent)).map(c => c.title).sort()).toEqual(["Release", "Release — steps 2/2"]);
+  expect((await a.view()).text).toMatch(/: wire it — steps 0\/1$/m);
+  await ok(a, "start", { task: `${ticket}: wire it — steps 0/1` });
+  expect((await call(a, "done", { task: "Release — steps 9/9", message: MESSAGE, evidence: EVIDENCE })).failed).toBeTruthy();
+  expect((await show((await childOf(parent, "Release")).qualified_id)).issue.status).toBe("open");
+});
+
 test("a start of an item whose ticket is no longer read with the plan lists the ticket's steps of now", async () => {
   const ticket = await ticketRef("Ticket taken up again");
   const a = lead();

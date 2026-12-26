@@ -2917,19 +2917,23 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		const moved = await pinned(name);
 		const renamed = moved === undefined ? [] : tasks.filter(t => t.ref === moved || t.ticket === moved);
-		// A plan row copied with its step count. Tried last, so a title that ends that way is itself first.
-		const bare = name.replace(STEPS_MARK, "");
-		return renamed.length || bare === name ? renamed : namedBy(job, bare);
+		return renamed.length ? renamed : copiedRow(name);
+	}
+	// The item whose row, as the plan prints it with a step count, `text` is. Asked last: a title that ends that way is itself first, and one the plan never printed is nobody's.
+	function copiedRow(text: string): Task[] {
+		const row = text.replace(STEPS_MARK, "");
+		return row === text ? [] : state.plan.tasks.filter(t => t.steps && spaced(listedName(t)) === spaced(row));
 	}
 
 	// An item named as the plan view lists it drops the view's ' (<ticket or ref>)' suffix, and a new ticket item drops
-	// a trailing ' (<ref>)' that repeats its own ticket, and a row copied with its step count drops that too. An item already in the plan under that exact content keeps it.
+	// a trailing ' (<ref>)' that repeats its own ticket, or the step count of a row copied from another plan. An item already in the plan under that exact content keeps it.
 	function withoutListedSuffix(content: string): string {
-		const listed = (text: string) => state.plan.tasks.find(t => t.content === text) ?? state.plan.tasks.find(t => listedName(t) === text);
-		const task = listed(content) ?? listed(content.replace(STEPS_MARK, ""));
+		const task = state.plan.tasks.find(t => t.content === content) ?? state.plan.tasks.find(t => listedName(t) === content) ?? copiedRow(content)[0];
 		if (task) return task.content;
-		const ref = itemPrefix(content), suffix = ` (${ref})`;
-		return ref && content.endsWith(suffix) ? content.slice(0, -suffix.length) : content;
+		const ref = itemPrefix(content);
+		if (!ref) return content;
+		const text = content.replace(STEPS_MARK, ""), suffix = ` (${ref})`;
+		return text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
 	}
 
 	const ownPlanOps = createPlanOps({
