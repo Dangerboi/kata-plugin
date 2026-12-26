@@ -11,7 +11,8 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL, type RawEnd, type StoredDelegate } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, NO_JOB, outageKindOf, outageOf, lastingRefusal, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, kataErrorOf, meetsMinimum, NO_JOB, outageKindOf, outageOf, lastingRefusal, passingRefusal, reasonOf, sendable, type Job, type VersionCache } from "./kata-cli";
+import { addSteps, CHECKLIST_FROM, tickSteps, type StepsAdded, type StepsTicked } from "./checklist";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -39,7 +40,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml } from "./kata-toml";
-import { closedWithStepsLine, stalledHoldMark, mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, TOOL_GONE_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, docbankProblem, docbankRaceLine, ticketClosedLine, closedAs, notOpenLine, notBlockedLine, itemNotCreatedLine, reopenedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls, refAndRow, completedWhileDownLine, BODY_NOT_KEPT, unreachableViewLine, refLeavesOpenLine, unreadClaimLine, openSubissuesLine, type Lookalike, deletedItemLine, deletedTicketLine, remadeItemLine, movedLeftFailedLine, oldProjectMoveLine, phaseStaysLine } from "./wording";
+import { closedWithStepsLine, stepItemsLine, stepsLines, stepsLocalLine, stepsRetryTakeover, stepsStoppedLine, STEPS_IN_SHELL, stepsTakeoverLine, stepsVersionLine, tickRefusedLine, stalledHoldMark, mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, TOOL_GONE_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, DOCBANK_PATH_HINT, docbankProblem, docbankRaceLine, ticketClosedLine, closedAs, notOpenLine, notBlockedLine, itemNotCreatedLine, reopenedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls, refAndRow, completedWhileDownLine, BODY_NOT_KEPT, unreachableViewLine, refLeavesOpenLine, unreadClaimLine, openSubissuesLine, type Lookalike, deletedItemLine, deletedTicketLine, remadeItemLine, movedLeftFailedLine, oldProjectMoveLine, phaseStaysLine } from "./wording";
 import { isHandBackAttention, isStrandedAttention } from "./delegate-text";
 import { createPlanOps, givenBody, itemKey, needsParent, sessionTitle, TICKET, type Candidate, type Created, type PlanOps, type PlanParams, type LookalikeFilter } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -2797,10 +2798,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		catch (error) { return notStartedLine(next.content, messageOf(error)); }
 	}
 
-	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A `done`, `drop` or `block` that names it, by its ref or
-	// its title, is refused with the commands that finish it. A sub-task that bears that exact name is what the call means.
+	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A `done`, `drop`, `block`, `step` or `tick` that names it,
+	// by its ref or its title, is refused with the commands that finish it. A sub-task that bears that exact name is what the call means.
 	// Answers the ref a full id was pinned to, which `resolve` then takes in its place, so the id is pinned once.
-	async function refuseOwnIssue(job: Job, target: string | undefined): Promise<string | undefined> {
+	async function refuseOwnIssue(job: Job, target: string | undefined, note = ""): Promise<string | undefined> {
 		if (!target) return;
 		const ref = state.assignedRef, binding = state.assignedBinding, teammate = state.sessionTeammate;
 		if (!ref || !binding || !teammate) return;
@@ -2819,7 +2820,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		if (!named) return pinnedTo;
 		const command = delegateCommand(options.executable, teammate, binding);
-		throw new Error(assignedIssueLine(target, ref, command, quote(ref)));
+		throw new Error(`${assignedIssueLine(target, ref, command, quote(ref))}${note}`);
 	}
 
 	// A title as a name is compared: case and runs of whitespace aside.
@@ -3293,9 +3294,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (params.op !== "init" && params.op !== "append") throw new Error(bodyNotForOpLine(params.op));
 		}
 		// An op on a task that names one in another argument, or in a blank `task`, meant to name something: it never falls back to the task in progress.
+		const stepOp = params.op === "step" || params.op === "tick";
 		if (params.op !== "init" && params.op !== "append" && params.op !== "view" && !params.task?.trim()) {
-			const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
-			if (misnamed) throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block"].includes(params.op) && !params.phase));
+			const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && !(stepOp && key === "items") && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
+			if (misnamed) throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block", "step", "tick"].includes(params.op) && !params.phase));
+		}
+		if (stepOp) {
+			if (params.takeover === true) throw new Error(stepsTakeoverLine(params.op));
+			if (!params.items?.length || params.items.some(item => !item.trim())) throw new Error(stepItemsLine(params.op));
 		}
 		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined), first: params.op === "init" || params.op === "append" }, force);
 		// With no parent there is no read to clear an earlier call's failure.
@@ -3655,6 +3661,37 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				const named = await refuseOwnIssue(job, params.task);
 				for (const task of await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true })) await transition(job, task, "blocked", change, cwd);
+				break;
+			}
+			case "step":
+			case "tick": {
+				if (state.plan.local) throw new Error(stepsLocalLine(op));
+				const version = kata.release()?.version;
+				// With no version read, Kata has answered nothing yet: the reads below say why.
+				if (version && !meetsMinimum(version, CHECKLIST_FROM)) throw new Error(stepsVersionLine(op, CHECKLIST_FROM, version));
+				const named = await refuseOwnIssue(job, params.task, ` ${STEPS_IN_SHELL}`);
+				const task = (await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true }))[0]!;
+				if (!OPEN.has(task.status)) {
+					await sayNotOpen(job, task, cwd, call);
+					break;
+				}
+				await refuseSomebodyElses(job, [task], true, cwd);
+				if (task.holder && !task.ticket) throw new OwnershipRefused(...ownership.held(task.ref, task.holder, stepsRetryTakeover(op)));
+				// The holder and delegate checks every change of an item starts with.
+				refuseBeforeChanging(job, [task], "pending", {});
+				const ref = task.ticket ?? task.ref, name = listedName(task);
+				if (delegates.reserves(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
+				const target = { kata, job, ref, cwd, read: () => owned(kata.fresh(job), ref, cwd, { mayClaim: "check", who: task.ticket ? TICKET : undefined }) };
+				const written: StepsAdded & StepsTicked = { added: [], there: [], ticked: [], already: [], gone: [], failed: [], untried: [] };
+				// Said also when a later write fails, for what was written before it.
+				try {
+					if (op === "step") await addSteps(target, params.items!, written);
+					else await tickSteps(target, params.items!, written, why => new Error(tickRefusedLine(name, why)));
+				} catch (error) {
+					if (error instanceof OwnershipRefused && (written.added.length || written.ticked.length)) throw new Error(stepsStoppedLine(error.why, error.advice), { cause: error });
+					throw error;
+				} finally { call.lines.push(...stepsLines(name, written)); }
+				await load(job, cwd);
 				break;
 			}
 			case "park":

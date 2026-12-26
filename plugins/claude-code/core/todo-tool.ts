@@ -3,7 +3,7 @@
 import { isRecord } from "./status";
 import { listAndItemsLine, TODO_PARAMS } from "./wording";
 
-export const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
+export const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "step", "tick", "view"] as const;
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover", "ref", "workspace"] as const;
 // The subcommands that act on the session's plan as a whole, not on a task.
 export const PLAN_COMMANDS = ["ref", "workspace"] as const;

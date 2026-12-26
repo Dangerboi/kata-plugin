@@ -1,4 +1,5 @@
 import type { Kept } from "./engine-state";
+import type { StepsAdded, StepsTicked, TickRefusal } from "./checklist";
 import { clip, docbankClash, EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Step, type Successor, type Task } from "./model";
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
@@ -111,7 +112,7 @@ export const OWN_LIST_WORDING: Pick<ToolWording, "ownItem" | "feedsClaims" | "pl
 	planUnder: ticket => `create each one with kata create --parent ${shellRef(ticket)}`,
 };
 
-// The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
+// The `todo` tool of pi, which takes ops. (omp's own tool takes ops too, but not all of these, and has no takeover or ref parameter: see NATIVE_WORDING.)
 export const TODO_WORDING: ToolWording = {
 	tool: "todo",
 	refresh: "Use todo op=view to refresh.",
@@ -205,7 +206,7 @@ const OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it do
 export const TODO_PARAMS = {
 	list: "phases for init",
 	task: "the task's whole title or its Kata ref",
-	items: "tasks for flat init or append",
+	items: "tasks for flat init or append, or step texts (tick: or IDs)",
 	reason: "blocker note for block",
 	ref: "existing Kata issue the plan serves (init)",
 	workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
@@ -220,6 +221,7 @@ export const DESCRIPTION = `${RULES.summary} Name a task by its text or ref, no 
 Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")}
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (ticket item: a comment only).
+- Small steps inside a task: step and tick. Work that needs its own owner or evidence is a task.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
@@ -575,8 +577,11 @@ function prSuffix(t: Task): string {
 const STEPS_LISTED = 10;
 // A step's text is written by others: no control character or bidi override, capped, markup-escaped, and no leading task box (with the bullets
 // around it), as a host's own list would take a copy for an item. One goes only with text after it: a text that is all box is no task.
-const shownStep = (text: string) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim()
+export const shownStep = (text: string) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim()
 	.replace(/^(?:(?:[-*+]|\d+[.)]) )*\[[ \/xX]\] (?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )*/, "")));
+// Quoted in a line of the plugin's own, so a text with a comma or a full stop reads as no further step or notice.
+const inQuotes = (shown: string) => `"${shown.replace(/"/g, "'")}"`;
+const quotedStep = (text: string) => inQuotes(shownStep(text));
 // The open steps as they are listed: the first STEPS_LISTED, then `+N more`.
 function openSteps(steps: readonly Step[]): { count: number; listed: string[]; more: string[] } {
 	const open = steps.filter(step => !step.done), left = open.length - STEPS_LISTED;
@@ -586,9 +591,41 @@ function openSteps(steps: readonly Step[]): { count: number; listed: string[]; m
 // What a `done` that closed an item's issue says about the steps still open on it: nothing when there are none.
 export function closedWithStepsLine(task: Task): string | undefined {
 	const { count, listed, more } = openSteps(task.steps ?? []);
-	// Quoted, so a text with a comma or a full stop reads as no further step or notice.
-	const named = [...listed.map(text => `"${text.replace(/"/g, "'")}"`), ...more];
+	const named = [...listed.map(inQuotes), ...more];
 	return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${named.join(", ")}.` : undefined;
+}
+
+export const stepItemsLine = (op: string) => `${op} takes ${op === "tick" ? "the text or ID of each step done" : "the text of each new step"} in \`items\`, none of them blank, so nothing changed.`;
+export const stepsTakeoverLine = (op: string) => `${op} takes nothing over, so nothing changed. Run it again without takeover; to take the item over, start it with takeover: true first.`;
+// A refusal after the call already wrote a step, whose own ending would say that nothing was written.
+export const stepsStoppedLine = (why: string, advice: string) => `${why}; nothing more was written.${advice ? ` ${advice}` : ""}`;
+// How an item another session holds is taken over for `step` or `tick`, which refuse `takeover`.
+export const stepsRetryTakeover = (op: string) => `start the item with takeover: true, then send ${op} again`;
+export const STEPS_IN_SHELL = "`kata checklist` in the shell edits its checklist.";
+export const stepsLocalLine = (op: string) => `${op} writes to a task's Kata issue, and this plan has none until Kata is reachable, so nothing changed.`;
+export const stepsVersionLine = (op: string, minimum: string, found: string) => `${op} needs Kata ${minimum} or later (found ${found}), so nothing changed. Upgrade Kata, then restart this session: the plugin reads Kata's version once.`;
+// What `step` and `tick` did to the checklist of the item `name`, one line for each thing that happened.
+export function stepsLines(name: string, done: Partial<StepsAdded & StepsTicked>): string[] {
+	const line = (head: string, texts: string[] | undefined) => texts?.length ? [`Kata: ${head}: ${texts.map(quotedStep).join(", ")}.`] : [];
+	return [
+		...line(`added to ${name}`, done.added),
+		...line(`already a step of ${name}, not added again`, done.there),
+		...line(`ticked on ${name}`, done.ticked),
+		...line(`already done on ${name}`, done.already),
+		...line(`no longer on ${name}, not ticked`, done.gone),
+		...line(`failed on ${name}`, done.failed),
+		...done.untried?.length ? [notTriedLine(done.untried.map(text => shownStep(text).replace(/"/g, "'")))] : [],
+	];
+}
+// Why a `tick` wrote nothing: a text that two open steps have or that steps which only look alike share, or a text no step has.
+export function tickRefusedLine(name: string, { unknown, ambiguous, open }: TickRefusal): string {
+	const listed = open.slice(0, STEPS_LISTED).map(step => quotedStep(step.text));
+	if (open.length > STEPS_LISTED) listed.push(`+${open.length - STEPS_LISTED} more`);
+	return [
+		...ambiguous.map(a => `${a.steps.length} steps of ${name} read like ${quotedStep(a.text)}: send the ID of one instead (${a.steps.map(step => step.done ? `${step.id} done` : step.id).join(", ")}).`),
+		...unknown.length ? [`${name} has no step ${unknown.map(quotedStep).join(", ")}; ${listed.length ? `its open steps are: ${listed.join(", ")}` : "it has no open step"}.`] : [],
+		"Nothing changed.",
+	].join(" ");
 }
 
 // `delegation` returns the mark for a task its subagent holds (empty for any other); `isDelegated` says whether an open task is held by a subagent.

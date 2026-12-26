@@ -2198,7 +2198,7 @@ var OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it done
 var TODO_PARAMS = {
   list: "phases for init",
   task: "the task's whole title or its Kata ref",
-  items: "tasks for flat init or append",
+  items: "tasks for flat init or append, or step texts (tick: or IDs)",
   reason: "blocker note for block",
   ref: "existing Kata issue the plan serves (init)",
   workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
@@ -2212,6 +2212,7 @@ var DESCRIPTION = `${RULES.summary} Name a task by its text or ref, no generated
 Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")}
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (ticket item: a comment only).
+- Small steps inside a task: step and tick. Work that needs its own owner or evidence is a task.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
@@ -2436,14 +2437,45 @@ function prSuffix(t) {
 }
 var STEPS_LISTED = 10;
 var shownStep = (text) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(?:(?:[-*+]|\d+[.)]) )*\[[ \/xX]\] (?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )*/, "")));
+var inQuotes = (shown) => `"${shown.replace(/"/g, "'")}"`;
+var quotedStep = (text) => inQuotes(shownStep(text));
 function openSteps(steps) {
   const open = steps.filter((step) => !step.done), left = open.length - STEPS_LISTED;
   return { count: open.length, listed: open.slice(0, STEPS_LISTED).map((step) => shownStep(step.text)), more: left > 0 ? [`+${left} more`] : [] };
 }
 function closedWithStepsLine(task) {
   const { count, listed, more } = openSteps(task.steps ?? []);
-  const named = [...listed.map((text) => `"${text.replace(/"/g, "'")}"`), ...more];
+  const named = [...listed.map(inQuotes), ...more];
   return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${named.join(", ")}.` : undefined;
+}
+var stepItemsLine = (op) => `${op} takes ${op === "tick" ? "the text or ID of each step done" : "the text of each new step"} in \`items\`, none of them blank, so nothing changed.`;
+var stepsTakeoverLine = (op) => `${op} takes nothing over, so nothing changed. Run it again without takeover; to take the item over, start it with takeover: true first.`;
+var stepsStoppedLine = (why, advice) => `${why}; nothing more was written.${advice ? ` ${advice}` : ""}`;
+var stepsRetryTakeover = (op) => `start the item with takeover: true, then send ${op} again`;
+var STEPS_IN_SHELL = "`kata checklist` in the shell edits its checklist.";
+var stepsLocalLine = (op) => `${op} writes to a task's Kata issue, and this plan has none until Kata is reachable, so nothing changed.`;
+var stepsVersionLine = (op, minimum, found) => `${op} needs Kata ${minimum} or later (found ${found}), so nothing changed. Upgrade Kata, then restart this session: the plugin reads Kata's version once.`;
+function stepsLines(name, done) {
+  const line = (head, texts) => texts?.length ? [`Kata: ${head}: ${texts.map(quotedStep).join(", ")}.`] : [];
+  return [
+    ...line(`added to ${name}`, done.added),
+    ...line(`already a step of ${name}, not added again`, done.there),
+    ...line(`ticked on ${name}`, done.ticked),
+    ...line(`already done on ${name}`, done.already),
+    ...line(`no longer on ${name}, not ticked`, done.gone),
+    ...line(`failed on ${name}`, done.failed),
+    ...done.untried?.length ? [notTriedLine(done.untried.map((text) => shownStep(text).replace(/"/g, "'")))] : []
+  ];
+}
+function tickRefusedLine(name, { unknown, ambiguous, open }) {
+  const listed = open.slice(0, STEPS_LISTED).map((step) => quotedStep(step.text));
+  if (open.length > STEPS_LISTED)
+    listed.push(`+${open.length - STEPS_LISTED} more`);
+  return [
+    ...ambiguous.map((a) => `${a.steps.length} steps of ${name} read like ${quotedStep(a.text)}: send the ID of one instead (${a.steps.map((step) => step.done ? `${step.id} done` : step.id).join(", ")}).`),
+    ...unknown.length ? [`${name} has no step ${unknown.map(quotedStep).join(", ")}; ${listed.length ? `its open steps are: ${listed.join(", ")}` : "it has no open step"}.`] : [],
+    "Nothing changed."
+  ].join(" ");
 }
 function render(plan, wording, delegation, isDelegated, order = []) {
   if (plan.error)
@@ -7198,6 +7230,7 @@ function createDelegates(env) {
   const reservations = new Map;
   const pendingCalls = new Map;
   const unreplayed = new Set;
+  const reservesRef = (ref) => [...reservations.values()].some((spawns) => spawns.some((spawn) => !!spawn?.ref && sameRef(spawn.ref, ref)));
   const checks = new Map;
   const answered = new Map;
   function take(call, index) {
@@ -9080,6 +9113,7 @@ ${newer}` : cut(r.held);
       return `Kata assignment failed: ${r.error || (r.state === "handed-back" || r.state === "settled" ? "its issue was handed back" : "no issue was assigned")}`;
     },
     holds: holdsRef,
+    reserves: reservesRef,
     liveHolder,
     tookRef,
     renewed(job, ref, expires) {
@@ -9872,6 +9906,99 @@ function createSettlement(deps) {
         schedule();
     }
   };
+}
+
+// core/checklist.ts
+var CHECKLIST_FROM = "0.29.0";
+var stepsIn = (issue) => stepsOf(issue.metadata) ?? [];
+var keyOf2 = (text) => squeeze(sendable(text));
+var unquoted = (text) => text.replace(/"/g, "'");
+var writer = ({ kata, job, ref, cwd }, action) => async (revision, ...rest) => JSON.parse(await kata.run(job, ["checklist", action, ref, ...action === "add" ? ["--if-match", `rev-${revision}`, "--", ...rest] : [...rest, "--if-match", `rev-${revision}`]], cwd));
+async function addSteps(target, texts, out) {
+  const write = writer(target, "add");
+  let revision = 0, open = new Set;
+  const look = async () => {
+    const issue = await target.read();
+    revision = issue.revision;
+    open = new Set(stepsIn(issue).filter((step) => !step.done).map((step) => step.text));
+  };
+  await look();
+  for (const [at, text] of texts.entries()) {
+    const key = keyOf2(text);
+    if (open.has(key)) {
+      out.there.push(text);
+      continue;
+    }
+    const add = async () => {
+      revision = (await write(revision, text)).issue.revision;
+    };
+    try {
+      try {
+        await add();
+      } catch (error) {
+        if (lastingRefusal(error))
+          throw error;
+        await look();
+        if (open.has(key)) {
+          (isKataCode(error, "revision_conflict") ? out.there : out.added).push(text);
+          continue;
+        }
+        await add();
+      }
+    } catch (error) {
+      out.failed.push(text);
+      out.untried.push(...texts.slice(at + 1));
+      throw error;
+    }
+    open.add(key);
+    out.added.push(text);
+  }
+}
+async function tickSteps(target, items, out, refuse) {
+  const issue = await target.read();
+  let steps = stepsIn(issue), revision = issue.revision;
+  const tick = new Map, unknown = [], ambiguous = [];
+  for (const item of items) {
+    const byId = steps.find((step) => step.id === item.trim()), key = unquoted(keyOf2(item));
+    const named = byId ? [byId] : steps.filter((step) => unquoted(step.text) === key || unquoted(shownStep(step.text)) === key);
+    const open = named.filter((step) => !step.done);
+    if (!named.length)
+      unknown.push(item);
+    else if (!open.length)
+      out.already.push(named[0].text);
+    else if (open.length > 1 || named.some((step) => step.text !== open[0].text))
+      ambiguous.push({ text: item, steps: named });
+    else
+      tick.set(open[0].id, { ...open[0], byText: !byId && (tick.get(open[0].id)?.byText ?? true) });
+  }
+  if (unknown.length || ambiguous.length)
+    throw refuse({ unknown, ambiguous, open: steps.filter((step) => !step.done) });
+  const write = writer(target, "done"), chosen = [...tick.values()];
+  for (const [at, { id, text, byText }] of chosen.entries()) {
+    const settled = (doneBy) => {
+      const step = steps.find((step) => step.id === id);
+      return step?.done ? doneBy : !step || byText && step.text !== text ? "gone" : undefined;
+    };
+    const done = async () => {
+      revision = (await write(revision, id)).issue.revision;
+      return "ticked";
+    };
+    try {
+      const result = settled("already") ?? await done().catch(async (error) => {
+        if (lastingRefusal(error))
+          throw error;
+        const now = await target.read();
+        steps = stepsIn(now);
+        revision = now.revision;
+        return settled(isKataCode(error, "revision_conflict") ? "already" : "ticked") ?? done();
+      });
+      out[result].push(text);
+    } catch (error) {
+      out.failed.push(text);
+      out.untried.push(...chosen.slice(at + 1).map((step) => step.text));
+      throw error;
+    }
+  }
 }
 
 // core/local-project.ts
@@ -12748,7 +12875,7 @@ async function sweepParked(deps, id, ms = LIMITS.parkedPrSweepMs) {
 }
 
 // core/todo-tool.ts
-var TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"];
+var TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "step", "tick", "view"];
 var TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover", "ref", "workspace"];
 var strings = (description) => ({ type: "array", items: { type: "string" }, ...description ? { description } : {} });
 var TODO_SCHEMA = {
@@ -16382,7 +16509,7 @@ ${task.content}` : task.ref || task.content;
       return notStartedLine(next.content, messageOf(error));
     }
   }
-  async function refuseOwnIssue(job, target) {
+  async function refuseOwnIssue(job, target, note = "") {
     if (!target)
       return;
     const { assignedRef: ref, assignedBinding: binding, sessionTeammate: teammate } = state;
@@ -16411,7 +16538,7 @@ ${task.content}` : task.ref || task.content;
     if (!named)
       return pinnedTo;
     const command = delegateCommand(options.executable, teammate, binding);
-    throw new Error(assignedIssueLine(target, ref, command, quote(ref)));
+    throw new Error(`${assignedIssueLine(target, ref, command, quote(ref))}${note}`);
   }
   const spaced = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
   async function resolve(job, target, phase, may = {}) {
@@ -16955,10 +17082,17 @@ ${unmade}` : report);
       if (params.op !== "init" && params.op !== "append")
         throw new Error(bodyNotForOpLine(params.op));
     }
+    const stepOp = params.op === "step" || params.op === "tick";
     if (params.op !== "init" && params.op !== "append" && params.op !== "view" && !params.task?.trim()) {
-      const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
+      const misnamed = Object.entries(params).find(([key, value]) => value !== undefined && value !== null && !(stepOp && key === "items") && (NAMING_PARAMS.has(key) || !Object.hasOwn(TODO_SCHEMA.properties, key)));
       if (misnamed)
-        throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block"].includes(params.op) && !params.phase));
+        throw new Error(misnamedTaskLine(params.op, misnamed[0], ["done", "drop", "block", "step", "tick"].includes(params.op) && !params.phase));
+    }
+    if (stepOp) {
+      if (params.takeover === true)
+        throw new Error(stepsTakeoverLine(params.op));
+      if (!params.items?.length || params.items.some((item) => !item.trim()))
+        throw new Error(stepItemsLine(params.op));
     }
     await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined), first: params.op === "init" || params.op === "append" }, force);
     if (!state.plan.parent && !state.pending)
@@ -17380,6 +17514,43 @@ ${view}` : view;
         const named = await refuseOwnIssue(job, params.task);
         for (const task of await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true }))
           await transition(job, task, "blocked", change, cwd);
+        break;
+      }
+      case "step":
+      case "tick": {
+        if (state.plan.local)
+          throw new Error(stepsLocalLine(op));
+        const version = kata.release()?.version;
+        if (version && !meetsMinimum(version, CHECKLIST_FROM))
+          throw new Error(stepsVersionLine(op, CHECKLIST_FROM, version));
+        const named = await refuseOwnIssue(job, params.task, ` ${STEPS_IN_SHELL}`);
+        const task = (await resolve(job, named ?? params.task, params.phase, { active: true, openCopy: true }))[0];
+        if (!OPEN.has(task.status)) {
+          await sayNotOpen(job, task, cwd, call);
+          break;
+        }
+        await refuseSomebodyElses(job, [task], true, cwd);
+        if (task.holder && !task.ticket)
+          throw new OwnershipRefused(...ownership.held(task.ref, task.holder, stepsRetryTakeover(op)));
+        refuseBeforeChanging(job, [task], "pending", {});
+        const ref = task.ticket ?? task.ref, name = listedName(task);
+        if (delegates.reserves(ref))
+          throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
+        const target = { kata, job, ref, cwd, read: () => owned(kata.fresh(job), ref, cwd, { mayClaim: "check", who: task.ticket ? TICKET : undefined }) };
+        const written = { added: [], there: [], ticked: [], already: [], gone: [], failed: [], untried: [] };
+        try {
+          if (op === "step")
+            await addSteps(target, params.items, written);
+          else
+            await tickSteps(target, params.items, written, (why) => new Error(tickRefusedLine(name, why)));
+        } catch (error) {
+          if (error instanceof OwnershipRefused && (written.added.length || written.ticked.length))
+            throw new Error(stepsStoppedLine(error.why, error.advice), { cause: error });
+          throw error;
+        } finally {
+          call.lines.push(...stepsLines(name, written));
+        }
+        await load(job, cwd);
         break;
       }
       case "park":
