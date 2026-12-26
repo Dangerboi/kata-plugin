@@ -17882,8 +17882,8 @@ ${planText}` : planText;
   }
   function readClaimWords(calls, text, quoted, ctx) {
     const readable = (ref) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
-    const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as);
-    const unread = claims.filter((call) => !call.takesNext && !readable(qualify(call.target, call.project)));
+    const claims = calls.filter((call) => call.kind === "claim" && call.target && !call.as && !call.takesNext);
+    const unread = claims.filter((call) => !readable(qualify(call.target, call.project)));
     if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text))
       return calls;
     const spelled = claims.filter((call) => !unread.includes(call));
@@ -18038,14 +18038,14 @@ ${planText}` : planText;
       const ref = qualify(found.target, found.project);
       const isRef = isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
-      if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
+      if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found && !c.call.takesNext)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
         if (hintedRef(ref))
           await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
         continue;
       }
       const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
       const key = pinning ? `${workspace}\x00${ref}` : ref;
-      const note = claiming && isRef && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
+      const note = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
       if (note)
         mem.claimNotes.set(key, note);
       const ttl = claiming && isRef && !!found.ttl;

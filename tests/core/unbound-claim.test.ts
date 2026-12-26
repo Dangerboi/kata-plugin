@@ -563,6 +563,34 @@ for (const [exit, log] of [[1, ""], [2, "make: *** [all] Error 1\n"], [5, "ERR c
   expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
 });
 
+test("a claim by shell variable binds the issue a piped next --claim of the same command took", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Taken, then claimed by variable");
+  await claim(ref);
+  await claimResult(a, `kata next --claim --ttl 1h --agent | tee n; kata claim "$ref" --agent`, 0, `${nextLine(ref, true)}OK claim ${ref.split("#")[1]} changed=false\n`);
+  const { text } = await a.view();
+  expect(text).toContain(`Kata parent ${ref}`);
+  expect(text).not.toContain("could not read which ticket");
+});
+
+test("a claim by full ref binds without an exit code beside a next --claim of the same issue", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Taken, then claimed by ref");
+  await claim(ref);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata next --claim --ttl 1h --agent | tee n; kata claim ${ref} --agent` }, content: `${nextLine(ref, true)}OK claim ${ref.split("#")[1]} changed=false\nERR claim conflict: another\n`, isError: false, details: { exitCode: null } } as never);
+  expect((await a.view()).text).toContain(`Kata parent ${ref}`);
+});
+
+test("a held piped next --claim beside a refused claim is adopted for an untracked delegate", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Held beside a refusal"), other = await ticketRef("Refused beside it");
+  await claim(ref);
+  await claimResult(a, `kata claim ${other} --agent; kata next --claim --ttl 1h --agent | tee log`, 0, `ERR claim already_claimed\n${nextLine(ref, true)}`);
+  await a.scout("beside-scout", "One folder.");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
 test("a claim by shell variable binds beside another actor's next --claim", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("By variable"), other = await ticketRef("Of the other");

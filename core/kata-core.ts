@@ -4064,8 +4064,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// one issue is left for it. Otherwise the lead is told that the plan did not move. A refusal in the output is read first: then nothing is taken.
 	function readClaimWords<T extends { kind?: string; target?: string; project?: string; as: boolean; word?: string; takesNext?: true }>(calls: T[], text: string, quoted: boolean, ctx: HostContext): T[] {
 		const readable = (ref: string) => isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref);
-		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as);
-		const unread = claims.filter(call => !call.takesNext && !readable(qualify(call.target!, call.project)));
+		// A `next --claim` has its own answer line: it takes none from these, also when one of them claims the same issue.
+		const claims = calls.filter(call => call.kind === "claim" && call.target && !call.as && !call.takesNext);
+		const unread = claims.filter(call => !readable(qualify(call.target!, call.project)));
 		if (!unread.length || CLAIM_ERROR.test(text) || DENIED_CLAIM.test(text)) return calls;
 		const spelled = claims.filter(call => !unread.includes(call));
 		const left = [...new Map(answeredClaims(text, quoted).filter(found => readable(found.ref) && !spelled.some(call => sameRef(found.short, qualify(call.target!, call.project)))).map(found => [found.ref, found])).keys()];
@@ -4140,7 +4141,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const session = currentId;
 		if (failedResult(event)) {
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
-			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
+			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing, but for a `next --claim` whose answer says held.
 			const text = textOf(event.content), exit = event.details?.exitCode;
 			const refused = refusedClaim(text, exit);
 			const shellClaims = shellCalls.flatMap(found => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true, held: !!found.takesNext }] : []);
@@ -4214,14 +4215,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
 			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host unless the ref has its own success line (one command may claim several, judged together by `claimLanded`).
 			const text = textOf(event.content);
-			if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter(c => c.call !== found)) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) {
+			if (claiming && !found.takesNext && !claimLanded(text, { ref, folder: workspace }, claimed.filter(c => c.call !== found && !c.call.takesNext)) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) {
 				if (hintedRef(ref)) await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
 				continue;
 			}
 			// A bare claim is qualified once, in the queue, by the ref Kata resolves it to in the claim's folder; until then its note is `qualifying` and nothing tells it.
 			const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
 			const key = pinning ? `${workspace}\0${ref}` : ref;
-			const note: ClaimNote | undefined = claiming && isRef && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true as const } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
+			const note: ClaimNote | undefined = claiming && isRef && !hintedRef(ref) && (found.proven || found.takesNext || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true as const } : {}, ...found.word !== undefined ? { word: found.word } : {} } : undefined;
 			if (note) mem.claimNotes.set(key, note);
 			const ttl = claiming && isRef && !!found.ttl;
 			if (ttl) mem.ttlClaims.add(ref);
