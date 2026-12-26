@@ -134,20 +134,17 @@ test.concurrent("a guarded tool is refused at the deadline when the hook's own w
 
 test.concurrent("a reset SessionStart that is cut off still leaves the rules and plan due for the next prompt", { timeout: 60000 }, async () => {
   const f = planFixture("reset-cut-lead"), kata = stuckKata(f);
-  let holder: RunningHook | undefined;
   try {
     expect(contextOf(f.run(E.start()).stdout)).toContain("update_plan list is mirrored");
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
-    holder = await lockHolder(f, kata, "reset-cut-lead");
-    // The resume's hook gets the lock only near its deadline, and Kata then takes the rest; on a slow machine its wait for the lock ends first. Either way it is cut off before it can send anything.
-    const resume = startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.resume(), session_id: "reset-cut-lead", cwd: f.root }).done;
-    await Bun.sleep(LOCK_WAIT_MS - 300);
-    holder.child.kill("SIGKILL");
-    expect((await resume).stderr).toMatch(new RegExp(`${OUT_OF_TIME}|kept the session state locked`));
+    // Kata takes all of the resume's time: its hook is cut off before it can send anything.
+    const resume = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.resume(), session_id: "reset-cut-lead", cwd: f.root }).done;
+    expect(resume.stderr).toContain(OUT_OF_TIME);
+    expect(contextOf(resume.stdout)).not.toContain("update_plan list is mirrored");
     const next = contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
     expect(next).toContain("update_plan list is mirrored");
     expect(next).toContain("Count the files (demo#ab12)");
-  } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
+  } finally { kata.releaseCalls(); f.close(); }
 });
 
 test.concurrent("a hook that cannot get the session lock in its budget says what it skipped, and refuses a guarded tool by naming the lock", { timeout: 60000 }, async () => {

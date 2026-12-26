@@ -601,6 +601,7 @@ test("step verdict finish+adopt: a hinted bare-id claim of the plan parent is ad
   expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
   const b = await resume(a);
   await b.core.tools.keptClaim(b.ctx);
+  await b.core.tools.idle(5000);
   expect(starts).toHaveLength(1);
 });
 
