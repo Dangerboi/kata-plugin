@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { kataWrapper } from "../support/kata-wrapper";
 import path from "node:path";
-import { codexReal, E, hook, contextOf, claimedTwice, POLLED } from "./codex-host";
+import { codexReal, createdRef, E, hook, contextOf, claimedTwice, POLLED } from "./codex-host";
 
 // Adopting a lead's shell claim, and a second claim beside the plan parent.
 
@@ -15,7 +15,7 @@ async function claimedByShell(session: string, wrapMs: number) {
   const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
   const made = await real.run(["create", `Shell claimed parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env);
-  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  const ref = createdRef(made);
   const claimed = await real.run(["claim", ref], root, undefined, real.env);
   expect(claimed.code).toBe(0);
   run(E.start());

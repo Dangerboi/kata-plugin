@@ -4,7 +4,7 @@ import { validate } from "./json-schema";
 import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EVIDENCE, MESSAGE } from "../support/kata-fixture";
-import { codexReal, E, hook, planFixture, statusFixture, contextOf } from "./codex-host";
+import { codexReal, createdRef, E, hook, planFixture, statusFixture, contextOf } from "./codex-host";
 
 // The plan mirrored into real Kata, the output schemas, warnings, and what each hook sends of the rules and plan.
 
@@ -304,7 +304,7 @@ test("a killed Codex session's step is refused with the command that frees it, a
   const root = real.cwd, data = path.join(real.scratch, "plugin-killed");
   const base = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
   const made = await real.run(["create", "Parent of a killed session", "--agent", "--idempotency-key", "killed-parent"], root, undefined, base);
-  const env = { ...base, KATA_REF: `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}` };
+  const env = { ...base, KATA_REF: createdRef(made) };
   const run = (session: string, event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
   let n = 0;
   const send = (session: string, status: string) => {

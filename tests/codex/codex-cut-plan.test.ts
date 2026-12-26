@@ -3,7 +3,7 @@ import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonUnavailable } from "../support/kata-errors";
 import { kataWrapper } from "../support/kata-wrapper";
-import { codexReal, E, contextOf, cutPlan, hook } from "./codex-host";
+import { codexReal, createdRef, E, contextOf, cutPlan, hook } from "./codex-host";
 
 // A cut-off update_plan: the next prompt, resume or list recovers it without reopening closed steps.
 
@@ -77,7 +77,7 @@ test("a step whose create failed in an outage, then landed in a hook that was cu
   chmodSync(script, 0o755);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: script };
   const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
-  const parent = `codextest#${/OK create (\w+)/.exec((await real.run(["create", `Parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env)).stdout)![1]}`;
+  const parent = createdRef(await real.run(["create", `Parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env));
   const claimed = await real.run(["claim", parent], root, undefined, real.env);
   const claim = { tool_use_id: "three-claim", tool_input: { command: `kata claim ${parent}` } };
   run(E.start());
@@ -120,7 +120,7 @@ exit 7
   chmodSync(script, 0o755);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: script };
   const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
-  const parent = `codextest#${/OK create (\w+)/.exec((await real.run(["create", `Parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env)).stdout)![1]}`;
+  const parent = createdRef(await real.run(["create", `Parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env));
   const claimed = await real.run(["claim", parent], root, undefined, real.env);
   const claim = { tool_use_id: `${session}-claim`, tool_input: { command: `kata claim ${parent}` } };
   run(E.start());

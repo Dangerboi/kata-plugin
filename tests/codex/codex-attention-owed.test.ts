@@ -4,7 +4,7 @@ import { fileStore } from "../../plugins/codex/core/file-session";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { codexReal, E, CONFIGURED_HOME, hook, planFixture, hookStatus, attentionCalls, suppliedLead, recordOf, runAs, statusOf, endCalls, flag, idleFor, contextOf, askVersionAgain } from "./codex-host";
+import { codexReal, createdRef, E, CONFIGURED_HOME, hook, planFixture, hookStatus, attentionCalls, suppliedLead, recordOf, runAs, statusOf, endCalls, flag, idleFor, contextOf, askVersionAgain } from "./codex-host";
 
 // The attention sweep under limits, locks, slow or unreachable Kata, and what status says of it.
 
@@ -14,7 +14,7 @@ const real = codexReal();
 test("ending a stale session's attention with real Kata leaves the attention of another live session on the same ticket and generation", { timeout: 60000 }, async () => {
   const root = real.cwd, data = path.join(real.scratch, "plugin-stale-owner");
   const made = await real.run(["create", "Stale owner parent", "--agent", "--idempotency-key", "stale-owner-parent"], root, undefined, real.env);
-  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  const ref = createdRef(made);
   await real.run(["claim", ref], root, undefined, real.env);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary, KATA_CODEX_CONTRACT: "on", KATA_REF: ref, KATA_SESSION_ID: "shared-launch" };
   const run = (session: string, event: Record<string, unknown>, as: NodeJS.ProcessEnv = env) => hook(root, as, { ...event, session_id: session, cwd: root });

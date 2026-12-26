@@ -5,7 +5,7 @@ import { MCP_VERBS } from "../../plugins/codex/core/mcp";
 import { payload } from "./codex-fixtures";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { codexReal, E, hook, planFixture, contextOf, mcpCall, COMMENT, RAN_OUT, askVersionAgain } from "./codex-host";
+import { codexReal, createdRef, E, hook, planFixture, contextOf, mcpCall, COMMENT, RAN_OUT, askVersionAgain } from "./codex-host";
 
 // Kata MCP calls of the lead and its delegates.
 
@@ -93,7 +93,7 @@ test("a lead's Kata MCP claim binds the plan parent like a shell claim", { timeo
   const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "mcp-claim", cwd: root });
   const made = await real.run(["create", "MCP claimed parent", "--agent", "--idempotency-key", "mcp-claim-parent"], root, undefined, env);
-  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  const ref = createdRef(made);
   // Kata's own answer to the claim, as Codex hands it to the hook.
   const mcp = kataMcp(real);
   try {
