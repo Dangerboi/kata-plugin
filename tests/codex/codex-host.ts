@@ -5,7 +5,7 @@ import { SCRUBBED_ENV } from "../../scripts/scrubbed-env";
 import { kataWrapper, STOP_PARENT } from "../support/kata-wrapper";
 import { payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -340,6 +340,15 @@ export function stuckKata(f: { root: string }) {
 
 export const OUT_OF_TIME = "ran out of time";
 
+// The lock kept a hook out: its lock wait ran out and it says `said`, or, on a slow machine, its deadline came while it still waited. A refusal at the deadline names that step and
+// a wait, which counts from the hook's start; a hook that refuses nothing only says it ran out of time, wherever it was.
+export function keptOut(result: { stdout: string; stderr: string }, said: RegExp) {
+  const reason: string | undefined = result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.permissionDecisionReason : undefined;
+  if (said.test(reason ?? result.stderr)) return;
+  expect(result.stderr).toContain(OUT_OF_TIME);
+  if (reason !== undefined) expect(reason).toMatch(/at its lock step after \d+ ms \(lock wait [1-9]\d* ms\)/);
+}
+
 // A guarded tool the hook could not judge in its time is refused; which sentence says so depends on whether the lock wait or the deadline ended first.
 export const RAN_OUT = /Kata hook ran out of time or failed at its (?<stage>[a-z ]+) step after \d+ ms/;
 
@@ -394,13 +403,15 @@ export async function claimedTwice(real: Real, session: string, { wrapMs = 0, fi
   return { first, second, claim, plan, children, run, env, root, slowed };
 }
 
-// A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: each `kata create` runs, then holds its answer for 1.45 s, so the hook ends with some of
-// the steps made in Kata and the process that made the next one gone. `calls` are the Kata calls of every hook since.
+// A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: the second `kata create` of that hook runs, then holds its answer until the hook has
+// ended, so the hook ends with one new step recorded and the next made in Kata but not recorded. A machine too slow to make those two steps within the hook's budget fails the check
+// that the hold was reached. `calls` are the Kata calls of every hook since.
 export async function cutPlan(real: Real, session: string) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const kw = kataWrapper(real.scratch, { target: real.binary, name: `cut-${session}` });
-  const delay = path.join(real.scratch, `delay-${session}`), afterScript = path.join(real.scratch, `after-${session}.sh`);
-  writeFileSync(afterScript, `#!/bin/sh\n"${kw.path}" "$@"\ncode=$?\n[ "$1" != create ] || [ ! -e "${delay}" ] || sleep 1.45\nexit $code\n`);
+  const delay = path.join(real.scratch, `delay-${session}`), made = path.join(real.scratch, `made-${session}`), afterScript = path.join(real.scratch, `after-${session}.sh`);
+  // While `delay` exists each create is counted in `made`, and from the second on it is held: until the test removes `delay`, at most 30 s.
+  writeFileSync(afterScript, `#!/bin/sh\n"${kw.path}" "$@"\ncode=$?\nif [ "$1" = create ] && [ -e "${delay}" ]; then\n  echo >> "${made}"\n  n=0; while [ -e "${delay}" ] && [ "$(wc -l < "${made}")" -ge 2 ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done\nfi\nexit $code\n`);
   chmodSync(afterScript, 0o755);
   const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: afterScript };
   const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
@@ -422,13 +433,32 @@ export async function cutPlan(real: Real, session: string) {
   writeFileSync(delay, "");
   const call = plan();
   run(E.planPre(call));
-  const cut = run(E.planPost(call), { KATA_CODEX_HOOK_BUDGET_MS: "4500" });
-  expect(cut.status).toBe(0);
-  rmSync(delay);
+  try { expect(run(E.planPost(call)).status).toBe(0); }
+  finally { rmSync(delay); }
+  const creates = existsSync(made) ? readFileSync(made, "utf8").split("\n").length - 1 : 0;
+  expect(creates, "the hook ended before its second create was held: this machine is too slow for the hook's budget").toBe(2);
   const landed = await children();
-  expect(landed.length).toBeGreaterThan(1);
-  expect(landed.length).toBeLessThan(steps.length);
+  expect(landed.map(child => child.title)).toEqual(steps.slice(0, 3));
   return { run, steps, plan, parent, children, landed, kw, root, data, state: () => JSON.parse(readFileSync(path.join(data, "session", `${session}.json`), "utf8")) };
+}
+
+// What a replay waits at most: the hook's 8 s budget less the 2.5 s it keeps for the rest. A hook whose replay ran out of it ends in time and says nothing of it.
+const REPLAY_WAIT_MS = 5500;
+
+// Runs the hook of `event`, then, while the hook before was cut off by a slow machine with the list unfinished, another prompt, at most five: the list must be finished then.
+// A hook that ended before the replay's wait could have run out, and left the list unfinished, fails. Returns what the hooks told the model.
+export function replayed(s: { run(event: Record<string, unknown>): SpawnSyncReturns<string>; state(): { interrupted?: unknown } }, event: Record<string, unknown>): string {
+  const told: string[] = [];
+  for (let more = 0; ; more++) {
+    const from = Date.now(), result = s.run(more ? E.prompt({ prompt: "Continue" }) : event);
+    expect(result.status).toBe(0);
+    told.push(contextOf(result.stdout));
+    const cut = result.stderr.includes(OUT_OF_TIME) || Date.now() - from >= REPLAY_WAIT_MS;
+    if (more === 5 || !cut || !s.state().interrupted) break;
+    console.warn(`The replay was cut off after ${Date.now() - from} ms; prompt ${more + 1} of 5 goes on with it.`);
+  }
+  expect(s.state().interrupted).toBeUndefined();
+  return told.join("\n\n");
 }
 
 // A real-Kata lead (its own automatic parent) whose update_plan lists go through the hooks: the plan text each result and each resume carries, and the Kata calls the lists made.

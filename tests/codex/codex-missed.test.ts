@@ -2,25 +2,27 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, startHook, planFixture, contextOf, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, childPre } from "./codex-host";
+import { E, startHook, planFixture, contextOf, lockHolder, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, RESERVE_DENIED, record, stopOf, commentsWith, underLock, childPre, keptOut, type RunningHook } from "./codex-host";
 
 // Spawn reservations and children whose start was missed or replayed.
 
-test.concurrent("a spawn that names an item is denied while another hook holds the session lock, and a retry once it is free reserves the item", { timeout: 60000 }, async () => {
+// On its own: beside concurrent tests, their synchronous hooks count against this one's time limit.
+test("a spawn that names an item is denied while another hook holds the session lock, and a retry once it is free reserves the item", { timeout: 60000 }, async () => {
   const f = planFixture("spawn-locked-lead"), kata = stuckKata(f);
-  const holder = await lockHolder(f, kata, "spawn-locked-lead");
+  let holder: RunningHook | undefined;
   try {
+    holder = await lockHolder(f, kata, "spawn-locked-lead");
     const denied = await startHook(bounded(f.env), { ...spawnCall("call-a"), session_id: "spawn-locked-lead", cwd: f.root }).done;
     expect(denied.status).toBe(0);
     const output = JSON.parse(denied.stdout).hookSpecificOutput;
     expect(output.permissionDecision).toBe("deny");
     expect(output.permissionDecisionReason).toMatch(RESERVE_DENIED);
-    expect(output.permissionDecisionReason).toMatch(/lock for \d+ ms/);
+    keptOut(denied, /lock for \d+ ms/);
     holder.child.kill("SIGKILL");
     await holder.done;
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
     expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/demo_ab12" })]);
-  } finally { holder.child.kill("SIGKILL"); await holder.done; kata.releaseCalls(); f.close(); }
+  } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
 });
 
 test.concurrent("a spawn that names an item is denied when the hook runs out of time before it could reserve", { timeout: 60000 }, async () => {
@@ -40,7 +42,7 @@ async function missedStart(f: ReturnType<typeof planFixture>, kata: ReturnType<t
   const holder = await lockHolder(f, kata, session);
   try {
     const hooks = await Promise.all(children.map(([agentId, transcript]) => startHook(bounded(f.env), { ...E.subStart({ transcript_path: transcript, agent_id: agentId, agent_type: "default" }), session_id: session, cwd: f.root }).done));
-    for (const missed of hooks) expect(missed.stderr).toContain("skipped the SubagentStart hook");
+    for (const missed of hooks) keptOut(missed, /skipped the SubagentStart hook/);
   } finally { holder.child.kill("SIGKILL"); await holder.done; }
   for (const [agentId] of children) expect(f.state().delegates.some((record: any) => record.id === agentId)).toBe(false);
 }
