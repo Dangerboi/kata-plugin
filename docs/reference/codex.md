@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-26T17:30:01Z" }
 ---
 
 # Codex reference
@@ -119,7 +119,9 @@ A lead's `Bash` command or patch of that kind tries for the lock for 0.5 s. Whil
 
 The `kata version` check is kept for 10 minutes for the executable's path, size and modification time; a changed file is asked again. A version-manager shim keeps all three when the Kata behind it changes, so the earlier release stands until the 10 minutes end.
 
-An accepted `update_plan` whose hook never got the session's lock, or ran out of time, is written beside the session (`PLUGIN_DATA/session/<session_id>.plan/`) with the time that hook started. The next hook of the session that takes the lock takes the newest one in before it guards anything, and a fork takes its source's. An unfinished update, kept this way or cut off while the hook held the lock, reaches Kata at the next prompt, SessionStart, `update_plan`, Stop or SessionEnd, as far as that hook's time allows. Only accepted plans and subagents' reports are kept this way: a claim or close whose hook never got the lock is not adopted or tidied by it.
+An accepted `update_plan` whose hook never got the session's lock, or ran out of time, is written beside the session (`PLUGIN_DATA/session/<session_id>.plan/`) with the time that hook started. The next hook of the session that takes the lock takes the newest one in before it guards anything, and a fork takes its source's. An unfinished update, kept this way or cut off while the hook held the lock, reaches Kata at the next prompt, SessionStart, `update_plan`, Stop or SessionEnd, as far as that hook's time allows. Only accepted plans, subagents' reports and context resets are kept this way: a claim or close whose hook never got the lock is not adopted or tidied by it.
+
+A hook for a reset context (a SessionStart whose `source` is `resume`, `clear` or `compact`, a PostCompact or a SubagentStart) writes the reset beside the session (`PLUGIN_DATA/session/<session_id>.reset/`) before it does anything slow. The next hook of the session that holds the lock, as a rule this one, forgets what that recipient was sent and saves that before it sends anything. So a reset whose hook never got the lock, or was cut off, still makes the next prompt send again: the rules, plan and inbox for the lead, the assignment and inbox for a subagent.
 
 ## Warnings
 
@@ -161,7 +163,7 @@ The script finds the data folder from `PLUGIN_DATA`, else the newest `kata-codex
 | --- | --- |
 | The plugin, a copy Codex manages | `$CODEX_HOME/plugins/cache/<marketplace>/kata-codex/<version>` |
 | Session state (one file per session) and its lock folder while a hook runs | `PLUGIN_DATA/session/<session_id>.json` and `.json.lock` |
-| What a hook without the session's lock leaves for the next one that has it ([Time and the session lock](#time-and-the-session-lock)): an accepted plan, a subagent's report, a subagent's tool use | `PLUGIN_DATA/session/<session_id>.plan/`, `.missed/` and `.ran/` |
+| What a hook without the session's lock leaves for the next one that has it ([Time and the session lock](#time-and-the-session-lock)): an accepted plan, a subagent's report, a subagent's tool use, a context reset | `PLUGIN_DATA/session/<session_id>.plan/`, `.missed/`, `.ran/` and `.reset/` |
 | The Kata version, kept for 10 minutes | `PLUGIN_DATA/kata-version.json` |
 | The attention the plugin started, and the end it still owes (only with `KATA_CODEX_CONTRACT` on) | `PLUGIN_DATA/attention/<session_id>.json` and `.json.lock` |
 | The last hook that ran | `PLUGIN_DATA/last-hook.json` |

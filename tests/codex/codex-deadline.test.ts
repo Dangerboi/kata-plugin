@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { kataWrapper } from "../support/kata-wrapper";
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, startHook, planFixture, contextOf, mcpCall, lockHolder, BUDGET_MS, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, type RunningHook } from "./codex-host";
+import { until } from "../support/kata-fixture";
+import { E, startHook, planFixture, contextOf, mcpCall, lockHolder, holdLock, BUDGET_MS, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, type RunningHook } from "./codex-host";
 
 // Hooks that reach their own deadline on a Kata that never answers.
 
@@ -11,6 +12,127 @@ const LOCK_WAIT_MS = BUDGET_MS - 1500;
 const LOCK_HELD = /Kata hook could not run: another Kata hook held this session's lock for \d+ ms/;
 const REFUSED_UNJUDGED = new RegExp(`${RAN_OUT.source}|${LOCK_HELD.source}`);
 const sessionLock = (f: { root: string }, session: string) => `${path.join(f.root, "session", `${session}.json`)}.lock`;
+
+const RULES = "update_plan list is mirrored";
+const RESET_KEPT = "The reset is kept for the session's next hook.";
+
+// A lead whose model already holds the rules and plan.
+function toldLead(session: string) {
+  const f = planFixture(session);
+  expect(contextOf(f.run(E.start()).stdout)).toContain(RULES);
+  const prompted = () => contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
+  expect(prompted()).toBe("");
+  return { ...f, session, prompted };
+}
+
+// Hooks that wait their whole time for the session's lock, which is freed only once they have ended.
+async function lockedOut(f: { root: string; env: NodeJS.ProcessEnv }, session: string, ...events: Record<string, unknown>[]) {
+  const release = holdLock(f.root, session);
+  try {
+    const results = await Promise.all(events.map(event => startHook(bounded(f.env), { ...event, session_id: session, cwd: f.root }).done));
+    for (const result of results) expect(result.stderr).toContain(RESET_KEPT);
+  } finally { release(); }
+}
+
+test.concurrent.each([
+  ["resume", E.resume()],
+  ["clear", E.start({ source: "clear" })],
+  ["PostCompact", E.compact()],
+])("a %s whose hook never gets the session lock makes the next prompt send the rules and plan again", async (label, event) => {
+  const f = toldLead(`reset-locked-${label}`);
+  try {
+    await lockedOut(f, f.session, event);
+    const next = f.prompted();
+    expect(next).toContain(RULES);
+    expect(next).toContain("Count the files (demo#ab12)");
+    expect(f.prompted()).toBe("");
+  } finally { f.close(); }
+}, 60000);
+
+test.concurrent.each([
+  ["compaction", E.compact({ agent_id: "child-a" })],
+  ["thread restart", E.subStart({ agent_id: "child-a" })],
+])("a subagent's %s whose hook never gets the session lock makes only that subagent's assignment due again", async (label, event) => {
+  const f = toldLead(`reset-child-${label.replace(" ", "-")}`);
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const childPrompted = () => contextOf(f.run(E.prompt({ agent_id: "child-a", prompt: "Continue" })).stdout);
+    // The delegation itself changed the lead's plan.
+    f.prompted();
+    expect(childPrompted()).toBe("");
+    await lockedOut(f, f.session, event);
+    expect(f.prompted()).toBe("");
+    expect(childPrompted()).toContain("demo#ab12");
+  } finally { f.close(); }
+}, 60000);
+
+test.concurrent("a reset hook cut off before it has read the state leaves the reset for the next prompt", { timeout: 60000 }, async () => {
+  const f = toldLead("reset-stall-lead");
+  try {
+    const saved = readFileSync(f.stateFile);
+    // A named pipe nobody writes to: reading it never returns.
+    rmSync(f.stateFile);
+    expect(spawnSync("mkfifo", [f.stateFile]).status).toBe(0);
+    const resume = await startHook(bounded(f.env), { ...E.resume(), session_id: f.session, cwd: f.root }).done;
+    expect(resume.stderr).toContain(OUT_OF_TIME);
+    rmSync(f.stateFile);
+    writeFileSync(f.stateFile, saved);
+    expect(f.prompted()).toContain(RULES);
+  } finally { f.close(); }
+});
+
+test.concurrent("a kept reset is not sent twice when the hook that applied and sent it is then cut off", { timeout: 60000 }, async () => {
+  const f = toldLead("reset-sent-lead");
+  try {
+    await lockedOut(f, f.session, E.resume());
+    // A startup resets nothing itself. After its answer is set, its sweep of owed attention ends stalls on another session's record.
+    mkdirSync(path.join(f.root, "attention"), { recursive: true });
+    expect(spawnSync("mkfifo", [path.join(f.root, "attention", "other-lead.json")]).status).toBe(0);
+    const cut = await startHook(bounded(f.env), { ...E.start(), session_id: f.session, cwd: f.root }).done;
+    expect(cut.stderr).toContain(OUT_OF_TIME);
+    expect(contextOf(cut.stdout)).toContain(RULES);
+    expect(f.prompted()).toBe("");
+  } finally { f.close(); }
+});
+
+test.concurrent("a reset kept while another hook holds the lock is left to a later hook", { timeout: 60000 }, async () => {
+  const f = toldLead("reset-busy-lead");
+  // Its first call stops the hook that made it (SIGSTOP), so that hook stays where it is, holding the lock, until the test continues it.
+  const kata = path.join(f.root, "stop-once.sh"), stopped = path.join(f.root, "stopped");
+  writeFileSync(kata, `#!/bin/sh\n[ -e "${stopped}" ] || { kill -STOP "$PPID"; : > "${stopped}"; }\nexec "${path.join(f.root, "kata")}" "$@"\n`);
+  chmodSync(kata, 0o755);
+  const resets = () => readdirSync(path.join(f.root, "session", `${f.session}.reset`));
+  let holder: RunningHook | undefined;
+  try {
+    await lockedOut(f, f.session, E.compact());
+    holder = startHook({ ...f.env, KATA_CODEX_EXECUTABLE: kata }, { ...E.prompt(), session_id: f.session, cwd: f.root });
+    await until(() => existsSync(stopped), 30_000);
+    // The holder has taken the first reset in and removed its file.
+    expect(resets()).toEqual([]);
+    const late = await startHook(bounded(f.env), { ...E.compact(), session_id: f.session, cwd: f.root }).done;
+    expect(late.stderr).toContain(RESET_KEPT);
+    const kept = resets();
+    expect(kept).toHaveLength(1);
+    holder.child.kill("SIGCONT");
+    await holder.done;
+    expect(resets()).toEqual(kept);
+    expect(f.prompted()).toContain(RULES);
+    expect(f.prompted()).toBe("");
+  } finally { holder?.child.kill("SIGKILL"); await holder?.done; f.close(); }
+});
+
+test.concurrent("several kept resets, or one followed by a reset hook that gets the lock, send the rules and plan once", { timeout: 60000 }, async () => {
+  const f = toldLead("reset-twice-lead");
+  try {
+    await lockedOut(f, f.session, E.compact(), E.start({ source: "compact" }));
+    expect(f.prompted()).toContain(RULES);
+    expect(f.prompted()).toBe("");
+    await lockedOut(f, f.session, E.compact());
+    expect(contextOf(f.run(E.start({ source: "compact" })).stdout)).toContain(RULES);
+    expect(f.prompted()).toBe("");
+  } finally { f.close(); }
+});
 
 test.concurrent("a Stop with work pending ends at the hook's deadline and keeps what it changed, however slow Kata is", { timeout: 60000 }, async () => {
   const f = planFixture("budget-lead"), kata = stuckKata(f);

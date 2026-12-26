@@ -26,6 +26,7 @@
 #### Plans
 
 - A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+- A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, now makes the next prompt send again what that agent was told. Before, the rules, plan, assignment and inbox still counted as sent.
 
 ## [0.9.0] - 2026-12-24
 
