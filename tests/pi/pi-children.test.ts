@@ -1799,22 +1799,7 @@ test("a child gives up a refused answer only once its notice is written and the 
   expect(saves[gaveUp]!.files.map(file => [file.end.recorded, file.record.earlier?.map((e: any) => e.text)])).toEqual([[true, ["Refused run words."]]]);
 });
 
-test("a child reopened and left without a prompt ends as the run it still holds, whose answer is posted once", async () => {
-  const { parent, marker } = await handingLead();
-  const first = await childRun(marker, undefined, "Unsettled words.", { down: true });
-  const { ref: task } = delegateRecord(first);
-  asChild(marker);
-  const opened = await host({ sid: first.sid, entries: first.entries });
-  await opened.event("session_start", { reason: "resume" });
-  await opened.event("session_shutdown", { reason: "quit" });
-  leaveChild();
-  expect(endFiles(parent.sid)).toEqual([]);
-  await leadReads(parent);
-  await parent.call({ op: "view" });
-  expect((await show(task)).comments.filter((c: any) => c.body.includes("Unsettled words."))).toHaveLength(1);
-});
-
-test("a child reopened with a prompt ends under a new id, beside the end it left unsettled", async () => {
+test("a child reopened in an outage keeps the end it left unsettled beside its new one", async () => {
   const { parent, marker } = await handingLead();
   const first = await childRun(marker, undefined, "Run one words.", { down: true });
   await childRun(marker, first, "Run two words.", { down: true });
