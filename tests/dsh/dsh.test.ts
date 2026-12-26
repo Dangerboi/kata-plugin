@@ -303,20 +303,54 @@ test("a claim of a qualified ref in the persistent shell makes it the plan paren
 	expect((await show(ref)).children).toHaveLength(1);
 });
 
-for (const [form, project, before, shellIn] of [
-	["opened after dsh moved the session", "dshopenedlate", [], "moved"],
-	["opened before dsh moved the session", "dshopenedearly", ["run"], "first"],
-	["opened again after a timeout that followed the move", "dshreopened", ["run", "move", "timeout"], "moved"],
+// What happens to a lead's persistent shell before it claims, and the folder the claim is then read in: the session's first one, or the one dsh moved it to.
+for (const [form, before, shellIn] of [
+	["opened after dsh moved the session", [], "moved"],
+	["opened before dsh moved the session", ["run"], "first"],
+	["opened by a call the session moved under while it waited for approval", ["approved"], "moved"],
+	["opened again after a timeout that followed the move", ["run", "move", "timeout"], "moved"],
+	["opened again after a call aborted while it ran", ["run", "move", "aborted"], "moved"],
+	["opened again after a call that failed", ["run", "move", "failed"], "moved"],
+	["kept across a refused call", ["run", "move", "refused"], "first"],
+	["kept across a call cancelled before it ran", ["run", "move", "cancelled"], "first"],
+	["kept across a call cancelled as dsh dispatched it", ["run", "move", "cancelled at dispatch"], "first"],
+	["kept across an empty command", ["run", "move", "empty"], "first"],
+	["of a session that ended and resumed", ["run", "move", "ended"], "moved"],
 ] as const) test(`a bare claim in a persistent shell ${form} is looked up in that shell's folder`, async () => {
+	const project = `dshshell${shellIn}${unique()}`;
 	const elsewhere = mkdtempSync(path.join(store.scratch, "elsewhere-"));
 	await kata(["init", "--project", project, "--json"], elsewhere);
 	const folder = shellIn === "moved" ? elsewhere : cwd;
 	const short = (await kata(["create", `Claimed by its short id, shell ${form}`, "--json"], folder)).issue.short_id;
 	await kata(["claim", short, "--json"], folder);
 	const { host, id } = await startLead({ liveInbox: false });
+	const run = (body = () => persistentRan(""), cancel?: AbortController) => host.callTool(id, "bash", { command: "true" }, body, { cancel });
 	for (const step of before) {
 		if (step === "move") host.moveTo(id, elsewhere);
-		else await host.callTool(id, "bash", { command: "true" }, () => step === "timeout" ? persistentTimedOut() : persistentRan(""));
+		else if (step === "run") await run();
+		else if (step === "timeout") await run(persistentTimedOut);
+		else if (step === "aborted") { const cancel = new AbortController(); await run(() => { cancel.abort(); return persistentRan(""); }, cancel); }
+		else if (step === "cancelled") { const cancel = new AbortController(); cancel.abort(); await run(undefined, cancel); }
+		else if (step === "cancelled at dispatch") {
+			const cancel = new AbortController();
+			// Registered after the plugin's own listener, so it runs between that one and the tool.
+			host.ctx.on("tools/execute", (_exec: unknown, next: () => unknown) => { cancel.abort(); return next(); });
+			await run(undefined, cancel);
+		}
+		else if (step === "failed") await host.callTool(id, "bash", { command: "true" }, () => ({ error: "persistent bash send failed" }));
+		else if (step === "empty") await host.callTool(id, "bash", { command: " " }, () => ({ error: "invalid arguments: command must be a non-empty string", info: { name: "ToolArgsError", code: "INVALID_ARGS" } }));
+		else if (step === "refused") { host.setPreDecision("deny"); await run(); host.setPreDecision("allow"); }
+		else if (step === "ended") { host.dispose(id); await host.createLead(id, "resume"); }
+		else {
+			host.setPreDecision("ask");
+			const approval = host.holdApproval();
+			const first = run();
+			await approval.reached;
+			host.moveTo(id, elsewhere);
+			approval.release();
+			await first;
+			host.setPreDecision("allow");
+		}
 	}
 	host.moveTo(id, elsewhere);
 	await host.callTool(id, "bash", { command: `kata claim ${short} --agent` }, () => persistentRan(""));
@@ -345,15 +379,18 @@ test("a test run in the persistent shell is recorded without a folder, so a clos
 	expect((await host.callTool(id, "todo_write", todos(["Tested in the shell", "completed"], ["Stays open", "pending"]))).text).not.toContain("saw no such");
 });
 
-test("when the folder dsh moved the session to is gone, a commit without a workdir is judged in the first folder", async () => {
+test("when the folder dsh moved the session to is gone, a commit's message file is read from the first folder", async () => {
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "todo_write", todos(["Commit after the folder went", "pending"]));
-	const command = `git commit -m "work on ${qref((await planOf(id)).children[0])}"`;
+	writeFileSync(path.join(cwd, "message.txt"), `work on ${qref((await planOf(id)).children[0])}\n`);
 	host.moveTo(id, path.join(path.dirname(cwd), "gone"));
-	expect((await host.callTool(id, "bash", { command })).denied).toBeTruthy();
+	expect((await host.callTool(id, "bash", { command: "git commit -F message.txt" })).denied).toBeTruthy();
 });
 
 test("when the folder dsh moved a subagent to is gone, its Kata command is routed for the first folder", async () => {
+	// The gone folder lies in another project's, so a command judged from it would be routed there.
+	const other = mkdtempSync(path.join(store.scratch, "gone-parent-"));
+	await kata(["init", "--project", "dshgoneparent", "--json"], other);
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "todo_write", todos(["Look around after the folder went", "pending"]));
 	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Look around after the folder went".', description: "Look around after the folder went", name: "stranded" });
@@ -361,7 +398,7 @@ test("when the folder dsh moved a subagent to is gone, its Kata command is route
 	const wanted = async () => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create" })).denied?.split("\n").at(-1);
 	const home = await wanted();
 	expect(home).toContain("--project 'dshtest'");
-	host.moveTo(childId!, path.join(path.dirname(cwd), "gone"));
+	host.moveTo(childId!, path.join(other, "gone"));
 	expect(await wanted()).toBe(home);
 });
 

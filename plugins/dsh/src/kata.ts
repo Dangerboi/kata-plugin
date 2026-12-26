@@ -7,7 +7,7 @@ import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 import type { CommandInvocation } from "@deepseek-ai/dsh-commands";
 import type { SubagentRunEndInfo, SubagentRunInfo } from "@deepseek-ai/dsh-subagent";
 import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt";
-import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
+import type { PostToolDecision, PreToolDecision, ToolDispatchExecution, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
 import type {} from "@deepseek-ai/dsh-working-directory";
@@ -123,9 +123,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// The turn each lead's latest step belongs to: a new one began with a message of the person's.
 	const turns = new Map<string, number>();
 	// The persistent `bash` tool opens one shell per agent, in the folder dsh has the session in at that call, and a later move of the session leaves it there. Per lead,
-	// that folder; `opening` holds, by call id, the folder dsh had the session in before a lead's `bash` call ran, which a move during the call does not change.
+	// that folder (see `tools/execute`).
 	const openedIn = new Map<string, string>();
-	const opening = new Map<string, string>();
 
 	function leadFor(id: string, directory: string, start = true, resumed = true): Lead {
 		let lead = leads.get(id);
@@ -393,7 +392,6 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "other") {
 			const { lead } = role, { here, named } = placeOf(lead, exec), call = guardCall(exec.name, exec.arguments, named);
-			if (role.kind === "lead" && exec.name === TOOLS.shell) opening.set(exec.callId, here);
 			// The lead's first folder stays guarded when dsh moved the session and the plan with it.
 			const reason = call && await lead.core.tools.refGuard({ ...lead.contextOf(exec.agent!.id), cwd: here }, call, undefined, [lead.directory]).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
@@ -401,6 +399,26 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see checkList).
 		const reason = await beforeTool(exec).catch(error => { report.step(exec.name === TOOLS.todo ? "todo gate" : "tool check")(error); return exec.name === TOOLS.todo ? `Kata could not check this list, so todo_write changed nothing: ${error instanceof Error ? error.message : String(error)}` : undefined; });
 		return reason ? { kind: "deny", reason } : decision;
+	});
+
+	// Only a call dsh is about to run gets here: after its approval, and not one refused or cancelled, which leaves the shell as it was. The persistent tool drops its
+	// shell on a timeout or a shell exit (its result says so) and on an abort or a failed send (the call errs); an argument error is thrown before the shell is touched.
+	ctx.on("tools/execute", async (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
+		const role = roleOf(exec.agent?.id);
+		if (role.kind !== "lead" || exec.name !== TOOLS.shell) return next();
+		// Read now: a move while the command runs does not move its shell.
+		const { here, remote } = placeOf(role.lead, exec);
+		const result = await next();
+		if (remote) return result;
+		const id = role.lead.id;
+		if (result.isError) {
+			const code = result.error.info?.code;
+			if (code !== "INVALID_ARGS" && code !== "ABORTED_BEFORE_DISPATCH") openedIn.delete(id);
+		} else if (typeof result.value === "string") {
+			if (shellWasReset(result.value)) openedIn.delete(id);
+			else if (!openedIn.has(id)) openedIn.set(id, here);
+		}
+		return result;
 	});
 
 	async function afterTool(exec: Execution, result: ExecutionResult): Promise<string | undefined> {
@@ -435,14 +453,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// none, though its result names one: a bare claim would be looked up in the local folder of the same path. The persistent tool's string names no folder: it is passed
 			// the one its shell was opened in, as assumed, since an earlier `cd` may have left it.
 			const { here, named, remote } = placeOf(lead, exec);
-			let ranIn = remote ? undefined : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
 			const persistent = !remote && typeof result.value === "string";
-			if (persistent) {
-				ranIn = openedIn.get(id) ?? opening.get(exec.callId) ?? here;
-				if (shellWasReset(result.value as string)) openedIn.delete(id);
-				else openedIn.set(id, ranIn);
-			// A call that threw may have been a failed send, after which the tool starts a new shell.
-			} else if (result.isError) openedIn.delete(id);
+			const ranIn = remote ? undefined : persistent ? openedIn.get(id) ?? here : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
 			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn, cwdAssumed: persistent } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));
@@ -479,11 +491,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// (a final result that skips post-execute): what the plugin kept for the call is released.
 	ctx.on("tools/result", exec => {
 		spawns.delete(exec.callId);
-		opening.delete(exec.callId);
 		const role = roleOf(exec.agent?.id);
 		if (role.kind === "lead" && exec.name === TOOLS.subagent) { role.lead.release(exec.callId); releaseUnbound(role.lead); }
-		// The persistent tool drops its shell when a call is aborted.
-		if (role.kind === "lead" && exec.name === TOOLS.shell && exec.signal.aborted) openedIn.delete(role.lead.id);
 	});
 
 	// A message a subagent sent the lead is its report only while it is the last thing the subagent did: dsh drops it as the closing text
