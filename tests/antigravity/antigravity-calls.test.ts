@@ -23,10 +23,10 @@ test("each Antigravity event makes only the Kata calls it needs", async () => {
       return [await calls(() => call.pre()), await calls(() => call.post(result))];
     };
     expect(await bash("ls", out("a"))).toEqual([0, 0]);
-    expect(await bash(`kata show ${await parentOf(lead.id)}`, out())).toEqual([3, 3]);
+    expect(await bash(`kata show ${await parentOf(lead.id)}`, out())).toEqual([2, 2]);
     const third = await ticketRef("Third");
     await kata(["claim", third, "--json"]);
-    expect(await bash(`kata claim ${third}`, out(`OK claim ${third}`))).toEqual([3, 4]);
+    expect(await bash(`kata claim ${third}`, out(`OK claim ${third}`))).toEqual([2, 4]);
     const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls.', Role: "Counter", TypeName: "self" });
     const child = conversation(lead.id);
     expect(await calls(() => spawn.pre())).toBe(3);

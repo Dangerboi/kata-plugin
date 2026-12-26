@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { testKataMeets } from "../support/kata-version";
 
 // Every plan step, and the session's automatic parent, has an owner from its create on: Kata then offers none of them as free work.
-const { lead, show, kata, childRef, fault } = delegatesFixture();
+const { lead, show, kata, childRef, fault, cwd, LEAD } = delegatesFixture();
 const stepOf = async (parent: string, title: string) => (await show(await childRef(parent, title))).issue;
 // The owner each `kata create` answered with, by title, before any later claim.
 const createdOwners = () => {
@@ -44,24 +44,102 @@ test("the automatic parent has an owner from its create", async () => {
   expect(owners[title]).toBe("lead-actor");
 });
 
-test("without an answer of whoami the automatic parent is made unowned, then claimed", async () => {
-  const a = lead(), owners = createdOwners(), rewrite = fault.rewrite!;
-  fault.rewrite = (args, out) => args[0] === "whoami" ? { code: 1, stdout: "", stderr: "kata whoami timed out" } : rewrite(args, out);
+// A daemon with token identity records its own actor as the author and names it in `kata status`, whatever the client says.
+const tokenIdentity = () => {
+  fault.rewrite = (args, out) => {
+    if (out.code !== 0 || !["create", "show", "status"].some(verb => args.includes(verb))) return out;
+    const answer = JSON.parse(out.stdout);
+    if (args.includes("status")) answer.actor = "token-actor"; else answer.issue.author = "token-actor";
+    return { ...out, stdout: JSON.stringify(answer) };
+  };
+};
+
+test("a daemon that names the actor itself owns the automatic parent and the steps, also when the first correction failed", async () => {
+  const a = lead();
+  tokenIdentity();
+  let failed = 0;
+  fault.failing = args => args.includes("assign") && !failed++;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] })).failed).toBeTruthy();
   const parent = await a.plan(["Only step"]);
-  const { title, owner } = (await show(parent)).issue;
-  expect(owners[title] ?? null).toBeNull();
-  expect(owner).toBe("lead-actor");
+  fault.failing = undefined;
+  expect((await show(parent)).issue.owner).toBe("token-actor");
+  expect((await stepOf(parent, "Only step")).owner).toBe("token-actor");
 });
 
-test("the automatic parent's owner is the actor the daemon names, not the session's own name", async () => {
-  const a = lead(), asked: string[][] = [];
-  fault.rewrite = (args, out) => {
-    if (args.includes("create")) asked.push(args);
-    return args[0] === "whoami" ? { ...out, stdout: JSON.stringify({ kata_api_version: 1, actor: "token-actor", source: "daemon" }) } : out;
-  };
-  await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] });
-  const parent = asked.find(args => args.includes("kata-session-parent"))!;
-  expect(parent[parent.indexOf("--owner") + 1]).toBe("token-actor");
+test("with no name to make it under, the automatic parent is made unowned and claimed, also when the first claim failed", async () => {
+  const { KATA_AUTHOR, USER } = process.env, owners = createdOwners();
+  delete process.env.KATA_AUTHOR; delete process.env.USER;
+  let failed = 0;
+  fault.failing = args => args.includes("claim") && !failed++;
+  try {
+    const a = lead();
+    expect((await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] })).failed).toBeTruthy();
+    const parent = await a.plan(["Only step"]);
+    const { title, owner } = (await show(parent)).issue;
+    expect(owners[title] ?? null).toBeNull();
+    expect(owner).toBe("lead-actor");
+  } finally {
+    fault.failing = undefined;
+    if (KATA_AUTHOR !== undefined) process.env.KATA_AUTHOR = KATA_AUTHOR;
+    if (USER !== undefined) process.env.USER = USER;
+  }
+});
+
+test("a start gives the step the session's teammate; until then it has none", async () => {
+  const a = lead();
+  const parent = await a.plan(["First", "Second"]);
+  expect((await stepOf(parent, "First")).metadata.teammate).toBe(LEAD);
+  expect((await stepOf(parent, "Second")).metadata.teammate).toBeUndefined();
+});
+
+// A later session of the same actor under another chosen teammate, on the first one's plan.
+afterEach(() => { process.env.KATA_TEAMMATE = LEAD; });
+const next = async (parent: string, items: string[]) => {
+  process.env.KATA_TEAMMATE = "other-mate";
+  const b = lead();
+  const bound = await b.core.todo.apply(b.ctx, "init", { ref: parent, items });
+  expect(bound.failed, bound.text).toBeFalsy();
+  return b;
+};
+
+test("the steps an ended session never started are another teammate's to start, finish, add back and hand to a subagent", async () => {
+  const a = lead(), items = ["First", "Start me", "Finish me", "Delegate me"];
+  const parent = await a.plan([...items, "Dropped early"]);
+  expect((await a.core.todo.apply(a.ctx, "drop", { task: "Dropped early", reason: "not needed" })).failed).toBeFalsy();
+  await a.core.session.shutdown(a.ctx);
+  const b = await next(parent, items);
+  const done = await b.core.todo.apply(b.ctx, "done", { task: "Finish me", message: "Finished the step without starting it, checked by its test", evidence: ["test:bun test"] });
+  expect(done.failed, done.text).toBeFalsy();
+  const back = await b.core.todo.apply(b.ctx, "append", { items: ["Dropped early"] });
+  expect(back.failed, back.text).toBeFalsy();
+  const ref = await childRef(parent, "Delegate me");
+  const [reserved] = await b.delegates.check([`Work ${ref}: do it`], undefined, { parent, workspace: cwd, leadTeammate: "other-mate", leadSession: b.id });
+  expect(reserved).toMatchObject({ ref });
+  const start = await b.core.todo.apply(b.ctx, "start", { task: "Start me" });
+  expect(start.failed, start.text).toBeFalsy();
+  expect((await stepOf(parent, "Start me")).metadata.teammate).toBe("other-mate");
+  // The one the ended session had started stays its teammate's.
+  expect((await b.core.todo.apply(b.ctx, "start", { task: "First" })).failed).toBeTruthy();
+});
+
+test("a running session's pending step is held, and a takeover by another teammate still gets it", async () => {
+  const a = lead();
+  const parent = await a.plan(["First", "Pending"]);
+  const b = await next(parent, ["First", "Pending"]);
+  expect((await b.core.todo.apply(b.ctx, "start", { task: "Pending" })).failed).toBeTruthy();
+  const taken = await b.core.todo.apply(b.ctx, "start", { task: "Pending", takeover: true });
+  expect(taken.failed, taken.text).toBeFalsy();
+  expect((await stepOf(parent, "Pending")).metadata).toMatchObject({ teammate: "other-mate", "todo.session": b.id });
+});
+
+test("another actor cannot start a step an ended session left", async () => {
+  const a = lead();
+  const parent = await a.plan(["First", "Pending"]);
+  await a.core.session.shutdown(a.ctx);
+  const ref = await childRef(parent, "Pending");
+  await kata(["assign", ref, "someone-else", "--json"]);
+  const b = await next(parent, ["First", "Pending"]);
+  expect((await b.core.todo.apply(b.ctx, "start", { task: "Pending" })).failed).toBeTruthy();
 });
 
 test.skipIf(!testKataMeets("0.29.0"))("kata next --claim of another actor passes over a plan", async () => {

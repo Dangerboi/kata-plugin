@@ -1,6 +1,6 @@
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
-import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
+import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackNotice, isPluginAttention, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerRefusedLine, markerClosedLine, markerWaitingLine, spawnMarker, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording, replacedNoteBody } from "./wording";
@@ -544,7 +544,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const actor = await env.guard.actor(job, workspace, scope.parent);
 			// A lead whose teammate is its host default also owns the children it made with none.
 			const own = [scope.leadTeammate ?? "", scope.teammate ?? "", ...scope.leadImplicit ? [""] : []];
-			const foreign = (c: KataIssue) => heldBy(c.metadata) || (!!c.owner && (c.owner !== actor || !own.includes(teammateOf(c))));
+			const foreign = (c: KataIssue) => heldBy(c.metadata) || (!!c.owner && (c.owner !== actor || !(forAnyTeammate(c) || own.includes(teammateOf(c)))));
 			// Every open child of the parent can be named; the lead's lineage is the one session it names.
 			const tasks = tasksOf((shown.children ?? []).filter(c => c.status === "open"), scope.parent, { delegated: foreign, holder: c => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
 			return { tasks: unparked(tasks), parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
@@ -844,10 +844,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let issue: KataIssue = shown.issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		if (r.followUp && waits(issue, r)) { r.ref = ref; r.waitsOn = { ref, workspace: cwd }; r.state = "untracked"; return; }
-		// An item made for this agent carried its assignment from the create: a rollback leaves it pending and the lead's.
+		// An item made for this agent carried its assignment from the create: a rollback leaves it pending, with its owner and no teammate, as any item is made.
 		// A later run reads the item: what an earlier one left there is not the create's to restore.
 		const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
-		const before: Restore = r.restore ?? (born ? { claimed: false, meta: { [META.status]: "pending", [META.teammate]: r.leadTeammate || undefined } } : capture(issue, shown.labels));
+		const before: Restore = r.restore ?? (born ? { claimed: false, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
 		if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId) r.archived = { ref, id: r.archiveId };
 		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.

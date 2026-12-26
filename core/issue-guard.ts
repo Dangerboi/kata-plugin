@@ -3,7 +3,7 @@
 import { kataWait, LIMITS } from "./limits";
 import { isKataCode, type Job, type Kata } from "./kata-cli";
 import { isHandBackAttention, isPluginAttention } from "./delegate-text";
-import { CLAIM_EXPIRED, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
+import { CLAIM_EXPIRED, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
 import { releaseTakesTeammate } from "./mcp";
 import { isQualifiedRef, projectOf, sameRef } from "./refs";
@@ -55,8 +55,7 @@ export type Reviewed = { ref: string; review?: boolean };
 
 export interface IssueGuard {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
-	// `actor`: only one the daemon names. `effective`: whoever Kata writes as, the daemon's or the client's own.
-	whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string; effective?: string }>;
+	whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string }>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue>;
@@ -84,12 +83,11 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// setting or the user, else git's user name.
 	const actors = new Map<string, Promise<string>>();
 	const confirmed = new Map<string | undefined, string>();
-	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string; effective?: string }> {
+	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string }> {
 		if (deps.session().down) return { answered: false };
 		try {
 			const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, setting("KATA_HTTP_TIMEOUT")) }));
-			const effective = typeof who?.actor === "string" && who.actor.trim() ? who.actor as string : undefined;
-			return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" ? effective : undefined, effective };
+			return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
 		} catch (error) { deps.debug(error); return { answered: false }; }
 	}
 	async function actor(job: Job, cwd: string, ref = deps.session().parent): Promise<string> {
@@ -149,7 +147,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// keys say a delegate does. A default-shaped teammate of another session is accepted only on a plan item (it carries `todo.phase`) with no live `todo.session` (or one an explicit takeover takes), never on a ticket. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
 	const releasedItem = (i: KataIssue, takeover: boolean) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
 	const sameTeammate = (i: KataIssue, o: { parental: boolean; teammate: string; implicit: boolean; takeover: boolean }) => o.parental || teammateOf(i) === o.teammate
-		|| (o.implicit && (!teammateOf(i) || (releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata));
+		|| ((forAnyTeammate(i) || (o.implicit && (!teammateOf(i) || (releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))))) && !deps.delegates().heldBy(i.metadata));
 
 	function elsewhere(issue: KataIssue, ref: string, ticket = false): string | undefined {
 		const session = deps.session(), me = confirmed.get(session.id);
@@ -210,6 +208,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate, otherOwner(issue, advice)), advice);
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
+		if (mayClaim === true && !parental && teammate && forAnyTeammate(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		// An item another session of the actor left (its marks released, so no live hold) is this session's from now on: it takes the teammate over. Only a teammate the host defaulted is taken over; a user's stays.
 		if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);

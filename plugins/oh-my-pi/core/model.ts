@@ -70,7 +70,7 @@ export const SESSION_PARENT_LABEL = "kata-session-parent";
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; owner?: string; assignment_expires_on?: string | null; blocked_by?: { uid?: string; qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; author?: string; owner?: string; assignment_expires_on?: string | null; blocked_by?: { uid?: string; qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 	// Kata 0.27 names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
 	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };
@@ -90,6 +90,8 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 	const teammate = issue.metadata?.teammate;
 	return typeof teammate === "string" ? teammate : "";
 }
+// A plan task no teammate works: it has its owner from its create, and a start adds the teammate. Until then its teammate says nothing, so any session or delegate of that actor may take it (`todo.session` still says who holds it).
+export const forAnyTeammate = (issue: KataIssue): boolean => typeof issue.metadata?.[META.phase] === "string" && issue.metadata[META.status] !== "in_progress" && !teammateOf(issue);
 // One rule for the awaited end and the detached script, which embeds its source and `teammateOf`'s: it uses nothing else.
 export function ownedBy(issue: { owner?: string; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[] }): boolean {
 	return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
