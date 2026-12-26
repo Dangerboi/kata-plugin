@@ -1,7 +1,8 @@
 // A fake dsh 0.2.3-alpha.4 host for the Cordis plugin in plugins/dsh. Shapes follow the published packages and a capture of
 // what dsh hands a plugin in five `dsh headless` runs (todo_write, a failing bash, write and edit, one subagent, two at once):
-//   @deepseek-ai/dsh-tools         `tools/pre-execute`, `tools/execute` and `tools/post-execute` waterfalls, `PreToolDecision`, `PostToolDecision`; a refused or
-//                                  cancelled call skips `tools/execute` and still reaches `tools/post-execute`
+//   @deepseek-ai/dsh-tools         `tools/pre-execute`, `tools/execute` and `tools/post-execute` waterfalls, `PreToolDecision`, `PostToolDecision`, `exec.definition`.
+//                                  A call refused, or cancelled while it is prepared or dispatched, has no tool body run and still reaches `tools/post-execute`;
+//                                  one cancelled before that, or whose `tools/pre-execute` or `tools/execute` listener throws, ends as an error with only `tools/result`
 //   @deepseek-ai/dsh-agent         `agent/created` (awaited), `agent/pre-step` waterfall (`enter`/`reject`), `agent/turn-stopping`, `agent/disposed`
 //   @deepseek-ai/dsh-subagent      `subagent/start` and `subagent/end` (`SubagentRunInfo`: no call id), the `subagent/catalog` session event
 //   @deepseek-ai/dsh-subprocess    `spawn({argv, cwd, stdio, graceMs, signal, env})`, `handle.done`, collected output
@@ -37,6 +38,8 @@ export interface ToolRun {
 // What a tool returns in the fake: its value and text, or a failure.
 type ToolOutcome = { value: unknown; text: string } | { error: string; info?: { name: string; code: string } };
 export type ToolBody = (args: any) => ToolOutcome | Promise<ToolOutcome>;
+// The result of a call that ended without one of the tool's own.
+type Failure = { isError: true; error: { message: string; info?: { name: string; code: string } }; content: { type: string; text: string }[] };
 
 // The packages brand their ids; the fake builds them from plain strings, and `satisfies` keeps every payload to dsh's own shape.
 const brand = <T>(value: string) => value as unknown as T;
@@ -54,6 +57,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const agents = new Map<string, Agent>();
 	// The names `ctx.tools.get` finds for every agent: a preset's tools, or `run_code` alone in dsh's program mode.
 	let offered = ["todo_write", "bash", "subagent"];
+	// The definition each tool name resolves to: one object until dsh loads the tool again.
+	const definitions = new Map<string, object>();
 	// The folder dsh moved a session to, by session id.
 	const moved = new Map<string, string>();
 	let listed = Promise.withResolvers<void>();
@@ -168,13 +173,12 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	// and aborted by its body, the call ends as an error.
 	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody, target: { host?: unknown; environment?: unknown; cancel?: AbortController } = {}): Promise<ToolRun> {
 		const { cancel = new AbortController(), ...machine } = target;
-		const exec = { ...machine, callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: cancel.signal };
+		const definition = definitions.get(name) ?? { name };
+		definitions.set(name, definition);
+		const exec = { ...machine, callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, definition, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: cancel.signal };
 		// The model's call is in the session log before any plugin sees it.
 		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
-		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);
-		if (decision.kind === "ask") { if (approvalHold) approvalReached(); await approvalHold; }
-		const refused = decision.kind === "deny" ? decision.reason : decision.kind === "ask" && approval === "denied" ? "The user denied this call." : undefined;
-		const failure = (message: string, info?: { name: string; code: string }) => ({ isError: true as const, error: { message, ...(info ? { info } : {}) }, content: [{ type: "text", text: message }] });
+		const failure = (message: string, info?: { name: string; code: string }): Failure => ({ isError: true, error: { message, ...(info ? { info } : {}) }, content: [{ type: "text", text: message }] });
 		const aborted = (code: string) => failure("The call was aborted.", { name: "AbortError", code });
 		let executed = false;
 		const dispatch = async () => {
@@ -185,10 +189,21 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			if (exec.signal.aborted) return aborted("ABORTED");
 			return "error" in ran ? failure(ran.error, ran.info) : { isError: false as const, value: ran.value, content: [{ type: "text", text: ran.text }] };
 		};
-		const result = refused !== undefined ? failure(refused)
-			: exec.signal.aborted ? aborted("ABORTED_BEFORE_DISPATCH")
-			: await waterfall("tools/execute", [exec], dispatch);
-		// Every prepared call reaches `tools/post-execute`, whether it ran or not.
+		// A result that ends the call where it is: no `tools/post-execute`.
+		const final = async (result: Failure): Promise<ToolRun> => {
+			await emit("tools/result", exec, result);
+			return { text: result.content[0].text, executed };
+		};
+		if (exec.signal.aborted) return final(aborted("ABORTED_BEFORE_DISPATCH"));
+		let refused: string | undefined, result;
+		try {
+			const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);
+			if (decision.kind === "ask") { if (approvalHold) approvalReached(); await approvalHold; }
+			refused = decision.kind === "deny" ? decision.reason : decision.kind === "ask" && approval === "denied" ? "The user denied this call." : undefined;
+			result = refused !== undefined ? failure(refused)
+				: exec.signal.aborted ? aborted("ABORTED_BEFORE_DISPATCH")
+				: await waterfall("tools/execute", [exec], dispatch);
+		} catch (error) { return final(failure(error instanceof Error ? error.message : String(error))); }
 		const post: any = await waterfall("tools/post-execute", [exec, result], async () => ({ kind: "accept" }) satisfies PostToolDecision);
 		const content = post.kind === "accept" && post.content ? post.content : result.content;
 		await emit("tools/result", exec, { ...result, content });
@@ -226,6 +241,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		moveTo(id: string, folder: string) { moved.set(id, folder); },
 		/** The tools dsh offers its agents from now on. */
 		offers(...names: string[]) { offered = names; },
+		/** dsh loads a tool again (an edit of its plugin's config): its calls resolve to another definition. */
+		reloadTool(name: string) { definitions.delete(name); },
 		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
 			process.on("unhandledRejection", orphan);
 			process.on("uncaughtException", orphan);

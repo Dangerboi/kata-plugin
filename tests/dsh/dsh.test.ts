@@ -311,6 +311,10 @@ for (const [form, before, shellIn] of [
 	["opened again after a timeout that followed the move", ["run", "move", "timeout"], "moved"],
 	["opened again after a call aborted while it ran", ["run", "move", "aborted"], "moved"],
 	["opened again after a call that failed", ["run", "move", "failed"], "moved"],
+	["opened by a command the session moved under while it ran", ["run while moving"], "first"],
+	["beside a subagent's own shell", ["run", "move", "subagent timeout"], "first"],
+	["opened again after another listener threw", ["run", "move", "thrown"], "moved"],
+	["opened again after dsh loaded the tool again", ["run", "move", "reloaded"], "moved"],
 	["kept across a refused call", ["run", "move", "refused"], "first"],
 	["kept across a call cancelled before it ran", ["run", "move", "cancelled"], "first"],
 	["kept across a call cancelled as dsh dispatched it", ["run", "move", "cancelled at dispatch"], "first"],
@@ -328,6 +332,22 @@ for (const [form, before, shellIn] of [
 	for (const step of before) {
 		if (step === "move") host.moveTo(id, elsewhere);
 		else if (step === "run") await run();
+		else if (step === "run while moving") await run(() => { host.moveTo(id, elsewhere); return persistentRan(""); });
+		else if (step === "subagent timeout") {
+			const { childId } = await host.spawnSubagent(id, { prompt: "Look around.", description: "Look around" });
+			await host.callTool(childId!, "bash", { command: "true" }, persistentTimedOut);
+		}
+		else if (step === "thrown") {
+			let armed = true;
+			host.ctx.on("tools/execute", async (_exec: unknown, next: () => unknown) => {
+				if (!armed) return next();
+				armed = false;
+				await next();
+				throw new Error("another listener timed out");
+			});
+			await run();
+		}
+		else if (step === "reloaded") host.reloadTool("bash");
 		else if (step === "timeout") await run(persistentTimedOut);
 		else if (step === "aborted") { const cancel = new AbortController(); await run(() => { cancel.abort(); return persistentRan(""); }, cancel); }
 		else if (step === "cancelled") { const cancel = new AbortController(); cancel.abort(); await run(undefined, cancel); }

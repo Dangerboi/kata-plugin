@@ -123,8 +123,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// The turn each lead's latest step belongs to: a new one began with a message of the person's.
 	const turns = new Map<string, number>();
 	// The persistent `bash` tool opens one shell per agent, in the folder dsh has the session in at that call, and a later move of the session leaves it there. Per lead,
-	// that folder (see `tools/execute`).
-	const openedIn = new Map<string, string>();
+	// that folder, with the tool's definition: dsh loading the tool again closes its shells and registers another one (see `tools/execute`).
+	const openedIn = new Map<string, { folder: string; definition: Execution["definition"] }>();
 
 	function leadFor(id: string, directory: string, start = true, resumed = true): Lead {
 		let lead = leads.get(id);
@@ -402,21 +402,27 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	});
 
 	// Only a call dsh is about to run gets here: after its approval, and not one refused or cancelled, which leaves the shell as it was. The persistent tool drops its
-	// shell on a timeout or a shell exit (its result says so) and on an abort or a failed send (the call errs); an argument error is thrown before the shell is touched.
+	// shell on a timeout or a shell exit (its result says so) and on an abort or a failed send (the call errs); an argument error is thrown before the shell is touched, and a
+	// cancel that lands inside the dispatch, before the tool's body, never reaches it. A listener nearer the tool that throws leaves no result to say what became of the shell.
 	ctx.on("tools/execute", async (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "lead" || exec.name !== TOOLS.shell) return next();
 		// Read now: a move while the command runs does not move its shell.
 		const { here, remote } = placeOf(role.lead, exec);
-		const result = await next();
-		if (remote) return result;
 		const id = role.lead.id;
+		let result: ToolExecutionResult;
+		try { result = await next(); }
+		catch (error) { openedIn.delete(id); throw error; }
+		if (remote) return result;
 		if (result.isError) {
 			const code = result.error.info?.code;
 			if (code !== "INVALID_ARGS" && code !== "ABORTED_BEFORE_DISPATCH") openedIn.delete(id);
 		} else if (typeof result.value === "string") {
 			if (shellWasReset(result.value)) openedIn.delete(id);
-			else if (!openedIn.has(id)) openedIn.set(id, here);
+			else {
+				const known = openedIn.get(id);
+				if (!known || known.definition !== exec.definition) openedIn.set(id, { folder: here, definition: exec.definition });
+			}
 		}
 		return result;
 	});
@@ -454,7 +460,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// the one its shell was opened in, as assumed, since an earlier `cd` may have left it.
 			const { here, named, remote } = placeOf(lead, exec);
 			const persistent = !remote && typeof result.value === "string";
-			const ranIn = remote ? undefined : persistent ? openedIn.get(id) ?? here : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
+			const ranIn = remote ? undefined : persistent ? openedIn.get(id)?.folder ?? here : str((result.value as { cwd?: unknown } | null | undefined)?.cwd) ?? named ?? here;
 			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, cwd: ranIn, cwdAssumed: persistent } } : {}, content: result.content, isError: failed, details: { exitCode } });
 			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
 			return await lead.core.tools.keptClaim(lead.contextOf(id));
