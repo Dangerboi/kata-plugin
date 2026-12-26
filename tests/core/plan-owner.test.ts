@@ -136,19 +136,31 @@ test("a running session's pending step is held, and a takeover by another teamma
   expect((await stepOf(parent, "Pending")).metadata).toMatchObject({ teammate: "other-mate", "todo.session": b.id });
 });
 
-test("a ticket item of another teammate cannot take a step a running session blocked without a teammate", async () => {
+// `chosen`: the other session's KATA_TEAMMATE; without one it has omp's default.
+for (const chosen of ["other-mate", undefined]) test(`a step a running session blocked without a teammate stays that session's, whatever a ticket item of ${chosen ? "another teammate" : "a default teammate"} does`, async () => {
   const a = lead();
   const parent = await a.plan(["First", "Blocked"]);
   expect((await a.core.todo.apply(a.ctx, "block", { task: "Blocked", reason: "waiting on the vendor" })).failed).toBeFalsy();
   const ref = await childRef(parent, "Blocked");
   // As a host whose sessions have no teammate leaves it.
   await kata(["meta", "unset", ref, "teammate", "--json"]);
-  process.env.KATA_TEAMMATE = "other-mate";
+  if (chosen) process.env.KATA_TEAMMATE = chosen; else delete process.env.KATA_TEAMMATE;
   const b = lead();
   await b.core.todo.apply(b.ctx, "init", { items: [`${ref}: check it`] });
-  await b.core.todo.apply(b.ctx, "start", { task: `${ref}: check it` });
-  expect((await show(ref)).issue.metadata).toMatchObject({ "todo.session": a.id, "todo.status": "blocked" });
-  expect((await show(ref)).issue.metadata.teammate).toBeUndefined();
+  const started = await b.core.todo.apply(b.ctx, "start", { task: `${ref}: check it` });
+  if (chosen) expect(started.failed).toBeTruthy(); else expect(started.failed, started.text).toBeFalsy();
+  const { teammate, "todo.session": session } = (await show(ref)).issue.metadata;
+  expect({ teammate, session }).toEqual({ teammate: undefined, session: a.id });
+});
+
+test("a ticket item may take another plan's pending step, also under the same KATA_TEAMMATE", async () => {
+  const a = lead();
+  const ref = await childRef(await a.plan(["First", "Pending"]), "Pending");
+  const b = lead();
+  await b.core.todo.apply(b.ctx, "init", { items: [`${ref}: check it`] });
+  const started = await b.core.todo.apply(b.ctx, "start", { task: `${ref}: check it` });
+  expect(started.failed, started.text).toBeFalsy();
+  expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
 });
 
 test("another actor cannot start a step an ended session left", async () => {

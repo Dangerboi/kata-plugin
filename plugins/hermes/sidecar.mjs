@@ -1270,7 +1270,10 @@ function teammateOf(issue) {
   const teammate = issue.metadata?.teammate;
   return typeof teammate === "string" ? teammate : "";
 }
-var forAnyTeammate = (issue) => typeof issue.metadata?.[META.phase] === "string" && issue.metadata[META.status] !== "in_progress" && !teammateOf(issue);
+var forAnyTeammate = (issue, ticket = false) => {
+  const status = issue.metadata?.[META.status];
+  return typeof issue.metadata?.[META.phase] === "string" && !teammateOf(issue) && (ticket ? status === "pending" : status !== "in_progress");
+};
 function ownedBy(issue, guard) {
   return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
 }
@@ -10292,7 +10295,7 @@ function createIssueGuard(deps) {
     return !!parent && sameRef(parent, ref) || !!configured && sameRef(configured, ref);
   };
   const releasedItem = (i, takeover) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
-  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i) && !(o.ticket && heldBySession(i, deps.session().ownSessions)) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
+  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i, o.ticket) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
   function elsewhere(issue, ref, ticket = false) {
     const session = deps.session(), me = confirmed.get(session.id);
     if (!me || issue.status !== "open" || !issue.owner || deps.delegates().heldBy(issue.metadata))
@@ -10359,7 +10362,7 @@ function createIssueGuard(deps) {
     }
     if (!Number.isInteger(issue.revision) || issue.revision < 0)
       throw new OwnershipRefused(ownership.noRevision(ref));
-    if (mayClaim === true && !parental && teammate && forAnyTeammate(issue))
+    if (mayClaim === true && !parental && teammate && forAnyTeammate(issue, !!who?.ticket))
       issue = await work(job, ref, META.teammate, teammate, cwd, issue);
     if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate)
       issue = await work(job, ref, META.teammate, teammate, cwd, issue);
@@ -14031,7 +14034,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref)
   });
   async function learnActor(job, cwd, ref, read) {
-    if (!issues.confirmed(currentId) && read.some((i) => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i))))
+    if (!issues.confirmed(currentId) && read.some((i) => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i, true))))
       await actor(job, cwd, ref).catch(debug);
   }
   function closeNamed(ticket, shown, paired = state.plan.tasks.some((t) => !t.ticket && sameRef(t.ref, ticket))) {

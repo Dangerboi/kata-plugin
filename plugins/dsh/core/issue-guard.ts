@@ -147,9 +147,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// A lead whose teammate is the host's default, not one the user set, may take an item of another session of its actor whose hold is gone: the session marker (checked above) says who holds an item live, and a delegate's
 	// keys say a delegate does. A default-shaped teammate of another session is accepted only on a plan item (it carries `todo.phase`) with no live `todo.session` (or one an explicit takeover takes), never on a ticket. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
 	const releasedItem = (i: KataIssue, takeover: boolean) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
-	// `ticket`: a ticket item skips the session marker check, so a plan task another session holds is not open to it here either.
 	const sameTeammate = (i: KataIssue, o: { parental: boolean; teammate: string; implicit: boolean; takeover: boolean; ticket: boolean }) => o.parental || teammateOf(i) === o.teammate
-		|| (((forAnyTeammate(i) && !(o.ticket && heldBySession(i, deps.session().ownSessions))) || (o.implicit && (!teammateOf(i) || (releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))))) && !deps.delegates().heldBy(i.metadata));
+		|| ((forAnyTeammate(i, o.ticket) || (o.implicit && (!teammateOf(i) || (releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))))) && !deps.delegates().heldBy(i.metadata));
 
 	function elsewhere(issue: KataIssue, ref: string, ticket = false): string | undefined {
 		const session = deps.session(), me = confirmed.get(session.id);
@@ -210,7 +209,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate, otherOwner(issue, advice)), advice);
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
-		if (mayClaim === true && !parental && teammate && forAnyTeammate(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
+		if (mayClaim === true && !parental && teammate && forAnyTeammate(issue, !!who?.ticket)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		// An item another session of the actor left (its marks released, so no live hold) is this session's from now on: it takes the teammate over. Only a teammate the host defaulted is taken over; a user's stays.
 		if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);

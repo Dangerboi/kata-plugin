@@ -642,9 +642,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 
 	// Who Kata says we are, asked once a session and only when an open item's owner may be somebody else: until it answers, no item counts as somebody else's.
-	// An item under this session's own name that is open to every teammate (`forAnyTeammate`) is no such item, so a plan of pending items asks nothing.
+	// A pending item under this session's own name that names no teammate is no such item, so a plan nobody has started asks nothing.
 	async function learnActor(job: Job, cwd: string, ref: string, read: readonly KataIssue[]): Promise<void> {
-		if (!issues.confirmed(currentId) && read.some(i => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i)))) await actor(job, cwd, ref).catch(debug);
+		if (!issues.confirmed(currentId) && read.some(i => i.status === "open" && i.owner && !(i.owner === issues.localActor() && forAnyTeammate(i, true)))) await actor(job, cwd, ref).catch(debug);
 	}
 
 	// `paired`: the ticket is also a plan task here (a pair an earlier release let in), so its close leaves a blocked item as it is.
