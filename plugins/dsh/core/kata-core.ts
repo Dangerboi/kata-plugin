@@ -3983,7 +3983,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!isCurrentLead(ctx) || state.plan.local) return [];
 		return [...mem.claimNotes.values()].flatMap(note => {
 			const why = claimWhy(note);
-			if (!untoldClaim(note, why) || note.proven && (why === "fixed" || why === "kept")) return [];
+			if (!untoldClaim(note, why) || note.proven && !note.unchecked && (why === "fixed" || why === "kept")) return [];
 			mem.toldClaims.add(toldKey(note.ref, why));
 			note.told = true;
 			return [claimNotice(note, why)];

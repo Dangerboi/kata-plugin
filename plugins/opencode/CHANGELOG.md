@@ -31,6 +31,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Delegates
 
 - While a subagent is being started on an item, a `todowrite` that completes or cancels it is refused. Before, it closed the item under the starting subagent.
+- An earlier run's answer that could not be posted, during a Kata outage or before the plan had a parent, is kept and posted at a later settle. Before, it was lost.
 
 ## [3.4.0] - 2026-12-24
 

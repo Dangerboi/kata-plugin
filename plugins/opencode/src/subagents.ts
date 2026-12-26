@@ -86,8 +86,10 @@ export function install(seam: Seam): void {
 		// Once the follow-up is over no later report takes it along, so it is posted now.
 		if (current && current !== run) {
 			if (report && !synthetic) {
-				if (current.over) await lead.core.delegates.lateReport(run.childID, report);
-				else lead.core.delegates.holdReport(run.childID, report);
+				const keep = () => lead.core.delegates.holdReport(run.childID, report);
+				// A post that cannot be made now, or has no plan parent to go on yet, is held for the lead's next settle.
+				if (!current.over) keep();
+				else if (!await lead.core.delegates.lateReport(run.childID, report).catch(error => { seam.debug(error); return false; })) keep();
 			}
 			return;
 		}

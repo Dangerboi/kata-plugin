@@ -1172,6 +1172,25 @@ test("the end of an earlier run that is handled after a follow-up began keeps it
 	expect(posted.match(/The second answer\./g)).toHaveLength(1);
 });
 
+test("an earlier run's answer whose post met an outage is posted at a later turn's end", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: 'Work on "Implement parser module".', detached: true });
+	await host.context(first.child.id);
+	const ref = qref(await item(id, "Implement parser module"));
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The first answer.");
+	const ended = Date.now();
+	await until(() => Date.now() > ended);
+	await spawn(host, id, { prompt: "Now the next part.", sessionID: first.child.id }, async () => "The last answer.");
+	kataDown();
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
+	kataDown(false);
+	expect((await commentsOf(ref)).join("\n")).not.toContain("The first answer.");
+	await turnEnd(host, id);
+	await eventually(async () => (await commentsOf(ref)).join("\n").includes("The first answer."), true);
+});
+
 test("a failed call a follow-up overtook does not post the host's wording as the subagent's answer", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));

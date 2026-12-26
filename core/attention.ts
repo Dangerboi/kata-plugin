@@ -201,6 +201,9 @@ export function createAttention(deps: AttentionDeps) {
 		if (!ownStarting) withdrawMarker(session);
 	}
 
+	// Another write between the drop's read and its own is no verdict on the claim.
+	const unexpire = (job: Job, ref: string, cwd: string) => deps.dropExpiry(job, ref, cwd).catch(err => { throw err instanceof OwnershipRefused ? new Error(err.message, { cause: err }) : err; });
+
 	// `leaves` judges this attempt; `later`, the retries of a start it leaves owed.
 	async function attend(job: Job, session: Session, parent: string, cwd: string, leaves: Leaves, later: Leaves, attempt?: Attempt, known?: KataIssue): Promise<ParentStart> {
 		starting(session, parent, 1);
@@ -208,9 +211,9 @@ export function createAttention(deps: AttentionDeps) {
 		try {
 			const issue = await deps.owned(job, parent, cwd, known && { known });
 			const debt = session.owed.starts.get(parent);
-			// A retry writes nothing once the shutdown began. Another write during the drop is no verdict on the claim.
+			// A retry writes nothing once the shutdown began.
 			if (attempt && session.closed) return "skipped";
-			if (debt?.claim && issue.assignment_expires_on) await deps.dropExpiry(job, parent, cwd).catch(err => { throw err instanceof OwnershipRefused ? new Error(err.message, { cause: err }) : err; });
+			if (debt?.claim && issue.assignment_expires_on) await unexpire(job, parent, cwd);
 			unstarted = true;
 			if (leaves(issue)) { session.owed.starts.delete(parent); return "skipped"; }
 			// The read found no flag to leave alone, so one there at a retry is newer than this start.
@@ -338,14 +341,25 @@ export function createAttention(deps: AttentionDeps) {
 					// A bare id is kept under the ref Kata resolves it to in its folder, as its claim's pin would have. The session's own ref stays as configured.
 					const named = own ? ref : issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
 					if (!owed.starts.has(key)) continue;
+					let finished = false;
 					if (named !== key) {
 						owed.starts.delete(key);
 						ref = named;
-						// A later hook may have finished the claim under its full ref, which this session then attends.
-						if (!owed.starts.has(ref) && session.attended.get(ref)?.sessions.has(session.id)) continue;
-						if (!owed.starts.has(ref)) owed.starts.set(ref, debt);
+						if (!owed.starts.has(ref)) {
+							// A later hook may have finished the claim under its full ref, which this session then attends.
+							finished = !!session.attended.get(ref)?.sessions.has(session.id);
+							owed.starts.set(ref, debt);
+						}
 					}
-					if (debt.claim !== undefined && !deps.startFollows(ref)) { owed.starts.delete(ref); continue; }
+					if (finished || (debt.claim !== undefined && !deps.startFollows(ref))) {
+						// No start follows, but the claim's expiry still goes.
+						if (debt.claim && issue.assignment_expires_on) {
+							if (stopped || session.closed) return;
+							await unexpire(job, ref, cwd);
+						}
+						owed.starts.delete(ref);
+						continue;
+					}
 					if (own) await run(job, "start", session, attempt, issue);
 					else await attend(job, session, ref, cwd, leaves, leaves, attempt, issue);
 				} catch (err) {

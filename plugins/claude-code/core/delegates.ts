@@ -1612,7 +1612,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const held = r.held;
 			if (!held || !FINAL.has(r.state) || (which && which !== "all" && which !== r)) continue;
 			try {
-				if (!await postEarlier(job, r, held)) continue;
+				// Each was cut as it was held, several together were not.
+				if (!await postEarlier(job, r, cut(held))) continue;
 				// Only what landed goes: a report held while the post was out is appended behind it, and waits for the next settle.
 				if (r.held?.startsWith(held)) { r.held = r.held.slice(held.length + 2) || undefined; save(job, r); }
 			} catch (error) { env.debug(error); }

@@ -15,16 +15,16 @@ function instance(env = new Map<string, string>(), sent: string[] = [], detached
   let clock = 0, owner = "builder", unlocatable = false, expires: string | undefined;
   let outage: Error | undefined, refusal: Error | undefined, hanging = false, reads = 0, metadata: Record<string, string> = { "work.attention": "ok" }, starts: { ref: string; reached(): void; open: Promise<void> } | undefined, onEnd: { ref: string; sent(): void } | undefined;
   let gate: Promise<void> | undefined, reached = () => {}, locating: { reached(): void; open: Promise<void> } | undefined;
-  let qualified: string | undefined, racing = false, reading: { reached(): void; open: Promise<void> } | undefined;
+  let qualified: string | undefined, racing = false, follows = true, reading: { reached(): void; open: Promise<void> } | undefined;
   const kata = {
     run: async (_job: Job, args: string[]) => { if (args[0] === "daemon") { locating?.reached(); await locating?.open; if (unlocatable) throw new KataError("the look-up timed out", { exit: -1, killed: true }); return '{"address":"unix:///d"}'; } if (args[3] === "start" && hanging) throw new KataError("the start timed out", { exit: -1, killed: true }); if (args[3] === "start" && starts && args.at(-1) === starts.ref) { starts.reached(); await starts.open; } sent.push(`${args[3]} ${args.at(-1)}`); if (args[3] === "end" && onEnd && args.at(-1) === onEnd.ref) onEnd.sent(); return ""; },
     argv: (args: string[]) => args,
     fresh: (job: Job) => job,
-    show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; reading?.reached(); await reading?.open; return { issue: { ...issue(ref), owner, qualified_id: qualified } }; },
+    show: async (_job: Job, ref: string) => { reads++; if (outage) throw outage; reading?.reached(); await reading?.open; return { issue: { ...issue(ref), owner, qualified_id: qualified, assignment_expires_on: expires } }; },
   } as unknown as Kata;
   const attention = createAttention({ harness: "pi", namespace: "pi", executable: "kata", platform: { pid: 7, env: { get: name => env.get(name), set: (name, value) => { if (value === undefined) env.delete(name); else env.set(name, value); } } }, httpTimeout: () => undefined, now: () => clock, kata,
     dropExpiry: async (_job, ref) => { if (racing) { racing = false; throw new OwnershipRefused("changed while its claim was held"); } sent.push(`drop-expiry ${ref}`); expires = undefined; },
-    startFollows: () => true,
+    startFollows: () => follows,
     ...detached ? { detached: (_file: string, args: string[]) => { sent.push(`detached end ${args.at(-1)}`); } } : {},
     owned: async (_job, ref) => { if (outage ?? refusal) throw outage ?? refusal; if (gate) { reached(); await gate; } return { ...issue(ref), metadata, assignment_expires_on: expires }; }, delegateTeammates: () => [], log: error => { logged.push(String(error)); } });
   return {
@@ -72,6 +72,8 @@ function instance(env = new Map<string, string>(), sent: string[] = [], detached
       reading = { reached: first.resolve, open: open.promise };
       return { reached: first.promise, release: open.resolve };
     },
+    /** No claim gets a start from now on. */
+    declines: () => { follows = false; },
     /** Another write lands on the ticket while the next expiry drop is under way. */
     races: () => { racing = true; },
     /** Every ticket carries a claim expiry until it is dropped. */
@@ -572,4 +574,16 @@ test("a debt another instance settled during the retry's read is skipped", async
   it.attention.forget("t");
   held.release(); await retrying;
   expect([it.sent, it.attention.owed]).toEqual([[], false]);
+});
+
+for (const [form, settle, sent] of [
+  ["already attended under its full ref", async it => { await it.attention.startParent(JOB, "p#t", "/w"); it.resolves("p#t"); it.attention.owe("t", "/w", true); }, ["start p#t", "drop-expiry p#t"]],
+  ["no start follows", async it => { it.declines(); it.attention.owe("p#t", "/w", true); }, ["drop-expiry p#t"]],
+] as [string, (it: ReturnType<typeof instance>) => Promise<void>, string[]][]) test(`an owed claim that is dropped as ${form} still loses its expiry`, async () => {
+  const it = instance();
+  await it.enter("s");
+  await settle(it);
+  it.expires();
+  await it.retry();
+  expect([it.sent, it.attention.owed]).toEqual([sent, false]);
 });

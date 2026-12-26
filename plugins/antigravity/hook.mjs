@@ -8432,7 +8432,7 @@ ${newer}` : cut(r.held);
       if (!held || !FINAL.has(r.state) || which && which !== "all" && which !== r)
         continue;
       try {
-        if (!await postEarlier(job, r, held))
+        if (!await postEarlier(job, r, cut(held)))
           continue;
         if (r.held?.startsWith(held)) {
           r.held = r.held.slice(held.length + 2) || undefined;
@@ -13364,6 +13364,9 @@ function createAttention(deps) {
     if (!ownStarting)
       withdrawMarker(session);
   }
+  const unexpire = (job, ref, cwd) => deps.dropExpiry(job, ref, cwd).catch((err) => {
+    throw err instanceof OwnershipRefused ? new Error(err.message, { cause: err }) : err;
+  });
   async function attend(job, session, parent, cwd, leaves, later, attempt, known) {
     starting(session, parent, 1);
     let unstarted = false;
@@ -13373,9 +13376,7 @@ function createAttention(deps) {
       if (attempt && session.closed)
         return "skipped";
       if (debt?.claim && issue.assignment_expires_on)
-        await deps.dropExpiry(job, parent, cwd).catch((err) => {
-          throw err instanceof OwnershipRefused ? new Error(err.message, { cause: err }) : err;
-        });
+        await unexpire(job, parent, cwd);
       unstarted = true;
       if (leaves(issue)) {
         session.owed.starts.delete(parent);
@@ -13536,15 +13537,21 @@ function createAttention(deps) {
           const named = own ? ref : issue.qualified_id || (isQualifiedRef(ref) ? ref : await kata.qualify(job, issue, cwd, ref));
           if (!owed.starts.has(key))
             continue;
+          let finished = false;
           if (named !== key) {
             owed.starts.delete(key);
             ref = named;
-            if (!owed.starts.has(ref) && session.attended.get(ref)?.sessions.has(session.id))
-              continue;
-            if (!owed.starts.has(ref))
+            if (!owed.starts.has(ref)) {
+              finished = !!session.attended.get(ref)?.sessions.has(session.id);
               owed.starts.set(ref, debt);
+            }
           }
-          if (debt.claim !== undefined && !deps.startFollows(ref)) {
+          if (finished || debt.claim !== undefined && !deps.startFollows(ref)) {
+            if (debt.claim && issue.assignment_expires_on) {
+              if (stopped || session.closed)
+                return;
+              await unexpire(job, ref, cwd);
+            }
             owed.starts.delete(ref);
             continue;
           }
@@ -18078,7 +18085,7 @@ ${planText}` : planText;
       return [];
     return [...mem.claimNotes.values()].flatMap((note) => {
       const why = claimWhy(note);
-      if (!untoldClaim(note, why) || note.proven && (why === "fixed" || why === "kept"))
+      if (!untoldClaim(note, why) || note.proven && !note.unchecked && (why === "fixed" || why === "kept"))
         return [];
       mem.toldClaims.add(toldKey(note.ref, why));
       note.told = true;

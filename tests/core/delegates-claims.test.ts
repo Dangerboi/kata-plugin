@@ -650,6 +650,18 @@ test("a late report of an earlier turn for a record whose run is still waiting f
   expect(posted).toContain("An earlier turn's finding.\n\nThe run's own finding.");
 });
 
+test("several held reports posted together on a finished record are cut to the comment limit", async () => {
+  const a = lead(); const parent = await a.plan(["Build the rho widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the rho widget");
+  await a.delegates.apply(a.started("rho", "Build the rho widget"));
+  await a.delegates.apply({ type: "ranTool", id: "rho" });
+  await a.delegates.apply({ type: "exited", id: "rho", outcome: "completed" });
+  for (const letter of ["x", "y"]) a.delegates.holdReport("rho", letter.repeat(LIMITS.reportChars * 0.6));
+  await a.core.session.settle(a.ctx);
+  expect((await reportsOf(ref)).map(c => c.body).join("\n")).toContain(`(cut at ${LIMITS.reportChars} characters)`);
+  expect(a.store.get("rho")?.held).toBeUndefined();
+});
+
 test("a late report of an earlier turn for a settled record that never bound posts on the plan parent and leaves it a tracked record", async () => {
   const a = lead(); await a.view();
   a.store.put({ id: "xi", sessionId: "xi", leadSessionId: a.id, leadTeammate: LEAD, teammate: "mate-xi", state: "settled", exited: "completed", planRef: "demo#zz1", text: "" } as any);
