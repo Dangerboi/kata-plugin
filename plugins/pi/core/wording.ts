@@ -574,16 +574,24 @@ function prSuffix(t: Task): string {
 }
 
 const STEPS_LISTED = 10;
+// The count `render` puts after an item's name, which a row copied from the plan carries along.
+export const STEPS_MARK = / — steps \d+\/\d+$/;
+// A step's text is written by others: no control character or bidi override, capped, markup-escaped, and no leading bullet or task box, as a
+// host's own list would take a copy for an item. One goes only with text after it, so a text that is all box keeps a bare one, which is no task.
+const shownStep = (text: string) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim()
+	.replace(/^(?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )+/, "")));
 // The open steps as they are listed: the first STEPS_LISTED, then `+N more`.
 function openSteps(steps: readonly Step[]): { count: number; listed: string[]; more: string[] } {
 	const open = steps.filter(step => !step.done), left = open.length - STEPS_LISTED;
-	return { count: open.length, listed: open.slice(0, STEPS_LISTED).map(step => shortened(step.text)), more: left > 0 ? [`+${left} more`] : [] };
+	return { count: open.length, listed: open.slice(0, STEPS_LISTED).map(step => shownStep(step.text)), more: left > 0 ? [`+${left} more`] : [] };
 }
 
 // What a `done` that closed an item's issue says about the steps still open on it: nothing when there are none.
 export function closedWithStepsLine(task: Task): string | undefined {
 	const { count, listed, more } = openSteps(task.steps ?? []);
-	return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${[...listed, ...more].join(", ")}.` : undefined;
+	// Quoted, so a text with a comma or a full stop reads as no further step or notice.
+	const named = [...listed.map(text => `"${text.replace(/"/g, "'")}"`), ...more];
+	return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${named.join(", ")}.` : undefined;
 }
 
 // `delegation` returns the mark for a task its subagent holds (empty for any other); `isDelegated` says whether an open task is held by a subagent.

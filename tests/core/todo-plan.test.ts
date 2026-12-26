@@ -564,10 +564,9 @@ test("a ticket item shows its ticket's checklist from the one read of the ticket
   const a = lead();
   await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
   await ok(a, "start", { task: `${ticket}: wire it` });
-  const calls: string[][] = [];
-  fault.holding = async args => { calls.push(args); };
+  const calls = recordCalls();
   expect((await a.view()).text).toContain(`${ticket}: wire it — steps 1/2\n      - Add a test`);
-  expect(calls.filter(args => args.includes("show") && args.includes(ticket))).toHaveLength(1);
+  expect(calls.filter(args => args.includes(ticket))).toHaveLength(1);
 });
 
 test("a done that closes an item with open steps closes it and names them", async () => {
@@ -576,7 +575,7 @@ test("a done that closes an item with open steps closes it and names them", asyn
   const parser = (await childOf(parent, "Fix the parser")).qualified_id;
   await setSteps(parser, ["Add a test", false], ["Read the code", true], ["Fix the docs", false]);
   const done = await ok(a, "done", { task: "Fix the parser", message: MESSAGE, evidence: EVIDENCE });
-  expect(done.text).toMatch(/Closed Fix the parser \([^)]+\) with 2 open steps: Add a test, Fix the docs\./);
+  expect(done.text).toMatch(/Closed Fix the parser \([^)]+\) with 2 open steps: "Add a test", "Fix the docs"\./);
   expect((await show(parser)).issue.status).toBe("closed");
 });
 
@@ -589,6 +588,45 @@ test("a ticket item's done names the ticket's open steps only when it closes the
   expect(first.text).not.toContain("open step");
   expect((await show(ticket)).issue.status).toBe("open");
   const last = await ok(a, "done", { task: `${ticket}: document it`, message: MESSAGE, evidence: EVIDENCE });
-  expect(last.text).toContain("with 1 open step: Add a test.");
+  expect(last.text).toContain('with 1 open step: "Add a test".');
   expect((await show(ticket)).issue.status).toBe("closed");
 });
+
+test("a done of an item whose steps are all done and a drop of one with open steps say nothing about steps", async () => {
+  const a = lead();
+  const parent = await a.plan(["All ticked", "Given up", "Beside them"]);
+  await setSteps((await childOf(parent, "All ticked")).qualified_id, ["Add a test", true]);
+  await setSteps((await childOf(parent, "Given up")).qualified_id, ["Add a test", false]);
+  const done = await ok(a, "done", { task: "All ticked", message: MESSAGE, evidence: EVIDENCE });
+  expect(done.text).not.toContain("open step");
+  const dropped = await ok(a, "drop", { task: "Given up", message: "no" });
+  expect(dropped.text).not.toContain("open step");
+});
+
+test("a plan row copied with its step count names its item, for an op and for init, and a title that ends that way is its own", async () => {
+  const a = lead();
+  const parent = await a.plan(["Split", "Split — steps 1/2", "Fix the parser"]);
+  const parser = await childOf(parent, "Fix the parser");
+  await setSteps(parser.qualified_id, ["Add a test", false]);
+  const row = `Fix the parser (${PROJECT}#${parser.short_id}) — steps 0/1`;
+  expect((await a.view()).text).toContain(row);
+  await ok(a, "init", { items: ["Split", "Split — steps 1/2", row] });
+  expect((await children(parent)).map(c => c.title).sort()).toEqual(["Fix the parser", "Split", "Split — steps 1/2"]);
+  await ok(a, "start", { task: row });
+  expect((await show(parser.qualified_id)).issue.metadata["todo.status"]).toBe("in_progress");
+  await ok(a, "done", { task: "Split — steps 1/2", message: MESSAGE, evidence: EVIDENCE });
+  expect((await show((await childOf(parent, "Split")).qualified_id)).issue.status).toBe("open");
+  expect((await show((await childOf(parent, "Split — steps 1/2")).qualified_id)).issue.status).toBe("closed");
+});
+
+test("a start of an item whose ticket is no longer read with the plan lists the ticket's steps of now", async () => {
+  const ticket = await ticketRef("Ticket taken up again");
+  const a = lead();
+  await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
+  await ok(a, "drop", { task: `${ticket}: wire it`, message: "no" });
+  await a.view();
+  await setSteps(ticket, ["Add a test", false]);
+  const started = await ok(a, "start", { task: `${ticket}: wire it` });
+  expect(started.text).toContain(`${ticket}: wire it — steps 0/1\n      - Add a test`);
+});
+

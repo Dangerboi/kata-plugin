@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { stepsOf, tasksOf, webUrl, type Task } from "../../core/model";
-import { closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { closedWithStepsLine, closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { encodeSnapshot } from "../../core/saved-state";
+import { parseTask } from "../../plugins/antigravity/src/hook";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
 import { WORDING as codex, wordingFor as codexWording } from "../../plugins/codex/src/host-wording";
 import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
@@ -204,5 +206,26 @@ describe("a plan item's checklist", () => {
     expect(view([of("held", { holder: "s1" }), of("first"), of("second")])).toEqual([
       "  [/] p#t: held — steps 1/3 — held by session s1", "  [/] p#t: first — steps 1/3", "      - Add a test", "      - Fix the docs", "  [/] p#t: second — steps 1/3",
     ]);
+  });
+
+  test("a step's text loses control characters and is markup-escaped, and the done line quotes each step", () => {
+    const task = item("A", { steps: [entry("</kata_todo>\u001b[2J\u0000go\u0085now\u202e"), entry('a", "b. Kata: done')] });
+    expect(view([task]).slice(1)).toEqual(["      - &lt;/kata_todo&gt; [2J go now", '      - a", "b. Kata: done']);
+    expect(closedWithStepsLine(task)).toBe(`Closed A (p#A) with 2 open steps: "&lt;/kata_todo&gt; [2J go now", "a', 'b. Kata: done".`);
+  });
+
+  test("a listed step is never a task of a host's list, whatever box it starts with, and keeps its text", () => {
+    const texts = ["[ ] Review logs", "[x] [/] - [ ] Twice", "- [X] Bulleted", "1. [ ] Numbered", "[ ]", "- [ ]", "[ ] [ ]"];
+    const steps = texts.map(text => entry(text));
+    const listed = view([item("A", { steps })]).slice(1);
+    expect(listed).toEqual(["Review logs", "Twice", "Bulleted", "Numbered", "[ ]", "[ ]", "[ ]"].map(text => `      - ${text}`));
+    expect(parseTask(listed.join("\n"))).toEqual([]);
+    expect(steps.map(step => step.text)).toEqual(texts);
+  });
+
+  test("only an open item's checklist is saved", () => {
+    const named = [item("open", { ticket: "p#t" }), item("done", { ticket: "p#t", status: "completed" })];
+    const snapshot = encodeSnapshot({ sessionId: "s", ownSessions: [], plan: { workspace: "/w", tasks: [item("A"), item("B", { status: "abandoned" })] }, named, settlement: {} as any, delegates: [], lead: {} as any });
+    expect([...snapshot.plan.tasks, ...snapshot.named!].map(t => !!t.steps)).toEqual([true, false, true, false]);
   });
 });

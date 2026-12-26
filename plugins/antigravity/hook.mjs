@@ -2435,13 +2435,16 @@ function prSuffix(t) {
   return `${t.prState === "closed" ? "PR closed, not merged:" : t.prState === "merged" ? "PR merged, close it:" : "waiting on merge of"} ${urls[0]}`;
 }
 var STEPS_LISTED = 10;
+var STEPS_MARK = / — steps \d+\/\d+$/;
+var shownStep = (text) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )+/, "")));
 function openSteps(steps) {
   const open = steps.filter((step) => !step.done), left = open.length - STEPS_LISTED;
-  return { count: open.length, listed: open.slice(0, STEPS_LISTED).map((step) => shortened(step.text)), more: left > 0 ? [`+${left} more`] : [] };
+  return { count: open.length, listed: open.slice(0, STEPS_LISTED).map((step) => shownStep(step.text)), more: left > 0 ? [`+${left} more`] : [] };
 }
 function closedWithStepsLine(task) {
   const { count, listed, more } = openSteps(task.steps ?? []);
-  return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${[...listed, ...more].join(", ")}.` : undefined;
+  const named = [...listed.map((text) => `"${text.replace(/"/g, "'")}"`), ...more];
+  return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${named.join(", ")}.` : undefined;
 }
 function render(plan, wording, delegation, isDelegated, order = []) {
   if (plan.error)
@@ -10763,17 +10766,17 @@ var entryName = (namespace, kind) => `io.kata.${namespace}.${kind}`;
 var snapshotEntry = (namespace) => entryName(namespace, "state");
 var SAVED_NAMES = 100;
 var SNAPSHOT_VERSION = 1;
-var withoutUrl = ({ url: _url, ...task }) => task;
+var saved = ({ url: _url, steps, ...task }) => steps && OPEN.has(task.status) ? { ...task, steps } : task;
 function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, linkNotes, native, teammate, inboxName, moved, names, listed, swept }) {
   const kept = names && [...names].sort((a, b) => Number(!listed?.has(a)) - Number(!listed?.has(b))).slice(-SAVED_NAMES);
   return {
     version: SNAPSHOT_VERSION,
     sessionId,
     ...ownSessions.length ? { ownSessions: [...ownSessions] } : {},
-    plan: structuredClone({ ...plan, tasks: plan.tasks.filter((t) => !t.ticket).map(withoutUrl) }),
+    plan: structuredClone({ ...plan, tasks: plan.tasks.filter((t) => !t.ticket).map(saved) }),
     ...settlement,
     ...delegates.length ? { delegates: structuredClone(delegates) } : {},
-    ...named.length ? { named: structuredClone(named.map(withoutUrl)) } : {},
+    ...named.length ? { named: structuredClone(named.map(saved)) } : {},
     ...deletedParent ? { deletedParent } : {},
     ...planned ? { planned: true } : {},
     ...lead.notices || lead.told ? { lead } : {},
@@ -15718,6 +15721,10 @@ ${task.content}` : task.ref || task.content;
       }
     } else {
       const shown = (await kata.show(job, ticket, cwd)).issue;
+      const steps = stepsOf(shown.metadata);
+      for (const item of state.named)
+        if (item.ticket === ticket)
+          item.steps = steps;
       if (shown.status !== "open") {
         if (to !== "pending")
           throw new Error(ticketClosedLine(ticket, task.content, successorOf(shown)));
@@ -16501,10 +16508,13 @@ ${task.content}` : task.ref || task.content;
         return found;
     }
     const moved = await pinned(name);
-    return moved === undefined ? [] : tasks.filter((t) => t.ref === moved || t.ticket === moved);
+    const renamed = moved === undefined ? [] : tasks.filter((t) => t.ref === moved || t.ticket === moved);
+    const bare = name.replace(STEPS_MARK, "");
+    return renamed.length || bare === name ? renamed : namedBy(job, bare);
   }
   function withoutListedSuffix(content) {
-    const task = state.plan.tasks.find((t) => t.content === content) ?? state.plan.tasks.find((t) => listedName(t) === content);
+    const listed = (text) => state.plan.tasks.find((t) => t.content === text) ?? state.plan.tasks.find((t) => listedName(t) === text);
+    const task = listed(content) ?? listed(content.replace(STEPS_MARK, ""));
     if (task)
       return task.content;
     const ref = itemPrefix(content), suffix = ` (${ref})`;
@@ -20060,5 +20070,6 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
 export {
   drain,
   exitCode,
-  handle
+  handle,
+  parseTask
 };
