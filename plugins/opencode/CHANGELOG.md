@@ -31,6 +31,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Delegates
 
 - A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
+- A subagent that takes up work again while its issue is being handed back gets the issue back once the hand-back is done. Before, the hand-back could go on under it, tell you it `undefined without closing`, and drop its later report.
 - A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
 - An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
 - An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.

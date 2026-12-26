@@ -452,6 +452,63 @@ test("a stop reminds of open tasks at most the limit, only after progress and no
   expect(await stop()).toContain("Reminded task");
 });
 
+const phased = (a: Lead, ...lists: [string, string[]][]) => ok(a, "init", { list: lists.map(([phase, items]) => ({ phase, items })) });
+const stopped = async (a: Lead) => await a.core.session.stop(a.ctx, []) ?? "";
+
+test("a stop with a blocked phase and a phase that waits on it reminds of nothing and counts no reminder", async () => {
+  const a = lead();
+  await phased(a, ["Build", ["Sign the artifacts"]], ["Publish", ["Publish the release"]]);
+  await ok(a, "block", { task: "Sign the artifacts", reason: "Waiting for signed artifacts" });
+  expect(await stopped(a)).toBe("");
+  await ok(a, "unblock", { task: "Sign the artifacts" });
+  await ran(a, "true");
+  const reminder = await stopped(a);
+  expect(reminder).toContain("(reminder 1/3)");
+  expect(reminder).toContain("Sign the artifacts");
+  expect(reminder).not.toContain("Publish the release");
+});
+
+test("a stop lists a pending task again once the task it waits on is closed or dropped, and one in progress whatever blocks it", async () => {
+  const a = lead();
+  await phased(a, ["A", ["Gate closed", "Gate dropped"]], ["B", ["Started early", "Waiting behind"]]);
+  await ok(a, "start", { task: "Started early" });
+  const first = await stopped(a);
+  for (const listed of ["Gate closed", "Gate dropped", "Started early"]) expect(first).toContain(listed);
+  expect(first).not.toContain("Waiting behind");
+  await ok(a, "done", { task: "Gate closed", message: MESSAGE, evidence: EVIDENCE });
+  await ran(a, "true");
+  expect(await stopped(a)).not.toContain("Waiting behind");
+  await ok(a, "drop", { task: "Gate dropped", message: "Not needed any more because the work moved elsewhere." });
+  await ran(a, "true");
+  expect(await stopped(a)).toContain("Waiting behind");
+});
+
+test("a stop leaves out a task blocked by an open issue outside the plan until that issue closes, and keeps one marked someday", async () => {
+  const gate = await ticketRef("Gate outside the plan");
+  const a = lead();
+  // The first item is started by the init, and a task in progress is listed whatever blocks it: the two under test stay pending.
+  const parent = await a.plan(["Started by the init", "Behind the gate", "Parked for someday"]);
+  await kata(["edit", await childRef(parent, "Behind the gate"), "--blocked-by", gate, "--json"]);
+  await kata(["meta", "set", await childRef(parent, "Parked for someday"), "someday", "true", "--json-value", "--json"]);
+  const held = await stopped(a);
+  expect(held).toContain("Parked for someday");
+  expect(held).not.toContain("Behind the gate");
+  await kata(["close", gate, "--done", "--message", "Opened the gate and checked it from end to end.", "--test", "setup", "--json"]);
+  await ran(a, "true");
+  expect(await stopped(a)).toContain("Behind the gate");
+});
+
+test("the refs added to a host's own reminder leave out a pending item that waits on an open task", async () => {
+  const a = lead();
+  await phased(a, ["A", ["Native first"]], ["B", ["Native second"]]);
+  const remind = (first: string, second: string) => a.core.todo.remind(a.ctx, [{ content: "Native first", status: first }, { content: "Native second", status: second }]);
+  const waiting = await remind("pending", "pending");
+  expect(waiting).toContain("Native first");
+  expect(waiting).not.toContain("Native second");
+  expect(await remind("pending", "in_progress")).toContain("Native second");
+  expect(await remind("completed", "pending")).toBeUndefined();
+});
+
 test("a task closed, reopened and closed again with the same Docbank file links the current version, not the id of the earlier close", async () => {
   const link = docbankLink({ kata });
   fault.refuse = args => link.before(args);

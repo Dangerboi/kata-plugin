@@ -22,6 +22,7 @@
 
 #### Plans
 
+- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is blocked, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates

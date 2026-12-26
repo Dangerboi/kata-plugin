@@ -25,6 +25,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- The Kata refs the plugin adds to omp's stop reminder leave out a pending item that waits on an open task, such as a later phase's item while the earlier phase is open; omp's own reminder text still names it. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
 - A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
