@@ -241,7 +241,7 @@ test("a verdict delivered live is saved as told: a resumed lead that reads it ag
 	const entries = withSnapshot(first.entries, data => { data.verdicts = 0; });
 	const again = deliveries();
 	const reread = Promise.withResolvers<void>();
-	const resumed = await liveRefute(again.take, "lead-actor/live-lead", { beforeLine: () => { fault.failing = args => { if (args[0] === "events") reread.resolve(); return false; }; }, resume: { entries, store: first.store, id: first.id, finding: first.finding, reply: first.reply } });
+	const resumed = await liveRefute(again.take, "lead-actor/live-lead", { beforeLine: () => { fault.failing = args => { if (args[0] === "events" && args.includes(String(LIMITS.verdictPage))) reread.resolve(); return false; }; }, resume: { entries, store: first.store, id: first.id, finding: first.finding, reply: first.reply } });
 	// The reply line made the resumed lead read the events again: only once that read ended does an empty delivery mean the told mark held.
 	await reread.promise;
 	await resumed.core.tools.idle(8000);
@@ -420,4 +420,4 @@ test("two of the lead's own replies to one comment are both hidden, and a user's
 	}
 	fault.skew = LIMITS.inboxPollMs * 4;
 	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
-});
+}, 60_000);

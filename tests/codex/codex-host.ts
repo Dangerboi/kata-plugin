@@ -307,7 +307,10 @@ export async function lockHolder(f: { root: string; env: NodeJS.ProcessEnv }, ka
   // `$$` names the hook's own process: this shell, run.sh and Bun each exec the next.
   const holder = startHook({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }, { ...E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } }), session_id: session, cwd: f.root },
     ["-c", `export ${STOP_PARENT}=$$; exec sh plugins/codex/src/run.sh hook`]);
-  expect(await until(() => kata.kataCalls().length > before)).toBe(true);
+  const stopped = await until(() => kata.kataCalls().length > before, 30_000);
+  // No caller gets a holder that came too late, so none could end it once its Kata call stops it.
+  if (!stopped) { holder.child.kill("SIGKILL"); await holder.done; }
+  expect(stopped, "the holder made no Kata call").toBe(true);
   return holder;
 }
 

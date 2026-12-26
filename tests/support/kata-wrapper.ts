@@ -21,7 +21,8 @@ export const STOP_PARENT = "KATA_WRAPPER_STOP_PARENT";
  * - `slow(ms, only)`: each call (those of the verbs in `only`, when given) first waits `ms`, ending the moment the process that started it is gone, so a slow call never outlives its test.
  * - `options.docbank`: `docbank attachments link`, which the isolated store cannot run (no Docbank), is answered as `docbankLink` does:
  *   an attachment id derived from the selector, recorded on the issue through `target`'s `meta set`.
- * - `options.stopsParent`: a call made by the process `STOP_PARENT` names in its environment sends it SIGSTOP before the call is recorded, so a recorded call means it is stopped.
+ * - `options.stopsParent`: a call with `STOP_PARENT` in its environment sends the process it names SIGSTOP before the call is recorded, so a recorded call means it is stopped.
+ *   When that process is not the caller itself, nothing is signalled and the call fails unrecorded.
  */
 export function kataWrapper(dir: string, options: { target: string; name?: string; docbank?: boolean; stopsParent?: boolean }) {
   const name = options.name ?? "kata-wrapper", file = path.join(dir, `${name}.sh`), state = path.join(dir, `${name}.d`);
@@ -37,7 +38,7 @@ if [ "$1 $2 $3" = "docbank attachments link" ]; then
 	exit 0
 fi` : "";
   const stop = options.stopsParent ? `
-[ "$PPID" != "\${${STOP_PARENT}:-}" ] || kill -STOP "$PPID"` : "";
+if [ -n "\${${STOP_PARENT}:-}" ]; then [ "$PPID" = "$${STOP_PARENT}" ] && kill -STOP "$PPID" || exit 1; fi` : "";
   const unavailable = daemonUnavailable(), throttled = siblingThrottle();
   // A held call blocks reading `gate`, a fifo `releaseCalls` writes to. The 1 s timeout only covers a release that lands between the hold check and the read.
   writeFileSync(file, `#!/bin/bash${stop}

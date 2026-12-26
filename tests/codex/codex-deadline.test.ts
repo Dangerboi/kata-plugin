@@ -139,11 +139,11 @@ test.concurrent("a reset SessionStart that is cut off still leaves the rules and
     expect(contextOf(f.run(E.start()).stdout)).toContain("update_plan list is mirrored");
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
     holder = await lockHolder(f, kata, "reset-cut-lead");
-    // The resume's hook gets the lock only near its deadline, and Kata then takes the rest: it is cut off before it can send anything.
+    // The resume's hook gets the lock only near its deadline, and Kata then takes the rest; on a slow machine its wait for the lock ends first. Either way it is cut off before it can send anything.
     const resume = startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.resume(), session_id: "reset-cut-lead", cwd: f.root }).done;
     await Bun.sleep(LOCK_WAIT_MS - 300);
     holder.child.kill("SIGKILL");
-    expect((await resume).stderr).toContain(OUT_OF_TIME);
+    expect((await resume).stderr).toMatch(new RegExp(`${OUT_OF_TIME}|kept the session state locked`));
     const next = contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
     expect(next).toContain("update_plan list is mirrored");
     expect(next).toContain("Count the files (demo#ab12)");

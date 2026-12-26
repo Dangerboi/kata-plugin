@@ -597,6 +597,7 @@ test("step verdict finish+adopt: a hinted bare-id claim of the plan parent is ad
   await ok(a, "init", { ref: parent, items: ["Own step"] });
   const starts = attentionStarts();
   await shellClaim(a, `kata claim ${parent.split("#")[1]} --force`);
+  await a.core.tools.idle(5000);
   expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
   const b = await resume(a);
   await b.core.tools.keptClaim(b.ctx);
@@ -610,6 +611,7 @@ test("step verdict keep: a hinted bare-id claim of a ticket outside the plan is 
   await takeAsLead(ref);
   await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
   await shellClaim(a, `kata claim ${ref.split("#")[1]} --force`);
+  await a.core.tools.idle(5000);
   expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
   expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
 });
@@ -625,6 +627,7 @@ test("step verdict finish: under a configured parent a hinted bare-id claim of a
     await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
     await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
     await shellClaim(a, `kata claim ${ref.split("#")[1]} --force --ttl 1h`);
+    await a.core.tools.idle(5000);
     expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
     expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
   } finally { delete process.env.KATA_REF; }
