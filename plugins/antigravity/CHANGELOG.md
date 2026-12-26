@@ -22,6 +22,7 @@
 
 #### Plans
 
+- A step closed since is no longer reopened, or made a second time, after a `task.md` write whose hook was cut off or killed: the hook records the list and saves before each step is created, and the next write asks Kata whether the create landed.
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates

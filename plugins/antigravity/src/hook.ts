@@ -202,6 +202,11 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			pendingKeepMs: CALL_KEEP_MS,
 		});
 		const { root } = file;
+		// Saved before each create of a listed step. Past the budget nothing is saved, so nothing is made either; once the lock is let go the state is another holder's.
+		root.todo.recovery.writer(async () => {
+			if (claim.who === "late") root.todo.recovery.freeze();
+			else if (!released) await lock.save(() => file.capture());
+		});
 		const ctx = file.contextOf({ cwd: cwdOf(event), id, ...(child ? { delegate: child } : {}) });
 		const core = child ? root.delegate(child) : root;
 		const wait = claim.startWait ? claim.startWait(core) : LIMITS.fileStartWaitAntigravityMs;
@@ -248,6 +253,8 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 				await file.log.flush();
 				dropFinishedRuns(root.delegates, state);
 				await lock.save(() => file.capture());
+				// The record of an update whose last pass took every step is cleared once a save holds what that pass did.
+				if (!child && root.todo.recovery.settle()) await lock.save(() => file.capture());
 			}
 			released = true;
 			root.session.halt();
@@ -321,6 +328,8 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		if (typeof text !== "string") { files.owed.owe(TASK_UNREADABLE, undefined, true); return; }
 		const list = parseTask(text);
 		void root.delegates.replay();
+		// Recorded first, so that a hook that is cut off leaves no step another write of this list would reopen or make twice.
+		if (!child) root.todo.recovery.begin(list);
 		await core.todo.mirror(ctx, list);
 		const notice = (await core.todo.result(ctx, list)).notice;
 		if (notice) files.owed.owe(notice, undefined, true);

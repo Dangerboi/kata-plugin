@@ -25,6 +25,7 @@
 
 #### Plans
 
+- A step is no longer reopened, or made a second time, after an `update_plan` whose hook was cut off without saving what it had made: the hook now saves that record before each step is created, and the next one asks Kata whether the create landed.
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 - A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, is no longer lost: the lead is sent what it was told again with its next prompt, and a subagent its assignment and inbox with its next start or prompt. Before, they still counted as sent.
 

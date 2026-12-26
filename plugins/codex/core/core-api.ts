@@ -196,9 +196,11 @@ export interface TodoApi {
 	// For a host whose hooks are processes of their own, and may be cut off before a mirror pass is saved: the accepted list of an update, kept with its landed steps beside the saved entries
 	// (`saved` and `load`), so that no later pass reopens what Kata has closed since and the list can be replayed (`recover`, within `wait` ms) when the lead next speaks: its line says which
 	// steps still have no issue, once per set of them, and never while Kata is out of reach. `begin`: before the accepted list is mirrored. `settle`: true when it cleared the record, whose last pass took every step.
+	// `writer`: how the host saves its state, the record with it; while there is a record, each create of a listed step of the lead's waits for one such save.
 	readonly recovery: {
 		begin(list: NativePhase[]): void;
 		freeze(): void;
+		writer(save: () => Promise<unknown>): void;
 		load(saved: InterruptedUpdate | undefined): void;
 		saved(): InterruptedUpdate | undefined;
 		settle(): boolean;

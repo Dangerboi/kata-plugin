@@ -1865,7 +1865,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: the next cited ref is tried, and none left gives no link and no line.
 		// Any other refusal of the link (a federated or archived project, a claim the cited issue needs) creates the item without it; the line stays.
 		let key = base, cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined, deleted: string | undefined;
-		if (!keyed) nativeMirror.sending(content);
+		// A listed step of the lead's, not a spawn's item: no writer, no wait.
+		const recorded = !keyed && isLeadCall(job) ? nativeMirror.sending(content) : undefined;
+		if (recorded) await recorded;
 		// A spawn's item (`keyed`) is the lead's whatever context its queued job carries. A delegate's own plan looks at nothing.
 		const lookalikes: LookalikeFilter = async candidates => isLeadCall(job) || keyed !== undefined ? outsideLookalikes(job, content, candidates, state.plan.workspace, pool) : [];
 		for (const spent = new Set<string>(); ;) {

@@ -173,7 +173,7 @@ export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): Nat
 
 // The accepted list of an update the host's hook may not have finished mirroring, kept beside the saved snapshot (a hook cut off at its deadline puts the snapshot's entries back as they were):
 // `landed`: what each step the passes have done left in Kata, by content; `refs`: the issue of each step a pass created; `tried`: the issues a pass was creating (one may exist that no pass recorded); `sent`: the
-// creates sent and not known to have failed (an outage leaves one that may exist), each with the issues of that title the plan held then: only another one pays the title's debt; `done`: the last pass over `list` took every
+// creates sent and not known to have failed (an outage leaves one that may exist), each with the issues of that title the plan held then: only another one is that create's, pays the title's debt and stands as made; `done`: the last pass over `list` took every
 // step (the host clears the record once that pass is saved); `told`: the missing steps the lead was last told of.
 export type InterruptedUpdate = { parent?: string; parentUid?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; refs?: Record<string, string>; sent?: Record<string, string[]>; told?: string };
 
@@ -291,6 +291,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	let finished: InterruptedUpdate | undefined;
 	// A mirror pass is running: what it has changed in the memory is not saved yet.
 	let passing = false;
+	// Saves the host's state, the record with it (see `recovery.writer`).
+	let write: (() => Promise<unknown>) | undefined;
 
 	const nativeItems = (phases: NativePhase[]): NativeItem[] => phases.flatMap(p => p.tasks.map(t => ({ phase: p.name || "Tasks", ...(p.unnamed ? { unnamed: p.unnamed } : {}), content: t.content, status: t.status })));
 	// Content → status of a list: the first copy of a text wins, as in omp's findTaskByContent and diffNativeList; blank contents are skipped.
@@ -989,8 +991,13 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// its issue is unfinished work of the last one. Read before any title is followed, so a new plan's repeat is not taken for the finished step.
 		planAfresh(items);
 		// A step a cut-off pass was making or made may have its issue: it is no new plan's to make again. One still owed its issue has none: a pass that ended
-		// saw its create fail. A create sent since (by a pass that was cut off, or one an outage answered) may have made its issue: with one there now, the debt is paid, though the saved entries still hold it.
-		for (const [content, before] of Object.entries(interrupted?.sent ?? {})) if (e.issuesTitled(content).some(uid => !before.includes(uid))) state.native.owed.delete(content);
+		// saw its create fail. A create sent since (by a pass that was cut off, or one an outage answered) is judged by Kata: an issue of the title that was not there as it went out is
+		// that create's, so the debt is paid, though the saved entries still hold it, and the step stands as made, closed since or not. With none, nothing was made: the step is not `tried`.
+		// A `tried` with no `sent` (a reopen, or a record an earlier version saved) stands as made.
+		for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
+			if (e.issuesTitled(content).some(uid => !before.includes(uid))) { state.native.owed.delete(content); interrupted!.landed[content] ??= "pending"; }
+			else if (state.plan.parent && !state.plan.local) delete interrupted!.tried[content];
+		}
 		for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})]) if (!state.native.owed.has(content)) state.native.fresh.delete(content);
 		// Only a named phase, and the placeholder of items that are under it or new, has a place in the plan's order.
 		const placed = new Map(listedTasks().filter(t => OPEN.has(t.status) || !state.native.fresh.has(t.content)).map(t => [t.content, t.phase]));
@@ -1080,7 +1087,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
 			const restarts = step.step === "start" && !step.task.ticket && step.task.status === "abandoned";
 			try {
-				if (interrupted && step.step === "append") interrupted.tried[step.content] = "pending";
+				if (interrupted && step.step === "append") {
+					interrupted.tried[step.content] = "pending";
+					// `sent` goes in with it, so that no save made before the create goes out reads as a create that may have landed.
+					if (!step.reopen && !ticketOf(job, step.content)) (interrupted.sent ??= {})[step.content] ??= e.issuesTitled(step.content);
+				}
 				const cwd = state.plan.workspace;
 				// `apply` reloads the plan, so a step names its task by ref; the task object may be stale.
 				const current = () => state.plan.tasks.find(t => "task" in step && t.ref === step.task.ref);
@@ -1609,8 +1620,12 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// The host's record of an update its hook may not have finished (see `InterruptedUpdate`). `begin` is for the hook that accepted `list`, before it mirrors it: what an earlier record
 	// landed stays. `recover` replays the record's list, as the next change would, and returns the line for steps that still have no issue: none while Kata is out of reach, when the replay
 	// took every step, or for a set of steps already told. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
-	// Called as the create of a listed step goes out.
-	const sending = (content: string) => { if (interrupted) (interrupted.sent ??= {})[content] ??= e.issuesTitled(content); };
+	// Called as the create of a listed step goes out. What it returns, the create waits for: the save of the record by the host's writer. A save that fails is logged and the create goes out.
+	const sending = (content: string): Promise<unknown> | undefined => {
+		if (!interrupted) return;
+		(interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+		return write?.().catch(debug);
+	};
 
 	const recovery = {
 		begin(list: NativePhase[]) {
@@ -1618,6 +1633,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		},
 		// For a host that saves and then ends: from here the Kata client starts no write (reads still run), so none lands in Kata without being in `tried`. A write already running is in it.
 		freeze() { kata.freeze(); },
+		writer(save: () => Promise<unknown>) { write = save; },
 		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
 		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
 		settle(): boolean {

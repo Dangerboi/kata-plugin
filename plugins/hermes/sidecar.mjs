@@ -11475,6 +11475,7 @@ function createNativeMirror(e) {
   let interrupted;
   let finished;
   let passing = false;
+  let write;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", ...p.unnamed ? { unnamed: p.unnamed } : {}, content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -12212,9 +12213,13 @@ function createNativeMirror(e) {
       if (!state.native.refs.has(content))
         made(content, ref);
     planAfresh(items);
-    for (const [content, before] of Object.entries(interrupted?.sent ?? {}))
-      if (e.issuesTitled(content).some((uid) => !before.includes(uid)))
+    for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
+      if (e.issuesTitled(content).some((uid) => !before.includes(uid))) {
         state.native.owed.delete(content);
+        interrupted.landed[content] ??= "pending";
+      } else if (state.plan.parent && !state.plan.local)
+        delete interrupted.tried[content];
+    }
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
       if (!state.native.owed.has(content))
         state.native.fresh.delete(content);
@@ -12323,8 +12328,11 @@ function createNativeMirror(e) {
         const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
         const restarts = step.step === "start" && !step.task.ticket && step.task.status === "abandoned";
         try {
-          if (interrupted && step.step === "append")
+          if (interrupted && step.step === "append") {
             interrupted.tried[step.content] = "pending";
+            if (!step.reopen && !ticketOf(job, step.content))
+              (interrupted.sent ??= {})[step.content] ??= e.issuesTitled(step.content);
+          }
           const cwd = state.plan.workspace;
           const current = () => state.plan.tasks.find((t) => "task" in step && t.ref === step.task.ref);
           const wasOpen = "task" in step && OPEN.has(step.task.status);
@@ -12886,8 +12894,10 @@ function createNativeMirror(e) {
     })(), LIMITS.todoGuardMs);
   }
   const sending = (content) => {
-    if (interrupted)
-      (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+    if (!interrupted)
+      return;
+    (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+    return write?.().catch(debug);
   };
   const recovery = {
     begin(list) {
@@ -12895,6 +12905,9 @@ function createNativeMirror(e) {
     },
     freeze() {
       kata.freeze();
+    },
+    writer(save) {
+      write = save;
     },
     load(saved) {
       interrupted = saved ? structuredClone(saved) : undefined;
@@ -15997,8 +16010,9 @@ ${task.content}` : task.ref || task.content;
       content
     ];
     let key = base, cited, created, deleted;
-    if (!keyed)
-      nativeMirror.sending(content);
+    const recorded = !keyed && isLeadCall(job) ? nativeMirror.sending(content) : undefined;
+    if (recorded)
+      await recorded;
     const lookalikes = async (candidates) => isLeadCall(job) || keyed !== undefined ? outsideLookalikes(job, content, candidates, state.plan.workspace, pool) : [];
     for (const spent = new Set;; ) {
       const linkable = [...cites];
