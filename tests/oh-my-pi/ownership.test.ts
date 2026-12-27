@@ -226,6 +226,27 @@ test("session shutdown respects a teammate handoff", async () => {
   expect(app.calls.slice(callsBefore).filter(args => args[0] === "meta")).toEqual([]);
   expect((await issueOf(parent)).metadata["work.attention_msg"]).toBe("another worker is investigating");
 });
+test("a native start preserves a changed decision before the conditional attention write", async () => {
+  const parent = await issue();
+  const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
+  await claim(ref);
+  let raced = false;
+  const app = host(parent, async args => {
+    if (!raced && callOf(args).verb === "meta" && callOf(args).ref === ref) {
+      raced = true;
+      await set(ref, "work.attention", "stuck");
+      await set(ref, "work.attention_msg", "new task blocker before conditional write");
+    }
+  });
+  await app.begin();
+  await app.native(ref);
+  expect(refused(app)).toBe(true);
+  expect(raced).toBe(true);
+  const final = await issueOf(ref);
+  expect(final.metadata["work.attention"]).toBe("stuck");
+  expect(final.metadata["work.attention_msg"]).toBe("new task blocker before conditional write");
+  expect(final.metadata["todo.status"]).toBe("pending");
+});
 test("another teammate's task is refused to a native start and left alone by omp's own auto-start, and other tasks go on", async () => {
   const parent = await issue();
   const app = host(parent);

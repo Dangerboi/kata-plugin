@@ -351,10 +351,14 @@ test("an unblocked PR task keeps its PR, and a later plain block is the stuck bl
   await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "review", evidence: [`pr:${PR(9)}`] });
   await a.core.todo.apply(a.ctx, "unblock", { task: "Park it" });
   expect(await meta()).toMatchObject({ "work.attention": "ok", "work.pr_url": PR(9) });
-  await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "waiting on a person" });
-  expect(await meta()).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "waiting on a person" });
   const { asked } = gh({ [PR(9)]: "MERGED" });
-  const b = await resume(a);
+  const unblocked = await resume(a);
+  await unblocked.core.tools.idle(IDLE_MS);
+  expect(asked).toEqual([]);
+  expect((await show(await childRef(parent, "Park it"))).issue.status).toBe("open");
+  await unblocked.core.todo.apply(unblocked.ctx, "block", { task: "Park it", reason: "waiting on a person" });
+  expect(await meta()).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "waiting on a person" });
+  const b = await resume(unblocked);
   await b.core.tools.idle(IDLE_MS);
   expect(asked).toEqual([]);
   expect((await show(await childRef(parent, "Park it"))).issue.status).toBe("open");

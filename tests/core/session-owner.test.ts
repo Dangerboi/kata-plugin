@@ -129,6 +129,7 @@ test("a phase drop that includes a task another lead started changes none of the
   await ok(a, "start", { task: "Held second" });
   const b = lead();
   await ok(b, "init", { ref: parent, items: ["Free first", "Held second"] });
+  await ok(b, "start", { task: "Free first", takeover: true });
   heldBy(await call(b, "drop", { phase: "Tasks", message: "Dropping the phase for now." }), a.id);
   for (const title of ["Free first", "Held second"]) expect((await show(await childRef(parent, title))).issue.status).toBe("open");
 });

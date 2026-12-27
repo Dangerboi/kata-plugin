@@ -253,6 +253,16 @@ test("a second spawn naming an item that another spawn holds is refused, before 
 	expect(again.result.text).toContain('"Kata task: <title>"');
 });
 
+test("a spawn that names a ticket while Kata is unusable is not refused", async () => {
+	const ticket = await ticketRef("Ticket named while Kata is down", { body: "Named by a spawn." });
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	kataDown();
+	const { result, child } = await spawn(host, id, { prompt: `Work on ${ticket}.` }, async () => "Done.");
+	expect(result.executed).not.toBe(false);
+	expect(child).toBeDefined();
+});
+
 test("a spawn naming an item another lead session holds is refused in todowrite's words", async () => {
 	const ticket = await ticketRef("Ticket two leads delegate under", { body: "Shared by two sessions." });
 	const a = await startLead({ ref: ticket });

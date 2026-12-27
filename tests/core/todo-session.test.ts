@@ -176,6 +176,7 @@ test("a done whose docbank file the close cannot cite is refused before anything
     ["no-change-audit", { task: "Audit with a file" }],
     ["no-change-audit", { phase: "Audit" }],
     ["duplicate-of", { task: "Audit with a file" }],
+    ["superseded-by", { task: "Audit with a file" }],
   ] as const) {
     const done = await call(a, "done", { ...params, message: MESSAGE, evidence: [`${other}:the config already had the value`, "docbank:/audit.pdf"] });
     expect(done.failed).toBeTruthy();

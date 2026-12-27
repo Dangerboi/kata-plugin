@@ -30,8 +30,8 @@ test("every plan task carries the plan label, a task naming a ticket and the par
   const ticket = await ticketRef("Named ticket");
   await issue("Backlog beside the plan");
   const a = lead();
-  const parent = await a.plan([`${ticket}: do the named work`, "Labelled two"]);
-  expect(labels(await show((await childOf(parent, "Labelled two")).qualified_id))).toContain(PLAN);
+  const parent = await a.plan(["Labelled one", "Labelled two", `${ticket}: do the named work`]);
+  for (const title of ["Labelled one", "Labelled two"]) expect(labels(await show((await childOf(parent, title)).qualified_id))).toContain(PLAN);
   expect(labels(await show(parent))).not.toContain(PLAN);
   expect(labels(await show(ticket))).not.toContain(PLAN);
   const queue = async (...extra: string[]) => (await kata(["ready", "--unowned", ...extra, "--json"])).issues.map((i: { title: string }) => i.title) as string[];

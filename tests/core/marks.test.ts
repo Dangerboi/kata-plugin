@@ -199,6 +199,15 @@ for (const cut of [1, 2]) test(`an unblock cut after write ${cut} leaves a wait 
   expect(meta[META.wait]).toBeUndefined();
 });
 
+test("done of a blocked task removes its wait's record", async () => {
+  const title = "Recorded then done";
+  const a = lead(); const parent = await a.plan([title, "Lead step"]);
+  const ref = await childRef(parent, title);
+  await call(a, "block", { task: title, reason: "The vendor is down" });
+  await call(a, "done", { task: title, message: MESSAGE, evidence: EVIDENCE });
+  expect((await metaOf(ref))[META.wait]).toBeUndefined();
+});
+
 test("a close by hand and a reopening leave no record, so the task is not read as waiting", async () => {
   const a = lead(); const parent = await a.plan(["Closed by hand", "Lead step"]);
   const ref = await childRef(parent, "Closed by hand");
@@ -303,8 +312,8 @@ test("a ticket left on a dropped step's flag loses it when the step worked on is
   expect((await metaOf(ticket))[META.attention]).toBe("ok");
 });
 
-// The first block cut after its record, its PR URL and its flag, on a plan task and on a ticket.
-for (const cut of [1, 3, 5]) for (const on of ["task", "ticket"] as const) test(`a first PR block on a ${on} cut after write ${cut} is finished by the next plan read`, async () => {
+// The first block cut after each of its writes on a plan task, and after its record, its PR URL and its flag on a ticket.
+for (const [on, cut] of [["task", 1], ["task", 2], ["task", 3], ["task", 4], ["task", 5], ["ticket", 1], ["ticket", 3], ["ticket", 5]] as const) test(`a first PR block on a ${on} cut after write ${cut} is finished by the next plan read`, async () => {
   const title = `First cut ${on} ${cut}`;
   let a: Lead, ref: string, name: string;
   if (on === "task") {

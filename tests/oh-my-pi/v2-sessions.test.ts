@@ -442,7 +442,7 @@ test("binding another session cancels the pending retry through the host", async
   await eventually(async () => timers.size, 1);
   const other = { ...app.ctx, sessionManager: { getSessionId: () => `${app.sid}-other`, getBranch: () => [] } };
   await app.event("session_branch", {}, other);
-  await eventually(async () => timers.size, 0);
+  expect(timers.size).toBe(0);
 });
 
 test("a sibling throttle on the automatic parent's close is retried by a resumed session", async () => {
@@ -482,6 +482,7 @@ test("cross-project adoption pins new children to the claimed project", async ()
   try {
     await kata(["init", "--project", "v2other", "--json"], other);
     const commands = [
+      (ref: string) => `env -C ~/${name} kata claim ${ref}`,
       (ref: string) => `kata --workspace ~/${name} claim ${ref}`,
       (ref: string) => `env -C '${other}' env --chdir=nested kata --workspace .. claim ${ref}`,
     ];
