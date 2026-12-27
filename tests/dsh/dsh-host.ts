@@ -65,8 +65,6 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const moved = new Map<string, string>();
 	let listed = Promise.withResolvers<void>();
 	const sessionEvents: { session: string; type: string; data: unknown }[] = [];
-	// What the native todo tool recorded per agent: the `todo/write` events.
-	const todoWrites = new Map<string, unknown[]>();
 	const errors: unknown[] = [];
 	const followups: { agent: string; message: UserMessage }[] = [];
 	const steers: { agent: string; message: UserMessage }[] = [];
@@ -223,7 +221,6 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	function defaultBody(agentId: string, name: string): ToolBody {
 		if (name === "todo_write") return args => {
 			const todos = args.todos.map((item: any) => ({ content: item.content.trim(), status: item.status }));
-			todoWrites.set(agentId, [...todoWrites.get(agentId) ?? [], todos]);
 			return { value: { todos }, text: `Updated todo list: ${todos.length} items.` };
 		};
 		if (name === "bash") return args => ({ value: { kind: "foreground", cwd: path.resolve(moved.get(agentId) ?? options.cwd, args.workdir ?? ""), exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }, text: "(no output)" });
@@ -232,7 +229,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	}
 
 	const host = {
-		ctx, sections, commands, storage, todoWrites, errors, followups, steers,
+		ctx, sections, commands, storage, errors, followups, steers,
 		/** Resolves at the next `agents.list()` call: the plugin's teardown makes it right after it marks itself closed. */
 		nextAgentsList(): Promise<void> { listed = Promise.withResolvers<void>(); return listed.promise; },
 		setPreDecision(value: "allow" | "ask" | "deny") { preDecision = value; },

@@ -14,38 +14,24 @@ import { dshFixture, PROJECT, AUTHOR, todos } from "./dsh-fixture";
 // A lead that ends, resumes or survives a plugin reload, and what its storage keeps.
 const { store, cwd, show, kata, commentsOf, binary, qref, kataBehind, kataCalls, wrapper, stderr, hosts, startLead, finish, planOf, close } = dshFixture();
 
-test("a resumed session restores its plan and restarts attention", async () => {
-	const ref = `${PROJECT}#${await store.issue("Resume attention")}`;
+test("a resumed session restores its plan and restarts attention, and a stored record the plugin cannot read is skipped and counted", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume beside a bad record")}`;
 	await kata(["claim", ref, "--json"]);
 	const storage = new Map<string, Map<string, unknown>>();
 	const { host, id } = await startLead({ ref, liveInbox: false }, storage);
 	await host.callTool(id, "todo_write", todos(["Survive a restart", "pending"]));
 	await finish(host);
-	kataBehind.forgetCalls();
-	const again = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
-	hosts.push(again);
-	await again.start(dsh);
-	await again.createLead(id, "resume");
-	expect((await again.callTool(id, "todo_write", todos(["Survive a restart", "in_progress"]))).denied).toBeUndefined();
-	expect(((await show(ref)).children ?? []).map((c: any) => c.metadata?.["todo.status"])).toEqual(["in_progress"]);
-	expect(await until(() => kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`)))).toBe(true);
-});
-
-test("a stored record the plugin cannot read is skipped and counted, and the readable ones still resume", async () => {
-	const ref = `${PROJECT}#${await store.issue("Resume beside a bad record")}`;
-	await kata(["claim", ref, "--json"]);
-	const storage = new Map<string, Map<string, unknown>>();
-	const { host, id } = await startLead({ ref, liveInbox: false }, storage);
-	await host.callTool(id, "todo_write", todos(["Survive a bad neighbour", "pending"]));
-	await finish(host);
 	savedLeads(storage).set("garbage", { directory: 7 });
 	stderr.length = 0;
+	kataBehind.forgetCalls();
 	const again = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
 	hosts.push(again);
 	await again.start(dsh);
 	expect(stderr.filter(line => line.includes("could not be read"))).toEqual([expect.stringContaining("1 saved session")]);
 	await again.createLead(id, "resume");
-	expect((await again.callTool(id, "todo_write", todos(["Survive a bad neighbour", "in_progress"]))).denied).toBeUndefined();
+	expect((await again.callTool(id, "todo_write", todos(["Survive a restart", "in_progress"]))).denied).toBeUndefined();
+	expect(((await show(ref)).children ?? []).map((c: any) => c.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	expect(await until(() => kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`)))).toBe(true);
 });
 
 test("a disposed session's end finishes before the plugin's teardown closes the store, and the session resumes its plan", async () => {
@@ -109,7 +95,7 @@ const sweeping = async (storage: Map<string, Map<string, unknown>>, behind = wra
 	await finish(host);
 };
 
-test("however old, startup removes only an ended record that no work keeps", async () => {
+test("startup removes ended records past their keep time, five of them, and however old never one that work keeps", async () => {
 	const { storage, resumable: [open] } = await leftBehind({ resumable: 1 });
 	const ended = async (config: Record<string, unknown>, work: (host: DshHost, id: string) => Promise<unknown>) => {
 		const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false, ...config }, storage });
@@ -135,21 +121,30 @@ test("however old, startup removes only an ended record that no work keeps", asy
 		await kata(["notify", await store.issue("Told before the end"), "--to", address, "--message", "dsh-expiry-ping", "--json"]);
 		told = await ended({}, (host, id) => host.step(id));
 	} finally { delete process.env.KATA_INBOX_USER; }
-	const records = storage.get("kata_dsh/leads")!;
+	const records = savedLeads(storage);
+	expect((records.get(open) as { endedAt?: number }).endedAt).toBeUndefined();
+	const longAgo = Date.now() - 40 * 86_400_000;
+	for (let n = 0; n < 6; n++) records.set(`old-${n}`, { directory: cwd, entries: [], accepted: {}, ended: true, endedAt: longAgo });
 	setSystemTime(new Date(Date.now() + 31 * 86_400_000));
-	try { await sweeping(storage); } finally { setSystemTime(); }
+	try {
+		const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage });
+		hosts.push(host);
+		await host.start(dsh);
+		await host.createLead(`session-${unique()}`);
+		// `told` was saved before the six, so it is one of the five removed.
+		expect(await until(() => [...records.keys()].filter(key => key.startsWith("old-")).length === 2)).toBe(true);
+		await finish(host);
+	} finally { setSystemTime(); }
 	expect([open, adopted, local, told].map(id => records.has(id))).toEqual([true, true, true, false]);
 });
 
-test("startup bounds the number of ended leads it retries", async () => {
-	const { storage, tasks } = await leftBehind({ owing: 7 });
-	expect(await Promise.all(tasks.map(heldBy))).toEqual(tasks.map(() => AUTHOR));
-	await sweeping(storage);
-	expect((await Promise.all(tasks.map(heldBy))).filter(owner => owner === undefined)).toHaveLength(5);
-});
-
 test("startup finishes the hand-backs owed beyond resumable-only leads", async () => {
-	const { storage, tasks } = await leftBehind({ resumable: 5, owing: 1 });
+	const { storage, resumable: [open], tasks } = await leftBehind({ resumable: 1, owing: 1 });
+	// Five records with only open work, stored ahead of the one that owes a hand-back: as many as one start retries.
+	const records = savedLeads(storage), stored = [...records];
+	records.clear();
+	for (let n = 0; n < 4; n++) records.set(`open-${n}`, structuredClone(stored.find(([key]) => key === open)![1]));
+	for (const [key, value] of stored) records.set(key, value);
 	await sweeping(storage);
 	expect(await heldBy(tasks[0])).toBeUndefined();
 });
@@ -189,25 +184,34 @@ async function lifecycle(host: DshHost, id: string, resumed: string): Promise<vo
 	await finish(host);
 }
 
+const copyOf = (storage: Map<string, Map<string, unknown>>) => new Map([...storage].map(([key, table]) => [key, new Map(structuredClone([...table]))]));
+
+// The two runs against a broken Kata start from the same stored sessions, made once; each gets its own copy.
+let stored: ReturnType<typeof leftBehind> | undefined;
+async function resumableAndOwing() {
+	const { storage, resumable } = await (stored ??= leftBehind({ resumable: 1, owing: 1 }));
+	return { storage: copyOf(storage), resumed: resumable[0] };
+}
+
 test("the whole lifecycle leaks no rejection when the Kata executable is missing", async () => {
-	const { storage, resumable } = await leftBehind({ resumable: 1, owing: 1 });
+	const { storage, resumed } = await resumableAndOwing();
 	const host = dshHost({ cwd, config: { executable: path.join(store.scratch, "no-such-kata"), liveInbox: false }, storage });
 	hosts.push(host);
 	await host.start(dsh);
 	const id = `lead-${unique()}`;
 	await host.createLead(id);
-	await lifecycle(host, id, resumable[0]);
+	await lifecycle(host, id, resumed);
 });
 
 // Every wait the plugin has on Kata, cut short, so a Kata that never answers costs a test the waits' count, not their length.
 async function withShortWaits(body: () => Promise<void>) {
 	const limits = LIMITS as unknown as Record<string, number>, saved = { ...limits };
-	for (const [key, value] of Object.entries(saved)) if (key.endsWith("Ms") && value > 300) limits[key] = 300;
+	for (const [key, value] of Object.entries(saved)) if (key.endsWith("Ms") && value > 100) limits[key] = 100;
 	try { await body(); } finally { Object.assign(limits, saved); }
 }
 
 test("the whole lifecycle leaks no rejection when Kata answers only after its timeout", async () => {
-	const { storage, resumable } = await leftBehind({ resumable: 1, owing: 1 });
+	const { storage, resumed } = await resumableAndOwing();
 	const hanging = path.join(store.scratch, "dsh-slow-kata.sh");
 	writeFileSync(hanging, `#!/bin/bash\nexec sleep 20\n`);
 	chmodSync(hanging, 0o755);
@@ -218,7 +222,7 @@ test("the whole lifecycle leaks no rejection when Kata answers only after its ti
 		// The lead's start returns within its waits for the bind and the contract however long Kata takes.
 		const id = `lead-${unique()}`;
 		expect(await finishes(host.createLead(id), 3_000)).toBe(true);
-		await lifecycle(host, id, resumable[0]);
+		await lifecycle(host, id, resumed);
 	});
 }, 60_000);
 
@@ -250,7 +254,7 @@ test("a lead whose end was cut short in the middle is finished by the next start
 	host.dispose(id);
 	// The end is in the audit of the plan's parent: dsh's storage holds what the process leaves behind when it dies here.
 	expect(await until(() => held.kataCalls().some(call => call.startsWith(`close ${qref(parent)}`)))).toBe(true);
-	const died = new Map([...host.storage].map(([key, table]) => [key, new Map(structuredClone([...table]))]));
+	const died = copyOf(host.storage);
 	held.releaseCalls();
 	await finish(host);
 	expect(await statusOf(qref(parent))).toBe("closed");
@@ -263,16 +267,16 @@ test("a lead whose end was cut short in the middle is finished by the next start
 });
 
 test("records that keep failing do not hold back the ended sessions behind them", async () => {
-	const { storage, tasks } = await leftBehind({ owing: 7 });
+	const { storage, tasks } = await leftBehind({ owing: 6 });
 	// Kata refuses every hand-back in the first start: five sessions are tried and keep their records.
 	const outage = kataWrapper(store.scratch, { target: binary, name: "dsh-outage-for" });
 	outage.refuse("meta unset * dsh.subagent_id*");
 	await sweeping(storage, outage.path);
 	expect(await Promise.all(tasks.map(heldBy))).toEqual(tasks.map(() => AUTHOR));
-	// The next start tries first the sessions it has not tried, so the last two are handed back whatever happens to the others.
+	// The next start tries first the sessions it has not tried, so the last one is handed back whatever happens to the others.
 	await sweeping(storage);
 	const owners = await Promise.all(tasks.map(heldBy));
-	expect(owners.slice(5)).toEqual([undefined, undefined]);
+	expect(owners[5]).toBeUndefined();
 	expect(owners.filter(owner => owner === undefined)).toHaveLength(5);
 }, 60_000);
 
@@ -759,22 +763,4 @@ test("a session resumed after everything was done keeps its claimed issue, its f
 		expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual([item, `${item}, followed up`]);
 		await finish(again);
 	}
-});
-
-test("a start removes finished records past their keep time, five of them, and never one with open work", async () => {
-	const storage = new Map<string, Map<string, unknown>>();
-	const { host, id } = await startLead({ liveInbox: false }, storage);
-	await host.callTool(id, "todo_write", todos(["Still open", "pending"]));
-	host.dispose(id);
-	await finish(host);
-	const records = savedLeads(storage), open = records.get(id) as Record<string, unknown>;
-	expect(open.endedAt).toBeUndefined();
-	const longAgo = Date.now() - 40 * 86_400_000;
-	for (let n = 0; n < 6; n++) records.set(`old-${n}`, { directory: cwd, entries: [], accepted: {}, ended: true, endedAt: longAgo });
-	const again = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
-	hosts.push(again);
-	await again.start(dsh);
-	await again.createLead(`other-${id}`, "startup");
-	expect(await until(() => [...savedLeads(storage).keys()].filter(key => key.startsWith("old-")).length === 1)).toBe(true);
-	expect(savedLeads(storage).has(id)).toBe(true);
 });

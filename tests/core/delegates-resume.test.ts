@@ -25,7 +25,7 @@ async function diedAt(a: ReturnType<typeof lead>, event: DelegateEvent, call: (a
 }
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
-  const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the xi widget"]);
   const ref = await childRef(parent, "Build the xi widget");
   await a.delegates.apply(a.started("xi", "Build the xi widget"));
   await a.delegates.apply({ type: "ranTool", id: "xi" });
@@ -47,7 +47,7 @@ test("a lead resumed with a delegate's hand back unfinished finishes it: needs-r
 });
 
 test("a lead resumed before a delegate's report was posted posts it from the saved record", async () => {
-  const a = lead(); const parent = await a.plan(["Build the rho gadget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the rho gadget"]);
   const ref = await childRef(parent, "Build the rho gadget");
   await a.delegates.apply(a.started("rho-gadget", "Build the rho gadget"));
   await a.delegates.apply({ type: "ranTool", id: "rho-gadget" });
@@ -61,7 +61,7 @@ test("a lead resumed before a delegate's report was posted posts it from the sav
 });
 
 test("a lead resumed with a delegate that ran no tool rolls its assignment back", async () => {
-  const a = lead(); const parent = await a.plan(["Build the omicron widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the omicron widget"]);
   const ref = await childRef(parent, "Build the omicron widget");
   const before = await show(ref);
   await a.delegates.apply(a.started("omicron", "Build the omicron widget"));
@@ -77,7 +77,7 @@ test("a lead resumed with a delegate that ran no tool rolls its assignment back"
 });
 
 test("a saved delegate with no exit is settled as aborted when the lead is resumed", async () => {
-  const a = lead(); const parent = await a.plan(["Build the pi widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the pi widget"]);
   const ref = await childRef(parent, "Build the pi widget");
   await a.delegates.apply(a.started("pi-w", "Build the pi widget"));
   await a.delegates.apply({ type: "ranTool", id: "pi-w" });
@@ -90,7 +90,7 @@ test("a saved delegate with no exit is settled as aborted when the lead is resum
 });
 
 test("a fork does not settle the source's delegates", async () => {
-  const a = lead(); const parent = await a.plan(["Build the rho widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the rho widget"]);
   const ref = await childRef(parent, "Build the rho widget");
   await a.delegates.apply(a.started("rho", "Build the rho widget"));
   await a.delegates.apply({ type: "ranTool", id: "rho" });
@@ -102,20 +102,22 @@ test("a fork does not settle the source's delegates", async () => {
   expect(view.issue.metadata).toMatchObject({ teammate: "mate-rho", [DELEGATE.subagent]: "rho", [DELEGATE.status]: "running" });
 });
 
-test("each finished delegate is saved once per change of its own, not again with every later change of the lead", async () => {
-  const a = lead(); await a.plan(["Lead step"]);
+test("a finished delegate is saved once per change of its own, a resume restores it, and a fork takes none of it from the copied entries", async () => {
+  const a = lead(); await a.view();
   await a.scout("g1-scout", "First.");
   const saves = (id: string) => a.entries.filter(e => e.customType === finishedEntry("omp", id)).length;
   const first = saves("g1-scout");
   expect(first).toBeGreaterThan(0);
-  for (const n of [2, 3, 4]) await a.scout(`g${n}-scout`, "More.");
+  await a.scout("g2-scout", "More.");
   expect(saves("g1-scout")).toBe(first);
   const b = await resume(a);
-  expect(b.store.records().map(r => r.id).sort()).toEqual(["g1-scout", "g2-scout", "g3-scout", "g4-scout"]);
+  expect(b.store.records().map(r => r.id).sort()).toEqual(["g1-scout", "g2-scout"]);
+  const f = await resume(a, { fork: true });
+  expect(f.delegates.agent("g1-scout")).toBeUndefined();
 });
 
 test("a session saved by an earlier version, with finished delegates in its snapshot, restores them and keeps them past the next resume", async () => {
-  const a = lead(); await a.plan(["Lead step", "Lead step two"]);
+  const a = lead(); await a.plan(["Lead step"]);
   await a.scout("lg-scout", "Legacy.");
   // An earlier version kept every saved record in the snapshot and wrote no finished entries.
   const records = savedDelegates(a.entries), snapshot = latestSnapshot(a.entries);
@@ -128,7 +130,7 @@ test("a session saved by an earlier version, with finished delegates in its snap
 });
 
 test("a delegate that finished and runs again is restored from the snapshot that holds its new run, not from its older finished entry", async () => {
-  const a = lead(); await a.plan(["Lead step"]);
+  const a = lead(); await a.view();
   await a.scout("again-scout", "First.");
   // The process dies while the second run is still going.
   await a.delegates.apply(a.started("again-scout", "List the top-level directories of the repository"));
@@ -148,16 +150,8 @@ test("a /tree to before a delegate finished saves its finished record again on t
   expect(b.delegates.agent("tr-scout")?.id).toBe("tr-scout");
 });
 
-test("a fork takes back none of its source's finished delegates from the entries it copied", async () => {
-  const a = lead(); await a.plan(["Lead step"]);
-  await a.scout("fk-scout", "Done.");
-  expect((await resume(a)).delegates.agent("fk-scout")?.id).toBe("fk-scout");
-  const f = await resume(a, { fork: true });
-  expect(f.delegates.agent("fk-scout")).toBeUndefined();
-});
-
 test("a /tree back to an older snapshot does not settle an already settled delegate again", async () => {
-  const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the tau widget"]);
   const ref = await childRef(parent, "Build the tau widget");
   await a.delegates.apply(a.started("tau", "Build the tau widget"));
   const older = a.entries.length;
@@ -178,7 +172,7 @@ test("a /tree back to an older snapshot does not settle an already settled deleg
 });
 
 test("a lead resumed with a delegate whose assignment was cut off after its first writes rolls the issue back", async () => {
-  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
   const ref = await childRef(parent, "Build the upsilon widget");
   const before = await show(ref);
   // The lead dies after the assignment's restore point was saved, before its first write landed.
@@ -190,7 +184,7 @@ test("a lead resumed with a delegate whose assignment was cut off after its firs
 });
 
 test("a new process resuming from an older snapshot leaves an issue a later holder took untouched", async () => {
-  const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the phi widget"]);
   const ref = await childRef(parent, "Build the phi widget");
   await a.delegates.apply(a.started("phi", "Build the phi widget"));
   const older = a.entries.length;
@@ -210,7 +204,7 @@ test("a new process resuming from an older snapshot leaves an issue a later hold
 });
 
 test("a delegate's archive id leaves the lead's session id alone: the issue still names the lead's session, and the resumed lead's parent is found by it", async () => {
-  const a = lead(); const parent = await a.plan(["Build the zayin widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the zayin widget"]);
   const ref = await childRef(parent, "Build the zayin widget");
   await a.delegates.apply(a.started("zayin", "Build the zayin widget", { archiveId: "omp:zayin-header" }));
   await a.delegates.apply({ type: "ranTool", id: "zayin" });
@@ -225,7 +219,7 @@ test("a delegate's archive id leaves the lead's session id alone: the issue stil
 });
 
 test("a saved delegate record without an archive id settles on resume and writes no archive key; the earlier value stays", async () => {
-  const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the eta widget"]);
   const ref = await childRef(parent, "Build the eta widget");
   await a.delegates.apply(a.started("eta", "Build the eta widget", { archiveId: "omp:eta-header" }));
   await a.delegates.apply({ type: "ranTool", id: "eta" });
@@ -243,7 +237,7 @@ test("a saved delegate record without an archive id settles on resume and writes
 });
 
 test("a started delegate saved before its restore point existed leaves the issue alone on resume", async () => {
-  const a = lead(); const parent = await a.plan(["Build the psi widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the psi widget"]);
   const ref = await childRef(parent, "Build the psi widget");
   // A sibling's save during the first read: the record has its binding but nothing was written or captured yet.
   const cut = await diedAt(a, a.started("psi", "Build the psi widget"), () => true);
@@ -262,7 +256,7 @@ test("a started delegate saved before its restore point existed leaves the issue
 });
 
 test("a started delegate saved with its restore point leaves an issue another actor claimed since untouched on resume", async () => {
-  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the sigma widget"]);
   const ref = await childRef(parent, "Build the sigma widget");
   // The lead claimed its plan tasks; release this one so the delegate's capture finds it unowned (restore.claimed).
   await kata(["unassign", ref, "--json"]);
@@ -306,8 +300,9 @@ test("a plan task after a resume or a reload on an automatic parent a person clo
   const b = await resume(a);
   const parent = await b.plan(["Next step"]);
   expect(parent).not.toBe(old);
-  expect((await show(parent)).issue.status).toBe("open");
-  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Next step"]);
+  const made = await show(parent);
+  expect(made.issue.status).toBe("open");
+  expect(made.children.map((c: any) => c.title)).toEqual(["Next step"]);
   expect(await reopenings(old)).toBe(0);
   expect((await show(old)).issue).toMatchObject({ status: "closed", closed_reason: reason });
 });
@@ -324,7 +319,7 @@ test("an append after a resume on an automatic parent a person closed starts the
 });
 
 test("a deleted automatic parent starts a new parent after a resume", async () => {
-  const gone = lead(); await gone.view();
+  const gone = lead();
   const deleted = await gone.plan(["Deleted plan"]);
   await deleteIssue(deleted);
   const afterDelete = await (await resume(gone)).plan(["After the delete"]);
@@ -387,17 +382,6 @@ test("a /tree to before the resume keeps a parent a person closed closed: the ne
   await b.core.session.start(b.ctx);
   const parent = await b.plan(["After the earlier point"]);
   expect(parent).not.toBe(old);
-  expect(await reopenings(old)).toBe(0);
-});
-
-test("an append after two resumes on an automatic parent a person closed starts the new parent", async () => {
-  const { a, old } = await personClosedLead();
-  const c = await resume(await resume(a));
-  const result = await c.core.todo.apply(c.ctx, "append", { items: ["Appended after two resumes"] });
-  expect(result.failed, result.text).toBeUndefined();
-  const parent = planParent(result);
-  expect(parent).not.toBe(old);
-  expect((await show(parent)).issue.status).toBe("open");
   expect(await reopenings(old)).toBe(0);
 });
 
@@ -509,7 +493,8 @@ test("a /tree after resuming from before a closed second parent starts a new par
 });
 
 // The finding line, told once: the told flag rides the saved delegate record.
-const todoLines = async (a: ReturnType<typeof lead>, task: string) => ((await a.core.todo.apply(a.ctx, "start", { task })).text as string).split("\n").filter(line => line.includes("its finding is"));
+const findingLines = (result: { text?: unknown }) => (result.text as string).split("\n").filter(line => line.includes("its finding is"));
+const todoLines = async (a: ReturnType<typeof lead>, task: string) => findingLines(await a.core.todo.apply(a.ctx, "start", { task }));
 async function settledWithReport(a: ReturnType<typeof lead>, name: string, title: string) {
   await a.delegates.apply(a.started(name, title));
   await a.delegates.apply({ type: "ranTool", id: name });
@@ -518,7 +503,7 @@ async function settledWithReport(a: ReturnType<typeof lead>, name: string, title
 }
 
 test("a lead resumed after its finding line was told does not tell it again; one that never saw it tells it on its next todo call", async () => {
-  const a = lead(); const parent = await a.plan(["Build the fd1 widget", "Lead step", "Lead step two"]);
+  const a = lead(); const parent = await a.plan(["Build the fd1 widget", "Lead step"]);
   const ref = await childRef(parent, "Build the fd1 widget");
   await settledWithReport(a, "fd1", "Build the fd1 widget");
   await a.core.todo.command(a.ctx, "");
@@ -527,20 +512,20 @@ test("a lead resumed after its finding line was told does not tell it again; one
   expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 reported on ${ref}; its finding is ${ref}:`)]);
   await before.view();
   const after = await resume(before);
-  expect(await todoLines(after, "Lead step two")).toEqual([]);
+  expect(findingLines(await after.view())).toEqual([]);
 });
 
 test("a fork of the lead gets no finding line, and the source keeps owing its own", async () => {
-  const a = lead(); await a.plan(["Build the fd2 widget", "Lead step", "Lead step two"]);
+  const a = lead(); await a.plan(["Build the fd2 widget", "Lead step"]);
   await settledWithReport(a, "fd2", "Build the fd2 widget");
   await a.core.todo.command(a.ctx, "");
   const f = await resume(a, { fork: true });
   expect(await todoLines(f, "Lead step")).toEqual([]);
-  expect(await todoLines(a, "Lead step two")).toHaveLength(1);
+  expect(findingLines(await a.view())).toHaveLength(1);
 });
 
 test("a resumed delegate is told again which tickets are context only", async () => {
-  const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the phi widget"]);
   const item = await childRef(parent, "Build the phi widget");
   const outside = await ticketRef("Background");
   const text = `Work "Build the phi widget"; see ${outside}`;
@@ -584,7 +569,7 @@ test("a task's web URL reaches the core's lookup but is never saved or put in th
 });
 
 test("a lead resumed with the records its host kept while another session was live goes on from those: a failed exit that ran a tool is handed back", async () => {
-  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const a = lead(); const parent = await a.plan(["Build the sigma widget"]);
   const ref = await childRef(parent, "Build the sigma widget");
   await a.delegates.apply(a.started("sigma", "Build the sigma widget"));
   const atLeave = structuredClone(a.entries);
@@ -601,19 +586,23 @@ test("a lead resumed with the records its host kept while another session was li
   expect(b.delegates.agent("sigma")?.ended).toBe(true);
 });
 
-test("a lead resumed with only its entries ends a delegate they hold as lost: its assignment is rolled back", async () => {
-  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+test("a lead resumed with only its entries ends a delegate they hold as lost: its assignment is rolled back and its mid-run text is not posted", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
   const ref = await childRef(parent, "Build the upsilon widget");
   const before = await show(ref);
   await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"));
+  await a.delegates.apply({ type: "reported", id: "upsilon", text: "Looking at the layout now." });
+  // Another delegate's start saves the lead's snapshot, which carries that text.
+  await a.delegates.apply(a.started("other", "Survey the unrelated build system"));
   const b = await resume(a);
   await b.view();
-  expectRolledBack(await show(ref), before);
+  const view = await show(ref);
+  expectRolledBack(view, before);
+  expect(view.comments ?? []).toHaveLength(0);
 });
 
 test("a record the host kept as ended and no longer saved is not brought back from the snapshot", async () => {
-  const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
-  await childRef(parent, "Build the tau widget");
+  const a = lead(); await a.plan(["Build the tau widget"]);
   await a.delegates.apply(a.started("tau", "Build the tau widget"));
   expect(savedDelegates(a.entries).map(r => r.id)).toContain("tau");
   const b = await resume(a, { leftBehind: { records: [], done: ["tau"] } });
@@ -621,28 +610,11 @@ test("a record the host kept as ended and no longer saved is not brought back fr
   expect(b.delegates.agent("tau")).toBeUndefined();
 });
 
-test("a delegate that never ran a tool and is restored as aborted does not have its mid-run text posted", async () => {
-  const a = lead(); const parent = await a.plan(["Build the mid widget", "Lead step"]);
-  const ref = await childRef(parent, "Build the mid widget");
-  await a.delegates.apply(a.started("mid", "Build the mid widget"));
-  await a.delegates.apply({ type: "reported", id: "mid", text: "Looking at the layout now." });
-  // Another delegate's start saves the lead's snapshot, which carries that text.
-  await a.delegates.apply(a.started("other", "Survey the unrelated build system"));
-  const b = await resume(a);
-  await b.view();
-  const view = await show(ref);
-  expect(view.comments ?? []).toHaveLength(0);
-  expect(view.issue.metadata["opencode.subagent_id"] ?? view.issue.metadata["omp.subagent_id"]).toBeUndefined();
-});
-
 test("new work after a resume reopens the automatic parent the plugin closed, and makes no second one", async () => {
-  const a = lead(); await a.view();
-  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
-  await a.core.session.shutdown(a.ctx);
-  const [old] = await sessionParents("omp", a.id, true);
+  const { a, old } = await closedLead();
   const b = await resume(await resume(a));
-  expect(await b.plan(["Follow-up after the resume"])).toBe(old.qualified_id);
-  expect((await show(old.qualified_id)).issue.status).toBe("open");
+  expect(await b.plan(["Follow-up after the resume"])).toBe(old);
+  expect((await show(old)).issue.status).toBe("open");
   expect((await sessionParents("omp", a.id, true))).toHaveLength(1);
 });
 
@@ -684,11 +656,8 @@ test("the plugin's close of a parent is still its own when everything after the 
 });
 
 test("a project renamed in Kata keeps the parent the plugin closed, and the report of a running delegate", async () => {
-  const gone = lead(); await gone.view();
-  await gone.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
-  await gone.core.session.shutdown(gone.ctx);
-  const [old] = await sessionParents("omp", gone.id, true);
-  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const { a: gone, old } = await closedLead();
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
   const ref = await childRef(parent, "Build the upsilon widget");
   await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"));
   await a.delegates.apply({ type: "ranTool", id: "upsilon" });
@@ -702,7 +671,7 @@ test("a project renamed in Kata keeps the parent the plugin closed, and the repo
     await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "completed" });
     expect((await reportsOf(now(ref))).map(c => c.body).join("\n")).toContain("Built the upsilon widget.");
     const b = await resume(gone);
-    expect(await b.plan(["After the rename"])).toBe(now(old.qualified_id));
+    expect(await b.plan(["After the rename"])).toBe(now(old));
   } finally {
     await kata(["projects", "rename", renamed, PROJECT, "--json"]);
     writeFileSync(toml, before);
@@ -710,7 +679,7 @@ test("a project renamed in Kata keeps the parent the plugin closed, and the repo
 });
 
 test("a fork that ends does not flag the parent while the source's mark is on an open task", async () => {
-  const a = lead(); const parent = await a.plan(["Source keeps working", "Another step"]);
+  const a = lead(); const parent = await a.plan(["Source keeps working"]);
   expect((await a.core.todo.apply(a.ctx, "start", { task: "Source keeps working" })).failed).toBeFalsy();
   const f = await resume(a, { fork: true });
   await f.view();
