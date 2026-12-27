@@ -199,6 +199,19 @@ test("owned session attention is delegated to Kata's native hook", async () => {
   expect(ended.metadata["work.attention_session"]).not.toBe(started.metadata["work.attention_session"]);
   expect(workWrites(app)).toEqual([]);
 });
+test("session end leaves a blocker set during the session", async () => {
+  const parent = await issue();
+  await claim(parent);
+  process.env.KATA_REF = parent;
+  const app = host(parent);
+  await app.begin();
+  await set(parent, "work.attention", "stuck");
+  await set(parent, "work.attention_msg", "waiting on an upstream fix");
+  await app.shutdown();
+  const final = await issueOf(parent);
+  expect(final.metadata["work.attention"]).toBe("stuck");
+  expect(final.metadata["work.attention_msg"]).toBe("waiting on an upstream fix");
+});
 test("session shutdown respects a teammate handoff", async () => {
   const parent = await issue();
   await claim(parent);

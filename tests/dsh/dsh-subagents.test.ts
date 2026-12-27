@@ -23,6 +23,8 @@ test("a subagent binds through dsh's catalog, gets its assignment, and is handed
 	expect(assignment).toContain(qref(task));
 	// A later step carries no second copy.
 	expect(await host.step(childId!, 2)).toEqual([]);
+	// A call before the last message leaves that message the report.
+	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
 	await host.callTool(childId!, "send_message", { agent: "lead", message: "Counted 2 files with ls -A | wc -l." });
 	await host.endSubagent(id, childId!, "completed", "Result sent to lead.");
 	expect(host.system(childId!)).toBe("");
@@ -169,7 +171,7 @@ test("a finished delegate's accepted list is removed from the lead record", asyn
 	expect((savedLeads(storage).get(id) as any).accepted[childId!]).toBeUndefined();
 });
 
-test("a subagent's early message is not its report once it made a tool call after it", async () => {
+test("a subagent's early message is not its report once it made a tool call after it, and its long last answer reaches Kata whole", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Report the right thing", "pending"]));
 	const [task] = (await planOf(id)).children;
@@ -177,52 +179,15 @@ test("a subagent's early message is not its report once it made a tool call afte
 	await host.step(childId!);
 	await host.callTool(childId!, "send_message", { agent: "lead", message: "EARLY-PROGRESS-NOTE" });
 	await host.callTool(childId!, "bash", { command: "echo more work", description: "more" });
-	await host.endSubagent(id, childId!, "completed", "FINAL-ANSWER-TEXT");
+	// Longer than one argument could be: the comment goes through the call's stdin.
+	const answer = `FINAL-ANSWER-TEXT ${"r".repeat(50_000)}`;
+	await host.endSubagent(id, childId!, "completed", answer);
 	await host.turnStopping(id);
 	const comments = (await commentsOf(qref(task))).join("\n");
-	expect(comments).toContain("FINAL-ANSWER-TEXT");
+	expect(comments).toContain(answer);
+	expect(comments).not.toContain("(cut at");
 	expect(comments).not.toContain("EARLY-PROGRESS-NOTE");
 });
-
-test("a subagent's last message stays its report when no tool call came after it", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Report by message", "pending"]));
-	const [task] = (await planOf(id)).children;
-	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report by message".', description: "Report by message", name: "messenger" });
-	await host.step(childId!);
-	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
-	await host.callTool(childId!, "send_message", { agent: "lead", message: "HAND-BACK-MESSAGE" });
-	await host.endSubagent(id, childId!, "completed", "Result sent to lead.");
-	await host.turnStopping(id);
-	expect((await commentsOf(qref(task))).join("\n")).toContain("HAND-BACK-MESSAGE");
-});
-
-test("a subagent's long last message reaches Kata whole through the call's stdin", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Report at length", "pending"]));
-	const [task] = (await planOf(id)).children;
-	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report at length".', description: "Report at length", name: "lengthy" });
-	await host.step(childId!);
-	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
-	const text = "r".repeat(50_000);
-	await host.endSubagent(id, childId!, "completed", text);
-	await host.turnStopping(id);
-	const comments = (await commentsOf(qref(task))).join("\n");
-	expect(comments).toContain(text);
-	expect(comments).not.toContain("(cut at");
-});
-
-test("a spawn dsh refused after the plugin reserved its item leaves the item free", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Reserved then refused", "pending"]));
-	host.setPreDecision("ask");
-	host.setApproval("denied");
-	const refused = await host.spawnSubagent(id, { prompt: 'Work "Reserved then refused".', description: "Reserved then refused", name: "first" });
-	expect(refused.denied).toBeDefined();
-	host.setPreDecision("allow");
-	const again = await host.spawnSubagent(id, { prompt: 'Work "Reserved then refused".', description: "Reserved then refused", name: "second" });
-	expect(again.denied).toBeUndefined();
-}, 30_000);
 
 test("a list that closes or leaves out an item a spawn has only reserved is refused, and one that starts it is taken", async () => {
 	const { host, id } = await startLead();
@@ -289,7 +254,7 @@ test("a child of the lead that started during another spawn is not held for that
 	expect(await finishes(step!)).toBe(true);
 });
 
-test("a spawn dsh refused releases the lead's other children once no spawn is in flight", async () => {
+test("a spawn dsh refused releases the lead's other children once no spawn is in flight, and leaves its item free", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Refused in flight", "pending"], ["Succeeds in flight", "pending"]));
 	// Call A reached dsh's approval, which has not answered yet.
@@ -313,6 +278,8 @@ test("a spawn dsh refused releases the lead's other children once no spawn is in
 	release();
 	expect((await refused).denied).toBeDefined();
 	expect(await finishes(step!)).toBe(true);
+	const again = await host.spawnSubagent(id, { prompt: 'Work "Refused in flight".', description: "Refused in flight", name: "again" });
+	expect(again.denied).toBeUndefined();
 }, 60_000);
 
 test("a child that ends while its lead is being taken up has its end recorded", async () => {

@@ -22,7 +22,9 @@ function session(wrap: (real: Exec) => Exec = real => real, wholeList?: true, wo
 }
 const list = (statuses: Record<string, NativePhase["tasks"][number]["status"]>): NativePhase[] => [{ name: "Tasks", tasks: Object.entries(statuses).map(([content, status]) => ({ content, status })) }];
 const title = (name: string) => `${name} ${unique()}`;
-const issueOf = async (name: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((issue: any) => issue.title === name);
+const allIssues = async (): Promise<any[]> => (await kata(["list", "--all", "--status", "all", "--json"])).issues;
+const issueOf = async (name: string) => (await allIssues()).find(issue => issue.title === name);
+const refsOf = async (...names: string[]) => { const issues = await allIssues(); return names.map(name => `${PROJECT}#${issues.find(issue => issue.title === name).short_id}`); };
 
 test("a failed read of the project list makes no parent for a step that can only be a ticket", async () => {
   const { core, ctx } = session(real => async (file, args, opts) => args[0] === "projects" && args[1] === "list" ? internalFailure("boom") : real(file, args, opts));
@@ -46,7 +48,7 @@ test("a step the list moves from completed back to pending reopens its closed is
   expect((await issueOf(a)).status).toBe("open");
 });
 
-const statusesOf = async (name: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === name).map((issue: any) => issue.status).sort();
+const statusesOf = async (name: string) => (await allIssues()).filter(issue => issue.title === name).map(issue => issue.status).sort();
 
 test("a new plan that repeats a finished step gets a new issue and leaves the finished one closed", async () => {
   const { core, ctx } = session();
@@ -57,9 +59,9 @@ test("a new plan that repeats a finished step gets a new issue and leaves the fi
   const next: NativePhase[] = [{ name: "Release", tasks: [{ content: a, status: "in_progress" }, { content: other, status: "pending" }] }];
   expect(await core.todo.listRefusal(ctx, list({ [a]: "completed", [other]: "pending" }), next, { op: "init" })).toBeUndefined();
   await core.todo.mirror(ctx, next);
-  expect(await statusesOf(a)).toEqual(["closed", "open"]);
-  const made = (await kata(["list", "--all", "--status", "open", "--json"])).issues.find((issue: any) => issue.title === a);
-  expect(made.metadata["todo.phase"]).toBe("Release");
+  const made = (await allIssues()).filter(issue => issue.title === a);
+  expect(made.map(issue => issue.status).sort()).toEqual(["closed", "open"]);
+  expect(made.find(issue => issue.status === "open").metadata["todo.phase"]).toBe("Release");
 });
 
 test("a refused step of a new plan is still new when the same list comes again, also after a restart", async () => {
@@ -85,8 +87,8 @@ test("a refused step of a new plan is still new when the same list comes again, 
 
 test("`todo init` repeating a step closed in Kata while omp still listed it open makes a new issue", async () => {
   const { core, ctx } = session();
-  const [a, other] = [title("Run the tests"), title("Docs")];
-  const running = list({ [a]: "pending", [other]: "pending" });
+  const a = title("Run the tests");
+  const running = list({ [a]: "pending" });
   await core.todo.mirror(ctx, running);
   await closeTask(a);
   expect(await core.todo.listRefusal(ctx, running, running, { op: "init" })).toBeUndefined();
@@ -95,20 +97,22 @@ test("`todo init` repeating a step closed in Kata while omp still listed it open
 });
 
 const phased = (name: string, statuses: Record<string, NativePhase["tasks"][number]["status"]>): NativePhase[] => [{ ...list(statuses)[0]!, name }];
-const runsOf = async (name: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === name).map((issue: any) => [issue.status, issue.metadata["todo.phase"]]).sort();
+const runs = (issues: any[], name: string) => issues.filter(issue => issue.title === name).map(issue => [issue.status, issue.metadata["todo.phase"]]).sort();
 const EARLIER = "Closed by the test as a step of the earlier plan, before the next one is sent.";
 
 test("a new plan that lists a finished or dropped step under another phase leaves the earlier issue where it was", async () => {
   const { core, ctx } = session(undefined, true);
   const [done, dropped] = [title("Run the tests"), title("Draft")];
   await core.todo.mirror(ctx, phased("Build", { [done]: "pending", [dropped]: "pending" }));
-  await text(["close", `${PROJECT}#${(await issueOf(done)).short_id}`, "--done", "--message", EARLIER, "--test", "true"]);
-  await text(["close", `${PROJECT}#${(await issueOf(dropped)).short_id}`, "--wontfix", "--message", EARLIER]);
+  const [doneRef, droppedRef] = await refsOf(done, dropped);
+  await text(["close", doneRef!, "--done", "--message", EARLIER, "--test", "true"]);
+  await text(["close", droppedRef!, "--wontfix", "--message", EARLIER]);
   await core.todo.mirror(ctx, phased("Build", { [done]: "completed", [dropped]: "abandoned" }));
   await core.todo.mirror(ctx, phased("Polish", { [done]: "pending", [dropped]: "pending" }));
   // A later pass sees the new issues and must not move the old ones either.
   await core.todo.mirror(ctx, phased("Polish", { [done]: "in_progress", [dropped]: "pending" }));
-  for (const step of [done, dropped]) expect(await runsOf(step)).toEqual([["closed", "Build"], ["open", "Polish"]]);
+  const issues = await allIssues();
+  for (const step of [done, dropped]) expect(runs(issues, step)).toEqual([["closed", "Build"], ["open", "Polish"]]);
 });
 
 test("a renamed phase writes nothing on a closed task another actor owns", async () => {
@@ -120,8 +124,9 @@ test("a renamed phase writes nothing on a closed task another actor owns", async
   await text(["close", ref, "--as", "bob", "--done", "--message", EARLIER, "--test", "true"]);
   await core.todo.mirror(ctx, phased("Build", { [theirs]: "completed", [mine]: "pending" }));
   await core.todo.mirror(ctx, phased("Implementation", { [theirs]: "completed", [mine]: "pending" }));
-  expect(await runsOf(theirs)).toEqual([["closed", "Build"]]);
-  expect(await runsOf(mine)).toEqual([["open", "Implementation"]]);
+  const issues = await allIssues();
+  expect(runs(issues, theirs)).toEqual([["closed", "Build"]]);
+  expect(runs(issues, mine)).toEqual([["open", "Implementation"]]);
 });
 
 test("a finished task nobody claimed, moved back to pending, is reopened with its status set", async () => {
@@ -157,12 +162,10 @@ test("an issue reopened under a list that still shows its item done or dropped i
   const { core, ctx } = session();
   const [done, dropped, theirs] = [title("Parse"), title("Docs"), title("Ship")];
   await core.todo.mirror(ctx, list({ [done]: "pending", [dropped]: "pending", [theirs]: "pending" }));
-  const refOf = async (name: string) => `${PROJECT}#${(await issueOf(name)).short_id}`;
-  const [doneRef, droppedRef, theirsRef] = [await refOf(done), await refOf(dropped), await refOf(theirs)];
-  await closeTask(done);
-  await closeTask(theirs);
+  const [doneRef, droppedRef, theirsRef] = await refsOf(done, dropped, theirs) as [string, string, string];
+  await closeRef(doneRef);
+  await closeRef(theirsRef);
   const sent = list({ [done]: "completed", [dropped]: "abandoned", [theirs]: "completed" });
-  await core.todo.mirror(ctx, sent);
   // The next read of the plan tells it, as a prompt's does.
   const notice = async () => { await core.todo.mirror(ctx, sent); return (await core.todo.result(ctx, sent)).notice ?? ""; };
   expect(await notice()).not.toContain("was reopened");
@@ -172,9 +175,8 @@ test("an issue reopened under a list that still shows its item done or dropped i
   expect(first).toContain(`(${doneRef}) was reopened`);
   expect(first).toContain(`(${droppedRef}) was reopened`);
   expect(first).not.toContain(`(${theirsRef}) was reopened`);
-  await core.todo.mirror(ctx, sent);
   expect(await notice()).not.toContain("was reopened");
-  await closeTask(done);
+  await closeRef(doneRef);
   await notice();
   await kata(["reopen", doneRef, "--json"]);
   expect(await notice()).toContain(`(${doneRef}) was reopened`);
@@ -185,8 +187,8 @@ const finished = async (wrap?: (real: Exec) => Exec) => {
   const { core, ctx } = session(wrap);
   const [a, other] = [title("Parse"), title("Docs")];
   await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
-  const ref = `${PROJECT}#${(await issueOf(a)).short_id}`;
-  await closeTask(a);
+  const [ref] = await refsOf(a) as [string];
+  await closeRef(ref);
   const sent = list({ [a]: "completed", [other]: "pending" });
   await core.todo.mirror(ctx, sent);
   const notice = async (now = sent) => (await core.todo.result(ctx, now)).notice ?? "";
@@ -224,10 +226,10 @@ test("a pass that throws leaves no reopened line for a list that no longer shows
 });
 
 test("an issue reopened and closed again before the lead's next result gets no reopened line", async () => {
-  const { core, ctx, a, ref, sent, notice } = await finished();
+  const { core, ctx, ref, sent, notice } = await finished();
   await kata(["reopen", ref, "--json"]);
   await core.todo.mirror(ctx, sent);
-  await closeTask(a);
+  await closeRef(ref);
   await core.todo.mirror(ctx, sent);
   expect(await notice()).not.toContain("was reopened");
 });
@@ -279,8 +281,8 @@ test("a session restored after an outage at the step that starts a reopened item
 	const first = ompCore({ entries, executable: binary, exec });
 	const a = title("Parse"), other = title("Docs");
 	await first.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
-	const ref = `${PROJECT}#${(await issueOf(a)).short_id}`;
-	await closeTask(a);
+	const [ref] = await refsOf(a) as [string];
+	await closeRef(ref);
 	await first.todo.mirror(ctx, list({ [a]: "completed", [other]: "pending" }));
 	await kata(["reopen", ref, "--json"]);
 	down = true;
@@ -309,8 +311,8 @@ test("a resumed session does not tell a reopening it already told", async () => 
   const first = ompCore({ entries, executable: binary, exec });
   const a = title("Parse"), other = title("Docs");
   await first.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
-  const ref = `${PROJECT}#${(await issueOf(a)).short_id}`;
-  await closeTask(a);
+  const [ref] = await refsOf(a) as [string];
+  await closeRef(ref);
   const sent = list({ [a]: "completed", [other]: "pending" });
   await first.todo.mirror(ctx, sent);
   await kata(["reopen", ref, "--json"]);
@@ -348,8 +350,7 @@ test("on a host that names no op, a finished step reopens while the list had wor
   await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "pending" }));
   await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
   expect(await statusesOf(a)).toEqual(["open"]);
-  await closeTask(a);
-  await closeTask(other);
+  await closeTasks(a, other);
   await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "completed" }));
   await core.todo.mirror(ctx, list({ [a]: "pending" }));
   expect(await statusesOf(a)).toEqual(["closed", "open"]);
@@ -375,11 +376,12 @@ test("a replay while Kata is out of reach says nothing of the steps left out", a
   expect(core.todo.recovery.saved()).toBeDefined();
 });
 
-const closeTask = async (name: string) => {
-  const task = await issueOf(name);
-  await text(["claim", `${PROJECT}#${task.short_id}`]);
-  await text(["close", `${PROJECT}#${task.short_id}`, "--done", "--message", "Closed by the test to show what a list does with a finished step.", "--test", "true"]);
+const closeRef = async (ref: string) => {
+  await text(["claim", ref]);
+  await text(["close", ref, "--done", "--message", "Closed by the test to show what a list does with a finished step.", "--test", "true"]);
 };
+const closeTask = async (name: string) => closeRef((await refsOf(name))[0]!);
+const closeTasks = async (...names: string[]) => { for (const ref of await refsOf(...names)) await closeRef(ref); };
 const mirrored = async (core: ReturnType<typeof session>["core"], ctx: ReturnType<typeof session>["ctx"], statuses: Record<string, NativePhase["tasks"][number]["status"]>) => {
   core.todo.recovery.begin(list(statuses));
   await core.todo.mirror(ctx, list(statuses));
@@ -413,8 +415,7 @@ test("a step a later pass handled stands as that pass left it, so an older lande
 test("a replay still running when its wait ends says nothing of the steps it is making", async () => {
   const slow = (real: Exec): Exec => async (file, args, opts) => { if (args[0] === "create") await Bun.sleep(300); return real(file, args, opts); };
   const { core, ctx } = session(slow);
-  const names = [title("One"), title("Two"), title("Three")];
-  core.todo.recovery.begin(list(Object.fromEntries(names.map(name => [name, "pending" as const]))));
+  core.todo.recovery.begin(list({ [title("One")]: "pending" }));
   const early = await core.todo.recovery.recover(ctx, 50);
   expect(early.line).toBeUndefined();
   early.mark();
@@ -645,8 +646,9 @@ test("a step whose create was never sent is made, also when an issue outside the
   await kata(["create", b, "--parent", s.parent(), "--force-new", "--json"]);
   await s.next(saved!, { [a]: "pending", [b]: "pending" });
   // The step's own issue, beside the one somebody else made.
-  expect(await runsOf(b)).toContainEqual(["open", "Tasks"]);
-  expect(await runsOf(b)).toHaveLength(2);
+  const made = runs(await allIssues(), b);
+  expect(made).toContainEqual(["open", "Tasks"]);
+  expect(made).toHaveLength(2);
 });
 
 test("a removed step put back by a cut-off pass, and closed since, is left closed", async () => {
@@ -714,8 +716,7 @@ async function unsentThen(status: "completed" | "abandoned", repeat: boolean) {
   await s.mirror({ [a]: "pending", ...(repeat ? { [b]: "pending" } : {}) });
   if (repeat) {
     // With nothing left to do, the next list of a whole-list host is a new plan.
-    await closeTask(a);
-    await closeTask(b);
+    await closeTasks(a, b);
     await s.mirror({ [a]: "completed", [b]: "completed" });
   }
   const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" }, { unsent: true });
@@ -740,8 +741,7 @@ test("an earlier issue the record holds for a title does not answer for a later 
   const [a, b] = [title("Count"), title("Sort")];
   await s.cutAt(a, { [a]: "pending", [b]: "pending" });
   // The step leaves the list, and with nothing left to do the next list of a whole-list host is a new plan, whose steps get issues of their own.
-  await closeTask(a);
-  await closeTask(b);
+  await closeTasks(a, b);
   await s.mirror({ [b]: "completed" });
   const saved = await s.cutAt(a, { [a]: "pending", [b]: "pending" }, { unsent: true });
   await s.next(saved!, { [a]: "completed", [b]: "pending" });

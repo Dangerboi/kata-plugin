@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { Delegates } from "../../core/delegates";
-import { createMcpRoute } from "../../core/mcp";
 import { EVIDENCE, expectRejection, finishes, holdKata, memoryDelegateStore, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, META, sessionParentKeys } from "../../core/model";
@@ -409,34 +408,26 @@ for (const [when, slug, key, value, at] of [
   expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" });
 });
 
-const flagPatch = { "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" };
-
-test("a flag set through a set_metadata call comes off at the follow-up", async () => {
-  const text = "Build the mcp-flag widget", name = "tooled";
-  const a = lead(); const parent = await a.plan([text]);
+// Only the result shows that the server is Kata's and that the call set anything.
+for (const [slug, noted, result] of [
+  ["its own", true, (ref: string) => ({ structuredContent: { changed: true, issue: { ref, qualified_ref: ref }, project: { name: ref.split("#")[0] } } })],
+  ["refused", false, () => ({ isError: true, content: [{ type: "text", text: "revision conflict" }] })],
+  ["another server's", false, () => ({ structuredContent: { ok: true } })],
+] as const) test(`a flag set through a set_metadata call that is ${slug} ${noted ? "comes off" : "stays"} at the follow-up`, async () => {
+  const text = `Build the mcp-flag widget, ${slug}`, name = `tooled-${slug.replace(/\W+/g, "-")}`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
   const ref = await childRef(parent, text);
   await worked(a, name, text, "I need an answer first.", async () => {
+    const input = { ref, patch: { "work.attention": "needs-human", "work.attention_msg": "Which API do I keep?" } };
     await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
     await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
-    const result = { structuredContent: { changed: true, issue: { ref, qualified_ref: ref }, project: { name: ref.split("#")[0] } } };
-    a.core.mcp.learn("mcp__kata__kata_set_metadata", { input: { ref, patch: flagPatch }, ...result }, { ctx: undefined, delegate: name });
+    a.core.mcp.learn("mcp__kata__kata_set_metadata", { input, ...result(ref) }, { ctx: undefined, delegate: name });
   });
   await a.delegates.apply(a.started(name, text));
   await a.delegates.apply({ type: "ranTool", id: name });
   const { metadata } = (await show(ref)).issue;
-  expect(metadata["work.attention"]).toBe("ok");
-  expect(metadata["work.attention_msg"]).toBeUndefined();
-});
-
-// Only the result shows that the server is Kata's and that the call set anything.
-for (const [slug, result] of [
-  ["refused", { isError: true, content: [{ type: "text", text: "revision conflict" }] }],
-  ["another server's", { structuredContent: { ok: true } }],
-] as const) test(`a set_metadata call that is ${slug} notes no flag as the subagent's`, () => {
-  const noted: unknown[] = [];
-  const delegates = { noteFlagSet: (...args: unknown[]) => noted.push(args) } as unknown as Delegates;
-  createMcpRoute(delegates).learn("mcp__kata__kata_set_metadata", { input: { ref: "demo#8nch", patch: flagPatch }, ...result }, { ctx: undefined, delegate: "tooled" });
-  expect(noted).toEqual([]);
+  expect(metadata["work.attention"]).toBe(noted ? "ok" : "needs-human");
+  expect(metadata["work.attention_msg"]).toBe(noted ? undefined : "Which API do I keep?");
 });
 
 // A first run that asked a question and ended, and its follow-up started, its prompt ending in `tail`.

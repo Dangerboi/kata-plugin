@@ -74,6 +74,19 @@ test("a /todo done of a closed item says in its reply how it was closed", async 
   expect(app.messages.at(-1)[0].content).toContain('"Closed elsewhere" is already closed as wontfix; nothing recorded');
 });
 
+test("an explicit rm of a task parked on its PR's merge closes it as wontfix", async () => {
+  const parent = `pitest#${await issue("Parked task removed")}`;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.call({ op: "init", ref: parent, items: ["Ship feature", "Other"] });
+  const child = (await show(parent)).children.find((c: any) => c.title === "Ship feature");
+  const ref = `pitest#${child.short_id}`;
+  await kata(["meta", "set", ref, "todo.status", "completed", "--json"]);
+  await kata(["meta", "set", ref, "work.pr_url", "https://github.com/o/r/pull/9", "--json"]);
+  const removed = await app.call({ op: "rm", task: "Ship feature", message: REMOVED });
+  expect(removed.isError, removed.content[0]?.text).toBeUndefined();
+  expect((await show(ref)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+});
+
 test("a done without proof is refused with the open-PR wording: block it with the PR as evidence", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Open a PR"]);
@@ -87,14 +100,14 @@ test("a done without proof is refused with the open-PR wording: block it with th
 
 test("pi plans close from real Kata evidence with a typed pi parent exactly once", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
-  const ref = await app.init();
+  const ref = await app.init(["Implement pi fixture"]);
   const parent = (await show(ref)).issue;
   expect(parent.metadata[PI_KEYS.auto]).toBe(true);
   expect(parent.metadata[PI_KEYS.session]).toBe(app.sid);
   expect(parent.metadata[PI_KEYS.workspace]).toBe(cwd);
   expect(parent.metadata[OMP_KEYS.auto]).toBeUndefined();
   expect((await app.call({ op: "done", task: "Implement pi fixture", message: " ", evidence })).isError).toBe(true);
-  for (const task of ["Implement pi fixture", "Verify pi fixture"]) expect((await app.call({ op: "done", task, message, evidence })).isError).toBeUndefined();
+  expect((await app.call({ op: "done", task: "Implement pi fixture", message, evidence })).isError).toBeUndefined();
   await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
   await app.event("session_shutdown", { reason: "quit" });
   await app.call({ op: "view" });
@@ -107,7 +120,7 @@ test("pi plans close from real Kata evidence with a typed pi parent exactly once
 test("pi uses structured prompt sections, preserves other extensions, and caches fallback context", async () => {
   process.env.KATA_PI_LIVE_INBOX = "0";
   process.env.KATA_INBOX_USER = "pi-builder/lead";
-  const app = await host(); await app.event("session_start", { reason: "startup" }); const ref = await app.init();
+  const app = await host(); await app.event("session_start", { reason: "startup" }); const ref = await app.init(["Sectioned pi task"]);
   await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
   await app.contextReady;
   const prompt = { systemPrompt: "immutable host prompt", systemPromptOptions: { sections: { authored: "keep me" } } };
@@ -257,12 +270,14 @@ for (const [scope, workspace, enabled, expected] of [
   ["project", cwd, false, false],
 ] as const) test(`native adapter coexistence: ${scope} ${workspace} contract=${enabled}`, async () => {
   globalRegistry[nativeKey].adapters.set("native", { options: { scope, workspace, contract: enabled } });
-  const app = await host(); await app.event("session_start", { reason: "startup" }); await app.init(["Native coexistence task"]);
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  // The plan section beside native ones does not depend on how the adapter matched: one row plans.
+  if (scope === "user") await app.init(["Native coexistence task"]);
   const prompt = { systemPromptOptions: { sections: { kata_contract: "native contract", kata_inbox: "native inbox" } } };
   await app.event("before_agent_start", prompt);
   expect(app.calls.some(a => a[0] === "agent-contract-hook")).toBe(!expected);
   if (expected) expect(prompt.systemPromptOptions.sections).toMatchObject({ kata_contract: "native contract", kata_inbox: "native inbox" });
-  expect((prompt.systemPromptOptions.sections as any).kata_todo).toContain("Native coexistence task");
+  if (scope === "user") expect((prompt.systemPromptOptions.sections as any).kata_todo).toContain("Native coexistence task");
 });
 
 test("native adapter loaded after our factory still prevents duplicate contract fetching", async () => {
@@ -279,7 +294,6 @@ const seenLine = (refused: any) => (refused.content[0].text as string).split("\n
 const citedNote = async (reason: string, entries: any[] = []) => {
   const app = await host({ entries });
   await app.event("session_start", { reason });
-  await app.init(["Cited test fixture"]);
   await shellResult(app, "ls");
   await shellResult(app, `kata close pitest#9 --done --message '${message}' --test 'bun test'`);
   return (await app.call({ op: "view" })).content[0].text as string;
@@ -315,7 +329,6 @@ test("a task replayed from a local plan lists the passing runs the shell made wh
 test("a shell result that comes in under another session's id is not recorded for the current session", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Stray task"]);
-  await app.call({ op: "start", task: "Stray task" });
   const stale = { ...app.ctx, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => "an-earlier-session" } };
   await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, content: [{ type: "text", text: "ok" }] }, stale);
   const refused = await app.call({ op: "done", task: "Stray task", message: "Committed the change after checking the fixture end to end.", evidence: [] });
@@ -326,7 +339,6 @@ test("a shell result that comes in under another session's id is not recorded fo
 test("a resumed session starts with no record of the shell's runs", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Record task"]);
-  await app.call({ op: "start", task: "Record task" });
   await shellResult(app, "pnpm test");
   expect(seenLine(await app.call({ op: "done", task: "Record task", message, evidence: [] }))).toContain("test:pnpm test (exit 0)");
   const resumed = await host({ cwd: outside, before: down, sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
@@ -337,7 +349,6 @@ test("a resumed session starts with no record of the shell's runs", async () => 
 test("a /tree move keeps the record of the shell's runs, and a session of the same process that starts new has none", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Carried task"]);
-  await app.call({ op: "start", task: "Carried task" });
   await shellResult(app, "pnpm test");
   await app.event("session_tree");
   expect(seenLine(await app.call({ op: "done", task: "Carried task", message, evidence: [] }))).toContain("test:pnpm test (exit 0)");
@@ -345,7 +356,6 @@ test("a /tree move keeps the record of the shell's runs, and a session of the sa
   await app.event("session_start", { reason: "new" }, fresh);
   const inFresh = (params: any) => app.tool.execute("fixture", params, undefined, undefined, fresh);
   await inFresh({ op: "init", items: ["Fresh task"] });
-  await inFresh({ op: "start", task: "Fresh task" });
   expect(seenLine(await inFresh({ op: "done", task: "Fresh task", message, evidence: [] }))).toBeUndefined();
 });
 
@@ -553,7 +563,6 @@ test("pi shows no startup notice when Kata answers, for other session reasons, a
   const headless = await host({ cwd: outside, before: missing, hasUI: false }); await headless.event("session_start", { reason: "startup" });
   await headless.idle();
   expect(headless.notices).toEqual([]);
-  const lead = await host({ cwd: outside }); await lead.event("session_start", { reason: "startup" });
   asChild();
   const child = await host({ cwd: outside, before: missing }); await child.event("session_start", { reason: "startup" });
   await child.idle();
@@ -566,11 +575,11 @@ test("a task completed in a local plan with a short message and evidence is repl
   const dir = repo("pi-short-replay");
   let offline = true;
   const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
-  await app.init(["Written offline", "Also offline"]);
+  await app.init(["Written offline"]);
   expect((await app.call({ op: "done", task: "Written offline", message: "Fixed it", evidence: ["test:bun test"] })).isError).toBeUndefined();
   offline = false;
   await app.call({ op: "append", items: ["Online again"] });
-  const parent = (await kata(["list", "--project", "pi-short-replay", "--status", "all", "--json"])).issues.find((i: any) => i.title !== "Written offline" && i.title !== "Also offline" && i.title !== "Online again");
+  const parent = (await kata(["list", "--project", "pi-short-replay", "--status", "all", "--json"])).issues.find((i: any) => i.title !== "Written offline" && i.title !== "Online again");
   const child = (await show(`pi-short-replay#${parent.short_id}`)).children.find((c: any) => c.title === "Written offline");
   expect(child.status).toBe("closed");
   expect((await kata(["events", "--project", "pi-short-replay", "--json"])).events.find((e: any) => e.type === "issue.closed" && e.issue_short_id === child.short_id).payload.message).toBe(`Fixed it; verified by test:bun test (task: Written offline; pi-short-replay#${child.short_id})`);
@@ -880,15 +889,15 @@ const piGh = (states: Record<string, string>) => {
     if (state === "missing") throw Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
     return { code: 0, stdout: JSON.stringify({ state }), stderr: "", killed: false };
   };
-  return { asked, states, before };
+  return { asked, before };
 };
 const childOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
-const parkedSession = async (title = "Waiting on review") => {
+const parkedSession = async (title: string) => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   const parent = await app.init([title]);
   const blocked = await app.call({ op: "block", task: title, reason: "review", evidence: [`pr:${PR}`] });
   expect(blocked.isError, blocked.content?.[0]?.text).toBeUndefined();
-  return { app, parent, title, entries: () => JSON.parse(JSON.stringify(app.entries)) };
+  return { app, parent, title };
 };
 
 test("a block with pr: in a local plan keeps the PR on the task, writes nothing to Kata, and the replay records it", async () => {

@@ -28,16 +28,36 @@ test("a parked item whose PR merged while its children are open is held, and the
 	await eventually(async () => { told += await view(again); return told.includes("closing"); }, true);
 	expect(told).toContain("is held until its child issues of Workflow agents close");
 	expect(told).not.toContain("delayed by Kata's close limit");
-	expect((await show(item)).issue.status).toBe("open");
 	// While the close is held the item stays visibly parked.
-	expect((await show(item)).issue.metadata["work.attention"]).toBe("needs-human");
+	const held = (await show(item)).issue;
+	expect(held.status).toBe("open");
+	expect(held.metadata["work.attention"]).toBe("needs-human");
 	await closeDone(child);
 	await again.todo({ op: "view" });
 	await again.idle();
-	expect((await show(item)).issue.status).toBe("closed");
 	// The held close clears the park's attention first: the issue is never closed with `needs-human` on it.
-	expect((await show(item)).issue.metadata["work.attention"]).toBe("ok");
-	expect((await show(item)).issue.metadata["work.attention_msg"]).toBeUndefined();
+	const done = (await show(item)).issue;
+	expect(done.status).toBe("closed");
+	expect(done.metadata["work.attention"]).toBe("ok");
+	expect(done.metadata["work.attention_msg"]).toBeUndefined();
+});
+
+test("a held done survives the lead's start of another item", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_s", 1, "Implement parser module", "wf-s1");
+	const second = await spawnOf(h, "wf_s", 2, "Implement parser module", "wf-s2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await ran(h, "wf-s2");
+	await ran(h, "wf-s1");
+	await handedBack(item);
+	expect((await h.todo({ op: "start", task: "Implement parser module" })).isError).toBeUndefined();
+	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).isError).toBeUndefined();
+	// Another writer's attention on an item that was never parked is not the plugin's to clear when the held close lands.
+	await text(["meta", "set", item, "work.attention", "stuck"]);
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("stuck");
 });
 
 test("a close the agent held survives the plugin's own auto-start of the item after the agent's hand back", async () => {
@@ -52,7 +72,7 @@ test("a close the agent held survives the plugin's own auto-start of the item af
 });
 
 test("a held close is dropped, and the lead told once, when another agent took the item up", async () => {
-	const h = await started();
+	const h = await started(["Implement parser module"]);
 	const { holder, item, child } = await sharedItem(h, "wf_tk");
 	await agentClose(h, holder, item, "Parser written by the first agent.");
 	await finishAndHandBack(h, holder, item);
@@ -90,7 +110,7 @@ test("a held close of a ticket item's agent is dropped when the lead blocks the 
 });
 
 test("a drop of an item whose children are open is refused naming them, and the held done it carries stays until the lead blocks the item", async () => {
-	const h = await started();
+	const h = await started(["Implement parser module"]);
 	const { holder, item, child } = await sharedItem(h, "wf_dr");
 	await h.agentTurn(holder, "Finished the parser.");
 	await handedBack(item);
@@ -108,7 +128,7 @@ test("a drop of an item whose children are open is refused naming them, and the 
 });
 
 test("a lead's block Kata refuses while the holder runs keeps the holder's held close: its exit stays quiet and the close lands", async () => {
-	const h = await started();
+	const h = await started(["Implement parser module"]);
 	const { holder, item, child } = await sharedItem(h, "wf_rb");
 	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
 	expect((await h.todo({ op: "block", task: "Implement parser module", reason: "waiting on the review" })).isError).toBe(true);
@@ -121,7 +141,7 @@ test("a lead's block Kata refuses while the holder runs keeps the holder's held 
 });
 
 test("a hand back that wrote nothing (the teammate was no longer the agent's) leaves the hold on the item as it was held: the drain drops it for the teammate, not for a status the hand back never wrote", async () => {
-	const h = await started();
+	const h = await started(["Implement parser module"]);
 	const { holder, item, child } = await sharedItem(h, "wf_nw");
 	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
 	await text(["meta", "set", item, "teammate", "someone-else"]);
@@ -134,8 +154,8 @@ test("a hand back that wrote nothing (the teammate was no longer the agent's) le
 	expect((await show(item)).issue.status).toBe("open");
 });
 
-test("a held close whose item also has an open child no agent of the run closes is dropped at the drain: the item is flagged for review with a note naming both, and the lead is told once", async () => {
-	const h = await started();
+test("a held close whose item also has an open child no agent of the run closes is dropped at the drain: the item is flagged for review with a note naming both, and the lead is told once per drop", async () => {
+	const h = await started(["Implement parser module"]);
 	const { holder, item, child } = await sharedItem(h, "wf_oc");
 	const own = await issue("The ticket's own sub-issue", { parent: item });
 	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
@@ -151,8 +171,18 @@ test("a held close whose item also has an open child no agent of the run closes 
 	expect(notes).toHaveLength(1);
 	expect(notes[0]).toContain(own);
 	await closeDone(own);
-	await toldOver(h);
+	await view(h);
+	await h.idle();
 	expect((await show(item)).issue.status).toBe("open");
+	// A second drop on the same item is told again.
+	const again = await sharedItem(h, "wf_oc2");
+	const next = await issue("The ticket's second sub-issue", { parent: item });
+	expect((await agentClose(h, again.holder, item, "Parser written by the second agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, again.holder, item);
+	await closeDone(again.child);
+	const retold = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
+	expect(retold).toHaveLength(1);
+	expect(retold[0]).toContain(next);
 });
 
 test("an agent's close is held while a child issue for a sharing agent is still being made", async () => {
@@ -193,26 +223,9 @@ test("a hold survives a restart while its run's child agent is still unfinished:
 	await first.end();
 	const again = host({ store, session: first.state.session });
 	await again.start();
-	await again.todo({ op: "view" });
 	expect(await toldOver(again)).not.toContain("was dropped");
 	expect(await labelsOf(item)).not.toContain("needs-review");
 	await closeDone(child);
 	await landed(again, item);
 	expect((await show(item)).issue.closed_reason).toBe("done");
-});
-
-test("a second drop of a stuck hold on one item is told again", async () => {
-	const h = await started();
-	for (const [run, own] of [["wf_s1", "first own"], ["wf_s2", "second own"]] as const) {
-		const { holder, item, child } = await sharedItem(h, run);
-		const sub = await issue(`The ${own} sub-issue`, { parent: item });
-		expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
-		await finishAndHandBack(h, holder, item);
-		await closeDone(child);
-		const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
-		expect(told).toHaveLength(1);
-		expect(told[0]).toContain(sub);
-		await closeDone(sub);
-		await h.todo({ op: "view" });
-	}
 });

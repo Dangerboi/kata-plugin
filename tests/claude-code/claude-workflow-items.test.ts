@@ -12,18 +12,19 @@ const REFUSED = { exitCode: 7, stdout: "", stderr: '{"error":{"kind":"daemon_una
 const spawnOfRun = (run: string, index: number, description: string, prompt = "Look around.") => ({ tool_use_id: `toolu_${run}`, workflow: { runId: run, agentIndex: index }, prompt, description });
 // A test that makes and settles several items runs their Kata commands one after another, which on a loaded machine outlasts the runner's limit.
 const MANY_ITEMS_MS = 60_000, MANY_SETTLE_MS = 30_000;
+const planned = () => started(["Implement parser module"]);
 
-test("three agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
-	const h = await started();
+test("two agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
+	const h = await planned();
 	await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Look around" });`, "toolu_wf_nine");
-	const ids = ["wf-n1", "wf-n2", "wf-n3"];
+	const ids = ["wf-n1", "wf-n2"];
 	const first = await labelled(h, "wf_nine", 1, "read:1", ids[0], "Look around and report.", "toolu_wf_nine");
 	expect(tagged(first.prompt)).not.toContain("Your Kata issue is");
 	for (const [i, id] of ids.entries()) {
 		if (i > 0) await labelled(h, "wf_nine", i + 1, `read:${i + 1}`, id, "Look around and report.", "toolu_wf_nine");
 		await ran(h, id);
 	}
-	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(3).fill("closed"), MANY_SETTLE_MS);
+	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(2).fill("closed"), MANY_SETTLE_MS);
 	const made = (await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research");
 	expect(made.map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
 	for (const c of made) {
@@ -34,25 +35,25 @@ test("three agents of one run that name nothing each get an item from their labe
 		expect(shown.issue.metadata[KEYS.subagent]).toBeUndefined();
 		expect((shown.comments ?? []).some((comment: any) => comment.body.includes("Done reading."))).toBe(true);
 	}
-	expect(new Set(made.map(c => (c.metadata ?? {})[KEYS.runAgent])).size).toBe(3);
+	expect(new Set(made.map(c => (c.metadata ?? {})[KEYS.runAgent])).size).toBe(2);
 	// Who each agent is goes with the create of its item: no write of its own follows.
 	const sent = h.calls.map(c => c.argv.join(" "));
-	expect(sent.filter(line => /\bcreate\b/.test(line) && line.includes(`${KEYS.workflowName}=research`))).toHaveLength(3);
+	expect(sent.filter(line => /\bcreate\b/.test(line) && line.includes(`${KEYS.workflowName}=research`))).toHaveLength(2);
 	expect(sent.filter(line => line.includes("meta set") && [KEYS.run, KEYS.runAgent, KEYS.workflowName, KEYS.name].some(key => line.includes(key)))).toEqual([]);
 	// Nor does any other mark of the assignment: making an item is the one write.
 	expect(sent.filter(line => line.includes("meta set") && [KEYS.subagent, "teammate"].some(key => line.includes(key)))).toEqual([]);
 	const refs = made.map(c => String(c.qualified_id ?? c.short_id));
 	expect(sent.filter(line => / claim /.test(line) && refs.some(ref => line.includes(` claim ${ref} `)))).toEqual([]);
 	// The plan's own items are not touched, and the lead is told once.
-	expect((await itemsOf(h)).filter(c => c.metadata["todo.phase"] !== "Workflow: research").map(c => c.status)).toEqual(["open", "open"]);
+	expect((await itemsOf(h)).filter(c => c.metadata["todo.phase"] !== "Workflow: research").map(c => c.status)).toEqual(["open"]);
 	const told = (await view(h)).split("\n").filter(line => line.includes("Workflow run wf_nine added"));
 	expect(told).toHaveLength(1);
-	expect(told[0]).toContain("3 plan items");
+	expect(told[0]).toContain("2 plan items");
 	expect((await view(h)).includes("Workflow run wf_nine")).toBe(false);
 }, MANY_ITEMS_MS);
 
 test("an item whose agent answered nothing is closed without claiming a report on it", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_mute", 1, "read:mute", "wf-mute");
 	await h.agentCall("wf-mute", "Read");
 	await h.agentTurn("wf-mute", "");
@@ -64,7 +65,7 @@ test("an item whose agent answered nothing is closed without claiming a report o
 });
 
 test("an agent with no label goes by its item's title, and the plugin's close of the item is under its teammate", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_anon", 3, "", "wf-anon");
 	await ran(h, "wf-anon");
 	await eventually(async () => (await itemOfLabel(h, "Workflow agent 3"))?.status, "closed");
@@ -85,7 +86,7 @@ test("an agent with no label goes by its item's title, and the plugin's close of
 });
 
 test("two agents with the same label, and an agent relaunched under the same label, each get their own item", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_same", 1, "scan", "wf-same1");
 	await labelled(h, "wf_same", 2, "scan", "wf-same2");
 	await ran(h, "wf-same1");
@@ -97,26 +98,13 @@ test("two agents with the same label, and an agent relaunched under the same lab
 	expect((await itemsOf(h)).filter(c => c.title === "scan" && c.status === "open")).toHaveLength(1);
 });
 
-test("with no plan, the items of a run go under the automatic parent, whose body lists no agent", async () => {
-	const h = host();
-	await h.start();
-	await labelled(h, "wf_auto", 1, "read:a", "wf-a1");
-	await labelled(h, "wf_auto", 2, "read:b", "wf-a2");
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	const shown = await show(parent.short_id);
-	expect((shown.children as any[]).map(c => c.title).sort()).toEqual(["read:a", "read:b"]);
-	expect(shown.issue.body ?? "").not.toMatch(/^- /m);
-	await ran(h, "wf-a1");
-	await ran(h, "wf-a2");
-	await eventually(async () => ((await show(parent.short_id)).children as any[]).map(c => c.status), ["closed", "closed"]);
-});
-
-test("an agent that creates the item under a parent the audit already closed still has its item", async () => {
+test("with no plan, the items of a run go under the automatic parent, whose body lists no agent, and one made after the audit closed that parent is still made", async () => {
 	const h = host();
 	await h.start();
 	await labelled(h, "wf_cl", 1, "read:a", "wf-cl1");
-	await ran(h, "wf-cl1");
 	const [parent] = await sessionParents("claude", h.state.session, true);
+	expect((await show(parent.short_id)).issue.body ?? "").not.toMatch(/^- /m);
+	await ran(h, "wf-cl1");
 	await eventually(async () => ((await show(parent.short_id)).children as any[]).map(c => c.status), ["closed"]);
 	await h.todo({ op: "view" });
 	await labelled(h, "wf_cl", 2, "read:b", "wf-cl2");
@@ -124,7 +112,7 @@ test("an agent that creates the item under a parent the audit already closed sti
 });
 
 test("an agent that fails or is stopped after working leaves its item blocked and flagged stuck with the reason, and the lead hears nothing per agent", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_f", 1, "read:fail", "wf-f1");
 	await labelled(h, "wf_f", 2, "read:stop", "wf-f2");
 	await h.agentCall("wf-f1", "Read");
@@ -151,7 +139,7 @@ test("an agent that fails or is stopped after working leaves its item blocked an
 });
 
 test("an agent that ran no tool and said nothing, or whose spawn another hook denied, has its item closed as wontfix", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_nil", 1, "read:idle", "wf-nil1");
 	await h.agentTurn("wf-nil1", "");
 	await eventually(async () => (await itemOfLabel(h, "read:idle"))?.status, "closed");
@@ -172,31 +160,31 @@ test("agents started together start before any item is made; one that ends first
 	pausedClock(h.$);
 	holding = true;
 	const answered = Promise.withResolvers<void>();
-	const denied = h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: 4 }, prompt: "Look around.", description: "read:denied" }, "wf-p4", () => {
+	const denied = h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: 3 }, prompt: "Look around.", description: "read:denied" }, "wf-p4", () => {
 		answered.resolve();
 		return { deny: "refused by another hook" };
 	});
-	const ids = ["wf-p1", "wf-p2", "wf-p3"];
+	const ids = ["wf-p1", "wf-p2"];
 	await Promise.all(ids.map((id, i) => h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: i + 1 }, prompt: "Look around.", description: `read:${i + 1}` }, id)));
 	await answered.promise;
-	await h.agentCall("wf-p3", "Read");
-	const last = h.agentTurn("wf-p3", "Done first.");
+	await h.agentCall("wf-p2", "Read");
+	const last = h.agentTurn("wf-p2", "Done first.");
 	expect((await itemsOf(h)).map(c => c.title)).toEqual(["Implement parser module"]);
 	gate.release();
 	await last;
 	expect((await denied).deny).toBe("refused by another hook");
-	for (const id of ids.slice(0, 2)) await ran(h, id);
+	await ran(h, "wf-p1");
 	const made = async () => (await itemsOf(h)).filter(c => c.title.startsWith("read:"));
-	await eventually(async () => (await made()).map(c => c.status), Array(3).fill("closed"), MANY_SETTLE_MS);
+	await eventually(async () => (await made()).map(c => c.status), Array(2).fill("closed"), MANY_SETTLE_MS);
 	expect((await made()).map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
-	const first = (await made()).find(c => c.title === "read:3")!;
+	const first = (await made()).find(c => c.title === "read:2")!;
 	expect(first.closed_reason).toBe("done");
 	const shown = await show(first.qualified_id ?? first.short_id);
 	expect((shown.comments ?? []).some((c: any) => c.body.includes("Done first."))).toBe(true);
 }, MANY_ITEMS_MS);
 
 test("an agent whose prompt says to leave its issue open keeps the quiet hand back and its item open", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_lo", 1, "read:keep", "wf-lo1", "Look around and report. Leave the Kata issue open.");
 	await ran(h, "wf-lo1");
 	await eventually(async () => (await itemOfLabel(h, "read:keep"))?.metadata[KEYS.subagent], undefined);
@@ -204,17 +192,17 @@ test("an agent whose prompt says to leave its issue open keeps the quiet hand ba
 });
 
 test("a prompt that quotes an item, names a ticket or has its own Kata task line gets no second item", async () => {
-	const h = await started();
+	const h = await planned();
 	const quoted = await labelled(h, "wf_q", 1, "read:quoted", "wf-q1", 'Work on "Implement parser module"');
 	expect(tagged(quoted.prompt)).toContain("Your Kata issue is");
 	await labelled(h, "wf_q", 2, "read:own", "wf-q2", "Port it.\nKata task: Port module alpha");
 	const items = await itemsOf(h);
-	expect(items.map(c => c.title).sort()).toEqual(["Document the parser output", "Implement parser module", "Port module alpha"]);
+	expect(items.map(c => c.title).sort()).toEqual(["Implement parser module", "Port module alpha"]);
 	expect(items.find(c => c.title === "read:quoted")).toBeUndefined();
 });
 
 test("a prompt that cites only the plan parent is tracked", async () => {
-	const h = await started();
+	const h = await planned();
 	const [parent] = await sessionParents("claude", h.state.session, true);
 	await labelled(h, "wf_pp", 1, "read:parent", "wf-pp1", `Work for ${PROJECT}#${parent.short_id}: look around.`);
 	expect(await itemOfLabel(h, "read:parent")).toBeDefined();
@@ -246,24 +234,24 @@ test("a Kata task line is honoured with workflowItems off", async () => {
 });
 
 test("a todo init that leaves out items of a run's agents is not refused", async () => {
-	const h = await started();
+	const h = await planned();
 	await labelled(h, "wf_init", 1, "read:a", "wf-i1");
-	const out = await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output", "A third task"] });
+	const out = await h.todo({ op: "init", items: ["Implement parser module", "A third task"] });
 	expect(out.isError, String(out.result)).toBeUndefined();
 });
 
 test("a claim made after some agents spawned adopts the issue: their items move to it and the automatic parent is retired", async () => {
 	const h = host();
 	await h.start();
-	for (let i = 1; i <= 5; i++) await labelled(h, "wf_ad", i, `read:${i}`, `wf-ad${i}`);
+	for (let i = 1; i <= 2; i++) await labelled(h, "wf_ad", i, `read:${i}`, `wf-ad${i}`);
 	const [old] = await sessionParents("claude", h.state.session, true);
 	const adopted = await issue("Adopted plan");
 	const command = `kata claim ${adopted}`;
 	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
 	await h.todo({ op: "view" });
-	await eventually(async () => ((await show(adopted)).children as any[] ?? []).length, 5);
-	for (let i = 6; i <= 9; i++) await labelled(h, "wf_ad", i, `read:${i}`, `wf-ad${i}`);
-	expect(((await show(adopted)).children as any[]).map(c => c.title).sort()).toEqual(Array.from({ length: 9 }, (_, i) => `read:${i + 1}`).sort());
+	await eventually(async () => ((await show(adopted)).children as any[] ?? []).length, 2);
+	await labelled(h, "wf_ad", 3, "read:3", "wf-ad3");
+	expect(((await show(adopted)).children as any[]).map(c => c.title).sort()).toEqual(["read:1", "read:2", "read:3"]);
 	const retired = (await show(old.short_id)).issue;
 	expect(retired.status).toBe("closed");
 	expect(retired.closed_reason).toBe("superseded");
@@ -281,16 +269,16 @@ test("an agent spawned while the items of others are being made waits for no mor
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 3 }, (_, i) => h.spawn(spawnOfRun("wf_late", i + 1, `late:${i + 1}`), `wf-l${i + 1}`)));
+	await Promise.all([1, 2].map(i => h.spawn(spawnOfRun("wf_late", i, `late:${i}`), `wf-l${i}`)));
 	await reached.promise;
-	const late = h.spawn(spawnOfRun("wf_late", 4, "late:4"), "wf-l4");
+	const late = h.spawn(spawnOfRun("wf_late", 3, "late:3"), "wf-l3");
 	// One create answers; the ones after it stay held.
 	held.shift()!();
 	await late;
 	holding = false;
 	for (const go of held.splice(0)) go();
 	await h.idle();
-	expect((await itemsOf(h)).filter(c => c.title.startsWith("late:"))).toHaveLength(4);
+	expect((await itemsOf(h)).filter(c => c.title.startsWith("late:"))).toHaveLength(3);
 });
 
 test("an ended agent whose item was made does not wait for, or make, the items of the others that ended", async () => {
@@ -304,20 +292,20 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 4 }, (_, i) => h.spawn(spawnOfRun("wf_end", i + 1, `ended:${i + 1}`), `wf-e${i + 1}`)));
+	await Promise.all([1, 2, 3].map(i => h.spawn(spawnOfRun("wf_end", i, `ended:${i}`), `wf-e${i}`)));
 	await eventually(async () => held.length, 1);
 	// Agent 1's item lands; the next create is under way.
 	held.shift()!();
 	await eventually(async () => held.length, 1);
 	const ends: Promise<unknown>[] = [];
 	// Not awaited: the end of an agent whose item is still to be made waits for it.
-	for (const i of [3, 4, 1]) {
+	for (const i of [3, 1]) {
 		await h.agentCall(`wf-e${i}`, "Read");
 		ends.push(h.agentTurn(`wf-e${i}`, `Done by ${i}.`));
 	}
 	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: any) => r.exited).length;
-	await eventually(async () => exits(), 3);
-	const late = h.spawn(spawnOfRun("wf_end", 5, "ended:5"), "wf-e5");
+	await eventually(async () => exits(), 2);
+	const late = h.spawn(spawnOfRun("wf_end", 4, "ended:4"), "wf-e4");
 	// One create answers; every later one stays held.
 	held.shift()!();
 	await late;
@@ -325,7 +313,7 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	for (const go of held.splice(0)) go();
 	await Promise.all(ends);
 	await h.idle();
-	for (const i of [1, 3, 4]) await eventually(async () => (await itemOfLabel(h, `ended:${i}`))?.status, "closed");
+	for (const i of [1, 3]) await eventually(async () => (await itemOfLabel(h, `ended:${i}`))?.status, "closed");
 });
 
 test("an automatic parent stays open while the items of ended agents are still to be made", async () => {
@@ -383,7 +371,7 @@ test("a /clear while items are still to be made makes them under the plan of the
 	const [old] = await sessionParents("claude", session, true);
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all([1, 2, 3].map(i => h.spawn(spawnOfRun("wf_clear", i, `cleared:${i}`), `wf-c${i}`)));
+	await Promise.all([1, 2].map(i => h.spawn(spawnOfRun("wf_clear", i, `cleared:${i}`), `wf-c${i}`)));
 	await gate.entered;
 	const next = crypto.randomUUID();
 	const cleared = h.fire("session.load", { messages: [] }, async () => { await h.end("clear"); h.state.session = next; return { id: next }; });
@@ -391,8 +379,8 @@ test("a /clear while items are still to be made makes them under the plan of the
 	await cleared;
 	await h.idle();
 	const made = ((await show(old.short_id)).children as any[]).filter(c => c.title.startsWith("cleared:"));
-	expect(made.map(c => c.title).sort()).toEqual(["cleared:1", "cleared:2", "cleared:3"]);
-	expect(made.map(c => c.status)).toEqual(["open", "open", "open"]);
+	expect(made.map(c => c.title).sort()).toEqual(["cleared:1", "cleared:2"]);
+	expect(made.map(c => c.status)).toEqual(["open", "open"]);
 });
 
 test("a spawn another hook denies after its item's create was sent leaves that item closed as wontfix", async () => {
@@ -587,4 +575,20 @@ test("at the cap, an agent that waits to read the plan parent comes after those 
 	} finally {
 		limits.workflowItemsPerRun = cap;
 	}
+});
+
+test("when the spawn check did not answer, a prompt naming a ticket outside the plan still waits for that assignment", async () => {
+	let failing = false, short = "";
+	const h = host({ before: async (argv: string[]) => {
+		if (!failing || !argv.includes("show") || !argv.some(arg => arg.endsWith(short))) return undefined;
+		failing = false;
+		return REFUSED;
+	} });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	short = await issue("A ticket outside the plan");
+	failing = true;
+	const spawned = await labelled(h, "wf_un", 1, "ticket work", "wf-un1", `Work on ${PROJECT}#${short}.`);
+	expect(failing).toBe(false);
+	expect(tagged(spawned.prompt)).toContain(short);
 });

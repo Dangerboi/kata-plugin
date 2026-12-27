@@ -10,7 +10,8 @@ const KATA_PAGE = 1000;
 
 test("the head of a log longer than one Kata page is its newest event, so a new session's verdict cursor starts there", async () => {
 	const events: number[] = [];
-	for (let made = 0; made <= KATA_PAGE; made += 100) events.push(...await Promise.all(Array.from({ length: 100 }, async (_, i) => (await kata(["create", `Page filler ${made + i}`, "--json"])).event.id as number)));
+	// With the project's own creation event, KATA_PAGE issues are one event more than a page.
+	for (let made = 0; made < KATA_PAGE; made += 100) events.push(...await Promise.all(Array.from({ length: 100 }, async (_, i) => (await kata(["create", `Page filler ${made + i}`, "--json"])).event.id as number)));
 	const newest = Math.max(...events);
 	expect(newest).toBeGreaterThan(KATA_PAGE);
 	expect(await projectHead(async args => JSON.stringify(await kata(["events", "--json", ...args.slice(1), "--all"])))).toBe(newest);

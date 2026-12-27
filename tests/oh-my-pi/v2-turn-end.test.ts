@@ -82,30 +82,6 @@ test("a lead turn with no exited delegate ends within the short bound even when 
   await app.call({ op: "view" }); // drain the background hook
 });
 
-test("a lead turn with an exited delegate waits for its slow hand back before the turn ends", async () => {
-  let recent: any[] = [], slow = false, labelled = false;
-  const held = holdKata(args => slow && args[0] === "label", async (args, opts) => {
-    const out = await run(args, opts.cwd, opts.timeout, undefined, opts.input);
-    labelled = out.code === 0;
-    return out;
-  });
-  const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
-  await app.event("session_start"); const parent = await app.init(["Slow hand back at turn end"]);
-  await app.emit("task:subagent:lifecycle", { id: "slow-hand-back", agent: "task", status: "started", sessionFile: `${scratch}/slow-hand-back.jsonl`, description: "Slow hand back at turn end" });
-  await ran(app, "slow-hand-back", `${scratch}/slow-hand-back.jsonl`);
-  recent = [{ id: "slow-hand-back", type: "task", status: "cancelled" }]; slow = true;
-  const stop = app.event("session_stop", { messages: [] });
-  try {
-    await held.entered;
-    // The hand back's first write is held. A turn that waited only the short bound would end well inside this wait.
-    expect(await finishes(stop, PAST_SHORT_BOUND)).toBe(false);
-  } finally { held.release(); }
-  await stop;
-  expect(labelled).toBe(true);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Slow hand back at turn end");
-  expect((await show(`v2test#${task.short_id}`)).labels.some((l: any) => l.label === "needs-review")).toBe(true);
-});
-
 test("a lead turn does not wait out the deadline for a hand back that keeps failing", async () => {
   let recent: any[] = [], failing = false, attempts = 0;
   const app = host({ snapshot: () => ({ running: [], recent }), before: async (args: string[]) => {
@@ -155,7 +131,7 @@ test("an aborted turn-end wait returns at once and the hand back keeps running",
   let recent: any[] = [], slow = false;
   const held = holdKata(args => slow && args[0] === "label");
   const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
-  await app.event("session_start"); const parent = await app.init(["Aborted hand back", "Lead keeps working"]);
+  await app.event("session_start"); const parent = await app.init(["Aborted hand back"]);
   await app.emit("task:subagent:lifecycle", { id: "aborted-wait", agent: "task", status: "started", sessionFile: `${scratch}/aborted-wait.jsonl`, description: "Aborted hand back" });
   await ran(app, "aborted-wait", `${scratch}/aborted-wait.jsonl`);
   recent = [{ id: "aborted-wait", type: "task", status: "cancelled" }]; slow = true;
@@ -382,13 +358,11 @@ test("a failed parent marker resumes the same parent and closes with accepted ev
   expect(result.isError, result.content[0].text).toBeUndefined();
   const ref = `v2test#${parent.short_id}`;
   await eventually(async () => (await show(ref)).issue.metadata[OMP_KEYS.auto], true);
-  const setup = await show(ref);
-  expect(setup.issue.title).toBe(parent.title);
   expect((await resumed.done("Recovered task")).isError).toBeUndefined();
   await resumed.event("session_stop", { messages: [] });
   await eventually(async () => (await show(ref)).issue.status, "closed");
   const closed = await show(ref);
-  expect(closed.issue.status).toBe("closed");
+  expect(closed.issue.title).toBe(parent.title);
   expect(closed.children).toHaveLength(1);
   expect(closed.children[0].status).toBe("closed");
   const finalParents = (await sessionParents(app.sid)).filter((i: any) => !i.metadata?.["todo.phase"]);

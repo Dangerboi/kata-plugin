@@ -628,6 +628,39 @@ test("a lead archived with a call still pending and work owed gets its reservati
 	await pending.catch(() => {});
 });
 
+test("a todowrite that sends an item in progress while its ticket's delegate holds it leaves the item pending; after the hand-back a resent in_progress starts nothing and keeps needs-human, and pending then in_progress starts it", async () => {
+	const ticket = await ticketRef("Ticket held when listed", { body: "Held by a delegate before its item is listed." });
+	const { host, id } = await startLead();
+	const running = await spawn(host, id, { prompt: `Work on ${ticket}.`, background: true });
+	await host.context(running.child.id);
+	const held = await show(ticket);
+	expect(held.issue.metadata["opencode.subagent_id"]).toBe(running.child.id);
+	const list = todos([`${ticket}: make the change`, "in_progress"]);
+	const listed = await write(host, id, list);
+	expect(listed.status, listed.text).not.toBe("error");
+	expect(listed.text).not.toContain("is delegated");
+	expect(listed.text).toContain("— delegated to Work item");
+	expect(listed.text).toContain(`"${ticket}: make the change" stays pending`);
+	expect(listed.text).toContain(`its ticket ${ticket} is held by your delegate`);
+	expect(statusOf((await show(ticket)).issue)).toBe(held.issue.metadata["todo.status"]);
+	await useTool(host, running.child);
+	await finish(host, running.child, async () => "Left it open.");
+	await eventually(async () => (await show(ticket)).issue.metadata["opencode.subagent_id"], undefined);
+	expect(statusOf((await show(ticket)).issue)).toBe("pending");
+	const again = await write(host, id, list);
+	expect(again.status, again.text).not.toBe("error");
+	expect(again.text).toContain("the hand-back is for you to review");
+	expect(again.text).not.toContain("is held by your delegate");
+	// The resent list ran no core op, so it is a view: the hand-back's finding is told now.
+	expect(again.text.split("\n").filter((line: string) => line.includes("its finding is"))).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ reported on ${ticket}; its finding is ${ticket}:`))]);
+	expect(statusOf((await show(ticket)).issue)).toBe("pending");
+	expect((await show(ticket)).issue.metadata["work.attention"]).toBe("needs-human");
+	expect((await write(host, id, todos([`${ticket}: make the change`, "pending"]))).status).not.toBe("error");
+	const started = await write(host, id, list);
+	expect(started.status, started.text).not.toBe("error");
+	expect(statusOf((await show(ticket)).issue)).toBe("in_progress");
+});
+
 test("a plain item a subagent handed back stays unstarted after a resent in_progress, also across a restart, until the list sends it pending first", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));

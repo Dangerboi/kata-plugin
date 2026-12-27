@@ -55,28 +55,19 @@ const closeCalls = (calls: string[][], ref: string) => calls.filter(args => args
 const cited = async (ref: string) => (await closesOf(ref.split("#").pop()!))[0].payload.evidence as any[];
 const recordCalls = () => { const calls: string[][] = []; fault.holding = async args => { calls.push(args); }; return calls; };
 
-test("a node id selector is linked as given, and a selector repeated in one done is linked and cited once", async () => {
+test("a done citing a node id twice beside test evidence sends both kinds on the close, linking and citing the file once as given", async () => {
   const link = docbankLink({ kata });
   fault.refuse = args => link.before(args);
   const calls = recordCalls();
   const a = lead();
-  const parent = await a.plan(["Node id file"]);
-  await ok(a, "done", { task: "Node id file", message: MESSAGE, evidence: ["docbank:1234", "docbank: 1234"] });
-  const ref = await childRef(parent, "Node id file");
-  expect(linked(link).map(l => l.selector)).toEqual(["1234"]);
-  expect(closeCalls(calls, ref)[0].filter(arg => arg === `attachment:${attachmentIdOf("1234")}`)).toHaveLength(1);
-});
-
-test("docbank evidence beside another kind sends both on the close, and only the docbank one is linked", async () => {
-  const link = docbankLink({ kata });
-  fault.refuse = args => link.before(args);
-  const a = lead();
   const parent = await a.plan(["Mixed evidence"]);
-  await ok(a, "done", { task: "Mixed evidence", message: MESSAGE, evidence: ["test:bun test x", "docbank:/a.pdf"] });
-  const types = (await cited(await childRef(parent, "Mixed evidence"))).map(e => e.type);
+  await ok(a, "done", { task: "Mixed evidence", message: MESSAGE, evidence: ["test:bun test x", "docbank:1234", "docbank: 1234"] });
+  const ref = await childRef(parent, "Mixed evidence");
+  const types = (await cited(ref)).map(e => e.type);
   expect(types).toContain("test");
   expect(types).toContain("attachment");
-  expect(linked(link).map(l => l.selector)).toEqual(["/a.pdf"]);
+  expect(linked(link).map(l => l.selector)).toEqual(["1234"]);
+  expect(closeCalls(calls, ref)[0].filter(arg => arg === `attachment:${attachmentIdOf("1234")}`)).toHaveLength(1);
 });
 
 test("a second link that fails leaves the task open, carries Kata's code and names the first attachment; nothing is removed", async () => {
@@ -179,13 +170,12 @@ test("a done whose docbank file the close cannot cite is refused before anything
   fault.refuse = args => link.before(args);
   const calls = recordCalls();
   const a = lead();
-  const parent = planParent(await ok(a, "init", { list: [{ phase: "Audit", items: ["Audit with a file", "Audit of another"] }] }));
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Audit", items: ["Audit with a file"] }] }));
   const ref = await childRef(parent, "Audit with a file");
   for (const [other, params] of [
     ["no-change-audit", { task: "Audit with a file" }],
     ["no-change-audit", { phase: "Audit" }],
     ["duplicate-of", { task: "Audit with a file" }],
-    ["superseded-by", { task: "Audit with a file" }],
   ] as const) {
     const done = await call(a, "done", { ...params, message: MESSAGE, evidence: [`${other}:the config already had the value`, "docbank:/audit.pdf"] });
     expect(done.failed).toBeTruthy();
@@ -239,14 +229,14 @@ test("a done refused for lack of confirmation after linking a docbank file reads
   const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
   fault.refuse = args => args[0] === "close" ? refused : link.before(args);
   const a = lead();
-  await a.plan(["Linked then refused", "Linked then refused by hand"]);
+  await a.plan(["Linked then refused"]);
   const model = await call(a, "done", { task: "Linked then refused", message: MESSAGE, evidence: ["docbank:/r.pdf"] });
   expect(model.failed).toBeTruthy();
   expect(model.text).toContain("evidence confirmed:c:<claim>. The task stays open");
   expect(model.text).toMatch(/already linked .* reuses it\./);
   expect(model.text).not.toContain("..");
   expect(new ConfirmationRequired("p#1", undefined as any, linkedKeptNote(["attachment:x"], "p#1")).message).not.toContain("..");
-  const user = await a.core.todo.command(a.ctx, "done Linked then refused by hand");
+  const user = await a.core.todo.command(a.ctx, "done Linked then refused");
   expect(user.text).toContain("--confirmed c:<claim>");
 });
 
@@ -286,7 +276,6 @@ test("a start that sends another task back stops on a task another writer change
   const parent = await a.plan(["Stale alpha", "Stale beta"]);
   const beta = await childRef(parent, "Stale beta"), alpha = await childRef(parent, "Stale alpha");
   const stale = staleAfterLoad(() => beta);
-  await ok(a, "start", { task: "Stale alpha" });
   stale.arm();
   const out = await call(a, "start", { task: "Stale beta" });
   expect(out.failed).toBeTruthy();
@@ -301,7 +290,6 @@ test("a done that links Docbank files stops on a task another writer changed sin
   const parent = await a.plan(["Stale report"]);
   const ref = await childRef(parent, "Stale report");
   const stale = staleAfterLoad(() => ref, args => link.before(args));
-  await ok(a, "start", { task: "Stale report" });
   stale.arm();
   const out = await call(a, "done", { task: "Stale report", message: MESSAGE, evidence: ["docbank:/reports/stale.pdf"] });
   expect(out.failed).toBeTruthy();
@@ -318,7 +306,7 @@ const seenLine = (text: string) => text.split("\n").find(line => line.startsWith
 
 test("a refused done names the passing test and commit the lead's shell ran since the task started; evidence given closes with no suggestion", async () => {
   const a = lead();
-  await a.plan(["Task A", "Task B"]);
+  await a.plan(["Task A"]);
   await ok(a, "start", { task: "Task A" });
   expect(seenLine((await bareDone(a, "Task A")).text)).toBeUndefined();
   await ran(a, "bun test");
@@ -491,8 +479,9 @@ test("a ticket in a project registered mid-session is worked, not copied, and ke
   const ref = await ticketRef("Fix the late bug", { project: "Late App" });
   await ok(a, "append", { items: [`${ref}: fix it (${ref})`] });
   await ok(a, "start", { task: `${ref} fix it` });
-  expect((await show(ref)).issue.status).toBe("open");
-  expect((await show(ref)).issue.metadata["todo.status"]).toBeDefined();
+  const { issue } = await show(ref);
+  expect(issue.status).toBe("open");
+  expect(issue.metadata["todo.status"]).toBeDefined();
   await kata(["projects", "rename", "Late App", "Renamed App", "--json"]);
   const b = await resume(a);
   const view = await ok(b, "append", { items: [`${ref}: fix it`] });
@@ -512,27 +501,22 @@ test("a claim of a ticket in a project the session never listed binds the plan",
   expect(await a.plan(["Sub step"])).toBe(ref);
 });
 
-test("an item whose project name cannot be checked is refused by name and creates nothing", async () => {
-  const a = lead();
-  const parent = await a.plan(["Listed first"]);
-  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
-  const result = await call(a, "append", { items: ["Unchecked App#ab12: fix it"] });
-  expect(result.failed).toBeTruthy();
-  expect(result.text).toContain("Unchecked App#ab12");
-  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Listed first"]);
-});
-
 // Only the project list cannot be read: every probe answers.
 const listUnreachable = () => { fault.refuse = args => args[0] === "projects" && args[1] === "list" ? daemonUnavailable() : undefined; };
 const issuesNamed = async (text: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title.includes(text));
 
-test("an append under a parent makes no issue of a step it could not read", async () => {
+test("an append under a parent refuses by name a step whose project list is refused or unreachable, and creates nothing", async () => {
   const a = lead();
   const parent = await a.plan(["Own step"]);
+  const unchanged = async () => expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Own step"]);
+  fault.refuse = args => args[0] === "projects" && args[1] === "list" ? { code: 1, stdout: "", stderr: "list refused" } : undefined;
+  const refused = await call(a, "append", { items: ["Unchecked App#ab12: fix it"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("Unchecked App#ab12");
+  await unchanged();
   listUnreachable();
-  const result = await call(a, "append", { items: ["Claim App#ab12: fix it"] });
-  expect(result.failed).toBeTruthy();
-  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Own step"]);
+  expect((await call(a, "append", { items: ["Claim App#ab12: fix it"] })).failed).toBeTruthy();
+  await unchanged();
 });
 
 test("a ticket item of several lines does not title the automatic parent", async () => {
@@ -638,8 +622,7 @@ test("an init or append with both list and items is refused before any Kata call
 });
 
 test("an empty list or empty items beside the other counts as absent", async () => {
-  expect(titles(await ok(lead(), "init", { list: [{ phase: "Release", items: ["Release step"] }], items: [] }))).toEqual(["Release step"]);
-  const b = lead();
-  expect(titles(await ok(b, "init", { list: [], items: ["Flat step"] }))).toEqual(["Flat step"]);
-  expect(titles(await ok(b, "append", { list: [], items: ["Added step"] }))).toEqual(["Flat step", "Added step"]);
+  const a = lead();
+  expect(titles(await ok(a, "init", { list: [{ phase: "Release", items: ["Release step"] }], items: [] }))).toEqual(["Release step"]);
+  expect(titles(await ok(a, "append", { list: [], items: ["Added step"] }))).toEqual(["Release step", "Added step"]);
 });

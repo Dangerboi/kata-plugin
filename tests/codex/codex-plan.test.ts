@@ -47,6 +47,11 @@ test("Codex validates plan inputs and refusal wording", { timeout: 20000 }, () =
   } finally { f.close(); }
 });
 
+// The one payload that was not recorded, against the input schema Codex generates for its event.
+test("the PostCompact payload the tests build is one Codex's input schema accepts", () => {
+  expect(validate(schemaOf("post-compact.command.input.schema.json"), E.compact())).toEqual([]);
+});
+
 // The validator behind `hook()`'s output check must itself refuse what Codex refuses, or that check passes whatever the hook prints.
 test("Codex's output schema rejects hookSpecificOutput on a Stop and an unknown field anywhere", () => {
   const stop = schemaOf("stop.command.output.schema.json");

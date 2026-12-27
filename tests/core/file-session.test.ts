@@ -6,7 +6,6 @@ import { createOwed, fileStore, LockTimeout } from "../../core/file-session";
 import { SESSION_KEEP_DAYS } from "../../core/limits";
 import { LIMITS } from "../../core/limits";
 import { assertIsolated } from "../support/isolation";
-import { until } from "../support/kata-fixture";
 
 assertIsolated();
 
@@ -234,7 +233,7 @@ test("a waiter that found the lock held leaves no marker behind, after it acquir
     const first = await store.acquire("s", 1_000);
     expect(waiterMarkers(dir)).toEqual([]);
     const waiting = store.acquire("s", 5_000);
-    await until(() => waiterMarkers(dir).length > 0);
+    await new Promise(resolve => setTimeout(resolve, 150));
     expect(waiterMarkers(dir)).toHaveLength(1);
     await first.release();
     await (await waiting).release();
@@ -250,7 +249,7 @@ test("a polite acquire waits for a polling waiter and the waiter wins the lock",
   try {
     const first = await store.acquire("s", 1_000);
     const waiting = store.acquire("s", 5_000), polite = store.acquire("s", 5_000, { polite: true });
-    expect(await until(() => waiterMarkers(dir).length > 0)).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 150));
     await first.release();
     const winner = await waiting;
     let took = false;

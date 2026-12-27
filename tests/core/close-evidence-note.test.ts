@@ -180,14 +180,17 @@ test("a variable-prefixed command is recorded once, so the limit covers its dist
   expect(await told(a)).toContain("cites test:bun test");
 });
 
-test("too many paths or an unknown write end docs-only, and later docs writes do not bring it back", () => {
+test("writes stop being collected once they are unknown", () => {
   const record = createActorRecord();
   for (let i = 0; i < LIMITS.ranPathsMax + 50; i++) record.wrote("a", [`docs/n${i}.md`]);
+  expect(record.heldWrites("a")).toBe(0);
   record.wrote("a", ["docs/last.md"]);
+  expect(record.heldWrites("a")).toBe(0);
   expect(record.docsOnly("a")).toBe(false);
   record.wrote("b", ["docs/one.md"]);
   record.wroteUnknown("b");
   record.wrote("b", ["docs/two.md"]);
+  expect(record.heldWrites("b")).toBe(0);
   expect(record.docsOnly("b")).toBe(false);
 });
 
@@ -224,6 +227,11 @@ test("a refused done after docs-only edits names external and reviewed evidence 
   expect(docs.text).toMatch(/external:[^.]*--reviewed[^.]*before a test/);
   for (const command of ["echo x > src/a.ts", "sed -i s/a/b/ src/a.ts", "tee out.txt", "git apply fix.patch", "mv a b", "cp a b", "./build.sh"]) expect(mayWrite(command), command).toBe(true);
   expect(mayWrite("git diff --stat && grep -r x docs")).toBe(false);
+  // The guard's own path: a read-only command leaves the hint, a writing one takes it back.
+  await a.core.tools.refGuard(a.ctx, { shell: { command: "git diff --stat && grep -r x docs" } });
+  expect((await bareDone(a)).text).toContain("only docs or data");
+  await a.core.tools.refGuard(a.ctx, { shell: { command: "echo x > src/a.ts" } });
+  expect((await bareDone(a)).text).not.toContain("only docs or data");
 });
 
 test("a subagent's refused done reads the writes recorded under its own id, and says to leave the issue open when work remains", async () => {

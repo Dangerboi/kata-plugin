@@ -10,8 +10,16 @@ import { delegatesKata, tagged } from "./claude-delegates-host";
 const fixture = delegatesKata();
 const { host, kata, show, text, sessionParents, binary, labelsOf, started, planReports } = fixture;
 
+// A lead with a plan of one item, for tests that need no neighbour.
+async function oneItem(extra: Parameters<typeof host>[0] = {}) {
+	const h = host(extra);
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	return h;
+}
+
 test("a subagent works its own issue through todo, and one without an issue is told it has none", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-todo");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	const init = await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] }, "agent-todo");
@@ -21,7 +29,7 @@ test("a subagent works its own issue through todo, and one without an issue is t
 	expect(done.isError, done.result).toBeUndefined();
 	expect(done.result).toContain("[x] Write the parser");
 	expect((await show(ref)).issue.status).toBe("open");
-	expect((await h.todo({ op: "view" })).result).toContain("Document the parser output");
+	expect((await h.todo({ op: "view" })).result).toContain("Implement parser module");
 
 	const loose = await h.spawn({ prompt: "Survey the build scripts" }, "agent-loose");
 	expect(tagged(loose.prompt)).toContain("you have no Kata issue");
@@ -54,7 +62,7 @@ test("a subagent whose own plan is done is told once to close its issue itself, 
 
 test("a subagent's own plan under its issue is labelled and phase-linked like the lead's and raises no look-alike line, for it or the lead", async () => {
 	await text(["create", "Tune the claude subagent cache", "--force-new", "--json"]);
-	const h = await started();
+	const h = await oneItem();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-plan");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	const init = await h.todo({ op: "init", list: [{ phase: "First", items: ["Claude own first"] }, { phase: "Second", items: ["Tune the claude subagent cache"] }] }, "agent-own-plan");
@@ -85,7 +93,7 @@ test("an agent still running when the session ends is picked up by the resumed s
 });
 
 test("todo is offered to the lead and to an assigned delegate, not to a subagent the lead does not track or one it never saw", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-offered");
 	expect(tagged(spawned.prompt)).toContain("Kata issue");
 	await h.spawn({ prompt: "Survey the build scripts" }, "agent-loose");
@@ -99,7 +107,7 @@ test("todo is offered to the lead and to an assigned delegate, not to a subagent
 });
 
 test("todo stays offered to an agent whose spawn is still running, and the hooks beneath the offer decide for the rest", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const clock = pausedClock(h.$);
 	let reach!: () => void;
 	const reached = new Promise<void>(resolve => (reach = resolve));
@@ -210,7 +218,7 @@ test("a delegate's exit still running at a session switch saves to its own sessi
 }, 30_000);
 
 test("a delegate's spawn prompt carries its binding and no contract, even with the contract option on", async () => {
-	const h = await started({ options: { kataExecutable: binary, contract: true } });
+	const h = await oneItem({ options: { kataExecutable: binary, contract: true } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
 	expect(spawned.prompt).toContain("<kata_binding>");
 	expect(spawned.prompt).not.toContain("<kata_contract>");
@@ -218,7 +226,7 @@ test("a delegate's spawn prompt carries its binding and no contract, even with t
 
 test("a delegate's tool results carry what was sent to its own address, never the lead's", async () => {
 	const lead = `${fixture.author}/lead`;
-	const h = await started({ env: { KATA_INBOX_USER: lead, KATA_INBOX_POLL_SECONDS: "0" }, options: { kataExecutable: binary, liveInbox: false } });
+	const h = await oneItem({ env: { KATA_INBOX_USER: lead, KATA_INBOX_POLL_SECONDS: "0" }, options: { kataExecutable: binary, liveInbox: false } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-inbox");
 	const own = `${fixture.author}/${assignmentOf(tagged(spawned.prompt)).teammate}`;
 	const ref = await fixture.issue("Inbox target");
@@ -234,7 +242,7 @@ test("a delegate's tool results carry what was sent to its own address, never th
 }, 30_000);
 
 test("a delegate's todo done on its own assigned issue names the command that closes it, by ref or by title", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-done");
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
 	for (const task of [ref, "Implement parser module"]) {
@@ -250,13 +258,13 @@ test("a delegate's todo done on its own assigned issue names the command that cl
 });
 
 test("a delegate's done, drop or block of its own issue is refused before a sub-task whose title contains it is matched; other ops are left as they were", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-fuzzy");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	const byId = await h.todo({ op: "done", task: (await show(ref)).issue.uid, message: MESSAGE, evidence: EVIDENCE }, "agent-own-fuzzy");
 	expect(byId.isError).toBe(true);
 	expect(byId.result).toContain("your assigned issue");
-	const added = await h.todo({ op: "init", ref, items: ["Implement parser module tests", "Implement parser module docs"] }, "agent-own-fuzzy");
+	const added = await h.todo({ op: "init", ref, items: ["Implement parser module tests"] }, "agent-own-fuzzy");
 	expect(added.isError, added.result).toBeUndefined();
 	for (const op of ["done", "drop", "block"]) {
 		const refused = await h.todo({ op, task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE, reason: "stuck" }, "agent-own-fuzzy");
@@ -264,7 +272,7 @@ test("a delegate's done, drop or block of its own issue is refused before a sub-
 		expect(refused.result, op).toContain("your assigned issue");
 	}
 	const children = ((await show(ref)).children as any[]).map(child => child.status);
-	expect(children).toEqual(["open", "open"]);
+	expect(children).toEqual(["open"]);
 	const start = await h.todo({ op: "start", task: "Implement parser module tests" }, "agent-own-fuzzy");
 	expect(start.isError, start.result).toBeUndefined();
 	const sub = await h.todo({ op: "start", task: "Implement parser module" }, "agent-own-fuzzy");
@@ -286,7 +294,7 @@ test("the plan marks a task a delegate handed back, and the hand-back notice goe
 });
 
 test("a name that starts with a dash is written as a value, not read as a flag", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "-x scan" }, "agent-dash");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	expect((await show(ref)).issue.metadata[KEYS.name]).toBe("-x scan");
@@ -314,14 +322,12 @@ async function resume(h: ReturnType<typeof host>, session: string) {
 	h.state.session = session;
 	await h.todo({ op: "view" });
 }
-const spawnTwo = async (h: ReturnType<typeof host>) => {
-	const refs: string[] = [];
-	for (const [agent, prompt] of [["agent-first", "Implement parser module"], ["agent-second", "Document the parser output"]] as const) {
-		refs.push(assignmentOf(tagged((await h.spawn({ prompt, description: agent }, agent)).prompt)).ref);
-		await h.agentCall(agent, "Read");
-	}
-	return refs as [string, string];
+const spawnOne = async (h: ReturnType<typeof host>, agent = "agent-first", prompt = "Implement parser module") => {
+	const { ref } = assignmentOf(tagged((await h.spawn({ prompt, description: agent }, agent)).prompt));
+	await h.agentCall(agent, "Read");
+	return ref;
 };
+const spawnTwo = async (h: ReturnType<typeof host>) => [await spawnOne(h), await spawnOne(h, "agent-second", "Document the parser output")] as const;
 
 test("background agents that end after /clear settle their items in the old session's plan, once, and leave the new one alone", async () => {
 	const store = new Map<string, unknown>();
@@ -361,9 +367,9 @@ test("background agents that end after /clear settle their items in the old sess
 test("a report that arrives after /clear while Kata is unreachable is kept and settled when the old session is resumed", async () => {
 	const store = new Map<string, unknown>();
 	let down = false;
-	const h = await started({ store, before: async argv => down && ["show", "comment", "meta", "label", "notify"].includes(argv[1]!) ? daemonUnavailable() : undefined });
+	const h = await oneItem({ store, before: async argv => down && ["show", "comment", "meta", "label", "notify"].includes(argv[1]!) ? daemonUnavailable() : undefined });
 	const old = h.state.session;
-	const [first] = await spawnTwo(h);
+	const first = await spawnOne(h);
 	await clear(h);
 	down = true;
 	await h.agentTurn("agent-first", "Parser written during the outage.");
@@ -378,9 +384,9 @@ test("a report that arrives after /clear while Kata is unreachable is kept and s
 }, 30_000);
 
 test("an agent still running when its session is resumed in the same process is not taken for aborted, and settles when it ends", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const old = h.state.session;
-	const [first] = await spawnTwo(h);
+	const first = await spawnOne(h);
 	await clear(h);
 	await resume(h, old);
 	await h.idle();
@@ -395,8 +401,8 @@ test("an agent still running when its session is resumed in the same process is 
 }, 30_000);
 
 test("an agent of a session that was left that goes on after it settled writes nothing on its item and adds its answer as a comment", async () => {
-	const h = await started();
-	const [first] = await spawnTwo(h);
+	const h = await oneItem();
+	const first = await spawnOne(h);
 	await clear(h);
 	await h.agentTurn("agent-first", "Partial, first-pass.", { reason: "error" });
 	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
@@ -412,7 +418,7 @@ test("an agent of a session that was left that goes on after it settled writes n
 }, 30_000);
 
 test("an agent of the old session ending after /clear leaves a live plan in the new one as it is, also when it has no item", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const old = h.state.session;
 	await h.spawn({ prompt: "Survey the build scripts", description: "Survey" }, "agent-loose");
 	await clear(h);
@@ -427,7 +433,7 @@ test("an agent of the old session ending after /clear leaves a live plan in the 
 }, 30_000);
 
 test("coming back to a /branch whose agent still runs is a return, not a second fork of its source", async () => {
-	const h = await started();
+	const h = await oneItem();
 	const source = h.state.session, fork = crypto.randomUUID();
 	await h.fire("session.load", { messages: [{ role: "user", handle: "m1" }] }, async () => {
 		await h.end("resume");
@@ -435,21 +441,21 @@ test("coming back to a /branch whose agent still runs is a return, not a second 
 		return { id: fork };
 	});
 	expect(runtime()!.latest!.held.header).toEqual({ parentSession: source });
-	expect((await h.todo({ op: "view" })).result).toContain("Document the parser output");
-	await spawnTwo(h);
+	expect((await h.todo({ op: "view" })).result).toContain("Implement parser module");
+	await spawnOne(h);
 	await resume(h, source);
 	await resume(h, fork);
 	await h.idle();
 	expect(runtime()!.left.has(fork)).toBe(false);
-	expect(runtime()!.latest!.held.records.size).toBe(2);
+	expect(runtime()!.latest!.held.records.size).toBe(1);
 	expect(runtime()!.latest!.sessionManager!.getHeader!()).toBeFalsy();
 }, 30_000);
 
 test("reports that arrived during an outage, of an agent with an item and of one without, are settled when the same process resumes their session", async () => {
 	let down = false;
-	const h = await started({ before: async argv => down && ["show", "comment", "meta", "label", "notify"].includes(argv[1]!) ? daemonUnavailable() : undefined });
+	const h = await oneItem({ before: async argv => down && ["show", "comment", "meta", "label", "notify"].includes(argv[1]!) ? daemonUnavailable() : undefined });
 	const old = h.state.session;
-	const [first] = await spawnTwo(h);
+	const first = await spawnOne(h);
 	await h.spawn({ prompt: "Survey the build scripts", description: "Survey" }, "agent-loose");
 	await clear(h);
 	down = true;
@@ -486,9 +492,9 @@ test("a spawn that named an item when a switch overtook it has its report kept o
 test("switching away and back while Kata is slow leaves the session's saved record live, and settled left sessions are dropped", async () => {
 	const store = new Map<string, unknown>();
 	const gate = holdNext();
-	const h = await started({ store, before: gate.before });
+	const h = await oneItem({ store, before: gate.before });
 	const a = h.state.session;
-	const [first] = await spawnTwo(h);
+	const first = await spawnOne(h);
 	gate.arm();
 	h.state.session = crypto.randomUUID();
 	const { result: away } = await entering(() => h.todo({ op: "view" }));
@@ -501,7 +507,7 @@ test("switching away and back while Kata is slow leaves the session's saved reco
 	await eventually(async () => savedSessions(store).isEnded(a), false);
 	await clear(h);
 	expect(runtime()!.left.size).toBe(1);
-	for (const agent of ["agent-first", "agent-second"]) await h.agentTurn(agent, "Done.");
+	await h.agentTurn("agent-first", "Done.");
 	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
 	await h.idle();
 	await clear(h);

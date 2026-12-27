@@ -112,6 +112,14 @@ test("a task marked done and waiting is asked about, and its merge is told, not 
   expect(s.waited).toEqual([`w@${PR(1)}`]);
 });
 
+test("a task a delegate or another session holds is not asked about, and a task that is not parked is not either", async () => {
+  const s = sweep([task("held", PR(1), { holder: "another" }), task("open", PR(2), { status: "pending" }), task("mine", PR(3))], { [PR(1)]: "MERGED", [PR(2)]: "MERGED", [PR(3)]: "MERGED" },
+    { sweepable: t => t.status === "blocked" && !!t.pr && !t.holder });
+  await s.run();
+  expect(s.asked).toEqual([PR(3)]);
+  expect(s.closed).toEqual([`mine@${PR(3)}`]);
+});
+
 test("a local plan, a plan Kata cannot serve and a session that moved on ask no one and close nothing", async () => {
   for (const plan of [{ local: true, down: false, id: "s" }, { local: false, down: true, id: "s" }, { local: false, down: false, id: "another session" }]) {
     const s = sweep([task("a", PR(1))], { [PR(1)]: "MERGED" }, { plan });
@@ -345,6 +353,11 @@ test("an unblocked PR task keeps its PR, and a later plain block is the stuck bl
   expect(await meta()).toMatchObject({ "work.attention": "ok", "work.pr_url": PR(9) });
   await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "waiting on a person" });
   expect(await meta()).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "waiting on a person" });
+  const { asked } = gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect(asked).toEqual([]);
+  expect((await show(await childRef(parent, "Park it"))).issue.status).toBe("open");
 });
 
 test("a model's own done on a parked task goes the normal path, keeps work.pr_url and ends the wait", async () => {
@@ -757,8 +770,11 @@ test("a merged PR does not close a task with an open blocker or an open child: t
 test("a person's note written over the review wait keeps the task open and the note as written", async () => {
   const { a, ref } = await parked("Another condition");
   await run(["meta", "set", ref, "work.attention_msg", "Ship only after the security sign-off."], cwd);
-  const { line } = await heldOnce(a, ref);
+  const { b: told, line } = await heldOnce(a, ref);
   expect(line).toContain("security sign-off");
+  const again = await resume(told);
+  await again.core.tools.idle(IDLE_MS);
+  expect((await again.view()).text as string).not.toContain(`Kata: PR ${PR(9)}`);
   // A note over the wait is a question: the wait returns once it is answered, and the next start asks again.
   expect(line).toContain("the next session start checks it again");
 });
@@ -922,19 +938,19 @@ test("a task a person reopened and flagged with their own words is open work, no
 });
 
 test("a phase-wide drop or rm passes over a task waiting on a PR and names it; naming it drops it", async () => {
-  const a = lead();
-  const parent = await a.plan(["Plain", "Reviewed"]);
-  await a.core.todo.apply(a.ctx, "block", { task: "Reviewed", reason: "review", evidence: [`pr:${PR(9)}`] });
-  const ref = await childRef(parent, "Reviewed");
   for (const op of ["drop", "rm"] as const) {
+    const a = lead();
+    const parent = await a.plan([`Plain ${op}`, `Reviewed ${op}`]);
+    await a.core.todo.apply(a.ctx, "block", { task: `Reviewed ${op}`, reason: "review", evidence: [`pr:${PR(9)}`] });
+    const ref = await childRef(parent, `Reviewed ${op}`);
     const all = await a.core.todo.apply(a.ctx, op, { phase: "Tasks" });
     expect(all.failed, all.text).toBeFalsy();
-    expect(all.text).toContain(`${ref} ("Reviewed")`);
+    expect(all.text).toContain(`${ref} ("Reviewed ${op}")`);
     expect((await show(ref)).issue.status).toBe("open");
+    expect((await show(await childRef(parent, `Plain ${op}`))).issue.status).toBe("closed");
+    expect((await a.core.todo.apply(a.ctx, op, { task: `Reviewed ${op}` })).failed).toBeFalsy();
+    expect((await show(ref)).issue.status).toBe("closed");
   }
-  expect((await show(await childRef(parent, "Plain"))).issue.status).toBe("closed");
-  expect((await a.core.todo.apply(a.ctx, "drop", { task: "Reviewed" })).failed).toBeFalsy();
-  expect((await show(ref)).issue.status).toBe("closed");
 });
 
 test("a new plan under another parent names the waiting task it leaves; a waiting ticket item is the agent's to close", async () => {

@@ -36,7 +36,6 @@ async function leftBehind(name: string, fork = false, afterLeave?: (app: ReturnT
   const app = host();
   await app.event("session_start");
   const a = await issue("Ticket A");
-  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   const sessionFile = `${scratch}/${name}.jsonl`;
   await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: name, index: 0 });
@@ -70,10 +69,11 @@ test("a delegate that ran a tool and failed after the lead moved to another sess
   await until(() => existsSync(fileOf(first)), false);
 }, 60_000);
 
-test("the same process resumes the first session: its records stay as they are in memory, and the file goes with the next save", async () => {
+test("a put is in the file as soon as the event that made it returns; the same process resumes the first session: its records stay as they are in memory, and the file goes with the next save", async () => {
   const { app, sessionFile, first } = await leftBehind("same-process");
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
-  await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.exited, "completed");
+  // In the file as soon as the event returns, so a shutdown right after would lose nothing.
+  expect(read(first).records[0]?.exited).toBe("completed");
   await app.switchSession(first, { resume: true });
   await app.call({ op: "append", items: ["Another step"] });
   await until(() => existsSync(fileOf(first)), false);
@@ -112,7 +112,6 @@ test("two sessions the lead left each have a file of their own", async () => {
   const files: string[] = [], firsts: string[] = [];
   for (const name of ["one", "two"]) {
     const a = await issue(`Ticket ${name}`);
-    await app.call({ op: "init", items: [`v2test#${a}: write the ${name} parser`] });
     const sessionFile = `${scratch}/${name}.jsonl`;
     await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: `Parser-${name}`, task: `Work v2test#${a} and report back.` } });
     await app.emit("task:subagent:lifecycle", { id: `Parser-${name}`, status: "started", sessionFile, parentToolCallId: name, index: 0 });
@@ -172,8 +171,7 @@ test("a subagent that settles after session_before_switch, before the switch is 
 }, 60_000);
 
 test("a file left from before the session saved again is ignored when the session is resumed in a new process", async () => {
-  const { app, a, sessionFile, first } = await leftBehind("saved-since");
-  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile });
+  const { app, a, first } = await leftBehind("saved-since");
   const copy = path.join(data, "copy.json");
   await until(() => existsSync(fileOf(first)), true);
   copyFileSync(fileOf(first), copy);
@@ -194,14 +192,6 @@ test("a change made to a record in the middle of the switch is written when the 
   const sessionFile = `${scratch}/flush.jsonl`;
   const { first } = await leftBehind("flush", false, app => app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile }));
   expect(read(first).records.length + read(first).done.length).toBeGreaterThan(0);
-}, 60_000);
-
-test("a put is in the file as soon as the event that made it returns, so a shutdown right after loses nothing", async () => {
-  const { app, sessionFile, first } = await leftBehind("shutdown");
-  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
-  expect(read(first).records[0]?.exited).toBe("completed");
-  await app.event("session_shutdown");
-  expect(read(first).records[0]?.exited).toBe("completed");
 }, 60_000);
 
 test("a file with elements that are not records still restores the session's own delegates", async () => {

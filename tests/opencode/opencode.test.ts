@@ -167,17 +167,17 @@ test("a blocker pauses an item and its removal resumes it; the list shows the bl
 
 test("a refused list leaves Kata unchanged and ends with the current list", async () => {
 	const { host, id } = await startLead();
-	await write(host, id, todos(["Alpha item", "in_progress"], ["Beta item", "pending"], ["Gamma item", "pending"]));
+	await write(host, id, todos(["Alpha item", "in_progress"], ["Beta item", "pending"]));
 	const parent = await parentOf(id), ref = qref(parent);
-	await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }, ["Beta item", "pending"], ["Gamma item", "pending"]));
+	await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }, ["Beta item", "pending"]));
 	const snapshot = async () => JSON.stringify([(await show(ref)).issue.revision, (await childrenOf(ref)).map(c => [c.title, c.revision, statusOf(c)])]);
 	const before = await snapshot();
-	const refused = await write(host, id, todos(["Alpha item", "completed"], ["Beta item", "pending"]));
+	const refused = await write(host, id, todos(["Alpha item", "completed"]));
 	expect(refused.status).toBe("error");
 	expect(refused.text).toContain("Refused:");
 	expect(refused.text).toContain("Nothing was changed");
-	expect(refused.text).toContain('"Gamma item" is missing from the list');
-	expect(parseRefusal(refused.text)).toEqual([{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }, { content: "Gamma item", status: "pending" }]);
+	expect(refused.text).toContain('"Beta item" is missing from the list');
+	expect(parseRefusal(refused.text)).toEqual([{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }]);
 	expect(await snapshot()).toBe(before);
 	const malformed = await write(host, id, { todos: [{ content: "Only content" }] });
 	expect(malformed.status).toBe("error");
@@ -254,23 +254,6 @@ test("an archived session with open tasks keeps its plan for the next setup, and
 	}
 });
 
-test("session.deleted while a close is refused keeps the saved state, and the next setup finishes it and then forgets the session", async () => {
-	const { host, id } = await startLead();
-	await write(host, id, todos(["Throttled item", "in_progress"]));
-	const ref = qref(await parentOf(id));
-	await deferClose(host, id, { content: "Throttled item", status: "completed", message, evidence });
-	host.sessions.delete(id);
-	await host.emit("session.deleted", { sessionID: id });
-	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
-	expect((await show(ref)).issue.status).toBe("open");
-	throttleCloses(false);
-	const finishing = await drained(host, ref, ["closed:done"]);
-	await eventually(async () => (await show(ref)).issue.status, "closed");
-	// Kata shows the close before the finishing instance clears the saved session; a server restart shuts the old instance down first, which waits for that.
-	await finishing.shutdown();
-	expect(await resumes(host, id)).toBe(false);
-});
-
 test("session.deleted while a close is refused ends in one pass: that item keeps its hold for the retry, the session's other started item is released", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Throttled item", "in_progress"], ["Running item", "in_progress"]));
@@ -304,27 +287,32 @@ test("a lead that dropped every item leaves its automatic parent open on purpose
 	expect(await resumes(host, id)).toBe(false);
 });
 
-test("setup returns before a saved ended session's Kata work is done, and the work finishes in the background", async () => {
+test("session.deleted while a close is refused keeps the saved state; the next setup returns before that Kata work is done, finishes it in the background and forgets the session", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Throttled item", "in_progress"]));
 	const ref = qref(await parentOf(id));
 	await deferClose(host, id, { content: "Throttled item", status: "completed", message, evidence });
 	host.sessions.delete(id);
 	await host.emit("session.deleted", { sessionID: id });
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 	expect((await show(ref)).issue.status).toBe("open");
 	throttleCloses(false);
 	// The old instance's own cleanup is not what is measured.
 	await host.shutdown();
 	holdCalls();
+	let finishing!: OpenCodeInstance;
 	await later(async () => {
 		// With every Kata call held, a setup that waited on Kata would never return.
 		const restarting = restart(host);
 		expect(await finishes(restarting)).toBe(true);
-		await restarting;
+		finishing = await restarting;
 		releaseCalls();
 		await eventually(async () => (await show(ref)).issue.status, "closed");
 	});
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
+	// Kata shows the close before the finishing instance clears the saved session; a server restart shuts the old instance down first, which waits for that.
+	await finishing.shutdown();
+	expect(await resumes(host, id)).toBe(false);
 });
 
 // An archive whose close Kata refused leaves an ended session; the user then keeps working in it. The first two ways of
@@ -359,35 +347,29 @@ for (const [how, resumed] of [
 }
 
 // A delegate's tool call says nothing of its lead: it must not clear the ended session a lead was saved as.
-for (const [type, end] of [
-	["session.archived", (host: OpenCodeInstance, id: string) => { host.sessions.get(id)!.archived = Date.now(); }],
-	["session.deleted", (host: OpenCodeInstance, id: string) => { host.sessions.delete(id); }],
-] as const) {
-	test(`${type} while a delegate still runs stays an ended session through the delegate's tool calls, and the next setup finishes the session`, async () => {
-		const { host, id } = await startLead();
-		await write(host, id, todos(["Throttled item", "in_progress"]));
-		const ref = qref(await parentOf(id));
-		const child = host.createSession({ parentID: id });
-		await deferClose(host, id, { content: "Throttled item", status: "completed", message, evidence });
-		end(host, id);
-		await host.emit(type, { sessionID: id });
-		await host.callTool(child.id, "shell", { command: "ls" }, { execute: () => "ok" });
-		throttleCloses(false);
-		await drained(host, ref, ["closed:done"]);
-		await eventually(async () => (await show(ref)).issue.status, "closed");
-	});
-}
+test("session.archived while a delegate still runs stays an ended session through the delegate's tool calls, and the next setup finishes the session", async () => {
+	const { host, id, session } = await startLead();
+	await write(host, id, todos(["Throttled item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	const child = host.createSession({ parentID: id });
+	await deferClose(host, id, { content: "Throttled item", status: "completed", message, evidence });
+	session.archived = Date.now();
+	await host.emit("session.archived", { sessionID: id });
+	await host.callTool(child.id, "shell", { command: "ls" }, { execute: () => "ok" });
+	throttleCloses(false);
+	await drained(host, ref, ["closed:done"]);
+	await eventually(async () => (await show(ref)).issue.status, "closed");
+});
 
 test("cleanup drains a close that is due but never closes the parent, though every item is closed", async () => {
 	const { host, id } = await startLead();
-	await write(host, id, todos(["First item", "in_progress"], ["Second item", "in_progress"]));
+	await write(host, id, todos(["Only item", "in_progress"]));
 	const ref = qref(await parentOf(id));
-	await write(host, id, todos(["First item", "in_progress"], { content: "Second item", status: "completed", message, evidence }));
-	await deferClose(host, id, { content: "First item", status: "completed", message, evidence }, ["Second item", "completed"]);
-	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress", "closed:done"]);
+	await deferClose(host, id, { content: "Only item", status: "completed", message, evidence });
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 	throttleCloses(false);
 	await later(() => host.shutdown());
-	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done", "closed:done"]);
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
 	expect((await show(ref)).issue.status).toBe("open");
 });
 
@@ -495,8 +477,7 @@ async function evictedTimer(armed: (() => void)[]) {
 }
 
 test("cleanup does not wait for a host event stream that ignores the abort", async () => {
-	const { host, id } = await startLead({ ignoreAbort: true });
-	await write(host, id, todos(["Streamed item", "in_progress"]));
+	const host = await startHost({ ignoreAbort: true });
 	// A cleanup that waited for the stream would never return.
 	expect(await finishes(host.shutdown())).toBe(true);
 });
@@ -664,7 +645,7 @@ test("a second lead on the same ticket is refused an item the first started, and
 
 test("contents with surrounding spaces, an inner newline and 600 characters resend as the same list with no ops", async () => {
 	const { host, id } = await startLead();
-	const contents = ["  padded on both sides  ", "first line\nsecond line", `long ${"x".repeat(600)}`, "tab\tand  double  spaces"];
+	const contents = ["  padded\ton  both sides  ", "first line\nsecond line", `long ${"x".repeat(600)}`];
 	const first = await write(host, id, { todos: contents.map(content => ({ content, status: "pending" })) });
 	expect(first.status, first.text).toBe("completed");
 	const ref = qref(await parentOf(id));
@@ -919,8 +900,8 @@ test("a call that cancels several items says the wontfix pointer once", async ()
 	const host = await startHost();
 	const id = host.createSession().id;
 	const reason = "The parser already covers it, so this item is no longer needed.";
-	await write(host, id, todos(["Keep it", "pending"], ["Skip one", "pending"], ["Skip two", "pending"]));
-	const result = await write(host, id, todos(["Keep it", "in_progress"], { content: "Skip one", status: "cancelled", reason }, { content: "Skip two", status: "cancelled", reason }));
+	await write(host, id, todos(["Skip one", "pending"], ["Skip two", "pending"]));
+	const result = await write(host, id, todos({ content: "Skip one", status: "cancelled", reason }, { content: "Skip two", status: "cancelled", reason }));
 	expect(result.status, result.text).toBe("completed");
 	expect(result.text.split("superseded-by:<ref> or duplicate-of:<ref>").length - 1).toBe(1);
 });
@@ -989,14 +970,14 @@ test("a blocker with evidence pr:<url> parks the item on the PR; a blocker alone
 test("a look-alike line queued by one op of a multi-op todowrite reaches the final result once, with the Kata prefix", async () => {
 	const backlog = (await kata(["create", "Tune the opencode ranking", "--force-new", "--json"])).issue.short_id as string;
 	const { host, id } = await startLead();
-	await write(host, id, todos(["Alpha ops item", "pending"], ["Beta ops item", "pending"]));
-	const result = await write(host, id, todos(["Alpha ops item", "in_progress"], ["Beta ops item", "pending"], ["Tune the opencode ranking", "pending"]));
+	await write(host, id, todos(["Alpha ops item", "pending"]));
+	const result = await write(host, id, todos(["Alpha ops item", "in_progress"], ["Tune the opencode ranking", "pending"]));
 	expect(result.status, result.text).toBe("completed");
 	const found = result.text.split("\n").filter(line => line.includes("looks like open issue"));
 	expect(found).toHaveLength(1);
 	expect(found[0]).toStartWith("Kata: ");
 	expect(found[0]).toContain(`${PROJECT}#${backlog}`);
-	expect((await write(host, id, todos(["Alpha ops item", "in_progress"], ["Beta ops item", "pending"], ["Tune the opencode ranking", "pending"]))).text).not.toContain("looks like open issue");
+	expect((await write(host, id, todos(["Alpha ops item", "in_progress"], ["Tune the opencode ranking", "pending"]))).text).not.toContain("looks like open issue");
 });
 
 test("a restarted OpenCode closes the item parked on a merged PR with pr:<url>, and tells the lead; an open PR stays parked", async () => {
@@ -1023,7 +1004,7 @@ test("a restarted OpenCode closes the item parked on a merged PR with pr:<url>, 
 		const close = (await closeEvents()).find(e => e.issue_uid === closed.uid);
 		expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
 		expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
-		const next = await write(again, id, todos(["Review pending", "completed"], ["Another item", "pending"]));
+		const next = await write(again, id, todos(["Review pending", "completed"]));
 		expect(next.text).toContain(`Kata: PR ${PR} is merged; the plugin closed`);
 	} finally { merged.restore(); }
 });

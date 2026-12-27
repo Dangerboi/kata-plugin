@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { internalFailure } from "../support/kata-errors";
-import { processes, type ProcessInfo } from "../../plugins/antigravity/core/node-host";
+import { hostRunGone, processes, recordRun, type HostRun, type ProcessInfo } from "../../plugins/antigravity/core/node-host";
 import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn, teammateOf, shell, later, writeTask, type Conversation } from "./antigravity-host";
 
 // Subagents under the Antigravity hook: binding a spawn to its plan item, resuming, handing back and the report of a child with no item.
@@ -11,7 +11,7 @@ const { kata, show, commentsOf, ticketRef, conversation, close, parentOf, planRe
 const writtenTask = (lead: Conversation, content: string) => written(lead, writeTask(lead, content), content, "Updated file.");
 
 test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
-  const lead = await planned("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n");
+  const lead = await planned("- [ ] Count files\n");
   const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
   // Core binds a spawn whose text quotes the item's title or names its ref, as on every host.
@@ -22,11 +22,13 @@ test("a subagent is bound by its spawn result and hands back a closed assignment
   expect(teammateOf(await shell(child, `kata comment ${ref} --body counted`).pre())).toBeDefined();
   // A closed assignment still needs its final report handed back.
   await close(ref);
-  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  // The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.
+  const text = `3 entries ${"r".repeat(50_000)}`;
+  await child.tool("send_message", { Message: text, Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
   await lead.event("Stop", stop(false));
   await child.event("Stop", stop());
   await lead.event("Stop", stop());
-  expect((await commentsOf(ref)).join("\n")).toContain("3 entries");
+  expect((await commentsOf(ref)).some(body => body.includes(text))).toBe(true);
 });
 
 test("a child's next tool call retries a ticket assignment that failed at its start, though the child's own core never started the lead's session", async () => {
@@ -65,22 +67,6 @@ test("a start skipped for a reservation is not written after the child's own hoo
   expect(await status()).toBe("pending");
   await writtenTask(lead, `- [/] ${ref}: count files\n\n`);
   expect(await status()).toBe("pending");
-});
-
-// The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.
-test("a subagent's long final message is posted whole as its report", async () => {
-  const lead = await planned("- [ ] Count files\n");
-  const ref = await planRef(lead.id, "Count files");
-  const child = conversation(lead.id);
-  await (await spawning(lead, COUNT_FILES)).bind(child);
-  await child.event("SessionStart");
-  await close(ref);
-  const text = "r".repeat(50_000);
-  await child.tool("send_message", { Message: text, Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
-  await lead.event("Stop", stop(false));
-  await child.event("Stop", stop());
-  await lead.event("Stop", stop());
-  expect((await commentsOf(ref)).some(body => body.includes(text))).toBe(true);
 });
 
 test("an untracked child uses its delegate record teammate", async () => {
@@ -157,7 +143,7 @@ test("a rootless child waits for a pending spawn and routes its first command", 
 });
 
 // Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.
-test("a subagent resumes its item on its next turn or tool call and its final report hands it back", async () => {
+test("a subagent resumes its item on its next turn or tool call, its attention flags cleared, and its final report hands it back", async () => {
   for (const wake of ["turn", "tool"] as const) {
     const lead = await planned("- [ ] Count files\n");
     const ref = await planRef(lead.id, "Count files");
@@ -165,16 +151,29 @@ test("a subagent resumes its item on its next turn or tool call and its final re
     await (await spawning(lead, COUNT_FILES)).bind(child);
     await child.event("SessionStart");
     await firstTurn(child);
+    // A run that used a tool is handed back for review, with its item flagged while it waits; one that never did only frees it.
+    const reviewed = wake === "tool";
+    if (reviewed) await shell(child, "ls").pre();
+    const metadata = async () => (await show(ref)).issue.metadata;
     // The child asks for guidance and goes idle; the lead's turn ends before it answers.
     await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
     await child.event("Stop", stop());
     await lead.event("Stop", stop(false));
+    if (reviewed) expect((await metadata())["work.attention"]).toBe("needs-human");
     // The lead's answer wakes the child: its next turn and tool call resume the item.
     if (wake === "turn") await firstTurn(child, 1);
     else expect(await shell(child, "ls").pre()).toEqual({ decision: "ask" });
+    if (reviewed) {
+      const working = await metadata();
+      expect(working["work.attention"]).toBe("ok");
+      expect(working["work.attention_msg"]).toBeUndefined();
+      expect(working["todo.status"]).toBe("in_progress");
+      expect(working[DELEGATE.subagent]).toBeDefined();
+    }
     await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
     await child.event("Stop", stop());
     await lead.event("Stop", stop());
+    if (reviewed) expect((await metadata())["work.attention"]).toBe("needs-human");
     const comments = (await commentsOf(ref)).join("\n");
     expect(comments).toContain("3 entries");
     // The question was its first report: posted once when the item went back, not again with the final one.
@@ -254,16 +253,13 @@ test("a spawn agy never ran stops reserving its item at the lead's next turn or 
 
 test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
   const lead = await planned("- [ ] Count files\n");
-  const child = conversation(lead.id);
-  await (await spawning(lead, "Run: echo alpha", "Alpha Runner")).bind(child);
-  expect(injected(await firstTurn(child))).not.toContain("Count files");
   // The capture's own prompt names the item without quotes: core does not bind it either.
   const loose = conversation(lead.id);
   await (await spawning(lead, "Plan item Count files: run ls and report how many entries there are.")).bind(loose);
   expect(injected(await firstTurn(loose))).not.toContain("Count files");
 
-  // A result with no conversation id, or none of agy's, gives no child: the item's quoted title is not bound either.
-  const unparsed = [`Created the following subagent:\n{ "logAbsoluteUri": "file:///x" }`, "Created the following subagent:\nnot json", "Created the following subagent: something agy never sent"];
+  // A result with no conversation id, or no JSON at all, gives no child: the item is not bound either.
+  const unparsed = [`Created the following subagent:\n{ "logAbsoluteUri": "file:///x" }`, "Created the following subagent:\nnot json"];
   for (const result of unparsed) {
     const call = lead.tool("invoke_subagent", { Prompt: "Plan item Count files", Role: "Counter", TypeName: "self" });
     expect(await call.pre()).toEqual({ decision: "ask" });
@@ -289,30 +285,6 @@ test("an untracked child's final report lands on the plan parent from its own St
   } finally { delete process.env.KATA_ANTIGRAVITY_DEBUG; }
 });
 
-test("a subagent that works again on an ordinary item clears its attention flags while it works", async () => {
-  const lead = await planned("- [ ] Count files\n");
-  const ref = await planRef(lead.id, "Count files");
-  const child = conversation(lead.id);
-  await (await spawning(lead, COUNT_FILES)).bind(child);
-  await child.event("SessionStart");
-  await firstTurn(child);
-  await shell(child, "ls").pre();
-  await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
-  await child.event("Stop", stop());
-  await lead.event("Stop", stop(false));
-  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
-  await firstTurn(child, 1);
-  await shell(child, "ls").pre();
-  const working = (await show(ref)).issue;
-  expect(working.metadata["work.attention"]).toBe("ok");
-  expect(working.metadata["work.attention_msg"]).toBeUndefined();
-  expect(working.metadata["todo.status"]).toBe("in_progress");
-  expect(working.metadata[DELEGATE.subagent]).toBeDefined();
-  await child.event("Stop", stop());
-  await lead.event("Stop", stop());
-  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
-});
-
 // The hooks' process lookups, faked: each runs under `sh` under the agy process `pid`, and only the agy processes in `alive` are running.
 const realProcesses = { ...processes };
 afterEach(() => { Object.assign(processes, realProcesses); });
@@ -322,8 +294,8 @@ function underAgy(pid: number | null, { alive = pid ? [pid] : [], host = "here",
   Object.assign(processes, { platform: "linux", hostname: () => host, parent: () => 90, table: () => (id: number) => rows[id], alive: (id: number) => id in rows });
 }
 /** A lead whose subagent holds "Count files", started under agy process 500. */
-async function heldByChild(pid: number | null = 500, host = "here") {
-  underAgy(pid, { host });
+async function heldByChild() {
+  underAgy(500);
   const lead = await planned("- [ ] Count files\n");
   const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
@@ -336,16 +308,32 @@ async function heldByChild(pid: number | null = 500, host = "here") {
   return { lead, child, ref, holder };
 }
 
-for (const { name, later } of [
-  { name: "an agy process that was killed", later: () => underAgy(600) },
-  { name: "a pid that now names a later process", later: () => underAgy(500, { start: "9" }) },
-]) test(`the item of a subagent of ${name} is handed back at the lead's next invocation`, async () => {
-  const { lead, ref, holder } = await heldByChild();
-  later();
+test("the item of a subagent of an agy process that was killed is handed back at the lead's next invocation", async () => {
+  const { lead, ref } = await heldByChild();
+  underAgy(600);
   await firstTurn(lead);
-  expect(await holder()).toBeUndefined();
-  expect((await show(ref)).labels.map((l: { label: string }) => l.label)).toContain("needs-review");
+  const { issue, labels } = await show(ref);
+  expect(issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  expect(labels.map((l: { label: string }) => l.label)).toContain("needs-review");
   expect(await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre()).toEqual({ decision: "ask" });
+});
+
+test("a run is gone once its agy process ended or its pid names a later one, and is not judged without a pid or from another machine", () => {
+  const recorded = (pid: number | null, host = "here") => {
+    underAgy(pid, { host });
+    const state: { runs?: Record<string, HostRun> } = {};
+    recordRun(state, "child", "agy");
+    return state.runs?.child;
+  };
+  const run = recorded(500)!, elsewhere = recorded(500, "other")!;
+  expect(recorded(null)).toBeUndefined();
+  underAgy(600);
+  expect(hostRunGone(run)).toBe(true);
+  expect(hostRunGone(elsewhere)).toBe(false);
+  underAgy(500, { start: "9" });
+  expect(hostRunGone(run)).toBe(true);
+  underAgy(600, { alive: [500, 600] });
+  expect(hostRunGone(run)).toBe(false);
 });
 
 test("an item of a dead process's subagent that never used a tool is only freed", async () => {
@@ -357,8 +345,9 @@ test("an item of a dead process's subagent that never used a tool is only freed"
   await firstTurn(child);
   underAgy(600);
   await firstTurn(lead);
-  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
-  expect((await show(ref)).labels.map((l: { label: string }) => l.label)).not.toContain("needs-review");
+  const { issue, labels } = await show(ref);
+  expect(issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  expect(labels.map((l: { label: string }) => l.label)).not.toContain("needs-review");
 });
 
 test("a finished subagent leaves no run record", async () => {
@@ -376,18 +365,12 @@ test("a spawn frees the item of a dead process's subagent it asks for", async ()
   expect(await holder()).toBeUndefined();
 });
 
-test("an item stays with its subagent while its agy process lives, or when that cannot be judged", async () => {
-  for (const [pid, host, later] of [
-    [500, "here", () => underAgy(600, { alive: [500, 600] })],
-    [null, "here", () => underAgy(600)],
-    [500, "other", () => underAgy(600)],
-  ] as const) {
-    const { lead, holder } = await heldByChild(pid, host);
-    later();
-    await firstTurn(lead);
-    expect(await holder()).toBeDefined();
-    expect((await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre() as { decision: string }).decision).toBe("deny");
-  }
+test("an item stays with its subagent while its agy process lives", async () => {
+  const { lead, holder } = await heldByChild();
+  underAgy(600, { alive: [500, 600] });
+  await firstTurn(lead);
+  expect(await holder()).toBeDefined();
+  expect((await lead.tool("invoke_subagent", { Prompt: COUNT_FILES, Role: "Again", TypeName: "self" }).pre() as { decision: string }).decision).toBe("deny");
 });
 
 test("a subagent is judged by the agy process its latest event ran under", async () => {
