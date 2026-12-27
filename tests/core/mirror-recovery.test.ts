@@ -594,7 +594,7 @@ test("a step removed from the list and reopened by a person is in the plan again
 
 // A host whose hook can end at any moment: what its writer last copied, the session's entries and the record, is all the next process has. `cutAt` mirrors a list whose create of
 // `step` finds the hook's disk as it then is, and returns that disk; `unsent`: the client is frozen first, so the create never goes out. `next` is a later process over a disk.
-function savedSession(wholeList?: true) {
+function savedSession(wholeList?: true, fail?: (args: string[]) => ReturnType<typeof internalFailure> | undefined) {
   const id = `mirrec-${unique()}`, entries: any[] = [], creates: string[][] = [];
   type Disk = { entries: any[]; record: InterruptedUpdate | undefined };
   let step: string | undefined, unsent = false, disk: Disk | undefined, atCreate: Disk | undefined, writer = true;
@@ -602,6 +602,8 @@ function savedSession(wholeList?: true) {
     const own = structuredClone(from);
     const core = ompCore({ entries: own, executable: binary, wholeList, exec: async (_file, args, opts) => {
       if (args[0] === "create") { creates.push(args); if (step && args.at(-1) === step) atCreate = disk; }
+      const failure = fail?.(args);
+      if (failure) return failure;
       return run(args, opts.cwd, opts.timeout, undefined, opts.input);
     } });
     return { core, entries: own, ctx: { cwd, sessionManager: { getSessionId: () => id, getBranch: () => own } } };
@@ -620,11 +622,12 @@ function savedSession(wholeList?: true) {
     await mirror(statuses);
     return cut.unsent ? disk : atCreate;
   };
-  const next = async (saved: Disk, statuses: Parameters<typeof list>[0]) => {
+  const next = async (saved: Disk, statuses: Parameters<typeof list>[0], renames: { from: string; to: string }[] = []) => {
     const later = start(saved.entries);
     later.core.todo.recovery.load(saved.record);
     creates.length = 0;
-    await later.core.todo.mirror(later.ctx, list(statuses));
+    await later.core.todo.mirror(later.ctx, list(statuses), { renames });
+    return later;
   };
   const parent = () => first.entries.findLast((entry: any) => entry.data?.parent)!.data.parent as string;
   return { mirror, cutAt, next, parent, creates };
@@ -742,27 +745,52 @@ test("a new plan's repeat whose create was never sent, ticked completed since, g
   expect(await unsentThen("completed", true)).toEqual(["closed", "open"]);
 });
 
-test("a later create of a title this process has already created is judged again when its answer is lost", async () => {
-  let lose = false;
-  const { core, ctx } = session(real => async (file, args, opts) => {
-    const result = await real(file, args, opts);
-    // The repeat's own create, under the key derived from the finished issue.
-    return lose && args[0] === "create" && result.code === 0 && args.some(arg => arg.includes(":after:")) ? daemonUnavailable() : result;
-  }, true);
-  const a = title("Count");
-  const mirrored = async (status: "pending" | "completed") => {
-    core.todo.recovery.begin(list({ [a]: status }));
-    await core.todo.mirror(ctx, list({ [a]: status }));
-    core.todo.recovery.settle();
-  };
-  await mirrored("pending");
+test("an earlier issue the record holds for a title does not answer for a later create of it that was never sent", async () => {
+  const s = savedSession(true);
+  const [a, b] = [title("Count"), title("Sort")];
+  await s.cutAt(a, { [a]: "pending", [b]: "pending" });
+  // The step leaves the list, and with nothing left to do the next list of a whole-list host is a new plan, whose steps get issues of their own.
   await closeTask(a);
-  await mirrored("completed");
-  lose = true;
-  await mirrored("pending");
-  lose = false;
+  await closeTask(b);
+  await s.mirror({ [b]: "completed" });
+  const saved = await s.cutAt(a, { [a]: "pending", [b]: "pending" }, { unsent: true });
+  await s.next(saved!, { [a]: "completed", [b]: "pending" });
   expect(await statusesOf(a)).toEqual(["closed", "open"]);
-  await closeTask(a);
-  await mirrored("pending");
-  expect(await statusesOf(a)).toEqual(["closed", "closed"]);
+});
+
+// A cut-off first plan whose step `a` was made, met after `lose` has taken that step's title from the plan: what a later process then creates.
+async function answeredThen(status: "pending" | "completed", lose: (ref: string) => Promise<unknown>) {
+  const s = savedSession(true);
+  const [a, b] = [title("Count"), title("Sort")];
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" }, { unsent: true });
+  await lose(`${PROJECT}#${(await issueOf(a)).short_id}`);
+  await s.next(saved!, { [a]: status, [b]: "pending" });
+  return { made: s.creates.map(args => args.at(-1)), b };
+}
+
+test.each(["pending", "completed"] as const)("a step the record holds an issue for is not made again once that issue is renamed and closed, the list having it %s", async status => {
+  const { made, b } = await answeredThen(status, async ref => {
+    await text(["edit", ref, "--title", title("Renamed")]);
+    await text(["close", ref, "--done", "--message", EARLIER, "--test", "true"]);
+  });
+  expect(made).toEqual([b]);
+});
+
+test("a step the record holds an issue for is not made again once that issue is deleted", async () => {
+  const { made, b } = await answeredThen("pending", ref => text(["delete", ref, "--force", "--confirm", `DELETE ${ref}`]));
+  expect(made).toEqual([b]);
+});
+
+test("a refused step whose retry was cut off before its create keeps the reason Kata gave", async () => {
+  let refused: string | undefined;
+  const s = savedSession(undefined, args => args[0] === "edit" ? daemonUnavailable() : args[0] === "create" && args.at(-1) === refused ? internalFailure("boom") : undefined);
+  const [a, b] = [title("Count"), title("Sort")];
+  await s.mirror({ [a]: "pending" });
+  refused = b;
+  await s.mirror({ [a]: "pending", [b]: "pending" });
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" }, { unsent: true });
+  // A rename that meets the outage ends the later pass before any create of its own.
+  const renamed = title("Total");
+  const later = await s.next(saved!, { [renamed]: "pending", [b]: "completed" }, [{ from: a, to: renamed }]);
+  expect(await later.core.todo.listRefusal(later.ctx, list({ [a]: "pending", [b]: "pending" }), list({ [a]: "pending", [b]: "completed" }), { op: "done" })).toContain(b);
 });

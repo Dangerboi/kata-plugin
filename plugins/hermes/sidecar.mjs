@@ -11476,7 +11476,6 @@ function createNativeMirror(e) {
   let finished;
   let passing = false;
   let write;
-  const answered = new Set;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", ...p.unnamed ? { unnamed: p.unnamed } : {}, content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -12210,17 +12209,17 @@ function createNativeMirror(e) {
     }
     const failed = new Set;
     await reopenResumedItems(job, failures);
+    bindRecord();
     for (const [content, ref] of Object.entries(interrupted?.refs ?? {}))
       if (!state.native.refs.has(content))
         made(content, ref);
     planAfresh(items);
     if (state.plan.parent && !state.plan.local)
       for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
-        if (answered.has(content))
-          continue;
-        if (e.issuesTitled(content).some((uid) => !before.includes(uid))) {
+        if (interrupted.refs?.[content] || e.issuesTitled(content).some((uid) => !before.includes(uid))) {
           state.native.owed.delete(content);
-          interrupted.landed[content] ??= "pending";
+          if (!nativeOpen(state.native.prev.get(content)))
+            interrupted.landed[content] ??= "pending";
         } else {
           delete interrupted.tried[content];
           if (!state.native.owed.has(content))
@@ -12263,7 +12262,6 @@ function createNativeMirror(e) {
       task.content = to;
       rekey(from, to);
     }
-    bindRecord();
     const followed = await followRefs(job, [...items.map((item) => item.content), ...state.native.prev.keys()]);
     const { adopted, twins } = takenUp(followed, listTitles);
     for (const [from, title] of adopted)
@@ -12338,7 +12336,7 @@ function createNativeMirror(e) {
           if (interrupted && step.step === "append") {
             interrupted.tried[step.content] = "pending";
             if (!step.reopen && !ticketOf(job, step.content))
-              (interrupted.sent ??= {})[step.content] ??= e.issuesTitled(step.content);
+              goingOut(step.content);
           }
           const cwd = state.plan.workspace;
           const current = () => state.plan.tasks.find((t) => "task" in step && t.ref === step.task.ref);
@@ -12900,11 +12898,16 @@ function createNativeMirror(e) {
       }, { ctx });
     })(), LIMITS.todoGuardMs);
   }
+  function goingOut(content) {
+    if (!interrupted)
+      return;
+    (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+    delete interrupted.refs?.[content];
+  }
   const sending = (content) => {
     if (!interrupted)
       return;
-    answered.delete(content);
-    (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+    goingOut(content);
     return write?.().catch(debug);
   };
   const recovery = {
@@ -12989,12 +12992,8 @@ function createNativeMirror(e) {
   };
   return {
     pastOf: (snapshot) => ({ ...nativeMemory(undefined), past: nativeMemory(snapshot?.native).past }),
-    made(title, ref) {
-      if (interrupted)
-        answered.add(title);
-      made(title, ref);
-    },
     moved,
+    made,
     renameRefs,
     recovery,
     sending,
