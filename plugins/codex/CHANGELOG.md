@@ -9,7 +9,7 @@
 #### Requirements
 
 - **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install codex`; an older Kata is refused with the upgrade message.
-  - kata-codex 0.10.0 is the last version for an older Kata. To stay on it, add the marketplace at its tag: `codex plugin marketplace add Dangerboi/kata-plugin --ref codex-v0.10.0`.
+  - kata-codex 0.10.0 is the last version for an older Kata. To stay on it, run `codex plugin marketplace remove kata-plugin` if you have the marketplace, then `codex plugin marketplace add Dangerboi/kata-plugin --ref codex-v0.10.0` and `codex plugin add kata-codex@kata-plugin`.
 
 #### Delegates
 

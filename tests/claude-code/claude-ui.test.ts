@@ -5,6 +5,7 @@ import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
 import { claudeKata, KEYS, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shortened } from "../support/kata-fixture";
+import { kataWrapper } from "../support/kata-wrapper";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
@@ -433,6 +434,15 @@ test("with no Kata the session start shows one notice naming the fix, and a todo
 	const status = (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
 	expect(status).toMatch(/workspace .*\(Kata unavailable: .*\) — Install Kata \S+ or later, or set kataExecutable or KATA_CLAUDE_EXECUTABLE/);
 	expect(status).toMatch(/\nNext: Install Kata/);
+});
+
+test("with a Kata below the minimum the session start notice names the found version and the minimum", async () => {
+	const old = kataWrapper(hostHome, { target: binary, name: "kata-old" });
+	old.answer("version*", '{"kata_api_version":1,"version":"0.27.9"}');
+	const h = host({ options: { kataExecutable: old.path } });
+	const ui = engineUi(h);
+	await h.start();
+	expect(ui.notices).toEqual([expect.stringContaining("Kata 0.27.9 is below the minimum 0.28.0")]);
 });
 
 test("with the contract option off and no Kata hook the session start says so once; with the hook, or the option on, it says nothing", async () => {

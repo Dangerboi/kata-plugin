@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { HOSTS } from "../../core/settings";
 import { HERMES_VERSION } from "../../scripts/hermes-version";
 import { PLUGINS } from "../../scripts/plugins";
@@ -401,6 +402,10 @@ const compatibilityRow = (host: string) => {
   const [, , minimumHost, testedHost, minimumKata, testedKata] = row!.split("|").map(cell => cell.trim());
   return { minimumHost, testedHost, minimumKata, testedKata };
 };
+
+test("every host's minimum Kata in the compatibility table is the core's minimum", () => {
+  for (const host of ["oh-my-pi", "pi", "OpenCode", "Claude Code", "Codex", "dsh", "Antigravity", "Hermes Agent"]) expect(compatibilityRow(host).minimumKata, host).toBe(MINIMUM_VERSION);
+});
 
 test("the oh-my-pi minimum is the same in the plugin, the attention workflow and the compatibility table", () => {
   const { minimumHost } = compatibilityRow("oh-my-pi");

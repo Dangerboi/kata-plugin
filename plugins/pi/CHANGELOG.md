@@ -13,7 +13,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A child's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A tool that pi lists without a `teammate` field is still left alone.
+- A child's Kata MCP claim, close and other issue writes carry its teammate once the plugin has bound the child. Before, they also went as written until the plugin had read Kata's version. A child not bound yet still has them go as written, and a tool that pi lists without a `teammate` field is still left alone.
 
 ## [4.6.0] - 2026-12-27
 

@@ -1051,6 +1051,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// Clears the slot `to` the plugin checked, but only while its sender is still `from`: Kata leaves a slot another sender replaced since (exit 0, changed=false), and that is done, not an error.
 	// `--if-from` compares the sender's actor alone, so another delegate of the same lead, or the lead's own plain request, is still cleared. Kata refuses a blank `--if-from`, so a slot with no sender gets the plain clear.
+	// `--if-from` needs no fallback for an older daemon, unlike `--no-replace` in `handBack`: the CLI reads the slot and guards the write itself.
 	async function clearSlot(job: Job, ref: string, cwd: string, to: string, from: string) {
 		await env.kata.run(job, ["notify", ref, "--to", to, "--clear", ...(from ? ["--if-from", from] : [])], cwd);
 	}

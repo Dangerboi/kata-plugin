@@ -40,6 +40,16 @@ test("a conversation taken up after an idle gap asks gh about a waiting step, an
   }
 });
 
+test("with a Kata below the minimum the lead's first invocation is told the found version and the minimum", async () => {
+  const old = wrapKata("kata-old");
+  old.answer("version*", '{"kata_api_version":1,"version":"0.27.9"}');
+  const c = conversation();
+  await withKata(old.path, async () => {
+    await c.event("SessionStart");
+    expect(injected(await firstTurn(c))).toContain("Kata 0.27.9 is below the minimum 0.28.0");
+  });
+});
+
 test("a renamed heading moves its items under the new phase", async () => {
   const c = await planned("# Build\n- [ ] Head one\n# Ship\n- [ ] Head ship\n");
   const next = "# Implementation\n- [ ] Head one\n- [ ] Head new\n# Ship\n- [ ] Head ship\n";

@@ -22,7 +22,7 @@ runs:
       env:
         BIN: ${{ inputs.bin }}
         BUN_VERSION: "1.5.0"
-        # Codex hooks run under the user's own Bun, 1.4 or later (docs/how-to/install.md).
+        # Codex hooks run under the user's own Bun, 1.4 or later (docs/how-to/install.md). The omp attention job runs on this one (`minimum-bun`); the test suite does not.
         BUN_MINIMUM: "1.4.4"
         USE_BUN_MINIMUM: ${{ inputs.minimum-bun }}
         REQUESTED: ${{ inputs.kata-version }}

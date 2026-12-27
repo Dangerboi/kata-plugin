@@ -52,6 +52,14 @@ test("a session started while Kata cannot be run tells the user so in the hook's
   } finally { f.close(); }
 });
 
+test("a session started with a Kata below the minimum names the found version and the minimum in the hook's system message", { timeout: 30000 }, () => {
+  const f = planFixture("old-kata-lead", false);
+  try {
+    writeFileSync(path.join(f.root, "version"), "0.27.9");
+    expect(JSON.parse(f.run(E.start()).stdout).systemMessage).toContain("Kata 0.27.9 is below the minimum 0.28.0");
+  } finally { f.close(); }
+});
+
 // The warning's command is run as the user would paste it, from a plugin folder whose path holds spaces.
 const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }) => {
   const plugin = path.join(f.root, "plugin folder", "kata codex");

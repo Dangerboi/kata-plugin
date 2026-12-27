@@ -960,10 +960,10 @@ test("a reply notice's target is read from the notice's issue by one show, kept 
 	const replies = createReplyStore();
 	expect(replies.get(verifier, answer.uid)).toBeUndefined();
 	const expected = { targetHandle: handle, targetIssue: target, replyHandle: `${verifier.split("#")[1]}:${answer.uid.toLowerCase().slice(-6)}`, replyIssue: verifier };
-	// Kata adds the reply comment's attributed teammate; an older daemon leaves it out.
+	// Kata adds the reply comment's attributed teammate.
 	const loaded = await replies.load(verifier, answer.uid, show);
 	expect(loaded).toMatchObject(expected);
-	expect(loaded?.attributed ?? "verifier-1").toBe("verifier-1");
+	expect(loaded?.attributed).toBe("verifier-1");
 	expect(await replies.load(verifier.split("#")[1]!, answer.uid, show)).toEqual(loaded);
 	expect(replies.get(verifier, answer.uid)).toEqual(loaded);
 	expect(shows).toEqual([verifier]);

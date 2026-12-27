@@ -118,6 +118,12 @@ test("the lead's first prompt carries the contract once, and none when Kata's ho
 	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: other })).prompt(), CONTRACT)).toBe(0);
 });
 
+test("with a Kata below the minimum the first prompt names the found version and the minimum", async () => {
+	const old = kataWrapper(mkdtempSync(path.join(scratch, "old-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	old.answer("version*", '{"kata_api_version":1,"version":"0.27.9"}');
+	expect(await lead(sidecar({ options: { executable: old.path } })).prompt()).toContain("Kata 0.27.9 is below the minimum 0.28.0");
+});
+
 test("a child's prompt carries its assignment, neither the contract nor the lead's plan", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes parent")}`;
 	const s = sidecar(), l = lead(s);
@@ -711,6 +717,23 @@ test("a child's `USER=x kata …` still runs as the lead's actor, and its Kata M
 		const claim = await child.pre("mcp__kata__kata_claim", { ref });
 		expect(claim?.args?.teammate).toBe(mcp?.args?.teammate);
 		expect(await child.pre("mcp__kata__kata_show", { ref })).toBeNull();
+	});
+});
+
+test("a Kata MCP server that refuses a child's teammate on a close is left alone for the next close", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Refused step"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	await l.delegate({ goal: 'Do "Refused step".' }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		const args = { ref, reason: "done", message: MESSAGE };
+		expect((await child.pre("mcp__kata__kata_close", args))?.args?.teammate).toBeTruthy();
+		// What Hermes hands the hook for an `isError` MCP result: the error's text under `error`, and `status: "error"`.
+		const error = 'validating "arguments": unexpected additional properties ["teammate"]';
+		await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { session_id: child.session, task_id: child.sub, tool_name: "mcp__kata__kata_close", args, result: JSON.stringify({ error }), status: "error", error_type: "tool_error", error_message: error }));
+		expect(await child.pre("mcp__kata__kata_close", args)).toBeNull();
 	});
 });
 

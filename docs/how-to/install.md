@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-27T20:25:00Z" }
 ---
 
 # Install
@@ -32,12 +32,23 @@ Upgrade Kata to 0.28.0 or later before you update the plugin. If you cannot upgr
 | --- | --- | --- | --- |
 | oh-my-pi | kata-omp 6.6.0 | 0.24.0 | `omp plugin install @dangerboi/kata-omp@6.6.0`. The marketplace installs from `main`, so uninstall a marketplace install first ([Oh-my-pi](#oh-my-pi)). |
 | pi | kata-pi 4.6.0 | 0.24.0 | `pi install npm:@dangerboi/kata-pi@4.6.0` |
-| OpenCode | kata-opencode 3.5.0 | 0.27.0 | Write the package in `opencode.json` as `@dangerboi/kata-opencode@3.5.0`, or run `opencode plugin add @dangerboi/kata-opencode@3.5.0`. |
-| Claude Code | kata-cc 3.14.0 | 0.24.0 | The marketplace cannot be pinned: it installs the newest release. An installed 3.14.0 stays until you update it, so do not run `claude plugin update`. To run 3.14.0 later, check out the tag `claude-code-v3.14.0` and start each session with `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`. |
+| OpenCode | kata-opencode 3.5.0 | 0.27.0 | Write the package in `opencode.json` as `@dangerboi/kata-opencode@3.5.0`, in place of the entry you have: `opencode plugin add` would add a second one. |
+| Claude Code | kata-cc 3.14.0 | 0.24.0 | The marketplace cannot be pinned: it installs the newest release. An installed 3.14.0 stays until the plugin is updated. To run 3.14.0 later, check out the tag `claude-code-v3.14.0` and start each session with `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`. |
 | Codex | kata-codex 0.10.0 | 0.24.0 | Add the marketplace at the release tag: `codex plugin marketplace add Dangerboi/kata-plugin --ref codex-v0.10.0`, then `codex plugin add kata-codex@kata-plugin`. If you have the marketplace already, run `codex plugin marketplace remove kata-plugin` first. |
 | dsh | kata-dsh 0.9.0 | 0.24.0 | `dsh plugin --profile <profile> add @dangerboi/kata-dsh@0.9.0` |
 | Antigravity | kata-antigravity 0.10.0 | 0.25.0 | Check out the tag `antigravity-v0.10.0` and run `agy plugin install /path/to/kata-plugin/plugins/antigravity` from it. |
 | Hermes Agent | kata-hermes 0.8.0 | 0.24.0 | Hermes pins to a full commit hash, not a tag. The commit of `hermes-v0.8.0`: `hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable --ref 645db640abcf1ba1430dbfdbcd613195446905ce`. Add `--force` to replace an installed version. |
+
+After you upgrade Kata, leave the pin and get the newest plugin like this:
+
+- **oh-my-pi:** `omp plugin upgrade @dangerboi/kata-omp`
+- **pi:** `pi install npm:@dangerboi/kata-pi`
+- **OpenCode:** change the entry in `opencode.json` to `@dangerboi/kata-opencode@latest`, which follows each new release.
+- **Claude Code:** the two update commands in [Claude Code](#claude-code), and start sessions without `--plugin-dir`.
+- **Codex:** `codex plugin marketplace remove kata-plugin`, then the install commands in [Codex](#codex).
+- **dsh:** `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; in the first day after a release, name the version instead ([dsh](#dsh)).
+- **Antigravity:** update the checkout and install the plugin from it again.
+- **Hermes:** `hermes plugins remove kata`, then the install command in [Hermes](#hermes). Installing over a pinned copy keeps the pin.
 
 ## Runtime compatibility
 

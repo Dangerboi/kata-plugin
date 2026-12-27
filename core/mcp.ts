@@ -39,7 +39,7 @@ const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set(), noE
 const failed = (source: McpSource): boolean => !!source.isError || (isRecord(source.result) && source.result.isError === true);
 const delivered = (source: McpSource): boolean => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 // A server that takes no `teammate` says so in its error.
-const REFUSES_TEAMMATE = /teammate/i, UNEXPECTED = /unexpected|unknown|additional propert/i;
+const REFUSES_TEAMMATE = /teammate/i, UNEXPECTED = /unexpected|unknown|additional propert|unrecognized key|extra inputs are not permitted/i;
 function refusesTeammate(source: McpSource): boolean {
 	const result = source.result;
 	const text = [textOfContent(source.content), typeof result === "string" ? result : isRecord(result) ? textOfContent(result.content) : ""].join("\n");
@@ -97,8 +97,8 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 	return schemaDeclaresTeammate(schema) && required.every(field => requires.includes(field));
 }
 
-// Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, which no call may be
-// attributed for); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
+// Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, whose create, comment
+// and message-carrying notify are refused and whose other writes go as written); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
 // (undefined when it lists none), asked only for a call that would carry a teammate.
 type McpCaller = { delegate?: string | null; lead?: string; teammate?: string; schema?(): unknown };
 type McpRouted = { input: Record<string, unknown> } | { refused: string };
@@ -106,7 +106,8 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 
 // The one rule for a Kata MCP create, comment or message-carrying notify: a delegate's call goes under the delegate's teammate (its agent view's, else its assignment's, else
 // the one derived for an agent the lead does not track); a lead's carries the lead's configured teammate when it names none. Undefined: the call goes as it is. A tool is
-// Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema; a look-alike server's call is never given a teammate.
+// Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema. A host that passes the tool's schema sends no teammate to a
+// tool that does not declare one; elsewhere a look-alike server may get one until its refusal is remembered.
 export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf" | "noteFlagSet">, now: () => number = Date.now) {
 	const known = mcpServers();
 	return {
@@ -130,7 +131,8 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 				const schema = caller.schema();
 				if (!mcpCarriesTeammate(tool, input, { ...evidence, schema })) return undefined;
 			}
-			if (caller.delegate === null) return { refused: CHILD_UNBOUND };
+			// An unbound child's writes that an older `kata mcp` takes no teammate on are not held back.
+			if (caller.delegate === null) return EXTENDED_VERBS.includes(mcpVerb(tool)!) ? undefined : { refused: CHILD_UNBOUND };
 			const teammate = caller.delegate !== undefined
 				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead)
 				: input.teammate === undefined ? caller.teammate : undefined;

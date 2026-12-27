@@ -2856,7 +2856,7 @@ var mcpServers = () => ({ kata: new Set, foreign: new Set, noExtended: new Map }
 var failed = (source) => !!source.isError || isRecord(source.result) && source.result.isError === true;
 var delivered = (source) => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 var REFUSES_TEAMMATE = /teammate/i;
-var UNEXPECTED = /unexpected|unknown|additional propert/i;
+var UNEXPECTED = /unexpected|unknown|additional propert|unrecognized key|extra inputs are not permitted/i;
 function refusesTeammate(source) {
   const result = source.result;
   const text = [textOfContent(source.content), typeof result === "string" ? result : isRecord(result) ? textOfContent(result.content) : ""].join(`
@@ -2960,7 +2960,7 @@ function createMcpRoute(delegates, now = Date.now) {
           return;
       }
       if (caller.delegate === null)
-        return { refused: CHILD_UNBOUND };
+        return EXTENDED_VERBS.includes(mcpVerb(tool)) ? undefined : { refused: CHILD_UNBOUND };
       const teammate = caller.delegate !== undefined ? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead) : input.teammate === undefined ? caller.teammate : undefined;
       return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
     }

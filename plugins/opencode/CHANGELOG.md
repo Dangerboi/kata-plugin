@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Requirements
 
 - **Breaking:** the minimum Kata is 0.28.0 (was 0.27.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install opencode` with your original flags and restart OpenCode; an older Kata is refused with the upgrade message.
-  - kata-opencode 3.5.0 is the last version for an older Kata. To stay on it, write the package in `opencode.json` as `@dangerboi/kata-opencode@3.5.0`.
+  - kata-opencode 3.5.0 is the last version for an older Kata. To stay on it, write the package in `opencode.json` as `@dangerboi/kata-opencode@3.5.0`, in place of the entry you have.
 
 #### Delegates
 

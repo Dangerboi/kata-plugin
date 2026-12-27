@@ -290,6 +290,11 @@ test("a create or comment prefix that answers in another shape stops carrying th
 	server.learn("mcp__envelope__kata_create", { structuredContent: { data: { id: 1 }, error: null } });
 	expect(["mcp__strict__", "mcp__envelope__", "mcp__fails__"].map(prefix => server.carries(`${prefix}kata_create`))).toEqual([false, false, true]);
 	expect(server.carries("mcp__unknown__kata_comment", commented)).toBe(false);
+	// The same refusal in other servers' words.
+	for (const [prefix, text] of [["mcp__zod__", "Unrecognized key(s) in object: 'teammate'"], ["mcp__pydantic__", "teammate\n  Extra inputs are not permitted [type=extra_forbidden]"]]) {
+		server.learn(`${prefix}kata_create`, { isError: true, content: [{ type: "text", text }] });
+		expect(server.carries(`${prefix}kata_create`), text).toBe(false);
+	}
 	// Tools no result has judged carry it; a prefix whose create or comment answered in another shape does not, and Kata's shape clears it for good.
 	const mixed = learner();
 	expect(mixed.carries("mcp__kata__kata_create") && mixed.carries("mcp__other__kata_create")).toBe(true);
@@ -382,10 +387,12 @@ test("mcp.route attributes a delegate's call by its agent view, then its assignm
 	expect(input(make(undefined, "assigned").route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("assigned");
 	expect(input(make().route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("derived-L");
 	expect(make().route({}, "mcp__kata__kata_create", created, { delegate: null })).toEqual({ refused: expect.stringContaining("binding is unavailable") });
-	expect(make().route({}, "mcp__kata__kata_show", { ref: "x" }, { delegate: null })).toBeUndefined();
+	expect(make().route({}, "mcp__kata__kata_claim", { ref: "x" }, { delegate: null })).toBeUndefined();
 	const since = (delegate: string | null | undefined, teammate?: string) => createMcpRoute({ agent: () => undefined, assignment: () => undefined, teammateOf: () => "derived" } as any)
 		.route({}, "mcp__kata__kata_close", { ref: "x", reason: "done", message: "m" }, { ...delegate === undefined ? {} : { delegate }, ...teammate ? { teammate } : {} });
-	expect(since(null)).toEqual({ refused: expect.stringContaining("binding is unavailable") });
+	// An unbound child's claim, close and other writes an older server takes no teammate on go as written; what always carried one is refused.
+	expect(since(null)).toBeUndefined();
+	for (const [verb, call] of [["comment", { ref: "x", body: "b", idempotency_key: "k" }], ["notify", { ref: "x", to: "boss", message: "m" }]] as const) expect(make().route({}, `mcp__kata__kata_${verb}`, call, { delegate: null }), verb).toEqual({ refused: expect.stringContaining("binding is unavailable") });
 	expect(since("a")).toEqual({ input: { ref: "x", reason: "done", message: "m", teammate: "derived" } });
 	expect(since(undefined, "boss")).toEqual({ input: { ref: "x", reason: "done", message: "m", teammate: "boss" } });
 	expect(input(make().route({}, "mcp__kata__kata_create", created, { teammate: "boss" }))).toBe("boss");
