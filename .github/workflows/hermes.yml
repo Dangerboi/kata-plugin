@@ -61,8 +61,8 @@ jobs:
         uses: ./.github/actions/setup-kata
         with:
           bin: ${{ runner.temp }}/kata-bin
-          # The tested Kata of docs/how-to/install.md, not the minimum: two of the three runs install Kata's own `hermes` hooks, whose session attention starts with Kata 0.25.0.
-          kata-version: "0.27.0"
+          # The tested Kata of docs/how-to/install.md.
+          kata-version: "0.28.0"
       - name: Install dependencies
         if: steps.hit.outputs.hit != 'true'
         run: bun install --frozen-lockfile --ignore-scripts

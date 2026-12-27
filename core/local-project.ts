@@ -1,14 +1,11 @@
-// The project of a folder without a git remote (Kata 0.28.0 and later). The plugin attaches no alias, so Kata itself remembers the
-// folder: the project whose metadata names it is its project, whatever the project is called.
+// The project of a folder without a git remote. The plugin attaches no alias, so Kata itself remembers the folder: the project
+// whose metadata names it is its project, whatever the project is called.
 import { canonicalNew, canonicalPath } from "./canonical-path";
-import { FOLDER_KEY, isKataCode, meetsMinimum, type Job, type Kata, type Project } from "./kata-cli";
+import { FOLDER_KEY, isKataCode, type Job, type Kata, type Project } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, type KataIssue } from "./model";
 import type { PathOps, Platform } from "./platform";
 import { QUALIFIED_REF_ONLY, UNREADABLE_IN_PROJECT } from "./refs";
-
-// The release that has project metadata and names local folders apart.
-const LOCAL_NAMES_FROM = "0.28.0";
 
 // `root`: the canonical path of the repository, or of the folder when it is no repository. `alias`: the identity Kata would attach to it.
 export type LocalFolder = { root: string; alias: string; repo: boolean };
@@ -66,10 +63,6 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 	}
 
 	return {
-		supported(): boolean {
-			const version = kata.release()?.version;
-			return !!version && !!meetsMinimum(version, LOCAL_NAMES_FROM);
-		},
 		// `alias`: the refusal's, which Kata gives for a repository only.
 		async locate(alias: string | undefined, cwd: string): Promise<LocalFolder> {
 			const written = alias ? alias.slice("local://".length) : path.resolve(cwd);

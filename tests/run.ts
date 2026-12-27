@@ -42,8 +42,8 @@ Object.assign(env, userHome);
 env.GOMAXPROCS ??= "1";
 // Parallel workers each get their own Kata home beside the run's KATA_HOME, so no two processes share a store.
 // The default takes what the machine can give now: the CPUs this process may use less those busy over the half second
-// before the run (a load average would still count a check that just ended, such as the gate's suite before its
-// compat-min), but at least a quarter of them and two, so a loaded machine still runs in parallel. On Linux it also
+// before the run (a load average would still count a check that just ended), but at least a quarter of them and two,
+// so a loaded machine still runs in parallel. On Linux it also
 // takes no more workers than the available memory holds at WORKER_BYTES each (a `bun test` and its Kata daemon measured
 // about 210 MB; host subprocesses add to some files), within a cgroup's memory limit; elsewhere no figure is reliable
 // (macOS reports only its few free pages), so memory sets no bound. CI runners (2 to 4 CPUs) and a shared developer

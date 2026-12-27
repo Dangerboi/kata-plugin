@@ -150,7 +150,7 @@ ${item("cd34", titles[1])}
   "agent-contract-hook --source") printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"<kata_contract>Fake contract</kata_contract>"}}' ;;
   create*) [ ! -f "${root}/fail-create" ] || { echo "boom" >&2; exit 1; }; printf '%s\\n' '{}' ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
-  version*) [ ! -f "${root}/slow-version" ] || exec sleep "$(cat "${root}/slow-version")"; [ ! -f "${root}/fail-version" ] || exit 1; printf '{"kata_api_version":1,"version":"%s"}\\n' "$(cat "${root}/version" 2>/dev/null || echo 0.24.0)" ;;
+  version*) [ ! -f "${root}/slow-version" ] || exec sleep "$(cat "${root}/slow-version")"; [ ! -f "${root}/fail-version" ] || exit 1; printf '{"kata_api_version":1,"version":"%s"}\\n' "$(cat "${root}/version" 2>/dev/null || echo 0.28.0)" ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[${child("ab12", titles[0])},${child("cd34", titles[1])}],"labels":[]}' ;;
   list*) printf '%s\\n' '{"issues":[]}' ;;
@@ -220,7 +220,7 @@ export function statusFixture(over: { version?: string; contract?: boolean; atte
   const configured = JSON.stringify({ contract: over.contract ?? true, attention_start: over.attention ?? true, attention_end: over.end ?? over.attention ?? true });
   writeFileSync(kata, `#!/bin/sh
 case "$1" in
-  version) printf '%s\\n' '{"kata_api_version":1,"version":"${over.version ?? "0.26.0"}"}' ;;
+  version) printf '%s\\n' '{"kata_api_version":1,"version":"${over.version ?? "0.28.0"}"}' ;;
   agent-hook) printf '%s\\n' '{"harnesses":[{"harness":"codex","configured":${configured}}]}' ;;
   *) printf '%s\\n' '{}' ;;
 esac

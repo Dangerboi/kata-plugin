@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { createKata, NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
 
-// Kata 0.27.0's `gitInitName`: the last segment after `/` or `:`, the path without the host, the whole remote; a name is only checked for being non-blank and printable, and keeps its case.
+// Kata's `gitInitName`: the last segment after `/` or `:`, the path without the host, the whole remote; a name is only checked for being non-blank and printable, and keeps its case.
 function client(projects: { id: number; name: string; aliases?: string[] }[] | "unreadable") {
   const exec = async (_file: string, args: string[]) => {
-    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, name: "kata", version: "v0.27.0" }) };
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, name: "kata", version: "v0.28.0" }) };
     if (args[0] === "projects" && args[1] === "list") return projects === "unreadable" ? { code: 1, stdout: "", stderr: "boom" } : { code: 0, stdout: JSON.stringify({ projects: projects.map(({ id, name }) => ({ id, name })) }) };
     if (args[0] === "projects" && args[1] === "show") return { code: 0, stdout: JSON.stringify({ aliases: projects === "unreadable" ? [] : projects.find(p => String(p.id) === args[2])?.aliases ?? [] }) };
     return { code: 0, stdout: "{}" };

@@ -13,7 +13,7 @@ test("status prints one row per check with the fix beside each failing one", () 
     const out = f.status();
     expect(out).toContain(`kata-codex ${PLUGIN_VERSION}`);
     expect(out).toMatch(/^bun +\d+\.\d+\.\d+$/m);
-    expect(out).toMatch(/^kata +0\.23\.0 — below the minimum 0\.24\.0\. Upgrade Kata and retry\.$/m);
+    expect(out).toMatch(/^kata +0\.23\.0 — below the minimum 0\.28\.0\. Upgrade Kata and retry\.$/m);
     expect(out).toMatch(/^contract hook +none — run kata agent-hook install codex$/m);
     expect(out).toMatch(/^attention hook +none — run kata agent-hook install codex$/m);
     expect(out).toContain(`no — set [tools.update_plan] enabled = true in ${path.join(f.home, "config.toml")} and restart Codex`);
@@ -28,7 +28,7 @@ test("status with everything set shows the resolved state directory and the last
     expect(hook(f.root, f.env, E.prompt({ session_id: "status-lead", cwd: f.root })).status).toBe(0);
     expect(JSON.parse(readFileSync(path.join(f.data, "last-hook.json"), "utf8"))).toMatchObject({ event: "UserPromptSubmit", at: expect.any(Number) });
     const out = f.status();
-    expect(out).toMatch(/^kata +0\.26\.0$/m);
+    expect(out).toMatch(/^kata +0\.28\.0$/m);
     expect(out).toMatch(/^contract hook +kata hook \(user\)$/m);
     expect(out).toMatch(/^attention hook +kata hook \(user\)$/m);
     expect(out).toMatch(/^update_plan +yes \(/m);

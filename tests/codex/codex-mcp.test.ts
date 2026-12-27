@@ -5,7 +5,7 @@ import { MCP_VERBS } from "../../plugins/codex/core/mcp";
 import { payload } from "./codex-fixtures";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { codexReal, createdRef, E, hook, planFixture, contextOf, mcpCall, COMMENT, RAN_OUT, askVersionAgain } from "./codex-host";
+import { codexReal, createdRef, E, hook, planFixture, contextOf, mcpCall, COMMENT, RAN_OUT } from "./codex-host";
 
 // Kata MCP calls of the lead and its delegates.
 
@@ -19,39 +19,18 @@ test("a delegate's Kata MCP comment goes under its teammate, and the lead's call
     const teammate = f.teammate("ab12");
     const rewritten = f.run(mcpCall("mcp__kata__kata_comment", COMMENT, { agent_id: "child-a" }));
     expect(JSON.parse(rewritten.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "allow", updatedInput: { ...COMMENT, teammate } });
-    // Another teammate is overwritten; the right one is left alone; the fake Kata is 0.24.0, which takes none on close.
+    // Another teammate is overwritten; the right one is left alone; a close carries it too.
     expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_comment", { ...COMMENT, teammate: "someone" }, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(teammate);
     expect(f.run(mcpCall("mcp__kata__kata_comment", { ...COMMENT, teammate }, { agent_id: "child-a" })).stdout).toBe("");
-    expect(f.run(mcpCall("mcp__kata__kata_close", { ref: "demo#ab12", reason: "done", message: "x" }, { agent_id: "child-a" })).stdout).toBe("");
+    expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_close", { ref: "demo#ab12", reason: "done", message: "x" }, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(teammate);
     expect(f.run(mcpCall("mcp__kata__kata_comment", COMMENT)).stdout).toBe("");
     expect(f.run(mcpCall("mcp__kata__kata_create", { title: "New", idempotency_key: "k-2" }, { agent_id: "child-a" })).stdout).toContain(teammate);
-  } finally { f.close(); }
-});
-
-test("a delegate's Kata MCP close, claim and other writes go under its teammate from Kata 0.27, by the version the state keeps when a hook never asks Kata", { timeout: 40000 }, () => {
-  const f = planFixture("mcp-since-lead");
-  try {
-    writeFileSync(path.join(f.root, "version"), "0.27.0\n");
-    askVersionAgain(f.root);
-    f.spawn("call-a", "demo_ab12");
-    f.start("child-a", "/root/demo_ab12");
-    const teammate = f.teammate("ab12");
-    const writes = [["claim", { ref: "demo#ab12" }], ["close", { ref: "demo#ab12", reason: "done", message: "x" }], ["set_label", { ref: "demo#ab12", label: "bug", present: true }], ["checklist", { ref: "demo#ab12", action: "add", text: "Add a test" }]] as const;
-    const through = () => writes.map(([verb, input]) => f.run(mcpCall(`mcp__kata__kata_${verb}`, input, { agent_id: "child-a" })).stdout);
-    for (const [index, out] of through().entries()) expect(JSON.parse(out).hookSpecificOutput, writes[index][0]).toMatchObject({ permissionDecision: "allow", updatedInput: { ...writes[index][1], teammate } });
-    expect(f.state().mcp.version).toBe("0.27.0");
-    // A hook whose Kata does not answer the version probe still has the saved one.
-    writeFileSync(path.join(f.root, "fail-version"), "");
-    askVersionAgain(f.root);
-    for (const [index, out] of through().entries()) expect(JSON.parse(out).hookSpecificOutput.updatedInput.teammate, writes[index][0]).toBe(teammate);
   } finally { f.close(); }
 });
 
 test("a server that refuses a teammate on close is left alone for the extended writes across hook processes until the refusal expires, and keeps it on create", { timeout: 40000 }, () => {
   const f = planFixture("mcp-noextended-lead");
   try {
-    writeFileSync(path.join(f.root, "version"), "0.27.0\n");
-    askVersionAgain(f.root);
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12");
     const close = { ref: "demo#ab12", reason: "done", message: "x" };

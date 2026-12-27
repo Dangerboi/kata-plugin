@@ -8,7 +8,6 @@ import { createPlanLead, type KataExec, type PlanLead } from "../core/plan-lead"
 import type { SessionStorage } from "./saved";
 import type { HostSettings } from "../core/settings";
 import { WORDING } from "./host-wording";
-import { OPENCODE_KATA_MINIMUM } from "./minimum";
 
 // How long an end attempt waits for OpenCode to say what became of the lead's session; a later answer counts as unknown.
 const FATE_MS = 10_000;
@@ -79,7 +78,7 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 
 	const plan = createPlanLead({
-		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, minimumKata: OPENCODE_KATA_MINIMUM, wording: WORDING, exec: deps.exec, platform: nodePlatform, abandoned: deps.abandoned, forkOf: deps.forkOf,
+		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, wording: WORDING, exec: deps.exec, platform: nodePlatform, abandoned: deps.abandoned, forkOf: deps.forkOf,
 		host: { transcript: ctx => sessionIdOf(ctx) ?? id, appendEntry },
 		entries: () => log.entries, settled: () => log.settled(), debug,
 	});

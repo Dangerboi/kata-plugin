@@ -50,6 +50,7 @@ jobs:
         uses: ./.github/actions/setup-kata
         with:
           bin: ${{ runner.temp }}/kata-bin
+          minimum-bun: "true"
       - name: Install dependencies and isolated harnesses
         if: steps.hit.outputs.hit != 'true'
         run: |

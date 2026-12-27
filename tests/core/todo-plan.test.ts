@@ -3,8 +3,6 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
 import { EVIDENCE, MESSAGE, planParent } from "../support/kata-fixture";
-import { testKataMeets } from "../support/kata-version";
-
 // What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, look-alike lines, close wording, bodies and cited tickets.
 // The hosts only pass these through; each keeps one test that its adapter does.
 const { lead, show, kata, home, issue, ticketRef, labels, closesOf, fault, PROJECT } = delegatesFixture();
@@ -81,7 +79,7 @@ const seed = async (title: string) => `${PROJECT}#${(await kata(["create", title
 const recordCalls = () => { const calls: string[][] = []; fault.holding = async args => { calls.push(args); }; return calls; };
 const relatedOf = async (ref: string) => JSON.stringify((await show(ref)).links ?? []);
 const short = (ref: string) => ref.split("#")[1];
-// The duplicate refusal as Kata before 0.28.0 words it: candidates with no status, labels or metadata.
+// The duplicate refusal as a daemon older than 0.28.0 words it: candidates with no status, labels or metadata.
 const olderRefusals = () => {
   fault.rewrite = (_args, out) => {
     for (const stream of ["stdout", "stderr"] as const) {
@@ -95,7 +93,6 @@ const olderRefusals = () => {
     return out;
   };
 };
-
 test("a look-alike line names the new task, the open issue and the ticket-item way out; two outside look-alikes share one line", async () => {
   const backlog = await seed("Fix login race"), first = await seed("Rotate signing keys nightly"), second = await seed("Rotate signing keys nightly");
   const a = lead();
@@ -117,7 +114,7 @@ test("a title that matches the plan parent or a ticket the plan names as an item
   expect(alike(await ok(a, "append", { items: ["Migrate billing exports"] }))).toEqual([]);
 });
 
-test.skipIf(!testKataMeets("0.28.0"))("from Kata's 0.28.0 refusal the new item is linked to the open look-alike and names a closed one of the same title, with no read of either", async () => {
+test("from Kata's refusal the new item is linked to the open look-alike and names a closed one of the same title, with no read of either", async () => {
   const open = await seed("Prune orphaned upload chunks"), closed = await seed("Prune orphaned upload chunks");
   await kata(["close", short(closed), "--wontfix", "--message", "Not needed any more because the uploads are pruned by the storage service itself", "--json"]);
   const calls = recordCalls(), a = lead();
@@ -131,7 +128,7 @@ test.skipIf(!testKataMeets("0.28.0"))("from Kata's 0.28.0 refusal the new item i
   expect(links).not.toContain(short(closed));
 });
 
-test("from an older Kata's refusal the look-alike is read, linked to the new item and named", async () => {
+test("from an older daemon's refusal the look-alike is read, linked to the new item and named", async () => {
   const open = await seed("Rotate the audit signing certificate");
   olderRefusals();
   const calls = recordCalls();
@@ -167,7 +164,7 @@ test("an item a spawn makes is linked to its look-alike, and the lead's next res
   expect(await relatedOf((await childOf(parent, "Index the archive by tenant")).qualified_id)).toContain(short(open));
 });
 
-test.skipIf(!testKataMeets("0.28.0"))("the parent an init's message titles is linked to its look-alike and says so", async () => {
+test("the parent an init's message titles is linked to its look-alike and says so", async () => {
   const open = await seed("Move the billing cron to the queue");
   const result = await ok(lead(), "init", { message: "Move the billing cron to the queue", items: ["Zinc lantern step"] });
   const [line] = alike(result);

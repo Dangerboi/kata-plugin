@@ -37,8 +37,6 @@ interface ShellRouteDeps {
 	localActor(): string | undefined;
 	// The inbox address the lead derived for itself, when this host derives one.
 	derivedAddress(): string | undefined;
-	// The Kata release's version text, when known: the delegate's omp bash-form writes other than create, comment and notify carry its teammate from Kata 0.27.0.
-	kataVersion(): string | undefined;
 }
 
 // The actor a delegate's calls run as. Kata's own order (KATA_AUTHOR, then USER) stands in when Kata does not answer; with neither, this throws the refusal to show the delegate.
@@ -92,7 +90,7 @@ export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 		const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
 		// A host that gives the delegate an address of its own in `env` needs no flag.
 		const inbox = !extra.KATA_INBOX_USER && shell.readsOwnInbox(command) ? `${pinned.KATA_AUTHOR ?? await delegateActor(deps, binding?.workspace ?? cwd, binding?.parent)}/${teammate}` : undefined;
-		return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, deps.kataVersion(), options.schema);
+		return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, options.schema);
 	};
 }
 

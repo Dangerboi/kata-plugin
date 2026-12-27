@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-26T23:52:57Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
 ---
 
 # Hermes Agent
@@ -17,7 +17,7 @@ Run this in each Hermes profile that should track work. Hermes keeps plugins and
 hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable
 ```
 
-Hermes clones the repository and installs the `plugins/hermes` folder as the plugin `kata`. Its install scan rates the plugin `caution` (it parses shell commands and starts a Node process) and asks you to confirm; a script without a terminal passes `--force` instead. `--enable` adds `kata` to the profile's `plugins.enabled`; without it, Hermes asks, and `hermes plugins enable kata` turns it on later. Hermes refuses to load the plugin on a release below 1.0.2 (`requires_hermes` in `plugin.yaml`). The plugin needs Kata 0.24.0 or later, and 0.25.0 or later for session attention (see [Compatibility](../how-to/install.md#compatibility)).
+Hermes clones the repository and installs the `plugins/hermes` folder as the plugin `kata`. Its install scan rates the plugin `caution` (it parses shell commands and starts a Node process) and asks you to confirm; a script without a terminal passes `--force` instead. `--enable` adds `kata` to the profile's `plugins.enabled`; without it, Hermes asks, and `hermes plugins enable kata` turns it on later. Hermes refuses to load the plugin on a release below 1.0.2 (`requires_hermes` in `plugin.yaml`). The plugin needs Kata 0.28.0 or later (see [Compatibility](../how-to/install.md#compatibility)).
 
 The sidecar needs Node 22 or later. The shim runs the first of: the `node` setting, the Node Hermes installed for itself, `node` on `PATH`. With no Node, the plugin is off for that Hermes process: the lead's next prompt says so once (`Kata plugin is off in this Hermes process: Node.js was not found: …`) and `/kata` answers with the same reason. A sidecar that exits is started again by the next hook; after three starts it stays off until that Hermes process restarts.
 
@@ -71,7 +71,7 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches Hermes overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
-|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`); Kata 0.27 waits at least 11 s for a remote request and 15 s for a claim. |
+|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`); Kata waits at least 11 s for a remote request and 15 s for a claim. |
 | `executable` | host | `kata` | `KATA_HERMES_EXECUTABLE` | variable | The Kata executable the sidecar runs. The `terminal` tool's commands are not rewritten to use it. |
 | `debugFile` | host | none | `KATA_HERMES_DEBUG` | variable | File the sidecar appends the errors it survives to. |
 | `tracking` | host | on | `KATA_HERMES_TRACKING` | variable | Off leaves every session of the profile untracked: no sidecar starts, and `/kata` says tracking is off. |
@@ -121,11 +121,11 @@ A kanban worker without `KATA_REF` plans nothing: its `todo_list` and `delegate_
 
 - A lead's `kata close` in `terminal` records the Hermes session for its transcript. The exit code comes from the `exit_code` of the `terminal` result.
 - The ref guard refuses a `terminal` command, `write_file` or `patch` (a V4A body or one `old_string`/`new_string` replacement) that would put a Kata ref the session knows into the repository or a Git message.
-- Kata's MCP tools are any tool whose name ends in `kata_<verb>`. The lead's `kata_claim` and `kata_close` count like their shell forms; a child's create, comment and notify calls get its `teammate`, and on Kata 0.27.0 and later so do its claim, close and other issue writes.
+- Kata's MCP tools are any tool whose name ends in `kata_<verb>`. The lead's `kata_claim` and `kata_close` count like their shell forms; a child's create, comment and notify calls get its `teammate`, and so do its claim, close and other issue writes.
 
 ## Attention
 
-With Kata 0.25.0 or later, whose `hermes` harness reports both attention capabilities, the plugin writes session attention for the lead. When Kata's own attention hooks are installed and approved, `KATA_REF`'s attention is theirs (a bare id only when Hermes runs in a Kata workspace), except in cron and one-shot runs: Kata ends attention at `on_session_finalize`, which those runs never fire. A kanban worker's attention is its board's. `/kata status` says who writes it, or why nobody does.
+The plugin writes session attention for the lead. When Kata's own attention hooks are installed and approved, `KATA_REF`'s attention is theirs (a bare id only when Hermes runs in a Kata workspace), except in cron and one-shot runs: Kata ends attention at `on_session_finalize`, which those runs never fire. A kanban worker's attention is its board's. `/kata status` says who writes it, or why nobody does.
 
 ## /kata
 

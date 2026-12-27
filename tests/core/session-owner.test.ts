@@ -1,4 +1,3 @@
-import { testKataMeets } from "../support/kata-version";
 import { expect, test } from "bun:test";
 import type { TodoResult } from "../../core/core-api";
 import { sessionParentKeys } from "../../core/model";
@@ -350,15 +349,12 @@ async function pageAssigned(a: Lead, title: string, teammate?: string) {
   if (teammate) await kata(["meta", "set", ref, "teammate", teammate, "--json"]);
   return { ref, task: `${title} step` };
 }
-const needsClaim = testKataMeets("0.27.0");
-
 test("a ticket item whose ticket another name owns tells a lead with a teammate to claim it and set its teammate in one command; following it lets the item start", async () => {
   const a = lead();
   await a.plan(["Own step"]);
   const { ref, task } = await pageAssigned(a, "Assigned on its page");
   const refused = await call(a, "start", { task });
   expect(refused.failed).toBeTruthy();
-  if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
   expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref} && kata meta set ${ref} teammate lead-mate\` first.`);
   // --force stands in for the handover Kata's page makes.
   await kata(["claim", ref, "--force", "--json"]);
@@ -386,7 +382,7 @@ test("the one hinted command, read through the shell hook as one result, leaves 
   expect((await call(a, "start", { task: half.task })).failed).toBeTruthy();
 });
 
-test("the claim hint also covers a ticket carrying this session's teammate under another owner; another teammate's ticket and an older Kata get none", async () => {
+test("the claim hint also covers a ticket carrying this session's teammate under another owner; another teammate's ticket gets none", async () => {
   const a = lead();
   await a.plan(["Own step"]);
   const mine = await pageAssigned(a, "Reassigned on its page", "lead-mate");
@@ -394,18 +390,10 @@ test("the claim hint also covers a ticket carrying this session's teammate under
   const refusedMine = await call(a, "start", { task: mine.task }), refusedTheirs = await call(a, "start", { task: theirs.task });
   expect(refusedMine.failed).toBeTruthy();
   expect(refusedTheirs.failed).toBeTruthy();
-  expect(refusedMine.text.includes("kata claim")).toBe(needsClaim);
-  if (needsClaim) { expect(refusedMine.text).toContain(`run \`kata claim ${mine.ref}\` first.`); expect(refusedMine.text).not.toContain("kata meta set"); expect(refusedMine.text).not.toContain("do not work around it"); }
+  expect(refusedMine.text).toContain(`run \`kata claim ${mine.ref}\` first.`);
+  expect(refusedMine.text).not.toContain("kata meta set");
+  expect(refusedMine.text).not.toContain("do not work around it");
   expect(refusedTheirs.text).not.toContain("kata claim");
-  fault.rewrite = (args, out) => args[0] === "version" ? { ...out, stdout: out.stdout.replace(/"version":\s*"[^"]*"/, '"version":"0.26.0"') } : out;
-  try {
-    const old = lead();
-    await old.plan(["Old step"]);
-    const held = await pageAssigned(old, "Seen by an older Kata");
-    const refusedOld = await call(old, "start", { task: held.task });
-    expect(refusedOld.failed).toBeTruthy();
-    expect(refusedOld.text).not.toContain("kata claim");
-  } finally { delete fault.rewrite; }
 });
 
 // A claim the lead makes after the page-assignment hint is its own work, whatever the plan holds: never the plan parent, never told as unbound.
@@ -413,7 +401,6 @@ const shellClaim = (a: Lead, command: string, exit = 0, content = "") => a.core.
 const refusedInit = (a: Lead, ref: string) => expect(a.delegates.check([`Work ${ref}: do the work`], `call-${ref}`, undefined)).rejects.toThrow(/kata claim/);
 
 test("a claim after the hint, with no plan yet, is not adopted as the plan parent: its expiry is dropped and the next delegate gets its own parent", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await ticketRef("Hinted with no plan");
   await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
@@ -429,7 +416,6 @@ test("a claim after the hint, with no plan yet, is not adopted as the plan paren
 });
 
 test("a hinted claim that failed after Kata applied it is kept, not adopted; one Kata refused leaves the ticket adoptable by a later claim", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const applied = await ticketRef("Hinted then timed out"), refused = await ticketRef("Hinted but refused");
   for (const ref of [applied, refused]) { await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]); await refusedInit(a, ref); }
@@ -450,7 +436,6 @@ test("a hinted claim that failed after Kata applied it is kept, not adopted; one
 });
 
 test("a claim after the hint, with items in the plan, tells no kept-claim or unbound line", async () => {
-  if (!needsClaim) return;
   const a = lead();
   await a.plan(["Own step"]);
   const ref = await ticketRef("Hinted with a plan");
@@ -474,7 +459,6 @@ const hintedTicket = async (a: Lead, title: string) => {
 const takeAsLead = async (ref: string) => { await kata(["claim", ref, "--force", "--json"]); await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]); };
 
 test("the hint is saved with the session's state: a lead process that starts later (one per hook) still keeps the claim and does not adopt it as the plan parent", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted across processes");
   const b = await resume(a);
@@ -486,7 +470,6 @@ test("the hint is saved with the session's state: a lead process that starts lat
 });
 
 test("a claim that timed out and found another owner leaves the ticket hinted; only a refusal takes it out", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted then timed out held");
   await shellClaim(a, `kata claim ${ref}`, 7);
@@ -499,7 +482,6 @@ test("a claim that timed out and found another owner leaves the ticket hinted; o
 });
 
 test("a hint the lead never saw (a swallowed refusal of an unread claim) does not make a later claim of the ticket the lead's own work", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await ticketRef("Hint swallowed");
   await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
@@ -513,7 +495,6 @@ test("a hint the lead never saw (a swallowed refusal of an unread claim) does no
 });
 
 test("omp and pi report a failed MCP claim with its input, so a refused claim of a hinted ticket takes it out of the hinted set", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted host MCP refused");
   await a.core.tools.result(a.ctx, toolResultOf({ toolName: "mcp__kata__kata_claim", input: { ref }, isError: true, content: "ERR claim conflict: issue is already claimed (already_claimed)" }));
@@ -537,7 +518,6 @@ async function strandedBareClaim(a: Lead, ref: string, ttl: boolean) {
 }
 
 test("a hinted bare-id claim whose pin outlasts the hook is saved at once, and the next process keeps it (expiry dropped), tells nothing and does not adopt it", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted bare stranded");
   const short = await strandedBareClaim(a, ref, true);
@@ -551,7 +531,6 @@ test("a hinted bare-id claim whose pin outlasts the hook is saved at once, and t
 });
 
 test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, then kept with attention by a later hook (expiry dropped), with nothing told", async () => {
-  if (!needsClaim) return;
   const a = lead();
   const parent = await a.plan(["Own step"]);
   const short = await strandedBareClaim(a, parent, true);
@@ -572,7 +551,6 @@ const attentionStarts = (): string[][] => {
 };
 
 test("step verdict finish+adopt: a hinted bare-id claim of the plan parent is adopted by its step, which ends the saved record, so no hook keeps it again", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const parent = await hintedTicket(a, "Hinted plan parent");
   await takeAsLead(parent);
@@ -588,7 +566,6 @@ test("step verdict finish+adopt: a hinted bare-id claim of the plan parent is ad
 });
 
 test("step verdict keep: a hinted bare-id claim of a ticket outside the plan is kept by its step (expiry dropped), which ends the saved record", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted step keep");
   await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
@@ -600,7 +577,6 @@ test("step verdict keep: a hinted bare-id claim of a ticket outside the plan is 
 });
 
 test("step verdict finish: under a configured parent a hinted bare-id claim of another ticket ends its saved record and the step writes nothing on the ticket", async () => {
-  if (!needsClaim) return;
   const explicit = await ticketRef("Configured parent");
   process.env.KATA_REF = explicit;
   try {
@@ -617,7 +593,6 @@ test("step verdict finish: under a configured parent a hinted bare-id claim of a
 });
 
 test("an init that binds a new parent drops the saved claims of the old plan but keeps the hinted ones", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted across init");
   const short = await strandedBareClaim(a, ref, true);
@@ -628,7 +603,6 @@ test("an init that binds a new parent drops the saved claims of the old plan but
 });
 
 test("a saved claim is not spent by hooks with no time to ask Kata: only a pin that asked counts as a try", async () => {
-  if (!needsClaim) return;
   const a = lead();
   await a.plan(["Own step"]);
   const ref = await ticketRef("Bare claim tries");
@@ -641,7 +615,6 @@ test("a saved claim is not spent by hooks with no time to ask Kata: only a pin t
 });
 
 test("a hinted bare-id claim of a ticket that is also a plan item finishes its saved record with its step: the next process starts no attention", async () => {
-  if (!needsClaim) return;
   const a = lead();
   await a.plan(["Own step"]);
   const { ref, task } = await pageAssigned(a, "Hinted plan item");
@@ -664,7 +637,6 @@ test("a hinted bare-id claim of a ticket that is also a plan item finishes its s
 });
 
 test("a saved hinted claim whose keep is refused by a teammate mismatch is retried, not dropped; one another name holds is dropped", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted mismatch");
   const short = await strandedBareClaim(a, ref, true);
@@ -678,7 +650,6 @@ test("a saved hinted claim whose keep is refused by a teammate mismatch is retri
 });
 
 test("a hinted bare-id claim of a plan item whose step dies with the process: the next process finishes its record and starts no attention", async () => {
-  if (!needsClaim) return;
   const a = lead();
   await a.plan(["Own step"]);
   const { ref, task } = await pageAssigned(a, "Hinted plan item stranded");
@@ -699,7 +670,6 @@ test("a hinted bare-id claim of a plan item whose step dies with the process: th
 });
 
 test("a saved hinted claim held by this actor's other session is finished, not retried", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted held elsewhere");
   await strandedBareClaim(a, ref, true);
@@ -735,14 +705,12 @@ async function hangingStepReads(title: string, hook: boolean) {
 }
 
 test("a saved hinted claim whose step is still running is left to it: the keep runs once", async () => {
-  if (!needsClaim) return;
   const alone = await hangingStepReads("Hinted live step alone", false);
   expect(alone).toBeGreaterThan(0);
   expect(await hangingStepReads("Hinted live step hooked", true)).toBe(alone);
 });
 
 test("a saved hinted claim whose keep always fails is dropped after a few tries", async () => {
-  if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted keep fails");
   await strandedBareClaim(a, ref, true);
@@ -756,7 +724,6 @@ test("a saved hinted claim whose keep always fails is dropped after a few tries"
 });
 
 test("the end-of-session marks' read of an automatic parent page-assigned to another owner records no hint the lead never sees", async () => {
-  if (!needsClaim) return;
   const a = lead(); const parent = await a.plan(["Open alpha"]);
   await a.core.session.shutdown(a.ctx);
   await kata(["claim", parent, "--as", "someone-else", "--force", "--json"]);

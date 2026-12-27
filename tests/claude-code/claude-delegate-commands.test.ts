@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
 import { KEYS } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, MESSAGE, notifyHas } from "../support/kata-fixture";
+import { assignmentOf, EVIDENCE, MESSAGE } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
 import { kataMcp } from "../support/mcp-fixture";
 import { PLUGIN_SETS } from "../../plugins/claude-code/core/wording";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { testKataMeets } from "../support/kata-version";
 import { delegatesKata, tagged } from "./claude-delegates-host";
 
 // A subagent's own Kata calls on the Claude mod, against a real Kata: the teammate on its commands and MCP writes, and the folder it runs in.
@@ -180,7 +179,7 @@ test("an agent the lead does not track still gets a teammate of its own on its k
 	expect(made.teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
-test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and the lead's calls are untouched; its claim and close and other writes carry it on Kata 0.27 or later", async () => {
+test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and the lead's calls are untouched; so do its claim and close and other writes", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-mcp");
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
@@ -208,22 +207,15 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, broadcast: true, message: "all" })).teammate).toBe(teammate);
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, to: "boss", clear: true })).teammate).toBeUndefined();
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, message: "nobody" })).teammate).toBeUndefined();
-	// Kata 0.24.0 has no notify tool; the hook above still tags the call, and the round trip runs where Kata has the tool.
-	// The CLI's `--if-from` marks the releases after 0.24.0, so a 0.25 Kata whose notify tool failed to load fails here.
-	expect(await mcp.has("notify")).toBe(await notifyHas(fixture, "--if-from"));
-	if (await mcp.has("notify")) {
-		const sent = await mcp.call("notify", { ref, to: "boss", message: "from mcp", teammate: notified.teammate });
-		expect(sent.isError, JSON.stringify(sent)).toBeFalsy();
-	} else {
-		await expect(mcp.call("notify", { ref, to: "boss", message: "from mcp" })).rejects.toThrow("unknown tool");
-	}
+	const sent = await mcp.call("notify", { ref, to: "boss", message: "from mcp", teammate: notified.teammate });
+	expect(sent.isError, JSON.stringify(sent)).toBeFalsy();
 
 	const again = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", { ...comment, teammate });
 	expect(again.teammate).toBe(teammate);
-	// From Kata 0.27 every issue write is the delegate's; before it the call is left as written.
+	// Every issue write is the delegate's.
 	for (const [tool, input] of [["mcp__kata__kata_claim", { ref }], ["mcp__kata__kata_close", { ref, reason: "done", message: "m", evidence: [] }], ["mcp__kata__kata_set_label", { ref, label: "bug", present: true }], ["mcp__kata__kata_reopen", { ref, teammate: "somebody-else" }]] as const) {
 		const out = await h.agentCall("agent-mcp", tool, input);
-		expect(out.teammate, tool).toBe(testKataMeets("0.27.0") ? teammate : "teammate" in input ? input.teammate : undefined);
+		expect(out.teammate, tool).toBe(teammate);
 	}
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_show", { ref })).teammate).toBeUndefined();
 	expect((await h.agentCall("agent-mcp", "mcp__other__x_kata_create", { name: "widget" })).teammate).toBeUndefined();
@@ -268,7 +260,7 @@ test("under auto mode a subagent's Kata MCP create is refused with the exact cal
 	const { teammate } = assignmentOf(tagged(spawned.prompt));
 	const create = { title: "Auto found", idempotency_key: `mcp-auto-${Date.now()}` };
 	const refused = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", create, () => { throw new Error("the engine ran a changed call"); });
-	expect(refused.deny).toContain("create, comment, notify and, on Kata 0.27.0 and later, claim, close");
+	expect(refused.deny).toContain("create, comment, notify, claim, close");
 	const exact = JSON.parse(refused.deny.split("exactly like this: ")[1]);
 	expect(exact).toEqual({ ...create, teammate });
 	const repeat = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", exact);

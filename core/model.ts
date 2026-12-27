@@ -82,7 +82,7 @@ export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
 	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; author?: string; owner?: string; assignment_expires_on?: string | null; blocked_by?: { uid?: string; qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
-	// Kata 0.27 names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
+	// Kata names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
 	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };
 // The issue that replaced a ticket closed as a duplicate or as superseded, when Kata names it; any other close, or none named, has no successor.
@@ -147,7 +147,7 @@ export const handedBackOf = (issue: Pick<KataIssue, "labels" | "metadata">): str
 	const marked = issue.metadata?.[META.handedBack];
 	return typeof marked === "string" && marked ? marked : handedBackBy(issue.metadata?.[META.attentionMsg]);
 };
-// The revision a write's output shows: a label write bumps it on Kata after 0.24, and a guarded write that follows needs it.
+// The revision a write's output shows: a label write bumps it, and a guarded write that follows needs it.
 export const revisionOf = (out: string, fallback: number): number => {
 	try { const revision = JSON.parse(out)?.issue?.revision; if (typeof revision === "number") return revision; } catch { /* an output without the issue */ }
 	return fallback;
@@ -434,7 +434,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
-// The evidence types Kata v0.27.0 accepts with each reason the plugin holds a close for (close_validation.go `onlyAllow`), and the type a `kata close` evidence flag cites.
+// The evidence types Kata accepts with each reason the plugin holds a close for (close_validation.go `onlyAllow`), and the type a `kata close` evidence flag cites.
 export const CLOSE_EVIDENCE: Record<string, ReadonlySet<string>> = {
 	"done": new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
 	"audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"]),

@@ -165,10 +165,7 @@ test("a contract hook at either scope wins over an attention-only one, a user at
 	expect(await readAgentHook(statusOf("claude", { user: ATTENDS, entries: [{ kind: "contract" }] }), "claude")).toEqual({ kind: "hook", scope: "project" });
 });
 
-// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
-const attentionOnly = (await store.run(["agent-hook", "install", "--help"], scratch)).stdout.includes("attention only");
-
-test.skipIf(!attentionOnly)("a real Kata's hook installed without the contract reads as attention only", async () => {
+test("a real Kata's hook installed without the contract reads as attention only", async () => {
 	const claude = area();
 	await claude.kata(["agent-hook", "install", "claude", "--contract=false"]);
 	expect(await readAgentHooks(claude.kata, "claude")).toEqual({ contract: { kind: "attention", scope: "user" }, attention: { kind: "hook", scope: "user" }, writes: true });

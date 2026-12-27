@@ -9,17 +9,12 @@ const allTests = (readdirSync(path.join(REPO, "tests"), { recursive: true }) as 
   .filter(file => file.endsWith(".test.ts") && !/(^|\/)(support|fixtures)\//.test(file)).sort().map(file => "./tests/" + file);
 const timings = parseTimings(readFileSync(path.join(REPO, "tests/timings.json"), "utf8"), allTests);
 
-test("every test file lands in exactly one slice of each Kata release's matrix", () => {
+test("every test file lands in exactly one slice of CI's matrix", () => {
   const workflow = readFileSync(path.join(REPO, ".github/workflows/compatibility.yml"), "utf8");
-  const matrix = new Map<string, string[]>();
-  for (const [, kata, shard] of workflow.matchAll(/\{kata: "([^"]+)", shard: "([^"]+)"\}/g)) matrix.set(kata!, [...matrix.get(kata!) ?? [], shard!]);
-  // The minimum and the newest Kata.
-  expect(matrix.size).toBe(2);
-  for (const shards of matrix.values()) {
-    expect(shards).toEqual(shards.map((_, i) => `${i + 1}/${shards.length}`));
-    const dealt = shards.flatMap((_, i) => dealSlice(allTests, timings, i + 1, shards.length));
-    expect(dealt.sort()).toEqual([...allTests].sort());
-  }
+  const shards = JSON.parse(/^ +shard: (\[.*\])$/m.exec(workflow)![1]!) as string[];
+  expect(shards).toEqual(shards.map((_, i) => `${i + 1}/${shards.length}`));
+  const dealt = shards.flatMap((_, i) => dealSlice(allTests, timings, i + 1, shards.length));
+  expect(dealt.sort()).toEqual([...allTests].sort());
 });
 
 test("slices are dealt by recorded seconds, a file without a time counting as the median", () => {

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { testKataMeets } from "../support/kata-version";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -527,9 +526,7 @@ test("backtick substitutions remain visible to command rewriting", () => {
 });
 
 test("typed Kata command options are understood by the shell parser", () => {
-  // `brief` came with Kata 0.28.0.
-  const paths = Object.keys(REF_AFTER).filter(command => command !== "brief" || testKataMeets("0.28.0"));
-  for (const command of paths) {
+  for (const command of Object.keys(REF_AFTER)) {
     const result = spawnSync([process.env.KATA_TEST_EXECUTABLE!, ...command.split(" "), "--help"]);
     expect(result.exitCode, command).toBe(0);
     for (const line of result.stdout.toString().split("\n")) {

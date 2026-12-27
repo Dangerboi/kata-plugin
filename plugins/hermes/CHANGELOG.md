@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install hermes` if you use Kata's hook; an older Kata is refused with the upgrade message.
+  - kata-hermes 0.8.0 is the last version for an older Kata. To stay on it, install its commit: `hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable --ref 645db640abcf1ba1430dbfdbcd613195446905ce`, with `--force` over an installed version.
+
+#### Delegates
+
+- A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
+
 ## [0.8.0] - 2026-12-27
 
 ### Added

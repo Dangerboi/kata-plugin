@@ -28,7 +28,7 @@ export type PlanParams = {
 // `list`, `items`, `task`: the first plan task titles a parent that gets no message.
 export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace" | "items" | "task"> & { list?: { phase: string; items?: string[] }[]; delegated?: boolean; claimed?: boolean; replayed?: boolean; /** Runs once an explicit parent is checked, before the plan takes it. */ beforeBind?: () => Promise<void> };
 export type PlanFolder = { folder: string; project: string };
-// The fields after `uid` come with Kata 0.28.0.
+// A daemon older than 0.28.0 sends none of the fields after `uid`.
 export type Candidate = { short_id: string; qualified_id: string; title: string; uid: string; exact_title?: boolean; status?: "open" | "closed"; labels?: KataIssue["labels"]; metadata?: Record<string, unknown> };
 // Picks, of the issues Kata found alike, those the lead is to hear of.
 export type LookalikeFilter = (candidates: Candidate[]) => Promise<Lookalike[]>;

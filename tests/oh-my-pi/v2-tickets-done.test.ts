@@ -4,7 +4,6 @@ import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { revisionConflict } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
 import { metaWrite, touches } from "./omp-host";
-import { testKataMeets } from "../support/kata-version";
 import { v2Tickets, notified, resultText, stays } from "./v2-tickets-host";
 
 // The completed mark of a ticket, a plan-parent ticket among them, a delegate's close-first rule, and tickets a delegate holds or closed.
@@ -181,7 +180,7 @@ test("done on either item of a ticket another name took is refused with what to 
   const refused = await app.call({ op: "done", task: second });
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toMatch(/[Ll]eave the item open/);
-  if (testKataMeets("0.27.0")) expect(resultText(refused)).toContain(`kata claim v2test#${a}`);
+  expect(resultText(refused)).toContain(`kata claim v2test#${a}`);
 });
 
 test("a delegate's done on a ticket it was not assigned tells the delegate to leave the close to the lead, and tells the lead the ticket is still open", async () => {
@@ -487,25 +486,17 @@ test("a start on a ticket closed as a duplicate or superseded names the replacem
     return { line: line!, ref: `v2test#${a}` };
   };
   const dup = await refused(["--duplicate-of", target, "--message", "Same work as the replacement ticket."], "duplicate");
-  const successor = testKataMeets("0.27.0");
-  if (successor) {
-    expect(dup.line).toContain(`already closed as duplicate of ${target}`);
-    expect(dup.line).toContain(`Name ${target} as the ticket instead`);
-    expect(dup.line).not.toContain("Reopen it yourself");
-  } else {
-    expect(dup.line).toContain("Reopen it yourself if the work continues");
-    expect(dup.line).not.toContain("Name ");
-  }
+  expect(dup.line).toContain(`already closed as duplicate of ${target}`);
+  expect(dup.line).toContain(`Name ${target} as the ticket instead`);
+  expect(dup.line).not.toContain("Reopen it yourself");
   const sup = await refused(["--superseded-by", target, "--message", "The replacement ticket covers it now."], "superseded");
-  if (successor) expect(sup.line).toContain(`already closed as superseded by ${target}`);
-  else expect(sup.line).toContain("Reopen it yourself if the work continues");
+  expect(sup.line).toContain(`already closed as superseded by ${target}`);
   const wont = await refused(["--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here."], "wontfix");
   expect(wont.line).toContain("Reopen it yourself if the work continues");
   expect(wont.line).not.toContain("Name ");
 });
 
 test("a start on a ticket closed as a duplicate of a ticket that is closed too keeps the reopen advice", async () => {
-  if (!testKataMeets("0.27.0")) return;
   const target = `v2test#${await issue("Replacement")}`;
   const app = await begin();
   const a = await issue("Ticket duplicate closed");

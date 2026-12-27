@@ -83,7 +83,7 @@ export function createSessionView(e: SessionViewEngine) {
 		if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound") return undefined;
 		const asked = await askKata(NO_JOB, cwd);
 		if (asked.kind !== "down" && asked.kind !== "other") return undefined;
-		const problem = startupProblemOfError(asked.error, kata.release(), kata.minimum);
+		const problem = startupProblemOfError(asked.error, kata.release());
 		if (!problem && asked.kind === "other") debug(asked.error);
 		return problem;
 	}
@@ -110,7 +110,7 @@ export function createSessionView(e: SessionViewEngine) {
 		const release = kata.release();
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
 		const target = parent ? undefined : e.candidate(ctx.cwd);
-		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
 			...opts.todoBackend !== undefined ? { todoBackend: opts.todoBackend } : {},
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : target!.unchosen ? undefined : target!.project ?? await e.workspaceProject(ctx.cwd), ...target?.unchosen ? { chosenLater: true as const } : {},
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), ...(e.teammateImplicit() ? { teammateDefault: true as const } : {}), inbox, refs: candidateRefs(), counts: read?.counts,

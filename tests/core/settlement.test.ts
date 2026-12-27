@@ -3,7 +3,6 @@ import { KataError, NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
 import { MAX_FAILURES, type CloseRequest, type TaskClose } from "../../core/settlement";
 import { EVIDENCE, MESSAGE as message, retryNote, unique } from "../support/kata-fixture";
-import { testKataMeets } from "../support/kata-version";
 import { sessionParentKeys } from "../../core/model";
 import { settlementStore } from "./settlement-fixture";
 const PARENT = sessionParentKeys("omp");
@@ -285,7 +284,7 @@ test("a ticket close given up on stays owed until its done comment is posted", a
 });
 
 // `content_revision` is what tells an edit of the text from a metadata write.
-test.skipIf(!testKataMeets("0.28.0"))("a delayed task or ticket close whose issue text changed is dropped, and said once", async () => {
+test("a delayed task or ticket close whose issue text changed is dropped, and said once", async () => {
   const child = await create("Edited task"), ticket = await create("Edited ticket");
   const contentOf = async (ref: string) => (await show(ref)).issue.content_revision;
   const s = build();

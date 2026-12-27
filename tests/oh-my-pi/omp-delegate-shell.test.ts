@@ -4,8 +4,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { realKata } from "../support/kata-fixture";
 import { ompHost } from "./omp-host";
-import { testKataMeets } from "../support/kata-version";
-
 const { cwd, run, env, binary, issue, show } = realKata({ prefix: "omp-delegate-shell", author: "actor-a", project: "ompshell" });
 
 async function rewrite(command: string, agentId: string, sid: string) {
@@ -49,7 +47,7 @@ test("a delegate's Kata call that names no ref is pinned to the daemon's actor w
   expect(await pinned({ actor: "actor-a", source: "env" })).toContain("KATA_AUTHOR='actor-a'");
 });
 
-// A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form; the lead's calls are left alone, and a delegate's claim, close and other issue writes carry it on Kata 0.27 or later.
+// A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form, and so do its claim, close and other issue writes; the lead's calls are left alone.
 async function mcpCalls(sid: string, tools?: any[]) {
   const app = ompHost({ run: args => run(args), cwd, sid, ...tools && { tools } });
   await app.event("session_start");
@@ -71,19 +69,13 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect((await direct("mcp__kata_notify", notify)).input).toEqual({ ...notify, teammate });
   expect((await direct("mcp__kata_notify", { ref: "ab12", broadcast: true, message: "m", teammates: true })).input).toEqual({ ref: "ab12", broadcast: true, message: "m", teammates: true, teammate });
   expect(await direct("mcp__kata_notify", { ref: "ab12", to: "boss", clear: true })).toBeUndefined();
-  // From Kata 0.27 every issue write is the delegate's; before it the call is left as written.
-  const since = testKataMeets("0.27.0");
   const close = { ref: "ab12", reason: "done", message: "m", evidence: [] };
   const claimed = await direct("mcp__kata_claim", { ref: "ab12" });
   const closed = await direct("mcp__kata_close", { ...close, teammate: "somebody-else" });
   const labelled = await direct("mcp__kata_set_label", { ref: "ab12", label: "bug", present: true });
-  if (since) {
-    expect(claimed.input).toEqual({ ref: "ab12", teammate });
-    expect(closed.input).toEqual({ ...close, teammate });
-    expect(labelled.input).toEqual({ ref: "ab12", label: "bug", present: true, teammate });
-  } else {
-    expect([claimed, closed, labelled]).toEqual([undefined, undefined, undefined]);
-  }
+  expect(claimed.input).toEqual({ ref: "ab12", teammate });
+  expect(closed.input).toEqual({ ...close, teammate });
+  expect(labelled.input).toEqual({ ref: "ab12", label: "bug", present: true, teammate });
   expect(await direct("mcp__kata_show", { ref: "ab12" })).toBeUndefined();
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
 });
@@ -119,9 +111,8 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   expect(await bash("mcp__kata_notify ab12 --to boss --message hi --teammate somebody-else")).toBe(`mcp__kata_notify --teammate '${teammate}' ab12 --to boss --message hi `);
   expect(await bash("mcp__kata_comment @body.json")).toBe(`mcp__kata_comment --teammate '${teammate}' @body.json`);
   expect(await bash("mcp__kata_create @c.json --teammate somebody-else")).toBe(`mcp__kata_create --teammate '${teammate}' @c.json `);
-  const since = testKataMeets("0.27.0");
-  expect(await bash("mcp__kata_claim ab12")).toBe(since ? `mcp__kata_claim --teammate '${teammate}' ab12` : "mcp__kata_claim ab12");
-  expect(await bash("mcp__kata_close ab12 --reason done")).toBe(since ? `mcp__kata_close --teammate '${teammate}' ab12 --reason done` : "mcp__kata_close ab12 --reason done");
+  expect(await bash("mcp__kata_claim ab12")).toBe(`mcp__kata_claim --teammate '${teammate}' ab12`);
+  expect(await bash("mcp__kata_close ab12 --reason done")).toBe(`mcp__kata_close --teammate '${teammate}' ab12 --reason done`);
   for (const command of ["mcp__kata_show ab12", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "nohup mcp__kata_comment ab12 --body hi"]) expect(await bash(command)).toBe(command);
   // omp runs the builtin behind assignments, `!`, `time`, `command` and reserved words, so each gets the pin.
   const pinned = (rest: string) => `mcp__kata_comment --teammate '${teammate}' ${rest}`;
@@ -133,7 +124,6 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
 });
 
 test("a delegate's bash-form close gets --teammate only when omp lists the tool with a teammate property; unlisted or listed without one, it stays as written", async () => {
-  const since = testKataMeets("0.27.0");
   const listed = (properties: string[]) => ({ type: "object", required: ["ref"], properties: Object.fromEntries(properties.map(key => [key, {}])) });
   const bashWith = async (sid: string, tools?: any[]) => {
     const app = ompHost({ run: args => run(args), cwd, sid, ...tools && { tools } });
@@ -145,8 +135,7 @@ test("a delegate's bash-form close gets --teammate only when omp lists the tool 
   expect(await (await bashWith("omp-mcp-listed-0", [{ name: "mcp__kata_close", parameters: listed(["ref", "reason"]) }]))(close)).toBe(close);
   expect(await (await bashWith("omp-mcp-listed-1"))(close)).toBe(close);
   const carried = await (await bashWith("omp-mcp-listed-2", [{ name: "mcp__kata_close", parameters: listed(["ref", "reason", "teammate"]) }]))(close);
-  if (since) expect(carried).toMatch(/^mcp__kata_close --teammate '[^']+' ab12 --reason done$/);
-  else expect(carried).toBe(close);
+  expect(carried).toMatch(/^mcp__kata_close --teammate '[^']+' ab12 --reason done$/);
 });
 
 test("a delegate's MCP pin is local: it still applies when every Kata call fails", async () => {

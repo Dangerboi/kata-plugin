@@ -71,7 +71,7 @@ interface Settlement {
 	pendTaskClose(task: Task, to: Status, change: Change, cwd: string, parent?: string): string;
 	cancelTaskClose(ref: string): void;
 	hasTaskClose(ref: string): boolean;
-	// A pending close of `ref` our own writes moved by at most `bumps` revisions (a link write bumps both ends on Kata after 0.24)
+	// A pending close of `ref` our own writes moved by at most `bumps` revisions (a link write bumps both ends)
 	// is guarded by `revision` from now on. A larger move is someone else's change, and the drain still drops the close.
 	rebaseTaskClose(ref: string, revision: number, bumps: number): void;
 	cancelRemoval(ref: string): void;

@@ -4,6 +4,17 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Changed
+
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin; an older Kata is refused with the upgrade message.
+  - kata-cc 3.14.0 is the last version for an older Kata. The marketplace installs only the newest release, so to stay on 3.14.0 do not run `claude plugin update`, or load a checkout of the tag `claude-code-v3.14.0` with `claude --plugin-dir`.
+
+#### Delegates
+
+- A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
+
 ## [3.14.0] - 2026-12-27
 
 ### Added

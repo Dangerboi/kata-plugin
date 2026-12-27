@@ -3,7 +3,7 @@ import { escapeRegExp } from "./refs";
 
 // The words a delegate's lifecycle reads and writes: what a lead puts in a spawn's text, what a hand back leaves on the issue, the assignment line.
 
-// The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
+// The `work.attention` values Kata accepts on a write; an older Kata stored any string.
 export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
 
 // What a delegate is told about an issue whose report lists work that remains: it is the lead's to close once that work is done. Instruction only; the plugin never reopens a closed issue.

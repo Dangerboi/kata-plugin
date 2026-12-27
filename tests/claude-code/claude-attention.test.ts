@@ -75,10 +75,7 @@ test("contract on with Kata's attention hook at user scope: the plugin writes no
 	expect(attentionCalls(h).some(argv => argv.includes(ref))).toBe(false);
 });
 
-// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
-const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hook", "install", "--help"]).stdout).includes("attention only");
-
-test.skipIf(!attentionOnly)("contract on with Kata's attention hook (--contract=false): the plugin writes attention for a ticket the lead claims, and none for KATA_REF", async () => {
+test("contract on with Kata's attention hook (--contract=false): the plugin writes attention for a ticket the lead claims, and none for KATA_REF", async () => {
 	const ref = await explicitRef("Split attention lead");
 	const home = userHome("attention-home-split").HOME;
 	await kata(["agent-hook", "install", "claude", "--contract=false", "--executable", binary, "--json"], undefined, userHome("attention-home-split"));

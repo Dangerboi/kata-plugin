@@ -1,7 +1,7 @@
 // Generated from core/shell.ts; edit there.
 import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
-import { asksTtl, mcpTakesTeammate, mcpVerb, schemaDeclaresTeammate, SINCE_VERBS, type McpVerb } from "./mcp";
+import { asksTtl, EXTENDED_VERBS, MCP_WRITES, mcpVerb, schemaDeclaresTeammate, type McpVerb } from "./mcp";
 import { isRefValue, projectOf, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, isReserved, loneCommand, oneOf, provenSegments, quote, type ShellWord } from "./shell-lex";
 
@@ -413,13 +413,13 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		return found;
 	}
 
-	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify`, and on the other issue writes when `version` (the Kata release) takes it there and `schema` (the listed input schema of the same tool; undefined when the host lists none) declares `teammate` (the builtin takes the field as a flag); the reads carry none.
-	function mcpDelegate(command: string, teammate: string, version?: string, schema?: (tool: string) => unknown): string {
+	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify`, and on the other issue writes when `schema` (the listed input schema of the same tool; undefined when the host lists none) declares `teammate` (the builtin takes the field as a flag); the reads carry none.
+	function mcpDelegate(command: string, teammate: string, schema?: (tool: string) => unknown): string {
 		const edits: Edit[] = [];
 		for (const { words, context } of provenSegments(command)) {
 			const word = words[context.index], verb = builtinVerb(words, context.index);
-			if (!mcpTakesTeammate(verb, version)) continue;
-			if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value))) continue;
+			if (!verb || !MCP_WRITES.includes(verb)) continue;
+			if (EXTENDED_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value))) continue;
 			const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
 			edits.push(...pin.edits);
 			if (pin.flag) edits.push({ start: word.end, end: word.end, value: pin.flag });

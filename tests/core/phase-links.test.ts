@@ -114,7 +114,7 @@ test("rm of a phase's only task links the next phase to the one before it", asyn
   expect(await blockers("Rm c")).toEqual(expect.arrayContaining(await refs("Rm a")));
 });
 
-// Kata after 0.24 bumps both ends of a link write. On a Kata that does not, the harness bumps the target of each link the core writes, as that Kata does;
+// Kata bumps both ends of a link write. On a Kata that does not, the harness bumps the target of each link the core writes, as that Kata does;
 // either way every close is throttled until `lift`, and a close pended before the core's own link write still lands once the throttle clears.
 let bumpsLinks: Promise<boolean> | undefined;
 const kataBumpsLinks = () => bumpsLinks ??= (async () => {

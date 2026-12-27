@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../core/limits";
-import { testKataMeets } from "../support/kata-version";
 import { delegatesFixture } from "./delegates-fixture";
 
 const { lead, ticketRef, kata, show, fault, heldByAnotherDelegate } = delegatesFixture();
@@ -170,8 +169,7 @@ for (const form of ["a ticket item of the plan", "another ticket under KATA_REF"
   } finally { if (fixed) delete process.env.KATA_REF; }
 });
 
-// Kata before 0.27.0 gives no hint to claim a ticket.
-test.if(testKataMeets("0.27.0"))("`meta set work.attention ok` on a ticket the lead was told to claim starts its attention with Kata up", async () => {
+test("`meta set work.attention ok` on a ticket the lead was told to claim starts its attention with Kata up", async () => {
   const a = lead();
   await a.core.session.start(a.ctx);
   await a.plan(["Own step"]);

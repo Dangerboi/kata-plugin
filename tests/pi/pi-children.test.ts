@@ -9,8 +9,6 @@ import { LIMITS } from "../../plugins/pi/core/limits";
 import { launchesPi } from "../../plugins/pi/src/kata";
 import { piFixture } from "./pi-fixture";
 import { OMP_KEYS, PI_KEYS } from "../support/host-keys";
-import { testKataMeets } from "../support/kata-version";
-
 // Child sessions: binding to a plan task or ticket, naming, reports, hand-back, models, throttled closes and automatic parents.
 const { cwd, home, outside, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
 
@@ -621,7 +619,7 @@ test("AgentsView labels: a pi lead carries its plan parent as pi:<id> and its ch
   await eventually(async () => av.labels.filter(l => l.startsWith(`pi:${child.sid} `)), [`pi:${child.sid} kata=pitest#${task.short_id}`]);
 });
 
-test("a pi child's Kata MCP create and comment run under its teammate, also nested in Code Mode, as do its claim, close and other issue writes on Kata 0.27 or later; the lead's calls and reads are untouched", async () => {
+test("a pi child's Kata MCP create and comment run under its teammate, also nested in Code Mode, as do its claim, close and other issue writes; the lead's calls and reads are untouched", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Delegated mcp work"]);
   const lead = { title: "From the lead", idempotency_key: "k0" };
@@ -645,7 +643,7 @@ test("a pi child's Kata MCP create and comment run under its teammate, also nest
   for (const [toolName, fields] of [["mcp__kata__kata_claim", {}], ["mcp__kata__kata_close", { reason: "done", message: "m" }], ["mcp__kata__kata_set_label", { label: "bug", present: true }]] as const) {
     const input: any = { ref, idempotency_key: "k3", ...fields };
     await child.event("tool_call", { toolName, input });
-    expect(input).toEqual({ ref, idempotency_key: "k3", ...fields, ...(testKataMeets("0.27.0") ? { teammate } : {}) });
+    expect(input).toEqual({ ref, idempotency_key: "k3", ...fields, teammate });
   }
   const read: any = { ref };
   await child.event("tool_call", { toolName: "mcp__kata__kata_show", input: read });

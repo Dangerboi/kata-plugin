@@ -8,8 +8,6 @@ export type Issue = {
 	ref: string; title: string; status: string; owner?: string;
 	/** Kata stores JSON values: most are strings, `omp.auto_parent` is a boolean. */
 	metadata: Record<string, unknown>;
-	/** The Kata that wrote these events stamps `attributed_teammate` on a teammate's events (0.27+), and omits the key when there is none. */
-	attributed?: boolean;
 	events: { type: string; payload: any; /** Kata's `created_at`. */ at?: string; actor?: string; attributed_teammate?: string | null }[];
 };
 export type Check = { name: string; ok: boolean; detail?: string };
@@ -34,12 +32,12 @@ export const boundTeammate = (i?: Issue) => {
 	return teammate;
 };
 /**
- * The teammate a closed issue was closed under. Kata 0.27+ stamps a teammate's events with `attributed_teammate` and omits the key
- * without one (`Issue.attributed`): the close event's own. Older Kata, and an open issue: the bound teammate.
+ * The teammate a closed issue was closed under. Kata stamps a teammate's events with `attributed_teammate` and omits the key
+ * without one: the close event's own. An open issue: the bound teammate.
  */
 export const closingTeammate = (i?: Issue) => {
 	const closed = i?.events.find(e => e.type === "issue.closed");
-	return i?.attributed && closed ? closed.attributed_teammate ?? "" : boundTeammate(i);
+	return closed ? closed.attributed_teammate ?? "" : boundTeammate(i);
 };
 export const closeTranscript = (i?: Issue): { agent?: string; session_id?: string } | undefined => closeEvent(i)?.transcript;
 

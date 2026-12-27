@@ -106,7 +106,7 @@ test("Codex delivers its session inbox and rewrites Bash with the derived addres
 case "$1" in
   whoami) printf '%s\\n' '{"kata_api_version":1,"actor":"codex-builder","source":"daemon"}' ;;
   inbox) printf '%s\\n' '{"kata_api_version":1,"requests":[{"ref":"demo#one","title":"Inbox item","from":"codex-builder","message":"Derived inbox request"}]}' ;;
-  version) printf '%s\\n' '{"kata_api_version":1,"version":"0.25.0"}' ;;
+  version) printf '%s\\n' '{"kata_api_version":1,"version":"0.28.0"}' ;;
   status) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   list) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;

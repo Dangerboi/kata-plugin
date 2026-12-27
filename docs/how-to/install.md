@@ -2,33 +2,48 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T11:34:02Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later, 0.25.0 or later for Antigravity and for Hermes session attention, or 0.27.0 or later for OpenCode (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.28.0 or later (see [Compatibility](#compatibility); on an older Kata, see [If you are on an older Kata](#if-you-are-on-an-older-kata)). Oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
-| oh-my-pi | 19.3.0 | 19.8.14 | 0.24.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
-| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.12.0 | 0.24.0 | 0.28.0 | Optional: pi-subagents 0.90.0 and 0.91.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
-| OpenCode | 2.2.7 | 2.6.7 | 0.27.0 | 0.28.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. Kata's OpenCode hook keeps the contract and the lead's inbox out of delegates from 0.27.0; after upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. |
-| Claude Code | 2.1.334 | 2.1.358 | 0.24.0 | 0.28.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
-| Codex | 0.174.0 | 0.180.0 | 0.24.0 | 0.28.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). The tests feed hook payloads captured from Codex 0.174.0, and a fork's from 0.179.0; Codex 0.180.0 was run live. |
-| dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.4.0-0`; dsh checks it, see [dsh](#dsh)) | 0.3.0-rc.5 | 0.24.0 | 0.28.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.4.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
-| Antigravity | 1.5.23 | 1.6.4 | 0.25.0 | 0.28.0 | The hooks need Node 22 or later ([Antigravity](#antigravity)). Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.6.4 was run live. |
-| Hermes Agent | 1.0.2 | 1.0.2 | 0.24.0 | 0.27.0 | Hermes 1.1.1 was run live too, with Kata 0.28.0. Session attention needs Kata 0.25.0, the first whose `hermes` harness writes it. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
+| oh-my-pi | 19.3.0 | 19.8.14 | 0.28.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.12.0 | 0.28.0 | 0.28.0 | Optional: pi-subagents 0.90.0 and 0.91.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
+| OpenCode | 2.2.7 | 2.6.7 | 0.28.0 | 0.28.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. After upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. |
+| Claude Code | 2.1.334 | 2.1.358 | 0.28.0 | 0.28.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| Codex | 0.174.0 | 0.180.0 | 0.28.0 | 0.28.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). The tests feed hook payloads captured from Codex 0.174.0, and a fork's from 0.179.0; Codex 0.180.0 was run live. |
+| dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.4.0-0`; dsh checks it, see [dsh](#dsh)) | 0.3.0-rc.5 | 0.28.0 | 0.28.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.4.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
+| Antigravity | 1.5.23 | 1.6.4 | 0.28.0 | 0.28.0 | The hooks need Node 22 or later ([Antigravity](#antigravity)). The tests feed hook payloads captured from agy 1.5.23; agy 1.6.4 was run live. |
+| Hermes Agent | 1.0.2 | 1.0.2 | 0.28.0 | 0.28.0 | Hermes 1.1.1 was run live too. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
 
 To check another host release, see the smoke tests in [development](../development.md).
+
+### If you are on an older Kata
+
+Upgrade Kata to 0.28.0 or later before you update the plugin. If you cannot upgrade yet, stay on the last plugin version that supports your Kata; later versions refuse it.
+
+| Host | Last version | Its minimum Kata | How to stay on it |
+| --- | --- | --- | --- |
+| oh-my-pi | kata-omp 6.6.0 | 0.24.0 | `omp plugin install @dangerboi/kata-omp@6.6.0`. The marketplace installs from `main`, so uninstall a marketplace install first ([Oh-my-pi](#oh-my-pi)). |
+| pi | kata-pi 4.6.0 | 0.24.0 | `pi install npm:@dangerboi/kata-pi@4.6.0` |
+| OpenCode | kata-opencode 3.5.0 | 0.27.0 | Write the package in `opencode.json` as `@dangerboi/kata-opencode@3.5.0`, or run `opencode plugin add @dangerboi/kata-opencode@3.5.0`. |
+| Claude Code | kata-cc 3.14.0 | 0.24.0 | The marketplace cannot be pinned: it installs the newest release. An installed 3.14.0 stays until you update it, so do not run `claude plugin update`. To run 3.14.0 later, check out the tag `claude-code-v3.14.0` and start each session with `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`. |
+| Codex | kata-codex 0.10.0 | 0.24.0 | Add the marketplace at the release tag: `codex plugin marketplace add Dangerboi/kata-plugin --ref codex-v0.10.0`, then `codex plugin add kata-codex@kata-plugin`. If you have the marketplace already, run `codex plugin marketplace remove kata-plugin` first. |
+| dsh | kata-dsh 0.9.0 | 0.24.0 | `dsh plugin --profile <profile> add @dangerboi/kata-dsh@0.9.0` |
+| Antigravity | kata-antigravity 0.10.0 | 0.25.0 | Check out the tag `antigravity-v0.10.0` and run `agy plugin install /path/to/kata-plugin/plugins/antigravity` from it. |
+| Hermes Agent | kata-hermes 0.8.0 | 0.24.0 | Hermes pins to a full commit hash, not a tag. The commit of `hermes-v0.8.0`: `hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable --ref 645db640abcf1ba1430dbfdbcd613195446905ce`. Add `--force` to replace an installed version. |
 
 ## Runtime compatibility
 
 Every plugin checks `kata version --json` before using the CLI. It must report JSON schema 1 (`kata_api_version: 1`) and a release, or a build from a tag (check out the release tag, then `make install`), at or above the minimum Kata; `dev` builds and bare commit hashes are refused. A refused Kata makes plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback. Claude Code, pi and omp show one notice when the first session starts, naming the problem (Kata cannot be started, is below the minimum or does not prove its release, or is unreachable) and its fix: a toast in Claude Code, a warning in pi and omp. dsh writes one `[kata]` line on stderr at start. Hermes gives the notice to the lead's first prompt. The OpenCode TUI shows a dialog at each start with the same fix (and offers to install a missing hook); headless `opencode run` and Antigravity show no notice, and `/kata status` (OpenCode) shows the fix. Codex shows the notice in the SessionStart `systemMessage`, at each SessionStart (startup, resume or clear) while the problem lasts, and names the status script command to run ([Codex reference](../reference/codex.md#warnings)). Claude Code also names a missing Kata hook when the `contract` option is off. `/kata status` shows the same fix next to the failing row. Background contract injection and plugin-managed attention hooks skip a refused Kata quietly. Install a release with Homebrew, a release archive, `kata update`, `go install go.kenn.io/kata/cmd/kata@latest`, or, from a clone, check out a release tag (clean) and run `make install`, then retry.
 
-Kata 0.27.0 counts a build past a tag, or a `-dirty` one, as a development build. The plugin accepts it, but its daemon refuses to upgrade an existing database unless `KATA_ALLOW_DEV_MIGRATION=1` is in the environment of the `kata` command that starts the daemon (or the daemon runs with `--allow-dev-migration`). For a daemon the plugin starts, that is the host's environment. Build from a clean checkout of the tag to avoid it.
+Kata counts a build past a tag, or a `-dirty` one, as a development build. The plugin accepts it, but its daemon refuses to upgrade an existing database unless `KATA_ALLOW_DEV_MIGRATION=1` is in the environment of the `kata` command that starts the daemon (or the daemon runs with `--allow-dev-migration`). For a daemon the plugin starts, that is the host's environment. Build from a clean checkout of the tag to avoid it.
 
 ## Oh-my-pi
 
@@ -88,7 +103,7 @@ To check another omp release, run `bun run smoke:omp` from a checkout (see [deve
 
 ## Pi
 
-Needs the pi version in [Compatibility](#compatibility). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Without it, `KATA_PI_ATTENTION=on` has the plugin write session attention. With Kata 0.26.0 or later, `kata agent-hook install pi --contract=false` adds Kata's attention only and leaves the contract and the inbox to the plugin. Check the install with `/kata status`.
+Needs the pi version in [Compatibility](#compatibility). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Without it, `KATA_PI_ATTENTION=on` has the plugin write session attention. `kata agent-hook install pi --contract=false` adds Kata's attention only and leaves the contract and the inbox to the plugin. Check the install with `/kata status`.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
@@ -138,7 +153,7 @@ Kata's hook is required unless the `contract` option is on: with it off (the def
 kata agent-hook install opencode
 ```
 
-Check it with `/kata status` (in the TUI, `/kata:status` opens it in a dialog). Each time the TUI starts it checks once, on the server, that Kata can serve the folder: if Kata cannot be started, is unreachable or is below the minimum, one dialog names the fix; if Kata's contract hook is missing (or writes attention only) and no Kata adapter is loaded, the dialog offers to run `kata agent-hook install opencode`. A "Not now" is remembered, so the same missing hook is not offered again until the hook state changes; the other dialogs show at every start until fixed. A headless `opencode run` has no TUI and shows nothing, so `/kata status` stays the check there. OpenCode needs Kata 0.27.0 or later: after upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. Install it without `--contract=false` unless the plugin's `contract` option is on: that option (Kata 0.26.0 or later) installs attention only, which with the plugin's option off leaves OpenCode with no contract and no inbox, and `/kata status` then shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install opencode`. With the `contract` option on, the plugin supplies the contract, the lead's inbox and the start of attention wherever no loaded Kata adapter does. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
+Check it with `/kata status` (in the TUI, `/kata:status` opens it in a dialog). Each time the TUI starts it checks once, on the server, that Kata can serve the folder: if Kata cannot be started, is unreachable or is below the minimum, one dialog names the fix; if Kata's contract hook is missing (or writes attention only) and no Kata adapter is loaded, the dialog offers to run `kata agent-hook install opencode`. A "Not now" is remembered, so the same missing hook is not offered again until the hook state changes; the other dialogs show at every start until fixed. A headless `opencode run` has no TUI and shows nothing, so `/kata status` stays the check there. After upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. Install it without `--contract=false` unless the plugin's `contract` option is on: that option installs attention only, which with the plugin's option off leaves OpenCode with no contract and no inbox, and `/kata status` then shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install opencode`. With the `contract` option on, the plugin supplies the contract, the lead's inbox and the start of attention wherever no loaded Kata adapter does. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
@@ -186,7 +201,7 @@ To run a checkout, or for one run without installing: `claude --plugin-dir /path
 
 Run `kata agent setup claude` for Kata's contract and attention; it is required unless the plugin's `contract` option is on. The option replaces the contract; the inbox is always the plugin's. With it on, the plugin writes session attention for the refs Kata's attention hooks do not cover (all of them without the hooks). Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
-With the `contract` option on and Kata 0.26.0 or later, you can install Kata's attention hooks without its contract: `kata agent-hook install claude --contract=false`. Kata then writes session attention for `KATA_REF`, the plugin supplies the contract and writes attention for every other ticket it starts it on, and `kata agent setup --check claude` reports the Claude Code hooks as ok, with "(contract supplied elsewhere)", as does `kata doctor`. Each ref has one writer: Kata's hook for `KATA_REF`, the plugin for any other ticket (claimed tickets, `/todo ref`, restored parents); with `KATA_REF` set, a claim, `/todo ref` or `work.attention ok` mark starts no attention, as without the hook. With the option off, that hook leaves the session with no contract, and `/kata status` shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude`. `kata agent setup claude` keeps the contract off after that; `kata agent-hook install claude` adds it back.
+With the `contract` option on, you can install Kata's attention hooks without its contract: `kata agent-hook install claude --contract=false`. Kata then writes session attention for `KATA_REF`, the plugin supplies the contract and writes attention for every other ticket it starts it on, and `kata agent setup --check claude` reports the Claude Code hooks as ok, with "(contract supplied elsewhere)", as does `kata doctor`. Each ref has one writer: Kata's hook for `KATA_REF`, the plugin for any other ticket (claimed tickets, `/todo ref`, restored parents); with `KATA_REF` set, a claim, `/todo ref` or `work.attention ok` mark starts no attention, as without the hook. With the option off, that hook leaves the session with no contract, and `/kata status` shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude`. `kata agent setup claude` keeps the contract off after that; `kata agent-hook install claude` adds it back.
 
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
 
@@ -202,7 +217,7 @@ kata agent-hook install codex
 
 Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`; plugin hooks need no `[features]` entry. Check the install with the status command from the [plugin reference](../reference/codex.md#status).
 
-Install Kata's hook without `--contract=false` unless `KATA_CODEX_CONTRACT` is on: on Kata 0.26.0 or later that option installs attention only, which with the switch off leaves Codex with no contract, and the status script shows `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex`. With `KATA_CODEX_CONTRACT=on` in the environment Codex starts its hooks with, the plugin supplies the contract and `KATA_REF`'s session attention wherever Kata's hook does not ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#codex)).
+Install Kata's hook without `--contract=false` unless `KATA_CODEX_CONTRACT` is on: that option installs attention only, which with the switch off leaves Codex with no contract, and the status script shows `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex`. With `KATA_CODEX_CONTRACT=on` in the environment Codex starts its hooks with, the plugin supplies the contract and `KATA_REF`'s session attention wherever Kata's hook does not ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#codex)).
 
 The model's own `kata` commands need the daemon, and Codex's `workspace-write` sandbox, which has no network access unless you allow it, blocks the daemon's socket (reported on Codex 0.180.0): `kata close` fails with `operation not permitted`, so the model cannot close a step from its shell, though the plan still reaches Kata (hooks run outside the sandbox). Allow network access in that sandbox in `config.toml`:
 
@@ -264,14 +279,14 @@ The model's own `kata` commands need the daemon, and dsh's default `workspace-wr
 
 ## Antigravity
 
-Built for the hook payloads of Antigravity 1.5.23 (for the versions it was run live with, see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later, and Node 22 or later on the `PATH` agy starts its hooks with, since every hook runs as `node ./hook.mjs`. Install the plugin from a checkout and install Kata's contract and attention hook:
+Built for the hook payloads of Antigravity 1.5.23 (for the versions it was run live with, see [Compatibility](#compatibility)). It needs Node 22 or later on the `PATH` agy starts its hooks with, since every hook runs as `node ./hook.mjs`. Install the plugin from a checkout and install Kata's contract and attention hook:
 
 ```sh
 agy plugin install /path/to/kata-plugin/plugins/antigravity
 kata agent-hook install antigravity
 ```
 
-Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). Install it without `--contract=false` unless `KATA_ANTIGRAVITY_CONTRACT` is on: on Kata 0.26.0 or later that option installs attention only, and with the switch off the plugin supplies no contract in its place. With `KATA_ANTIGRAVITY_CONTRACT=on` in the environment agy starts its hooks with, the plugin injects the contract and starts `KATA_REF`'s session attention wherever Kata's hook does not. It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). Install it without `--contract=false` unless `KATA_ANTIGRAVITY_CONTRACT` is on: that option installs attention only, and with the switch off the plugin supplies no contract in its place. With `KATA_ANTIGRAVITY_CONTRACT=on` in the environment agy starts its hooks with, the plugin injects the contract and starts `KATA_REF`'s session attention wherever Kata's hook does not. It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.
 
 ## Hermes
 
