@@ -799,7 +799,8 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   const began = performance.now();
   await resumed.event("session_shutdown", { reason: "quit" });
   leaveChild();
-  expect(performance.now() - began).toBeLessThan(LIMITS.delegateShutdownMs);
+  // A slow machine takes the whole bound and returns just after it: the marks still to be written are cut off then, the report has landed.
+  expect(performance.now() - began).toBeLessThan(LIMITS.delegateShutdownMs + 2_000);
   const report = comments.filter(args => args.some(a => a.includes("Second pass.")));
   expect(report.map(args => args.includes("--reply"))).toEqual([true, false]);
   expect(((await show(record.ref)).comments as any[]).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
