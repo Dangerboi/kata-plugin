@@ -216,7 +216,7 @@ export interface TodoApi {
 	// The list the host last held for this session, as the core mirrors it, and the open tasks of its Kata plan.
 	listed(ctx: HostContext, after?: Promise<unknown>): Promise<{ list: NativePhase[]; plan: string[] } | undefined>;
 	// The hidden message for a native host's stop-time reminder: the Kata refs of the open items it names, from the plan as read from Kata now (a read that fails or runs out restores the plan error and uses the plan as last read).
-	// A task a delegate holds, another session started or Kata already closed is not listed; undefined when no listed item has a ref.
+	// A task a delegate holds, another session started or Kata already closed is not listed, nor is a pending one that waits on an open issue; undefined when no listed item has a ref.
 	remind(ctx: HostContext, todos: { content: string; status: string }[]): Promise<string | undefined>;
 	// What a host needs to draw its own todo reminder with Kata refs, from the plan as last read, without waiting on Kata: the plan parent and each item's ref by content.
 	// Only the main session's current plan has one; an item with no Kata ref (a local plan's) maps to undefined.

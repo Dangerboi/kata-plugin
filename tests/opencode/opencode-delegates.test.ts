@@ -1,7 +1,8 @@
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { assignmentOf, EVIDENCE as evidence, eventually, finishes, MESSAGE as message, until } from "../support/kata-fixture";
+import { assignmentOf, EVIDENCE as evidence, eventually, finishes, MESSAGE as message, shortened, until } from "../support/kata-fixture";
+import { LIMITS } from "../../plugins/opencode/core/limits";
 import { subagentMessage, userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { kataMcp } from "../support/mcp-fixture";
 import { openCodeKata, statusOf, todos, write, test } from "./opencode-fixture";
@@ -1268,4 +1269,105 @@ test("an earlier run whose end is handled after its foreground follow-up returne
 	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
 	await turnEnd(host, id);
 	expect((await commentsOf(ref)).join("\n").match(/The first answer\./g)).toHaveLength(1);
+});
+
+// OpenCode wakes a child for the result of its own background command: a turn that no `subagent` call of the lead started.
+function wakeUp(host: OpenCodeInstance, child: FakeSession) {
+	host.addMessage(child.id, userMessage("The background command finished."));
+	return host.context(child.id);
+}
+const commented = async (ref: string) => (await commentsOf(ref)).join("\n");
+const times = (text: string, part: string) => text.split(part).length - 1;
+
+async function handedBack(ref: string, childID: string) {
+	const { issue } = await show(ref);
+	expect(issue.metadata["opencode.subagent_id"]).toBeUndefined();
+	expect(await labelsOf(ref)).toContain("needs-review");
+	expect(await commented(ref)).not.toContain("undefined");
+	expect(times(await commented(ref), "The build passed."), childID).toBe(1);
+}
+
+for (const event of ["session.execution.succeeded", "session.execution.interrupted"]) test(`a child's own turn after its hand-back, ended by ${event}, takes the item up and hands it back with its report`, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await running(host, id, "Implement parser module in the background.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	const before = await commented(first.ref);
+	// A compaction or a title request is an execution with no context hook: it is no turn of the child.
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	expect(await commented(first.ref)).toBe(before);
+
+	expect(assignmentOf((await wakeUp(host, first.child)).system.join("\n")).ref).toBe(first.ref);
+	expect((await show(first.ref)).issue.metadata["opencode.subagent_id"]).toBe(first.child.id);
+	// Each further model request of the turn belongs to the same run.
+	await host.context(first.child.id);
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The build passed.");
+	await host.emit(event, { sessionID: first.child.id });
+	await turnEnd(host, id);
+	await handedBack(first.ref, first.child.id);
+});
+
+test("a child's own turn that starts while its last turn is being handed back ends in a hand-back of its own", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await running(host, id, "Implement parser module in the background.");
+	holdCalls("notify");
+	const ending = host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	expect(await until(() => notifiesAbout(first.ref).length > 0)).toBe(true);
+	// The context hook waits only this long for the use it queues, so it returns with that use queued behind the held hand-back.
+	await shortened(LIMITS, "delegateBindMs", 50, async () => { await wakeUp(host, first.child); })();
+	releaseCalls();
+	await ending;
+	expect((await show(first.ref)).issue.metadata["opencode.subagent_id"]).toBe(first.child.id);
+	await useTool(host, first.child);
+	host.addAssistantText(first.child.id, "The build passed.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	await handedBack(first.ref, first.child.id);
+});
+
+test("a child's own turn that starts before the plugin handled the last one's end keeps the item until it ends itself", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await running(host, id, "Implement parser module in the background.");
+	// When OpenCode made that end: before the next model request, though the plugin handles it after.
+	const ended = Date.now() - 1;
+	await wakeUp(host, first.child);
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id }, ended);
+	expect((await show(first.ref)).issue.metadata["opencode.subagent_id"]).toBe(first.child.id);
+	expect(await labelsOf(first.ref)).not.toContain("needs-review");
+	host.addAssistantText(first.child.id, "The build passed.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	await handedBack(first.ref, first.child.id);
+	expect(times(await commented(first.ref), "Stopped before closing.")).toBe(1);
+});
+
+test("a child's own turn after a restart of OpenCode takes the item up again and hands it back with its report", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await running(host, id, "Implement parser module in the background.");
+	const restarted = await restart(host);
+	await turnEnd(restarted, id);
+	const child = restarted.sessions.get(first.child.id)!;
+	await wakeUp(restarted, child);
+	expect((await show(first.ref)).issue.metadata["opencode.subagent_id"]).toBe(child.id);
+	await useTool(restarted, child);
+	restarted.addAssistantText(child.id, "The build passed.");
+	await restarted.emit("session.execution.succeeded", { sessionID: child.id });
+	await turnEnd(restarted, id);
+	await handedBack(first.ref, child.id);
+});
+
+test("an untracked child's own turn posts its report on the plan parent", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await spawn(host, id, { prompt: "Summarize the weather forecast for tomorrow.", description: "Weather" }, async () => "Sunny, with a light breeze.");
+	const parent = qref(await parentOf(id));
+	await wakeUp(host, first.child);
+	host.addAssistantText(first.child.id, "The build passed.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	expect(times(await commented(parent), "Report from subagent Weather (after a follow-up):\n\nThe build passed.")).toBe(1);
 });

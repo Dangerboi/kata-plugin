@@ -8549,7 +8549,7 @@ ${text}`;
         await clearSlot(job, ref, cwd, to, slot.from);
     }
   }
-  async function settle(job, which) {
+  async function settle(job, which, ending = false) {
     for (const r of [...unfinished(), ...env.store.left?.().filter((r) => r.run === undefined && !FINAL.has(r.state)) ?? []]) {
       if (!r.exited && !r.owedFlag)
         continue;
@@ -8569,6 +8569,9 @@ ${text}`;
       if (r.earlier && FINAL.has(r.state) && (!which || which === "all" || which === r))
         await postEntries(job, r);
     }
+    const session = env.sessionId();
+    if (ending)
+      ends.set(session, endsOf(session) + 1);
   }
   function dropEntries(r, gone) {
     const left = r.earlier?.filter((entry) => !gone(entry));
@@ -8787,7 +8790,7 @@ ${text}`;
         clearExit(r);
         Object.assign(r, { idled: undefined, report: undefined, reportEnd: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
-        fresh(event, r);
+        fresh(r.error && !event.text.trim() ? { ...event, text: r.text } : event, r);
       save(job, r);
     }
     const told = leavesOpen(event) ? true : refusesOpen(event) ? undefined : r.leaveOpen;
@@ -8818,6 +8821,8 @@ ${text}`;
     });
     return work;
   }
+  const ends = new Map;
+  const endsOf = (lead) => ends.get(lead) ?? 0;
   const resolve = (delegate) => typeof delegate === "string" ? env.store.get(delegate) : delegate;
   function beginRun(r) {
     const run = r.runNo ?? 0;
@@ -8994,7 +8999,10 @@ ${text}`;
       return Promise.resolve();
     const idle = onlyIdled(r);
     endedSince.delete(r);
+    const asked = endsOf(r.leadSessionId);
     const work = env.serial(async (queued) => {
+      if (asked !== endsOf(r.leadSessionId))
+        return;
       const now = typeof delegate === "string" ? env.store.get(delegate) : r;
       if (!now)
         return;
@@ -16982,8 +16990,10 @@ ${task.content}` : task.ref || task.content;
     const parent = state.plan.parent;
     return parent ? loaded.find((c) => qualifiedRef(c, parent) === task.ref) : undefined;
   }
-  function waitsOn(row) {
+  function waitsOn(row, reminding = false) {
     for (const link of row?.blocked_by ?? []) {
+      if (reminding && settlement.hasTaskClose(link.qualified_id))
+        continue;
       const blocker = state.plan.tasks.find((t) => !t.ticket && t.ref === link.qualified_id);
       if (blocker ? OPEN.has(blocker.status) : link.status !== "closed" && !closedSinceLoad.has(link.qualified_id))
         return `waits on ${blocker ? `"${blocker.content}" (${blocker.ref})${waitsOnPr(blocker) ? ", whose PR is not merged" : ""}` : link.qualified_id}`;
@@ -17372,7 +17382,7 @@ ${task.content}` : task.ref || task.content;
   async function sweepOnce(job, closeParents, ending, which) {
     if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent))
       await load(job, state.plan.workspace).catch(debug);
-    await delegates.settle(job, ending ? "all" : which);
+    await delegates.settle(job, ending ? "all" : which, ending);
     if (state.plan.local && currentCtx)
       await replayLocal(job, currentCtx).catch(debug);
     await settlement.drain(job, { parents: closeParents, ending });
@@ -19025,7 +19035,7 @@ ${planText}` : planText;
       return;
     const waited = options.workflow?.waited() ?? new Set;
     const ordered = state.native.order.length ? phasesOf(state.plan.tasks, state.native.order).flatMap((p) => p.tasks) : state.plan.tasks;
-    const open = ordered.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && (!waited.has(t.ref) && !closing(t.ref) && !(t.status === "pending" && waitsOn(rowOf(t))) || !!stalledMark(t)));
+    const open = ordered.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && (!waited.has(t.ref) && !closing(t.ref) && !(t.status === "pending" && waitsOn(rowOf(t), true)) || !!stalledMark(t)));
     if (open.length === 0 || ledger.reminders >= LIMITS.maxReminders || !ledger.progressed)
       return;
     const last = [...messages].reverse().find((m) => m?.role === "assistant");
@@ -19571,7 +19581,7 @@ ${planText}` : planText;
         await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
         const rows = todos.filter((todo) => todo.status === "pending" || todo.status === "in_progress").flatMap((todo) => {
           const task = state.plan.tasks.find((t) => t.content === todo.content && OPEN.has(t.status));
-          return task && !task.asks && leads(task) && !closing(task.ref) && (todo.status === "in_progress" || !waitsOn(rowOf(task))) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
+          return task && !task.asks && leads(task) && !closing(task.ref) && (todo.status === "in_progress" || !waitsOn(rowOf(task), true)) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
         });
         return rows.length ? reminderRefs(rows) : undefined;
       },

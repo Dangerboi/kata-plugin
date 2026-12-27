@@ -483,19 +483,45 @@ test("a stop lists a pending task again once the task it waits on is closed or d
   expect(await stopped(a)).toContain("Waiting behind");
 });
 
-test("a stop leaves out a task blocked by an open issue outside the plan until that issue closes, and keeps one marked someday", async () => {
+test("a stop leaves out a task blocked by an open issue outside the plan until that issue closes, and keeps one marked someday or scheduled ahead", async () => {
   const gate = await ticketRef("Gate outside the plan");
   const a = lead();
   // The first item is started by the init, and a task in progress is listed whatever blocks it: the two under test stay pending.
-  const parent = await a.plan(["Started by the init", "Behind the gate", "Parked for someday"]);
+  const parent = await a.plan(["Started by the init", "Behind the gate", "Parked for someday", "Scheduled ahead"]);
+  await kata(["schedule", await childRef(parent, "Scheduled ahead"), "2099-01-01", "--json"]);
   await kata(["edit", await childRef(parent, "Behind the gate"), "--blocked-by", gate, "--json"]);
   await kata(["meta", "set", await childRef(parent, "Parked for someday"), "someday", "true", "--json-value", "--json"]);
   const held = await stopped(a);
   expect(held).toContain("Parked for someday");
+  expect(held).toContain("Scheduled ahead");
   expect(held).not.toContain("Behind the gate");
   await kata(["close", gate, "--done", "--message", "Opened the gate and checked it from end to end.", "--test", "setup", "--json"]);
   await ran(a, "true");
   expect(await stopped(a)).toContain("Behind the gate");
+});
+
+test("a stop lists the next phase while a finished task's close only waits out the sibling throttle", async () => {
+  const a = lead();
+  await phased(a, ["A", ["Throttled finish"]], ["B", ["After the throttle"]]);
+  fault.throttled = args => args[0] === "close";
+  await call(a, "done", { task: "Throttled finish", message: MESSAGE, evidence: EVIDENCE });
+  await ran(a, "true");
+  const reminder = await stopped(a);
+  expect(reminder).toContain("After the throttle");
+  expect(reminder).not.toContain("Throttled finish");
+  const refs = await a.core.todo.remind(a.ctx, [{ content: "After the throttle", status: "pending" }]);
+  expect(refs).toContain("After the throttle");
+});
+
+test("a stop leaves out a task that waits on one parked on its PR or held by a subagent", async () => {
+  const parked = lead();
+  await phased(parked, ["A", ["Parked on its PR"]], ["B", ["Behind the PR"]]);
+  await ok(parked, "block", { task: "Parked on its PR", reason: "review", evidence: ["pr:https://github.com/acme/widgets/pull/1"] });
+  expect(await stopped(parked)).toBe("");
+  const delegating = lead();
+  await phased(delegating, ["A", ["Build the sigma widget"]], ["B", ["Behind the subagent"]]);
+  await delegating.delegates.apply(delegating.started("sigma", "Build the sigma widget"));
+  expect(await stopped(delegating)).toBe("");
 });
 
 test("the refs added to a host's own reminder leave out a pending item that waits on an open task", async () => {

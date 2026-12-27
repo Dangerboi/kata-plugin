@@ -1797,3 +1797,67 @@ test("an answer the lead recorded from an end file is told once when a notice br
   const told = `${(await a.view()).text}\n${(await a.view()).text}`;
   expect(told.split("Replayed words.")).toHaveLength(2);
 });
+
+test("a use behind the settle of a failed assignment keeps its text, and the retry takes the item", async () => {
+  const text = "Build the lamedh widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  fault.unreachable = () => true;
+  await a.delegates.apply(a.started("lamedh", text));
+  fault.unreachable = undefined;
+  // A call of the lead's ahead in the queue: the exit's settle has not run when the use arrives.
+  const held = holdKata();
+  fault.holding = held.before;
+  const busy = a.view();
+  await held.entered;
+  const ending = a.delegates.apply({ type: "exited", id: "lamedh", outcome: "completed" });
+  const use = a.delegates.retryAssignment("lamedh", { wake: false });
+  held.release();
+  await Promise.all([busy, ending, use]);
+  fault.holding = undefined;
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-lamedh", [DELEGATE.subagent]: "lamedh" });
+});
+
+// A turn's stop settles every record as well, and the lead goes on after it.
+for (const via of ["retryAssignment", "woken"] as const) test(`a run reported by \`${via}\` while a turn's stop settles the earlier exit gets the item back`, async () => {
+  const text = `Build the ${via} widget`, name = `yod-${via}`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  // The exit's own settle meets an outage, so the stop makes it.
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "Words." });
+  fault.failing = undefined;
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const stop = a.core.session.settle(a.ctx);
+  await held.entered;
+  const use = via === "woken" ? a.delegates.woken(name) : a.delegates.retryAssignment(name, { wake: false });
+  held.release();
+  await Promise.all([stop, use]);
+  fault.holding = undefined;
+  // `woken` returns once its own work is done; the stop may still be reading the plan.
+  await a.view();
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: `mate-${name}`, [DELEGATE.subagent]: name });
+});
+
+test("a use that waits behind the lead's end takes nothing up again", async () => {
+  const text = "Build the tet widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("tet", text));
+  await a.delegates.used("tet");
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const ending = a.delegates.exit("tet", { outcome: "completed", report: "Words." });
+  await held.entered;
+  const closing = a.core.session.shutdown(a.ctx);
+  const use = a.delegates.retryAssignment("tet", { wake: false });
+  held.release();
+  await Promise.all([ending, closing, use]);
+  fault.holding = undefined;
+  const { issue } = await show(ref);
+  expect(issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending" });
+  expect(issue.metadata[DELEGATE.subagent]).toBeUndefined();
+});
