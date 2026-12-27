@@ -1131,6 +1131,63 @@ test("a child that shares its process hands its own marker to the children of it
   expect(flow.options.extensionBindings["kata-pi/1"].ref).toBe(delegateRecord(child).ref);
 }));
 
+test("a child pi-subagents hosts in the lead's process with no binding is the lead's child and writes nothing to the lead's marker", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Hosted workflow work", "Remaining lead work"]);
+  await lead.event("tool_call", { toolName: "subagent_workflow", toolCallId: "hosted-0", input: { script: "return 1" } });
+  const exported = process.env.KATA_PI_PARENT!;
+  const child = await host({ sid: `pi-hosted-${unique()}`, header: { parentSession: `/sessions/2026-01-01_${lead.sid}.jsonl` } });
+  await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Complete Hosted workflow work", systemPromptOptions: { sections: {} } });
+  expect(delegateRecord(child).ref).toBeDefined();
+  await child.event("tool_call", { toolName: "bash", input: { command: "true" } });
+  expect(process.env.KATA_PI_PARENT).toBe(exported);
+  expect(process.env.KATA_TEAMMATE).toBeUndefined();
+}));
+
+test("the lead's own later sessions in its process stay main sessions", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Kept main work"]);
+  const marker = process.env.KATA_PI_PARENT!;
+  const parentSession = `/sessions/2026-01-01_${lead.sid}.jsonl`;
+  for (const [reason, header] of [["new", { parentSession }], ["fork", { parentSession }], ["startup", undefined]] as const) {
+    process.env.KATA_PI_PARENT = marker;
+    const next = await host({ sid: `pi-next-${unique()}`, header });
+    await next.event("session_start", { reason });
+    // Only a main session answers /kata; a child is told it is for the main session.
+    await next.commands.get("kata").handler("status", next.ctx);
+    expect(next.notices.at(-1)?.[0]).toContain("workspace");
+    await next.event("session_shutdown", { reason: "quit" });
+  }
+}));
+
+test("a `subagent` call's `tasks` are reserved as the call: two on one item are refused, and its own launches pass", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Listed task one", "Listed task two"]);
+  const twice: any = { tasks: [{ agent: "a", task: "Complete Listed task one" }, { agent: "b", task: "Complete Listed task one" }] };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "t-1", input: twice }))?.block).toBe(true);
+  const two: any = { tasks: [{ agent: "a", task: "Complete Listed task one" }, { agent: "b", task: "Complete Listed task two" }] };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "t-2", input: two }))?.block).toBeUndefined();
+  expect((await lead.event("tool_call", { toolName: "subagent_launch", toolCallId: "t-3", parentToolCallId: "t-2", input: { agent: "a", task: "Complete Listed task one" } }))?.block).toBeUndefined();
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "t-4", input: { agent: "a", task: "Complete Listed task two" } }))?.block).toBe(true);
+  leaveChild();
+}));
+
+test("a resumed lead whose bind Kata refused has its first `subagent_workflow` call refused, and the retry finds the stored parent", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const stored = await lead.init(["Implement refused-bind workflow fixture"]);
+  leaveChild();
+  let failures = 2;
+  const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)), before: (args: string[]) => args[0] === "show" && failures-- > 0 ? internalFailure("transient bind failure") : undefined });
+  await resumed.event("session_start", { reason: "resume" });
+  const first = await resumed.event("tool_call", { toolName: "subagent_workflow", toolCallId: "u-1", input: { script: "return 1" } });
+  expect(first?.block).toBe(true);
+  expect(first.reason).toContain("retry the launch");
+  expect((await resumed.event("tool_call", { toolName: "subagent_workflow", toolCallId: "u-2", input: { script: "return 1" } }))?.block).toBeUndefined();
+  expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBe(stored);
+  leaveChild();
+}));
+
 test("a pi-subagents label that is a plan item's title reserves nothing: the child matches its task alone", async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   await lead.init(["Labelled subagent task", "Other subagent task"]);
@@ -1773,6 +1830,14 @@ async function handingLead(entries?: any[]) {
   return { parent, marker: process.env.KATA_PI_PARENT! };
 }
 const endFiles = (lead: string) => readdirSync(endsFolder(lead)).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(path.join(endsFolder(lead), name), "utf8")));
+
+for (const toolName of ["subagent_wait", "subagent_status"]) test(`a lead takes up the end a child left when its \`${toolName}\` result arrives`, async () => {
+  const { parent, marker } = await handingLead();
+  await childRun(marker, undefined, "Waited words.", { down: true });
+  expect(endFiles(parent.sid)).toHaveLength(1);
+  await parent.event("tool_result", { toolName, toolCallId: "wait-1", input: {}, content: [{ type: "text", text: "done" }] });
+  await eventually(async () => readdirSync(endsFolder(parent.sid)).length, 0);
+});
 
 test("an owed answer keeps its end file though an earlier one in the same words landed", async () => {
   const { parent, marker } = await handingLead();

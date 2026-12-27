@@ -19,6 +19,7 @@
 - Plan tasks and the automatic parent have an owner from the moment they are made, not only once they start, so `kata next --claim` (Kata 0.29.0) and `kata ready --unowned` offer them to nobody else. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
   - A plan task made by an earlier version gets its owner when it starts.
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
+  - If you share a plan under different actors, run `kata claim <ref> --force` before you start a task another actor owns.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
 ### Fixed
@@ -27,6 +28,7 @@
 
 - The stop reminder no longer lists a pending task that waits on an open one, such as one linked with `kata edit --blocked-by`, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
 - A step closed since is no longer made again after an `update_plan` whose hook was cut off before it saved what it had made. This happened on a session's first plan, and on a step a new plan repeats from a finished one.
+- A step whose issue was never created because an `update_plan` hook was cut off now gets one, also when the list has it completed by then. Before, it could be stored as done with no issue and no word of it.
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 - A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, is no longer lost: the lead is sent what it was told again with its next prompt, and a subagent its assignment and inbox with its next start or prompt. Before, they still counted as sent.
 

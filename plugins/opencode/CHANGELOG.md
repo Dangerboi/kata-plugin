@@ -20,6 +20,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - Plan tasks and the automatic parent have an owner from the moment they are made, not only once they start, so `kata next --claim` (Kata 0.29.0) and `kata ready --unowned` offer them to nobody else. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
   - A plan task made by an earlier version gets its owner when it starts.
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
+  - If you share a plan under different actors, run `kata claim <ref> --force` before you start a task another actor owns.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
 ### Fixed
@@ -31,7 +32,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Delegates
 
 - A subagent's report is no longer posted twice: when the subagent takes up work again while the report is being posted, or goes on after a post that failed although Kata had taken it (a timeout, say).
-- A subagent that takes up work again, in a new call or in a turn it starts itself (such as after its own background command ends), no longer disturbs a report or hand-back that is under way. Before, a comment could read `undefined`, and the note and flag on the issue `undefined without closing`.
+- A subagent that takes up work again, in a new call or in a turn it starts itself (such as after its own background command ends), no longer disturbs a report or hand-back that is under way, and one used again by a new call gets its item back afterwards. Before, a comment could read `undefined`, and the note and flag on the issue `undefined without closing`.
 - An earlier answer of a subagent that could not be posted, during a Kata outage or before the plan had a parent, is kept and posted as a comment of its own, ahead of the next report or at a later settle, also when that run commented for itself or the issue has closed. Before, it was lost, or joined to the next report and lost with it.
   - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, a `todowrite` that completes or cancels it is refused. Before, it closed the item under the starting subagent.
