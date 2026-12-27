@@ -1134,9 +1134,11 @@ test("a child that shares its process hands its own marker to the children of it
 test("a child pi-subagents hosts in the lead's process with no binding is the lead's child and writes nothing to the lead's marker", () => keepingEnv(async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   await lead.init(["Hosted workflow work", "Remaining lead work"]);
+  // `--session ./work.jsonl` on a new file: the name holds no session id.
+  lead.ctx.sessionManager.getSessionFile = () => "/sessions/work.jsonl";
   await lead.event("tool_call", { toolName: "subagent_workflow", toolCallId: "hosted-0", input: { script: "return 1" } });
   const exported = process.env.KATA_PI_PARENT!;
-  const child = await host({ sid: `pi-hosted-${unique()}`, header: { parentSession: `/sessions/2026-01-01_${lead.sid}.jsonl` } });
+  const child = await host({ sid: `pi-hosted-${unique()}`, header: { parentSession: "/sessions/work.jsonl" } });
   await child.event("session_start", { reason: "startup" });
   await child.event("before_agent_start", { prompt: "Complete Hosted workflow work", systemPromptOptions: { sections: {} } });
   expect(delegateRecord(child).ref).toBeDefined();
@@ -1147,17 +1149,59 @@ test("a child pi-subagents hosts in the lead's process with no binding is the le
 
 test("the lead's own later sessions in its process stay main sessions", () => keepingEnv(async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const parentSession = `/sessions/2026-01-01_${lead.sid}.jsonl`;
+  lead.ctx.sessionManager.getSessionFile = () => parentSession;
   await lead.init(["Kept main work"]);
   const marker = process.env.KATA_PI_PARENT!;
-  const parentSession = `/sessions/2026-01-01_${lead.sid}.jsonl`;
-  for (const [reason, header] of [["new", { parentSession }], ["fork", { parentSession }], ["startup", undefined]] as const) {
-    process.env.KATA_PI_PARENT = marker;
+  // As an older plugin, or a lead with no session file, writes it.
+  const { sessionFile, ...unnamed } = JSON.parse(marker);
+  expect(sessionFile).toBe(parentSession);
+  for (const [reason, header, inherited] of [["new", { parentSession }, marker], ["fork", { parentSession }, marker], ["startup", undefined, marker], ["startup", { parentSession }, JSON.stringify(unnamed)]] as const) {
+    process.env.KATA_PI_PARENT = inherited;
     const next = await host({ sid: `pi-next-${unique()}`, header });
     await next.event("session_start", { reason });
     // Only a main session answers /kata; a child is told it is for the main session.
     await next.commands.get("kata").handler("status", next.ctx);
     expect(next.notices.at(-1)?.[0]).toContain("workspace");
     await next.event("session_shutdown", { reason: "quit" });
+  }
+}));
+
+test("a child that shares its process stays on the model pi-subagents gave it, hosted or bound", () => keepingEnv(async () => {
+  const zai = { provider: "zai", id: "glm-5.3" }, registry = { find: () => zai }, other = { provider: "openai-codex", id: "gpt-6" };
+  const lead = await host({ model: zai, thinking: "high" }); await lead.event("session_start", { reason: "startup" });
+  const parentSession = `/sessions/2026-01-01_${lead.sid}.jsonl`;
+  lead.ctx.sessionManager.getSessionFile = () => parentSession;
+  await lead.init(["Modelled work"]);
+  await lead.event("tool_call", { toolName: "subagent_workflow", toolCallId: "model-0", input: { script: "return 1" } });
+  const hosted = await host({ sid: `pi-model-${unique()}`, header: { parentSession }, model: other, modelRegistry: registry });
+  await hosted.event("session_start", { reason: "startup" });
+  process.env.PI_SUBAGENT_EXTENSION_BINDINGS = JSON.stringify({ "kata-pi/1": JSON.parse(process.env.KATA_PI_PARENT!) });
+  const bound = await host({ sid: `pi-model-${unique()}`, model: other, modelRegistry: registry });
+  delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+  await bound.event("session_start", { reason: "startup" });
+  for (const child of [hosted, bound]) expect([child.models, child.thinking]).toEqual([[], []]);
+}));
+
+test("with attention on, a main session that ends leaves the other one of its process its attention marker", () => keepingEnv(async () => {
+  const ref = await issue("Shared process attention");
+  await kata(["claim", ref, "--json"]);
+  const before = process.env.KATA_ATTENTION_HOST;
+  delete process.env.KATA_ATTENTION_HOST;
+  process.env.KATA_PI_ATTENTION = "on";
+  process.env.KATA_REF = `pitest#${ref}`;
+  try {
+    const first = await host(); await first.event("session_start", { reason: "startup" });
+    await eventually(async () => !!process.env.KATA_ATTENTION_HOST, true);
+    const mine = process.env.KATA_ATTENTION_HOST;
+    const second = await host(); await second.event("session_start", { reason: "startup" });
+    await eventually(async () => process.env.KATA_ATTENTION_HOST !== undefined, true);
+    await second.event("session_shutdown", { reason: "quit" });
+    expect(process.env.KATA_ATTENTION_HOST).toBe(mine);
+    await first.event("session_shutdown", { reason: "quit" });
+  } finally {
+    delete process.env.KATA_PI_ATTENTION;
+    if (before === undefined) delete process.env.KATA_ATTENTION_HOST; else process.env.KATA_ATTENTION_HOST = before;
   }
 }));
 
