@@ -11336,6 +11336,7 @@ function createNativeMirror(e) {
   let interrupted;
   let finished;
   let passing = false;
+  let write;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", ...p.unnamed ? { unnamed: p.unnamed } : {}, content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -12069,13 +12070,23 @@ function createNativeMirror(e) {
     }
     const failed = new Set;
     await reopenResumedItems(job, failures);
+    bindRecord();
     for (const [content, ref] of Object.entries(interrupted?.refs ?? {}))
       if (!state.native.refs.has(content))
         made(content, ref);
     planAfresh(items);
-    for (const [content, before] of Object.entries(interrupted?.sent ?? {}))
-      if (e.issuesTitled(content).some((uid) => !before.includes(uid)))
-        state.native.owed.delete(content);
+    if (state.plan.parent && !state.plan.local)
+      for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
+        if (interrupted.refs?.[content] || e.issuesTitled(content).some((uid) => !before.includes(uid))) {
+          state.native.owed.delete(content);
+          if (!nativeOpen(state.native.prev.get(content)))
+            interrupted.landed[content] ??= "pending";
+        } else {
+          delete interrupted.tried[content];
+          if (!state.native.owed.has(content))
+            state.native.owed.set(content, "outage");
+        }
+      }
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
       if (!state.native.owed.has(content))
         state.native.fresh.delete(content);
@@ -12112,7 +12123,6 @@ function createNativeMirror(e) {
       task.content = to;
       rekey(from, to);
     }
-    bindRecord();
     const followed = await followRefs(job, [...items.map((item) => item.content), ...state.native.prev.keys()]);
     const { adopted, twins } = takenUp(followed, listTitles);
     for (const [from, title] of adopted)
@@ -12184,8 +12194,11 @@ function createNativeMirror(e) {
         const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
         const restarts = step.step === "start" && !step.task.ticket && step.task.status === "abandoned";
         try {
-          if (interrupted && step.step === "append")
+          if (interrupted && step.step === "append") {
             interrupted.tried[step.content] = "pending";
+            if (!step.reopen && !ticketOf(job, step.content))
+              goingOut(step.content);
+          }
           const cwd = state.plan.workspace;
           const current = () => state.plan.tasks.find((t) => "task" in step && t.ref === step.task.ref);
           const wasOpen = "task" in step && OPEN.has(step.task.status);
@@ -12746,9 +12759,17 @@ function createNativeMirror(e) {
       }, { ctx });
     })(), LIMITS.todoGuardMs);
   }
+  function goingOut(content) {
+    if (!interrupted)
+      return;
+    (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+    delete interrupted.refs?.[content];
+  }
   const sending = (content) => {
-    if (interrupted)
-      (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
+    if (!interrupted)
+      return;
+    goingOut(content);
+    return write?.().catch(debug);
   };
   const recovery = {
     begin(list) {
@@ -12756,6 +12777,9 @@ function createNativeMirror(e) {
     },
     freeze() {
       kata.freeze();
+    },
+    writer(save) {
+      write = save;
     },
     load(saved) {
       interrupted = saved ? structuredClone(saved) : undefined;
@@ -14432,7 +14456,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const runMade = (t) => !!options.workflow?.owns(t.phase);
   const lastPhase = () => [...state.plan.tasks].reverse().find((t) => t.phase && !isSubagentPhase(t.phase))?.phase;
   const defaultPhase = () => lastPhase() ?? "Tasks";
-  const planTasks = (children, parent) => tasksOf(children.filter((c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
+  const planHolds = (c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true);
+  const planTasks = (children, parent) => tasksOf(children.filter(planHolds), parent, {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
     holder: (c) => heldBySession(c, state.ownSessions),
     owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref)
@@ -15858,8 +15883,9 @@ ${task.content}` : task.ref || task.content;
       content
     ];
     let key = base, cited, created, deleted;
-    if (!keyed)
-      nativeMirror.sending(content);
+    const recorded = !keyed && isLeadCall(job) ? nativeMirror.sending(content) : undefined;
+    if (recorded)
+      await recorded;
     const lookalikes = async (candidates) => isLeadCall(job) || keyed !== undefined ? outsideLookalikes(job, content, candidates, state.plan.workspace, pool) : [];
     for (const spent = new Set;; ) {
       const linkable = [...cites];
@@ -15896,7 +15922,9 @@ ${task.content}` : task.ref || task.content;
     if (deleted)
       tellLead(`restore:${deleted}`, remadeItemLine(content, ref, deleted));
     made?.(ref, !created.adopted && !created.replayed, issue);
-    nativeMirror.made(content, ref);
+    const restores = !keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true);
+    if (!restores)
+      nativeMirror.made(content, ref);
     if (cited)
       mem.cited.set(ref, { item: content, cited, ref });
     pool.push({ uid: issue.uid, ref, content, phase, status });
@@ -15905,11 +15933,12 @@ ${task.content}` : task.ref || task.content;
         await rebaseClose(job, blocker, cwd, 1);
     if (created.alike)
       tellLookalikes({ ref, content }, created.alike);
-    if (!keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true)) {
+    if (restores) {
       let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
       if (decision.status === "closed")
         decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
       await work(job, ref, META.removed, undefined, cwd, decision);
+      nativeMirror.made(content, ref);
     }
     if (created.adopted && !hasLabel(issue, PLAN_LABEL))
       await kata.run(job, ["label", "add", ref, PLAN_LABEL], cwd).catch(debug);
@@ -19072,7 +19101,7 @@ ${planText}` : planText;
     namespace,
     native: !!options.mirror,
     perEventProcess: !!options.perEventProcess,
-    issuesTitled: (content) => loaded.filter((c) => c.title === content).map((c) => c.uid),
+    issuesTitled: (content) => loaded.filter((c) => c.title === content && planHolds(c)).map((c) => c.uid),
     wholeList: !!options.wholeList,
     wording,
     listName,
@@ -20357,6 +20386,12 @@ async function withCore(event, deadline, claim, fn) {
       pendingKeepMs: CALL_KEEP_MS
     });
     const { root } = file;
+    root.todo.recovery.writer(async () => {
+      if (claim.who === "late")
+        root.todo.recovery.freeze();
+      else if (!released && !await lock.save(() => file.capture()))
+        throw new Error("the record was not saved: the session lock is no longer this hook's");
+    });
     const ctx = file.contextOf({ cwd: cwdOf(event), id, ...child ? { delegate: child } : {} });
     const core = child ? root.delegate(child) : root;
     const wait = claim.startWait ? claim.startWait(core) : LIMITS.fileStartWaitAntigravityMs;
@@ -20407,6 +20442,8 @@ async function withCore(event, deadline, claim, fn) {
         await file.log.flush();
         dropFinishedRuns(root.delegates, state);
         await lock.save(() => file.capture());
+        if (!child && root.todo.recovery.settle())
+          await lock.save(() => file.capture());
       }
       released = true;
       root.session.halt();
@@ -20483,11 +20520,13 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }, eve
     }
     const list = parseTask(text);
     root.delegates.replay();
+    if (!child)
+      root.todo.recovery.begin(list);
+    state.mirrored = list;
     await core.todo.mirror(ctx, list);
     const notice = (await core.todo.result(ctx, list)).notice;
     if (notice)
       files.owed.owe(notice, undefined, true);
-    state.mirrored = list;
     return;
   }
   const call = guardCall(event);

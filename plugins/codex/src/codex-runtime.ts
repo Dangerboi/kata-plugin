@@ -397,6 +397,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     const end = (entries?: SavedEntry[]) => { root.todo.recovery.freeze(); return persist(entries); };
     atDeadline.save = persist;
+    // Before each create of a listed step: the save the deadline would make now, with the entries it would put back.
+    root.todo.recovery.writer(async () => { if (await atDeadline.save?.() === false) throw new Error("the record was not saved: the session lock is no longer this hook's"); });
     // Kept resets are saved, and the files read here removed, before anything is sent, so a hook cut off later neither loses one nor has it applied again over what it sent.
     // A save that fails, or a file that cannot be removed, leaves the file for later hooks to apply again: a repeat, never a loss.
     const resets = await keptResets(id);

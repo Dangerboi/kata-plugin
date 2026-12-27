@@ -645,8 +645,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const runMade = (t: Pick<Task, "phase">) => !!options.workflow?.owns(t.phase);
 	const lastPhase = () => [...state.plan.tasks].reverse().find(t => t.phase && !isSubagentPhase(t.phase))?.phase;
 	const defaultPhase = () => lastPhase() ?? "Tasks";
-	// A removed child is left out only while closed: reopened, it is open work again.
-	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
+	// The parent's children that are the plan's: with a phase. A removed one is left out only while closed: reopened, it is open work again.
+	const planHolds = (c: KataIssue) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true);
+	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(planHolds), parent, {
 		delegated: c => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
 		holder: c => heldBySession(c, state.ownSessions),
 		owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref),
@@ -1866,7 +1867,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: the next cited ref is tried, and none left gives no link and no line.
 		// Any other refusal of the link (a federated or archived project, a claim the cited issue needs) creates the item without it; the line stays.
 		let key = base, cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined, deleted: string | undefined;
-		if (!keyed) nativeMirror.sending(content);
+		// A listed step of the lead's, not a spawn's item: no writer, no wait.
+		const recorded = !keyed && isLeadCall(job) ? nativeMirror.sending(content) : undefined;
+		if (recorded) await recorded;
 		// A spawn's item (`keyed`) is the lead's whatever context its queued job carries. A delegate's own plan looks at nothing.
 		const lookalikes: LookalikeFilter = async candidates => isLeadCall(job) || keyed !== undefined ? outsideLookalikes(job, content, candidates, state.plan.workspace, pool) : [];
 		for (const spent = new Set<string>(); ;) {
@@ -1899,17 +1902,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const { ref, issue } = created;
 		if (deleted) tellLead(`restore:${deleted}`, remadeItemLine(content, ref, deleted));
 		made?.(ref, !created.adopted && !created.replayed, issue);
-		nativeMirror.made(content, ref);
+		// A closed or removed issue the create answered with is put back below, and counts as the step's only then: noted now, a hook that stops in between would leave the step taken as made.
+		const restores = !keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true);
+		if (!restores) nativeMirror.made(content, ref);
 		if (cited) mem.cited.set(ref, { item: content, cited, ref });
 		pool.push({ uid: issue.uid, ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.alike) tellLookalikes({ ref, content }, created.alike);
 		// Replays may restore removed work, but never another writer's task.
-		if (!keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true)) {
+		if (restores) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
+			nativeMirror.made(content, ref);
 		}
 		// A task an earlier version created has no plan label, and Kata's replay refusal adopted it as it is (a create's own output
 		// lists no labels, and an exact replay was made with the label). The write is best effort: the next adoption tries again.
@@ -4708,7 +4714,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
 
 	const nativeMirror = createNativeMirror({
-		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, perEventProcess: !!options.perEventProcess, issuesTitled: content => loaded.filter(c => c.title === content).map(c => c.uid), wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
+		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, perEventProcess: !!options.perEventProcess, issuesTitled: content => loaded.filter(c => c.title === content && planHolds(c)).map(c => c.uid), wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
 		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, movePhases, followList, lastPhase, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly, probe,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon,
 		readingOf, ticketOf: ticketRefOf, readItems,
