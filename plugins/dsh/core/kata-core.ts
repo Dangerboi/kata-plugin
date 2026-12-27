@@ -1902,17 +1902,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const { ref, issue } = created;
 		if (deleted) tellLead(`restore:${deleted}`, remadeItemLine(content, ref, deleted));
 		made?.(ref, !created.adopted && !created.replayed, issue);
-		nativeMirror.made(content, ref);
+		// A closed or removed issue the create answered with is put back below, and counts as the step's only then: noted now, a hook that stops in between would leave the step taken as made.
+		const restores = !keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true);
+		if (!restores) nativeMirror.made(content, ref);
 		if (cited) mem.cited.set(ref, { item: content, cited, ref });
 		pool.push({ uid: issue.uid, ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.alike) tellLookalikes({ ref, content }, created.alike);
 		// Replays may restore removed work, but never another writer's task.
-		if (!keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true)) {
+		if (restores) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
+			nativeMirror.made(content, ref);
 		}
 		// A task an earlier version created has no plan label, and Kata's replay refusal adopted it as it is (a create's own output
 		// lists no labels, and an exact replay was made with the label). The write is best effort: the next adoption tries again.

@@ -16056,7 +16056,9 @@ ${task.content}` : task.ref || task.content;
     if (deleted)
       tellLead(`restore:${deleted}`, remadeItemLine(content, ref, deleted));
     made?.(ref, !created.adopted && !created.replayed, issue);
-    nativeMirror.made(content, ref);
+    const restores = !keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true);
+    if (!restores)
+      nativeMirror.made(content, ref);
     if (cited)
       mem.cited.set(ref, { item: content, cited, ref });
     pool.push({ uid: issue.uid, ref, content, phase, status });
@@ -16065,11 +16067,12 @@ ${task.content}` : task.ref || task.content;
         await rebaseClose(job, blocker, cwd, 1);
     if (created.alike)
       tellLookalikes({ ref, content }, created.alike);
-    if (!keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true)) {
+    if (restores) {
       let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
       if (decision.status === "closed")
         decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
       await work(job, ref, META.removed, undefined, cwd, decision);
+      nativeMirror.made(content, ref);
     }
     if (created.adopted && !hasLabel(issue, PLAN_LABEL))
       await kata.run(job, ["label", "add", ref, PLAN_LABEL], cwd).catch(debug);

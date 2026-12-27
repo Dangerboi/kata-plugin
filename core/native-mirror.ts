@@ -1621,9 +1621,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		})(), LIMITS.todoGuardMs);
 	}
 
-	// The host's record of an update its hook may not have finished (see `InterruptedUpdate`). `begin` is for the hook that accepted `list`, before it mirrors it: what an earlier record
-	// landed stays. `recover` replays the record's list, as the next change would, and returns the line for steps that still have no issue: none while Kata is out of reach, when the replay
-	// took every step, or for a set of steps already told. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
 	// A create of `content` is about to go out: what the record holds of an earlier one of the title is not its answer.
 	function goingOut(content: string): void {
 		if (!interrupted) return;
@@ -1637,6 +1634,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		return write?.().catch(debug);
 	};
 
+	// The host's record of an update its hook may not have finished (see `InterruptedUpdate`). `begin` is for the hook that accepted `list`, before it mirrors it: what an earlier record
+	// landed stays. `recover` replays the record's list, as the next change would, and returns the line for steps that still have no issue: none while Kata is out of reach, when the replay
+	// took every step, or for a set of steps already told. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
 	const recovery = {
 		begin(list: NativePhase[]) {
 			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.refs ? { refs: { ...interrupted.refs } } : {}), ...(interrupted?.sent ? { sent: { ...interrupted.sent } } : {}), ...(interrupted?.parent ? { parent: interrupted.parent } : {}), ...(interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}), ...(interrupted?.told ? { told: interrupted.told } : {}) };

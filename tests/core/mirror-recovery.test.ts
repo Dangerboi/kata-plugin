@@ -794,3 +794,40 @@ test("a refused step whose retry was cut off before its create keeps the reason 
   const later = await s.next(saved!, { [renamed]: "pending", [b]: "completed" }, [{ from: a, to: renamed }]);
   expect(await later.core.todo.listRefusal(later.ctx, list({ [a]: "pending", [b]: "pending" }), list({ [a]: "pending", [b]: "completed" }), { op: "done" })).toContain(b);
 });
+
+// Kata is lost at the first call `at` picks, out of the calls of the pass that puts a removed step back, and is back for the next pass. `lands`: that call reaches Kata first.
+test.each([
+  ["before the reopen", (args: string[]) => args[0] === "reopen", false],
+  ["after the reopen landed", (args: string[]) => args[0] === "reopen", true],
+] as const)("a removed step put back by a pass that loses Kata %s still ends with an open issue", async (_when, at, lands) => {
+  let lost = false, lose = false;
+  const { core, ctx } = session(real => async (file, args, opts) => {
+    if (lose && at(args)) { lost = true; if (lands) await real(file, args, opts); }
+    return lost ? daemonUnavailable() : real(file, args, opts);
+  });
+  const [a, b] = [title("Count"), title("Sort")];
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  lose = true;
+  core.todo.recovery.begin(list({ [a]: "pending", [b]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  expect(lost).toBe(true);
+  lost = lose = false;
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  expect(await statusesOf(b)).toEqual(["open"]);
+});
+
+test("a cut-off record of a deleted parent says nothing of the steps of the plan under the next one", async () => {
+  const s = savedSession();
+  const [a, b] = [title("Count"), title("Sort")];
+  // The record on disk has `a` answered and `b` going out; `b` landed after it, and was closed.
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" });
+  await closeTask(b);
+  const parent = s.parent();
+  await text(["delete", parent, "--force", "--confirm", `DELETE ${parent}`]);
+  await s.next(saved!, { [a]: "pending", [b]: "completed" });
+  // `a` gets an issue under the new parent; the finished `b` is not made again for the old record's sake.
+  const made = s.creates.map(args => args.at(-1));
+  expect(made).toContain(a);
+  expect(made).not.toContain(b);
+});
