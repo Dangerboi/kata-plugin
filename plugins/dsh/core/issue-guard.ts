@@ -6,7 +6,6 @@ import { isKataCode, type Job, type Kata } from "./kata-cli";
 import { isHandBackAttention, isPluginAttention } from "./delegate-text";
 import { CLAIM_EXPIRED, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
-import { releaseTakesTeammate } from "./mcp";
 import { isQualifiedRef, projectOf, sameRef } from "./refs";
 import { handBackQuestionComment, ownership } from "./wording";
 
@@ -178,8 +177,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const teammate = parental ? "" : who?.teammate ?? session.teammate;
 		if (issue.status !== "open" && !(allowClosed && issue.status === "closed")) throw new OwnershipRefused(ownership.closed(ref));
 		const assignedTeammate = teammateOf(issue);
-		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
-		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
+		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed.
+		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate;
 		const implicitLead = !who?.delegate && (!!who?.implicit || (!!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate)));
 		const fits = (i: KataIssue) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
 		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.

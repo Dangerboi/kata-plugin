@@ -85,12 +85,6 @@ function launchKata(binary: string): KataLaunch {
   });
 }
 
-/** Whether this Kata's `notify --help` names `flag`; `--if-from` and `--no-replace` arrived after 0.24.0, as did the MCP `kata_notify` tool. */
-export async function notifyHas(store: { run: ReturnType<typeof isolatedKata>; cwd: string }, flag: string): Promise<boolean> {
-  const out = await store.run(["notify", "--help"], store.cwd);
-  return `${out.stdout}${out.stderr}`.includes(flag);
-}
-
 /**
  * A real Kata, or what `launch` answers in its place, with a store of its own: a scratch directory under the test root holding a workspace and the Kata home,
  * and Kata's environment for `author` with every scrubbed variable removed, then `extra` set. `kata` returns a call's
@@ -213,8 +207,8 @@ interface RealKataOptions {
 }
 
 // Start the daemon on its own, with a budget of its own: a first call that starts it implicitly shares the 5 s call budget (and its 15 s hook budget) with the
-// daemon's startup, which under host load fails the minimum Kata's `init` with "Command failed" or "local Unix-socket daemon request canceled".
-// Each attempt is bounded by Kata's own start wait (about 35 s on the minimum Kata) or DAEMON_START_TIMEOUT, whichever ends first; the detached
+// daemon's startup, which under host load fails `init` with "Command failed" or "local Unix-socket daemon request canceled".
+// Each attempt is bounded by Kata's own start wait or DAEMON_START_TIMEOUT, whichever ends first; the detached
 // daemon keeps starting after a failed attempt, and `daemon start` is a no-op for a running daemon, so the second attempt adopts it.
 export async function startDaemon(store: Pick<ReturnType<typeof kataStore>, "run" | "cwd">): Promise<void> {
   let started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);

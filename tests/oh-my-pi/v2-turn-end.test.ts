@@ -280,7 +280,7 @@ test("auto parent cites a cross-project child's attachment by name instead of li
   expect((await show(parent)).issue.metadata[`attachment.${ATTACHMENT_ID}`]).toBeUndefined();
 });
 
-// Kata 0.24.0 refuses an evidence type it does not know at close, so the child's close event gains one on its way to the audit.
+// Kata refuses an evidence type it does not know at close, so the child's close event gains one on its way to the audit.
 function unknownEvidenceHost() {
   const state = { child: "" };
   const app = host({ before: async (args: string[], opts: any) => {

@@ -4,6 +4,17 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin; an older Kata is refused with the upgrade message.
+  - kata-omp 6.6.0 is the last version for an older Kata. To stay on it, install it from npm: `omp plugin install @dangerboi/kata-omp@6.6.0`. The marketplace installs from `main`, so uninstall a marketplace install first.
+
+#### Delegates
+
+- A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A tool that omp lists without a `teammate` field is still left alone.
+
 ## [6.6.0] - 2026-12-27
 
 ### Added

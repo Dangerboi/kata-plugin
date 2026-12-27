@@ -2816,334 +2816,6 @@ var replayFlagComment = (reason, list) => `${reason}
 The task stays open: check it, then set it in ${list}.`;
 var taskTail = (kind, content, ref) => `(${kind}: ${content}; ${ref})`;
 
-// core/kata-cli.ts
-class KataError extends Error {
-  info;
-  constructor(message, info) {
-    super(message);
-    this.info = info;
-  }
-  get code() {
-    return this.info.code;
-  }
-  get unusable() {
-    return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7);
-  }
-}
-
-class KataAbandoned extends KataError {
-  constructor(message = "kata call not started: the host's cleanup deadline has passed") {
-    super(message, { exit: -1, code: "abandoned", notRun: true });
-  }
-}
-
-class KataFrozen extends KataAbandoned {
-  constructor() {
-    super("kata write not started: the host has saved its state and is ending");
-  }
-}
-var envelopeOf = (result) => [result.stdout, result.stderr].map((text) => {
-  try {
-    return JSON.parse((text ?? "").trim().split(`
-`).pop() ?? "").error;
-  } catch {
-    return;
-  }
-}).find((e) => e && typeof e === "object");
-function blamed({ ref, project, teammate }, args, exit, code, data) {
-  const flag = args.indexOf("--teammate");
-  if (exit === 3 && teammate && !TEAMMATE_NAME.test(teammate.value) && (flag < 0 || args[flag + 1] === teammate.value))
-    return teammate;
-  if (ref && args.includes(ref.value) && (code === "issue_not_found" || code === "project_not_initialized" || exit === 3 && args[0] === "show"))
-    return ref;
-  return project && code === "project_not_initialized" && data?.project === project.value ? project : undefined;
-}
-var isUnusable = (error) => error instanceof KataError && error.unusable;
-var isKataCode = (error, code) => error instanceof KataError && error.code === code;
-var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
-var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
-var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-var lastingRefusal = (error) => {
-  const found = kataErrorOf(error);
-  return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found");
-};
-var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
-var reasonOf = (error, max = 200, text = messageOf(error)) => {
-  const check = kataErrorOf(error)?.info.check ?? "";
-  const words = check && text.endsWith(check) ? text.slice(0, -check.length) : text;
-  return Array.from(words.replace(/\s+/g, " ").trim()).slice(0, max).join("") + check;
-};
-var outageKindOf = (error) => {
-  const found = kataErrorOf(error);
-  return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
-};
-var isHubOutage = (error) => {
-  const found = kataErrorOf(error);
-  return found?.code === "federation_offline" && found.info.exit === 7;
-};
-var MINIMUM = [0, 24, 0];
-var INIT_NAMES_FROM = "0.27.0";
-var MINIMUM_VERSION = MINIMUM.join(".");
-var FIX_UPGRADE = "Upgrade Kata and retry.";
-var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
-function meetsMinimum(version, minimum = MINIMUM_VERSION) {
-  const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
-  if (!match)
-    return;
-  const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
-  return order > 0 || order === 0 && !match[4];
-}
-var FOLDER_KEY = "kata-plugin.folder";
-var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
-var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
-var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
-var NO_JOB = {};
-async function locateDaemon(run, job, cwd, httpTimeout) {
-  const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
-  const daemon = route?.request_base_url || route?.address;
-  return typeof daemon === "string" && daemon ? daemon : undefined;
-}
-function createKata(env) {
-  let registered;
-  let forgotten = 0, listReads = 0, heardRead = 0;
-  let heard = { ...NO_NAMES };
-  const nameReads = new WeakMap;
-  let frozen = false, refused = 0, started = 0, changes = 0;
-  const shared = env.lasting ? { open: true, seen: new Map } : undefined;
-  async function operation(from, fn) {
-    if (from.reads?.open)
-      return fn(from);
-    if (shared)
-      return fn({ ...from, reads: shared });
-    const store = { open: true, seen: new Map };
-    try {
-      return await fn({ ...from, reads: store });
-    } finally {
-      store.open = false;
-      store.seen.clear();
-    }
-  }
-  function argv(args, cwd, workspace = true, bare = false) {
-    const plain = args[0] === "agent-contract-hook" || args[0] === "version";
-    const at = args.indexOf("--"), end = at < 0 ? args.length : at;
-    const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
-    const flags = [...plain || args.slice(0, end).includes("--json") ? [] : ["--json"], ...teammate !== undefined && !plain ? ["--teammate", teammate] : [], ...workspace ? ["--workspace", env.path.resolve(cwd)] : []];
-    return [...args.slice(0, end), ...flags, ...args.slice(end)].map(sendable);
-  }
-  async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin, bare } = {}) {
-    const args = argv(input, cwd, workspace, bare);
-    if (stdin !== undefined)
-      stdin = sendable(stdin);
-    if (!isRead(args)) {
-      if (frozen) {
-        refused++;
-        throw new KataFrozen;
-      }
-      started++;
-      writes.count++;
-      try {
-        const out = await call(job, args, cwd, timeout, childEnv, stdin);
-        changes++;
-        return out;
-      } catch (error) {
-        if (!(error instanceof KataError && (error.info.code !== undefined || error.info.notRun)))
-          changes++;
-        throw error;
-      } finally {
-        writes.count++;
-      }
-    }
-    const store = args[0] === "show" ? job.reads : undefined;
-    if (!store?.open)
-      return call(job, args, cwd, timeout, childEnv, stdin);
-    const key = args.join("\x00");
-    const seen = store.seen.get(key);
-    if (seen && seen.writes === writes.count)
-      return seen.out;
-    const out = call(job, args, cwd, timeout, childEnv, stdin);
-    store.seen.set(key, { writes: writes.count, out });
-    out.catch(() => {
-      if (store.seen.get(key)?.out === out)
-        store.seen.delete(key);
-    });
-    return out;
-  }
-  async function call(job, args, cwd, timeout, childEnv, input) {
-    if (env.abandoned?.())
-      throw new KataAbandoned;
-    let result;
-    try {
-      result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...input === undefined ? {} : { input } });
-    } catch (error) {
-      if (error?.code !== "ENOENT")
-        throw error;
-      throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
-    }
-    if (result.code !== 0 || result.killed) {
-      const envelope = envelopeOf(result);
-      const data = envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined;
-      const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split(`
-`).slice(-3).join(" ");
-      const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
-      if (envelope?.code === "project_not_initialized")
-        forgetProjects();
-      const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
-      const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
-      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
-    }
-    return result.stdout;
-  }
-  let compatible;
-  let release;
-  const minimum = env.minimum ?? MINIMUM_VERSION;
-  async function run(job, args, cwd, options) {
-    await (compatible ??= (async () => {
-      const kept = await env.versions?.read(env.executable);
-      let version = kept, output = "";
-      if (kept === undefined || !meetsMinimum(kept, minimum)) {
-        version = undefined;
-        try {
-          output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
-        } catch (error) {
-          if (!(error instanceof KataError) || isUnusable(error))
-            throw error;
-        }
-        try {
-          const identity = JSON.parse(output);
-          if (identity?.kata_api_version === 1)
-            version = identity.version;
-        } catch {}
-        if (typeof version === "string" && meetsMinimum(version, minimum))
-          await env.versions?.write(env.executable, version);
-      }
-      const meets = typeof version === "string" ? meetsMinimum(version, minimum) : undefined;
-      release = { version: typeof version === "string" ? version : undefined, meets, minimum };
-      if (meets === undefined) {
-        throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
-      }
-      if (!meets) {
-        throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
-      }
-    })().catch((error) => {
-      compatible = undefined;
-      throw error;
-    }));
-    return invoke(job, args, cwd, options);
-  }
-  const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
-  async function readProjects(job, cwd, timeout) {
-    const id = env.session(), started = ++listReads, before = forgotten;
-    const out = await run(job, ["projects", "list"], cwd, { timeout });
-    const list = JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
-    if (id === env.session() && started > heardRead) {
-      heardRead = started;
-      const listed = new Set(list.map((p) => p.name));
-      heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
-      if (before === forgotten)
-        registered = { id, pending: Promise.resolve(list), list };
-    }
-    return list;
-  }
-  function forgetProjects() {
-    registered = undefined;
-    forgotten++;
-  }
-  function projects(job, cwd, fresh = false) {
-    if (fresh)
-      forgetProjects();
-    else if (registered?.id !== env.session())
-      registered = undefined;
-    if (registered)
-      return registered.pending;
-    const entry = registered = { id: env.session(), pending: readProjects(job, cwd) };
-    entry.pending.then((list) => {
-      entry.list = list;
-    }, () => {
-      if (registered === entry)
-        registered = undefined;
-    });
-    return entry.pending;
-  }
-  async function qualify(job, issue, cwd, ref) {
-    const asked = ref?.includes("#") ? projectOf(ref) : undefined;
-    const known = await projects(job, cwd);
-    const stale = asked !== undefined && !known.some((p) => p.name === asked);
-    const project = (stale ? undefined : known.find((p) => p.id === issue.project_id)) ?? (await projects(job, cwd, true)).find((p) => p.id === issue.project_id);
-    if (!project)
-      throw new Error("Kata issue project could not be pinned.");
-    return `${project.name}#${issue.short_id}`;
-  }
-  async function aliases(job, project, cwd) {
-    const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
-    return Array.isArray(shown.aliases) ? shown.aliases.map((alias) => alias.alias_identity) : [];
-  }
-  return {
-    argv,
-    run,
-    show,
-    projects,
-    qualify,
-    aliases,
-    release: () => release,
-    minimum,
-    operation,
-    fresh: (job) => ({ ...job, reads: undefined }),
-    freeze() {
-      frozen = true;
-    },
-    refused: () => refused,
-    started: () => started,
-    changes: () => changes,
-    projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then((list) => new Set(list.map((p) => p.name)), (error) => {
-      env.debug(error);
-      return new Set;
-    }),
-    names: () => heard.id === env.session() ? heard : NO_NAMES,
-    forgetProjects,
-    async learnNames(job, names, cwd) {
-      const wanted = names.filter((name) => name !== undefined && asksList(name));
-      if (!wanted.length)
-        return;
-      const held = registered?.id === env.session() ? registered?.list : undefined;
-      if (held && wanted.every((name) => held.some((p) => p.name === name)))
-        return;
-      let reading = job.reads && nameReads.get(job.reads);
-      if (!reading) {
-        reading = readProjects(job, cwd, LIMITS.parentReadMs);
-        if (job.reads)
-          nameReads.set(job.reads, reading);
-      }
-      await reading;
-    },
-    pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
-    async initName(job, cwd, identity) {
-      const version = release?.version;
-      if (!version || !meetsMinimum(version, INIT_NAMES_FROM))
-        return;
-      const parts = identity.split("/");
-      const candidates = [identity.split(/[/:]/).at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
-      try {
-        const held = await projects(job, cwd, true);
-        for (const name of candidates) {
-          if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
-            return;
-          const project = held.find((p) => p.name === name);
-          if (!project || !(await aliases(job, project, cwd)).length)
-            return name;
-        }
-      } catch (error) {
-        env.debug(error);
-      }
-      return;
-    },
-    async createProject(job, name, cwd) {
-      forgetProjects();
-      return run(job, ["projects", "create", "--", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
-    }
-  };
-}
-
 // core/mcp.ts
 var MCP_VERBS = [
   "claim",
@@ -3169,10 +2841,7 @@ var MCP_VERBS = [
   "assign",
   "unassign"
 ];
-var TEAMMATE_SINCE = "0.27.0";
-var SINCE_VERBS = MCP_VERBS.filter((verb) => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
-var releaseTakesTeammate = (version) => version !== undefined && meetsMinimum(version, TEAMMATE_SINCE) === true;
-var mcpTakesTeammate = (verb, version) => verb !== undefined && FITS[verb] !== undefined && (!SINCE_VERBS.includes(verb) || releaseTakesTeammate(version));
+var EXTENDED_VERBS = MCP_VERBS.filter((verb) => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
 var VERBS_ALTERNATION = MCP_VERBS.join("|");
 var VERB_NAME = new RegExp(`(?:^|[^a-z0-9])kata_(${VERBS_ALTERNATION})$`, "i");
 var MCP_TOOL_PATTERN = `(?:^|[^a-z0-9])kata_(?:${VERBS_ALTERNATION})$`;
@@ -3187,7 +2856,7 @@ var mcpServers = () => ({ kata: new Set, foreign: new Set, noExtended: new Map }
 var failed = (source) => !!source.isError || isRecord(source.result) && source.result.isError === true;
 var delivered = (source) => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 var REFUSES_TEAMMATE = /teammate/i;
-var UNEXPECTED = /unexpected|unknown|additional propert/i;
+var UNEXPECTED = /unexpected|unknown|additional propert|unrecognized key|extra inputs are not permitted/i;
 function refusesTeammate(source) {
   const result = source.result;
   const text = [textOfContent(source.content), typeof result === "string" ? result : isRecord(result) ? textOfContent(result.content) : ""].join(`
@@ -3196,7 +2865,7 @@ function refusesTeammate(source) {
 }
 function mcpLearn(servers, tool, source, now) {
   const found = kataTool(tool);
-  if (found && SINCE_VERBS.includes(found.verb)) {
+  if (found && EXTENDED_VERBS.includes(found.verb)) {
     if (failed(source) && refusesTeammate(source))
       servers.noExtended.set(found.prefix, now);
     return;
@@ -3253,7 +2922,7 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   const refused = refusedFor !== undefined && refusedFor >= 0 && refusedFor < LIMITS.mcpRefusalMs;
   if (refusedAt !== undefined && !refused)
     evidence.servers.noExtended.delete(mcpPrefix(tool));
-  if (SINCE_VERBS.includes(verb) && (!evidence.since || refused))
+  if (refused && EXTENDED_VERBS.includes(verb))
     return false;
   if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true)))
     return false;
@@ -3266,18 +2935,10 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   return schemaDeclaresTeammate(schema) && required.every((field) => requires.includes(field));
 }
 var CHILD_UNBOUND = "Kata child binding is unavailable; retry after parent startup.";
-function createMcpRoute(delegates, options = {}) {
+function createMcpRoute(delegates, now = Date.now) {
   const known = mcpServers();
-  let remembered;
-  const version = () => options.release?.()?.version ?? remembered;
-  const since = () => releaseTakesTeammate(version());
-  const now = options.now ?? Date.now;
   return {
     known,
-    version,
-    remember(value) {
-      remembered = value;
-    },
     learn(tool, source, flagger) {
       mcpLearn(known, tool, source, now());
       const { input } = source;
@@ -3290,7 +2951,7 @@ function createMcpRoute(delegates, options = {}) {
       }
     },
     route(ctx, tool, input, caller = {}) {
-      const evidence = { servers: known, since: since(), now: now() };
+      const evidence = { servers: known, now: now() };
       if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence))
         return;
       if (caller.schema) {
@@ -4498,13 +4159,13 @@ function kataShell({ basename, executable, vars, names }) {
     }
     return found;
   }
-  function mcpDelegate(command, teammate, version, schema) {
+  function mcpDelegate(command, teammate, schema) {
     const edits = [];
     for (const { words, context } of provenSegments(command)) {
       const word = words[context.index], verb = builtinVerb(words, context.index);
-      if (!mcpTakesTeammate(verb, version))
+      if (!verb || !MCP_WRITES.includes(verb))
         continue;
-      if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
+      if (EXTENDED_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
         continue;
       const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
       edits.push(...pin.edits);
@@ -4971,6 +4632,328 @@ function createRefLearning(e) {
   return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, replyOutcomes, mcpCalls, learn, noteDelegateFolder, refGuard, adviseCall, takeAdvice, actorOf };
 }
 
+// core/kata-cli.ts
+class KataError extends Error {
+  info;
+  constructor(message, info) {
+    super(message);
+    this.info = info;
+  }
+  get code() {
+    return this.info.code;
+  }
+  get unusable() {
+    return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7);
+  }
+}
+
+class KataAbandoned extends KataError {
+  constructor(message = "kata call not started: the host's cleanup deadline has passed") {
+    super(message, { exit: -1, code: "abandoned", notRun: true });
+  }
+}
+
+class KataFrozen extends KataAbandoned {
+  constructor() {
+    super("kata write not started: the host has saved its state and is ending");
+  }
+}
+var envelopeOf = (result) => [result.stdout, result.stderr].map((text) => {
+  try {
+    return JSON.parse((text ?? "").trim().split(`
+`).pop() ?? "").error;
+  } catch {
+    return;
+  }
+}).find((e) => e && typeof e === "object");
+function blamed({ ref, project, teammate }, args, exit, code, data) {
+  const flag = args.indexOf("--teammate");
+  if (exit === 3 && teammate && !TEAMMATE_NAME.test(teammate.value) && (flag < 0 || args[flag + 1] === teammate.value))
+    return teammate;
+  if (ref && args.includes(ref.value) && (code === "issue_not_found" || code === "project_not_initialized" || exit === 3 && args[0] === "show"))
+    return ref;
+  return project && code === "project_not_initialized" && data?.project === project.value ? project : undefined;
+}
+var isUnusable = (error) => error instanceof KataError && error.unusable;
+var isKataCode = (error, code) => error instanceof KataError && error.code === code;
+var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
+var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
+var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
+var lastingRefusal = (error) => {
+  const found = kataErrorOf(error);
+  return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found");
+};
+var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
+var reasonOf = (error, max = 200, text = messageOf(error)) => {
+  const check = kataErrorOf(error)?.info.check ?? "";
+  const words = check && text.endsWith(check) ? text.slice(0, -check.length) : text;
+  return Array.from(words.replace(/\s+/g, " ").trim()).slice(0, max).join("") + check;
+};
+var outageKindOf = (error) => {
+  const found = kataErrorOf(error);
+  return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
+};
+var isHubOutage = (error) => {
+  const found = kataErrorOf(error);
+  return found?.code === "federation_offline" && found.info.exit === 7;
+};
+var MINIMUM = [0, 28, 0];
+var MINIMUM_VERSION = MINIMUM.join(".");
+var FIX_UPGRADE = "Upgrade Kata and retry.";
+var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
+function meetsMinimum(version, minimum = MINIMUM_VERSION) {
+  const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
+  if (!match)
+    return;
+  const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
+  return order > 0 || order === 0 && !match[4];
+}
+var FOLDER_KEY = "kata-plugin.folder";
+var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
+var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
+var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
+var NO_JOB = {};
+async function locateDaemon(run, job, cwd, httpTimeout) {
+  const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
+  const daemon = route?.request_base_url || route?.address;
+  return typeof daemon === "string" && daemon ? daemon : undefined;
+}
+function createKata(env) {
+  let registered;
+  let forgotten = 0, listReads = 0, heardRead = 0;
+  let heard = { ...NO_NAMES };
+  const nameReads = new WeakMap;
+  let frozen = false, refused = 0, started = 0, changes = 0;
+  const shared = env.lasting ? { open: true, seen: new Map } : undefined;
+  async function operation(from, fn) {
+    if (from.reads?.open)
+      return fn(from);
+    if (shared)
+      return fn({ ...from, reads: shared });
+    const store = { open: true, seen: new Map };
+    try {
+      return await fn({ ...from, reads: store });
+    } finally {
+      store.open = false;
+      store.seen.clear();
+    }
+  }
+  function argv(args, cwd, workspace = true, bare = false) {
+    const plain = args[0] === "agent-contract-hook" || args[0] === "version";
+    const at = args.indexOf("--"), end = at < 0 ? args.length : at;
+    const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
+    const flags = [...plain || args.slice(0, end).includes("--json") ? [] : ["--json"], ...teammate !== undefined && !plain ? ["--teammate", teammate] : [], ...workspace ? ["--workspace", env.path.resolve(cwd)] : []];
+    return [...args.slice(0, end), ...flags, ...args.slice(end)].map(sendable);
+  }
+  async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin, bare } = {}) {
+    const args = argv(input, cwd, workspace, bare);
+    if (stdin !== undefined)
+      stdin = sendable(stdin);
+    if (!isRead(args)) {
+      if (frozen) {
+        refused++;
+        throw new KataFrozen;
+      }
+      started++;
+      writes.count++;
+      try {
+        const out = await call(job, args, cwd, timeout, childEnv, stdin);
+        changes++;
+        return out;
+      } catch (error) {
+        if (!(error instanceof KataError && (error.info.code !== undefined || error.info.notRun)))
+          changes++;
+        throw error;
+      } finally {
+        writes.count++;
+      }
+    }
+    const store = args[0] === "show" ? job.reads : undefined;
+    if (!store?.open)
+      return call(job, args, cwd, timeout, childEnv, stdin);
+    const key = args.join("\x00");
+    const seen = store.seen.get(key);
+    if (seen && seen.writes === writes.count)
+      return seen.out;
+    const out = call(job, args, cwd, timeout, childEnv, stdin);
+    store.seen.set(key, { writes: writes.count, out });
+    out.catch(() => {
+      if (store.seen.get(key)?.out === out)
+        store.seen.delete(key);
+    });
+    return out;
+  }
+  async function call(job, args, cwd, timeout, childEnv, input) {
+    if (env.abandoned?.())
+      throw new KataAbandoned;
+    let result;
+    try {
+      result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...input === undefined ? {} : { input } });
+    } catch (error) {
+      if (error?.code !== "ENOENT")
+        throw error;
+      throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
+    }
+    if (result.code !== 0 || result.killed) {
+      const envelope = envelopeOf(result);
+      const data = envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined;
+      const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split(`
+`).slice(-3).join(" ");
+      const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
+      if (envelope?.code === "project_not_initialized")
+        forgetProjects();
+      const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
+      const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
+      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
+    }
+    return result.stdout;
+  }
+  let compatible;
+  let release;
+  async function run(job, args, cwd, options) {
+    await (compatible ??= (async () => {
+      const kept = await env.versions?.read(env.executable);
+      let version = kept, output = "";
+      if (kept === undefined || !meetsMinimum(kept)) {
+        version = undefined;
+        try {
+          output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
+        } catch (error) {
+          if (!(error instanceof KataError) || isUnusable(error))
+            throw error;
+        }
+        try {
+          const identity = JSON.parse(output);
+          if (identity?.kata_api_version === 1)
+            version = identity.version;
+        } catch {}
+        if (typeof version === "string" && meetsMinimum(version))
+          await env.versions?.write(env.executable, version);
+      }
+      const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
+      release = { version: typeof version === "string" ? version : undefined, meets };
+      if (meets === undefined) {
+        throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
+      }
+      if (!meets) {
+        throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
+      }
+    })().catch((error) => {
+      compatible = undefined;
+      throw error;
+    }));
+    return invoke(job, args, cwd, options);
+  }
+  const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
+  async function readProjects(job, cwd, timeout) {
+    const id = env.session(), started = ++listReads, before = forgotten;
+    const out = await run(job, ["projects", "list"], cwd, { timeout });
+    const list = JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
+    if (id === env.session() && started > heardRead) {
+      heardRead = started;
+      const listed = new Set(list.map((p) => p.name));
+      heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+      if (before === forgotten)
+        registered = { id, pending: Promise.resolve(list), list };
+    }
+    return list;
+  }
+  function forgetProjects() {
+    registered = undefined;
+    forgotten++;
+  }
+  function projects(job, cwd, fresh = false) {
+    if (fresh)
+      forgetProjects();
+    else if (registered?.id !== env.session())
+      registered = undefined;
+    if (registered)
+      return registered.pending;
+    const entry = registered = { id: env.session(), pending: readProjects(job, cwd) };
+    entry.pending.then((list) => {
+      entry.list = list;
+    }, () => {
+      if (registered === entry)
+        registered = undefined;
+    });
+    return entry.pending;
+  }
+  async function qualify(job, issue, cwd, ref) {
+    const asked = ref?.includes("#") ? projectOf(ref) : undefined;
+    const known = await projects(job, cwd);
+    const stale = asked !== undefined && !known.some((p) => p.name === asked);
+    const project = (stale ? undefined : known.find((p) => p.id === issue.project_id)) ?? (await projects(job, cwd, true)).find((p) => p.id === issue.project_id);
+    if (!project)
+      throw new Error("Kata issue project could not be pinned.");
+    return `${project.name}#${issue.short_id}`;
+  }
+  async function aliases(job, project, cwd) {
+    const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
+    return Array.isArray(shown.aliases) ? shown.aliases.map((alias) => alias.alias_identity) : [];
+  }
+  return {
+    argv,
+    run,
+    show,
+    projects,
+    qualify,
+    aliases,
+    release: () => release,
+    operation,
+    fresh: (job) => ({ ...job, reads: undefined }),
+    freeze() {
+      frozen = true;
+    },
+    refused: () => refused,
+    started: () => started,
+    changes: () => changes,
+    projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then((list) => new Set(list.map((p) => p.name)), (error) => {
+      env.debug(error);
+      return new Set;
+    }),
+    names: () => heard.id === env.session() ? heard : NO_NAMES,
+    forgetProjects,
+    async learnNames(job, names, cwd) {
+      const wanted = names.filter((name) => name !== undefined && asksList(name));
+      if (!wanted.length)
+        return;
+      const held = registered?.id === env.session() ? registered?.list : undefined;
+      if (held && wanted.every((name) => held.some((p) => p.name === name)))
+        return;
+      let reading = job.reads && nameReads.get(job.reads);
+      if (!reading) {
+        reading = readProjects(job, cwd, LIMITS.parentReadMs);
+        if (job.reads)
+          nameReads.set(job.reads, reading);
+      }
+      await reading;
+    },
+    pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
+    async initName(job, cwd, identity) {
+      const parts = identity.split("/");
+      const candidates = [identity.split(/[/:]/).at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
+      try {
+        const held = await projects(job, cwd, true);
+        for (const name of candidates) {
+          if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
+            return;
+          const project = held.find((p) => p.name === name);
+          if (!project || !(await aliases(job, project, cwd)).length)
+            return name;
+        }
+      } catch (error) {
+        env.debug(error);
+      }
+      return;
+    },
+    async createProject(job, name, cwd) {
+      forgetProjects();
+      return run(job, ["projects", "create", "--", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
+    }
+  };
+}
+
 // core/agent-hook.ts
 var failureOf = (error) => {
   const info = kataErrorOf(error)?.info;
@@ -5086,25 +5069,25 @@ function hookText(hook, harness) {
 }
 
 // core/session-status.ts
-function fixFor(fault, setting, minimum = MINIMUM_VERSION) {
-  return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
+function fixFor(fault, setting) {
+  return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh"];
 var USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 var firstLine = (text) => text.split(`
 `)[0].trim();
-function startupProblemOf(outage, kata, minimum) {
+function startupProblemOf(outage, kata) {
   if (outage.kind)
-    return { kind: outage.kind, detail: outage.detail, minimum };
+    return { kind: outage.kind, detail: outage.detail };
   if (kata?.meets === false)
-    return { kind: "below", version: kata.version, minimum };
-  return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version, minimum } : undefined;
+    return { kind: "below", version: kata.version };
+  return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version } : undefined;
 }
-function startupProblemOfError(error, kata, minimum) {
+function startupProblemOfError(error, kata) {
   if (isUnusable(error))
-    return { kind: outageKindOf(error), detail: messageOf(error), minimum };
-  return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version, minimum } : undefined;
+    return { kind: outageKindOf(error), detail: messageOf(error) };
+  return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version } : undefined;
 }
 var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
@@ -5114,7 +5097,7 @@ var hookNotice = ({ hook, harness }) => {
   return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 function startupProblemText(problem, setting) {
-  return problem.kind === "notRun" || problem.kind === "unreachable" ? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
+  return problem.kind === "notRun" || problem.kind === "unreachable" ? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
 }
 var startupText = (problem, setting) => `${startupProblemText(problem, setting)} ${STATUS_POINTER}`;
 
@@ -5168,7 +5151,7 @@ function createSessionView(e) {
     const asked = await askKata(NO_JOB, cwd);
     if (asked.kind !== "down" && asked.kind !== "other")
       return;
-    const problem = startupProblemOfError(asked.error, kata.release(), kata.minimum);
+    const problem = startupProblemOfError(asked.error, kata.release());
     if (!problem && asked.kind === "other")
       debug(asked.error);
     return problem;
@@ -5201,12 +5184,12 @@ function createSessionView(e) {
     const target = parent ? undefined : e.candidate(ctx.cwd);
     return {
       hook,
-      problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum),
+      problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release),
       attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
       attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
       ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {},
       hookHarness: opts.harness,
-      versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+      versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
       ...opts.todoBackend !== undefined ? { todoBackend: opts.todoBackend } : {},
       workspace: path.resolve(ctx.cwd),
       scope: state.scope,
@@ -7854,24 +7837,8 @@ function createDelegates(env) {
     wrote.teammate = to ?? "";
     return { revision: read.revision + 1, wrote };
   }
-  const cliRefusedFlag = (error) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
-  const daemonLacksNoReplace = (error) => isKataCode(error, "daemon_api_too_old");
-  let noReplace = true;
-  let ifFrom = true;
   async function clearSlot(job, ref, cwd, to, from) {
-    const clear = ["notify", ref, "--to", to, "--clear"];
-    if (!ifFrom || !from) {
-      await env.kata.run(job, clear, cwd);
-      return;
-    }
-    try {
-      await env.kata.run(job, [...clear, "--if-from", from], cwd);
-    } catch (error) {
-      if (!cliRefusedFlag(error))
-        throw error;
-      await env.kata.run(job, clear, cwd);
-      ifFrom = false;
-    }
+    await env.kata.run(job, ["notify", ref, "--to", to, "--clear", ...from ? ["--if-from", from] : []], cwd);
   }
   async function handBack(job, r, ref, cwd, quiet, rebase, status = "pending") {
     const lead = r.leadTeammate;
@@ -7899,23 +7866,16 @@ function createDelegates(env) {
       await env.kata.run(job, reviewLabelArgs(ref), cwd);
       const to = env.inbox.kept(r.leadInbox) ?? (env.store.left?.().includes(r) ? undefined : env.inbox.derived()) ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
       const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited, ref)];
-      if (!noReplace)
-        await env.kata.run(job, notify, cwd);
-      else {
-        try {
-          await env.kata.run(job, [...notify, "--no-replace"], cwd);
-        } catch (error) {
-          if (cliRefusedFlag(error)) {
+      try {
+        await env.kata.run(job, [...notify, "--no-replace"], cwd);
+      } catch (error) {
+        if (isKataCode(error, "daemon_api_too_old"))
+          await env.kata.run(job, notify, cwd);
+        else if (isKataCode(error, "notification_held")) {
+          if (isHandBackNotice(error.info.data?.message))
             await env.kata.run(job, notify, cwd);
-            noReplace = false;
-          } else if (daemonLacksNoReplace(error))
-            await env.kata.run(job, notify, cwd);
-          else if (isKataCode(error, "notification_held")) {
-            if (isHandBackNotice(error.info.data?.message))
-              await env.kata.run(job, notify, cwd);
-          } else
-            throw error;
-        }
+        } else
+          throw error;
       }
     }
     if (holding(r, issue))
@@ -10141,7 +10101,6 @@ async function tickSteps(target, items, out, refuse) {
 }
 
 // core/local-project.ts
-var LOCAL_NAMES_FROM = "0.28.0";
 function refName(name) {
   if (QUALIFIED_REF_ONLY.test(`${name}#0000`))
     return name;
@@ -10189,10 +10148,6 @@ function localProjects({ kata, platform }) {
     return own || await owner() !== "elsewhere";
   }
   return {
-    supported() {
-      const version = kata.release()?.version;
-      return !!version && !!meetsMinimum(version, LOCAL_NAMES_FROM);
-    },
     async locate(alias, cwd) {
       const written = alias ? alias.slice("local://".length) : path.resolve(cwd);
       return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
@@ -10504,7 +10459,7 @@ function createIssueGuard(deps) {
     if (issue.status !== "open" && !(allowClosed && issue.status === "closed"))
       throw new OwnershipRefused(ownership.closed(ref));
     const assignedTeammate = teammateOf(issue);
-    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
+    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate;
     const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
     const fits = (i) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
     const hint = async (i) => {
@@ -13327,7 +13282,7 @@ function createShellRoute(deps) {
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
     const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
     const inbox = !extra.KATA_INBOX_USER && shell.readsOwnInbox(command) ? `${pinned.KATA_AUTHOR ?? await delegateActor(deps, binding?.workspace ?? cwd, binding?.parent)}/${teammate}` : undefined;
-    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, deps.kataVersion(), options.schema);
+    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, options.schema);
   };
 }
 
@@ -13826,14 +13781,11 @@ function repoName(path, data, cwd) {
   return (text(data.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, "");
 }
 var usedAsWritten = (name) => !!name && !name.startsWith("-");
-function inferredName(path, data, cwd, readable) {
+function inferredName(path, data, cwd) {
   if (typeof data.named === "string")
     return data.named;
   if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
-    if (usedAsWritten(data.project))
-      return data.project;
-    if (readable)
-      return refName(data.project);
+    return usedAsWritten(data.project) ? data.project : refName(data.project);
   }
   return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
@@ -14018,7 +13970,6 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     abandoned: options.abandoned,
     lasting: options.perEventProcess,
     versions: host.versions,
-    minimum: options.minimumKata,
     configured: () => {
       const { sources = {} } = options.settingsReport?.() ?? {};
       const set = (option, variable) => {
@@ -14955,7 +14906,7 @@ ${task.content}` : task.ref || task.content;
       const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
       return project ? { ...refusal, project } : refusal;
     }
-    if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported())
+    if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim())
       return refusal;
     const local = await folders.locate(alias, cwd);
     return { ...refusal, local, named: await folders.marked(job, local, cwd) };
@@ -15015,7 +14966,7 @@ ${task.content}` : task.ref || task.content;
     const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
     if (configured)
       return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
-    return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
+    return { project: inferredName(path, state.refusal, cwd), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
   }
   async function tellOldProject(job, ctx, cwd, planned) {
     if (!isCurrentLead(ctx))
@@ -19144,7 +19095,7 @@ ${planText}` : planText;
     ticketOf: ticketRefOf,
     readItems
   });
-  const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
+  const mcpRoute = createMcpRoute(delegates);
   const mcp = { ...mcpRoute, route(ctx, tool, input, caller) {
     adviseCall(ctx, { mcp: { tool, input } }, false);
     return mcpRoute.route(ctx, tool, input, caller);
@@ -19158,8 +19109,7 @@ ${planText}` : planText;
     delegates: () => delegates,
     actor: (cwd, ref) => actor(NO_JOB, cwd, ref),
     localActor: issues.localActor,
-    derivedAddress: () => box.derivedFor(),
-    kataVersion: mcp.version
+    derivedAddress: () => box.derivedFor()
   });
   return {
     shell: { variableCommand: shell.variableCommand, route, runsKata: (command) => shell.commands(command).length > 0 || shell.variableCommand(command) !== undefined },

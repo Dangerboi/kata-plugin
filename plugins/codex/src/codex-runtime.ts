@@ -23,7 +23,7 @@ export type CodexState = FileState & {
   // When the hook that recorded `plans` from an accepted update_plan started: the newest list wins, and one is taken in once.
   planAt?: number;
   // The MCP servers (tool-name prefixes) whose `kata_create` and `kata_comment` answered like Kata's, and those that answered like another server's.
-  mcp?: { kata: string[]; foreign: string[]; noExtended?: Record<string, number>; version?: string };
+  mcp?: { kata: string[]; foreign: string[]; noExtended?: Record<string, number> };
   notices?: { updatePlan?: boolean };
   // With KATA_CODEX_CONTRACT on: who supplies the contract and the session attention of `KATA_REF`, as the lead's last SessionStart decided from Kata's hook status.
   supply?: { contract: Supplier; attention: Supplier };
@@ -93,12 +93,11 @@ export function mcpSource(reply: unknown): { content: unknown; structuredContent
     : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
 }
 
-// The servers the session has learned are the state's (each hook is a process of its own), and the Kata version the probe last reported goes with them: a hook that never ran Kata still knows whether the release takes a teammate on every write.
+// The servers the session has learned are the state's: each hook is a process of its own.
 function restoreMcp(root: KataCore, state: CodexState): void {
   for (const prefix of state.mcp?.kata ?? []) root.mcp.known.kata.add(prefix);
   for (const prefix of state.mcp?.foreign ?? []) root.mcp.known.foreign.add(prefix);
   for (const [prefix, at] of Object.entries(state.mcp?.noExtended ?? {})) root.mcp.known.noExtended.set(prefix, at);
-  root.mcp.remember(state.mcp?.version);
 }
 
 // Whether a command sets a flag the shell route notes on a subagent's record.
@@ -375,7 +374,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     atDeadline.stop = () => root.todo.recovery.freeze();
     // What the core learns of them is saved with the rest.
     restoreMcp(root, state);
-    const captured = (entries?: SavedEntry[]) => { const version = root.mcp.version(); state.mcp = { kata: [...root.mcp.known.kata], foreign: [...root.mcp.known.foreign], noExtended: Object.fromEntries(root.mcp.known.noExtended), ...(version === undefined ? {} : { version }) }; return file.capture(entries); };
+    const captured = (entries?: SavedEntry[]) => { state.mcp = { kata: [...root.mcp.known.kata], foreign: [...root.mcp.known.foreign], noExtended: Object.fromEntries(root.mcp.known.noExtended) }; return file.capture(entries); };
     // A list an earlier hook could not record is the one Codex holds: it is taken in before anything compares against the older one.
     const plans = await keptPlans(id);
     // A fork starting now takes what its source kept too; the source's files stay its own.

@@ -442,9 +442,10 @@ test("pi stop reminder appends a hidden message, preserves entries, and has a fi
   }
 });
 
-for (const mode of ["question", "aborted"]) test(`pi stop reminder respects ${mode}`, async () => {
+for (const mode of ["question", "aborted", "error", "blocked"]) test(`pi stop reminder respects ${mode}`, async () => {
   const app = await host(); await app.init(["Respect the stop boundary"]);
-  const result = await app.event("agent_before_settle", { outcome: mode === "aborted" ? mode : "completed", entries: [], context: { contextMessages: [{ role: "assistant", content: mode === "question" ? "What should I do?" : "Stopping here." }] } });
+  if (mode === "blocked") await app.call({ op: "block", reason: "Waiting for user input" });
+  const result = await app.event("agent_before_settle", { outcome: mode === "error" || mode === "aborted" ? mode : "completed", entries: [], context: { contextMessages: [{ role: "assistant", content: mode === "question" ? "What should I do?" : "Stopping here." }] } });
   expect(result).toBeUndefined();
 });
 

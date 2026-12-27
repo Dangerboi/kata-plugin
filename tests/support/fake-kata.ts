@@ -186,7 +186,7 @@ export function fakeKata() {
         const inProject = one("project") === undefined && parent ? project(parent.project) : scoped();
         if (!has("force-new")) {
           const twins = issues.filter(i => i.project === inProject.name && i.status === "open" && i.title.trim().toLowerCase() === title.trim().toLowerCase() && i.body === (one("body") ?? ""));
-          if (twins.length) throw new Refused(5, "conflict", "duplicate_candidates", "an existing issue matches this title", { candidates: twins.map(t => ({ uid: t.uid, short_id: t.short_id, qualified_id: qualified(t), title: t.title, score: 1 })) });
+          if (twins.length) throw new Refused(5, "conflict", "duplicate_candidates", "an existing issue matches this title", { candidates: twins.map(t => ({ uid: t.uid, short_id: t.short_id, qualified_id: qualified(t), title: t.title, status: t.status, score: 1 })) });
         }
         const uid = newUid();
         const metadata = Object.fromEntries(all("meta").map(pair => { const at = pair.indexOf("="); return [pair.slice(0, at), pair.slice(at + 1)]; }));

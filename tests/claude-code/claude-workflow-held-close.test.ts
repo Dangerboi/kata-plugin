@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { KEYS, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { eventually, EVIDENCE, holdKata, MESSAGE } from "../support/kata-fixture";
-import { testKataMeets } from "../support/kata-version";
 import { workflowKata, launch, spawnOf, ran, view, refOfPrompt, sharedItem, toldOver } from "./claude-workflow-host";
 
 // An agent's own close of a Workflow item whose child issues are open, against a real Kata: what is held, and how the plugin makes it.
@@ -131,8 +130,7 @@ for (const docbank of [["--docbank", "/reports/parser.pdf"], ["--docbank=/report
 	});
 }
 
-// `--file` evidence exists from Kata 0.27.0.
-test.skipIf(!testKataMeets("0.27.0"))("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
+test("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
 	const h = await oneItem();
 	const { holder, item, child } = await sharedItem(h, "wf_be");
 	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --file "nosuch:a.md"`);

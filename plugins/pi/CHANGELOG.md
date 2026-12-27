@@ -4,6 +4,17 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install pi` if you use Kata's hook; an older Kata is refused with the upgrade message.
+  - kata-pi 4.6.0 is the last version for an older Kata. To stay on it: `pi install npm:@dangerboi/kata-pi@4.6.0`.
+
+#### Delegates
+
+- A child's Kata MCP claim, close and other issue writes carry its teammate once the plugin has bound the child. Before, they went as written until the plugin had read Kata's version. A tool that pi lists without a `teammate` field is still left alone.
+
 ## [4.6.0] - 2026-12-27
 
 ### Added

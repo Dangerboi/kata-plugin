@@ -13,7 +13,7 @@ const DELEGATE_KEYS = [DELEGATE.subagent, SESSION.session, DELEGATE.status, DELE
 const expectNoDelegateKeys = (metadata: Record<string, unknown>) => { for (const key of DELEGATE_KEYS) expect(metadata[key]).toBeUndefined(); };
 const sameDeadline = (a: number, b: number) => Math.abs(a - b) < 10_000;
 
-test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets it and restores the rest", async () => {
+test("a rollback whose saved work.attention is a value Kata refuses unsets it and restores the rest", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget"]);
   const ref = await childRef(parent, "Build the chi widget");
   const before = await show(ref);

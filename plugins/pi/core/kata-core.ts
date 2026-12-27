@@ -122,8 +122,6 @@ interface CoreOptions {
 	sessionInbox?(): boolean;
 	// The plugin's version, for the versions row of `/kata status`.
 	pluginVersion?: string;
-	// The oldest Kata this host works with, when newer than `MINIMUM_VERSION` (OpenCode: its hook keeps the contract and the lead's inbox off a delegate from Kata 0.27.0).
-	minimumKata?: string;
 }
 
 function resolved(given: CoreOptions) {
@@ -160,12 +158,11 @@ function repoName(path: PathOps, data: Record<string, unknown>, cwd: string): st
 // `named`: the project already marked for the folder. Without a remote's alias, the project Kata names is the user's own word (`.kata.toml`), used exactly as written;
 // only one that starts with a dash is not, as Kata would read its refs as options.
 const usedAsWritten = (name: string) => !!name && !name.startsWith("-");
-// `readable` (Kata 0.28.0 and later) makes such a name readable as a local folder's name is.
-function inferredName(path: PathOps, data: Record<string, unknown>, cwd: string, readable: boolean): string {
+// Such a name is made readable as a local folder's name is.
+function inferredName(path: PathOps, data: Record<string, unknown>, cwd: string): string {
 	if (typeof data.named === "string") return data.named;
 	if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
-		if (usedAsWritten(data.project)) return data.project;
-		if (readable) return refName(data.project);
+		return usedAsWritten(data.project) ? data.project : refName(data.project);
 	}
 	return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
@@ -350,7 +347,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
-	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, lasting: options.perEventProcess, versions: host.versions, minimum: options.minimumKata,
+	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, lasting: options.perEventProcess, versions: host.versions,
 		configured: () => {
 			const { sources = {} } = options.settingsReport?.() ?? {};
 			const set = (option: string, variable: CoreEnvName) => { const value = setting(variable); return value?.trim() ? { name: sources[option] === "option" ? `the ${option} option` : variable, value } : undefined; };
@@ -1063,7 +1060,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
 		}
 	}
-	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal may carry no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
+	// Kata gives a second repository whose remote ends in a taken name a project of its own, and its refusal may carry no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
 	async function withInitName(job: Job, cwd: string, refusal: Record<string, unknown>): Promise<Record<string, unknown>> {
 		const alias = typeof refusal.alias === "string" ? refusal.alias : undefined;
 		if (alias !== undefined && !alias.startsWith("local://")) {
@@ -1072,7 +1069,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return project ? { ...refusal, project } : refusal;
 		}
 		// A `.kata.toml` or a configured default project names this folder's plans itself.
-		if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported()) return refusal;
+		if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim()) return refusal;
 		const local = await folders.locate(alias, cwd);
 		return { ...refusal, local, named: await folders.marked(job, local, cwd) };
 	}
@@ -1118,7 +1115,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!state.refusal) return {};
 		const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
 		if (configured) return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
-		return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
+		return { project: inferredName(path, state.refusal, cwd), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
 	}
 
 	// Earlier versions planned a `.kata.toml` name no ref can carry in a readable stand-in. Where this folder's open work is still there, the lead is told how to bring
@@ -1926,7 +1923,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// The issues outside the plan that a new one titled `content` repeats: the open ones, then the closed ones of the same title, at most LOOKALIKES_NAMED.
-	// Before Kata 0.28.0 candidates carry no status or labels, so up to that many are read; a read that fails leaves its candidate out.
+	// From a daemon older than 0.28.0 candidates carry no status or labels, so up to that many are read; a read that fails leaves its candidate out.
 	async function outsideLookalikes(job: Job, content: string, candidates: Candidate[], cwd: string, pool: Task[]): Promise<Lookalike[]> {
 		const parent = state.plan.parent;
 		const own = new Set<string>([...(parent ? [parent] : []), ...state.aliases, ...pool.map(t => t.ref), ...state.named.flatMap(t => t.ticket ? [t.ticket] : [])]);
@@ -2560,7 +2557,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		settlement.cancelTaskClose(task.ref);
 	}
 
-	// Kata after 0.24 bumps both ends of a link write: a close pended on `ref` moves past the `bumps` revisions our own links added,
+	// Kata bumps both ends of a link write: a close pended on `ref` moves past the `bumps` revisions our own links added,
 	// so the drain does not take them for another writer's change. Best effort: a failed read leaves the close to be dropped.
 	async function rebaseClose(job: Job, ref: string, cwd: string, bumps: number): Promise<void> {
 		if (!bumps || !settlement.hasTaskClose(ref)) return;
@@ -4720,11 +4717,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		readingOf, ticketOf: ticketRefOf, readItems,
 	});
 
-	const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
+	const mcpRoute = createMcpRoute(delegates);
 	// A call a host routes is also what its actor's close cites: the note for a test no one saw it run (see `adviseCall`).
 	const mcp: McpRoute = { ...mcpRoute, route(ctx, tool, input, caller) { adviseCall(ctx as HostContext, { mcp: { tool, input } }, false); return mcpRoute.route(ctx, tool, input, caller); } };
 	const route = createShellRoute({ shell, platform, namespace, transcript: transcriptOf, noTranscript: options.noTranscript, delegates: () => delegates,
-		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor(), kataVersion: mcp.version });
+		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor() });
 
 	return {
 		shell: { variableCommand: shell.variableCommand, route, runsKata: command => shell.commands(command).length > 0 || shell.variableCommand(command) !== undefined },

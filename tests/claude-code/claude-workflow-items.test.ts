@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { KEYS, PROJECT, pausedClock, savedSessions } from "./claude-fixture";
-import { eventually, holdKata, notifyHas } from "../support/kata-fixture";
+import { eventually, holdKata } from "../support/kata-fixture";
 import { workflowKata, launch, ran, tagged, view, labelled, toldOver } from "./claude-workflow-host";
 
 // Workflow agents tracked by default, against a real Kata: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
@@ -76,8 +76,7 @@ test("an agent with no label goes by its item's title, and the plugin's close of
 	expect(report.body).not.toContain("toolu_");
 	const [close] = await closesOf(ref);
 	expect(report.teammate).not.toContain("toolu_");
-	// Kata 0.24.0 takes a close's teammate but does not name it in the event.
-	if (await notifyHas(store, "--if-from")) expect(close.attributed_teammate).toBe(report.teammate);
+	expect(close.attributed_teammate).toBe(report.teammate);
 	const said = JSON.stringify(close);
 	expect(said).toContain("Workflow agent 3 of the Workflow run wf_anon, finished");
 	expect(said).toContain("Workflow agent 3, run wf_anon");
@@ -257,7 +256,7 @@ test("a claim made after some agents spawned adopts the issue: their items move 
 	expect(retired.closed_reason).toBe("superseded");
 });
 
-// Titles of their own: Kata 0.24 answers a title it already has with a refusal, and the plugin then sends the create again.
+// Titles of their own: Kata answers a title it already has with a refusal, and the plugin then sends the create again.
 test("an agent spawned while the items of others are being made waits for no more than the create under way", async () => {
 	const held: (() => void)[] = [], reached = Promise.withResolvers<void>();
 	let holding = false;

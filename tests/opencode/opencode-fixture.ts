@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test as bunTest } from "bun:test";
+import { afterEach, beforeEach, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { throwawayHome } from "../support/isolation";
@@ -7,19 +7,9 @@ import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "../support/ka
 import { quote } from "../../core/shell-lex";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../../plugins/opencode/src/kata";
-import { testKataMeets } from "../support/kata-version";
-import { OPENCODE_KATA_MINIMUM } from "../../plugins/opencode/src/minimum";
-
-// The plugin refuses a Kata older than OPENCODE_KATA_MINIMUM, so a test that starts it runs only against a Kata that meets it (the compatibility job runs the oldest release the other hosts support).
-export const kataServes = testKataMeets(OPENCODE_KATA_MINIMUM);
-const skipped = Object.assign((...args: Parameters<typeof bunTest.skip>) => bunTest.skip(...args), { skipIf: () => (...args: Parameters<typeof bunTest.skip>) => bunTest.skip(...args) });
-export const test = (kataServes ? bunTest : skipped) as typeof bunTest;
 
 export const PROJECT = "opencodetest";
 const AUTHOR = "opencode-builder";
-
-// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips what needs it.
-export const attentionOnly = new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "--help"]).stdout).includes("attention only");
 
 // Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked (its attention hooks only for "attention").
 export async function withHome<T>(hook: boolean | "attention", body: () => Promise<T>): Promise<T> {

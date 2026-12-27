@@ -1,6 +1,5 @@
 import { LIMITS } from "../../core/limits";
 import { expect, test } from "bun:test";
-import { testKataMeets } from "../support/kata-version";
 import { describe } from "../../core/delegate-record";
 import { TEAMMATE, teammateFor } from "../../core/delegates";
 import { TODO_WORDING } from "../../core/wording";
@@ -97,7 +96,7 @@ test("check's refusal of a ticket another name owns says how to claim it; a clos
   const a = lead(); await a.plan(["Build the chi widget"]);
   const foreign = `${PROJECT}#${await issue("Assigned on its page")}`;
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
-  await expectRejection(a.delegates.check([`Work ${foreign}`], undefined, undefined), testKataMeets("0.27.0") ? /^(?!.*\.\.).*cannot be delegated.*kata claim [^\n]*first\. If /s : /^(?!.*\.\.)/s);
+  await expectRejection(a.delegates.check([`Work ${foreign}`], undefined, undefined), /^(?!.*\.\.).*cannot be delegated.*kata claim [^\n]*first\. If /s);
   const mate = `${PROJECT}#${await issue("Another teammate's")}`;
   await kata(["claim", mate, "--as", "someone-else", "--json"]);
   await kata(["meta", "set", mate, "teammate", "other-mate", "--json"]);

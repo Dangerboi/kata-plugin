@@ -55,16 +55,6 @@ for (const identity of [
   expect(calls).toHaveLength(1);
 });
 
-test("a host's own minimum decides the refusal, its message and the release the client reports", async () => {
-  const kata = createKata({ path: nodePlatform.path, exec: async (_file, args) => args[0] === "version" ? reply("0.26.0") : { code: 0, stdout: "ok" }, executable: "/fixture/kata", teammate: () => "lead", ctx: () => "event", session: () => "session", debug() {}, minimum: "0.27.0" });
-  const error = await kata.run(NO_JOB, ["list"], "/fixture").then(() => undefined, error => error);
-  expect(error.code).toBe("unsupported_version");
-  expect(error.message).toContain("requires Kata >=0.27.0 (found 0.26.0)");
-  expect(kata.release()).toEqual({ version: "0.26.0", meets: false, minimum: "0.27.0" });
-  expect(kata.minimum).toBe("0.27.0");
-  expect(client(async (_file, args) => args[0] === "version" ? reply("0.26.0") : { code: 0, stdout: "ok" }).minimum).toBe(MINIMUM_VERSION);
-});
-
 test("checks the version once for a burst of concurrent calls and not again afterwards", async () => {
   const calls: string[][] = [];
   const kata = client(async (_file, args) => { calls.push(args); return args[0] === "version" ? reply(MINIMUM_VERSION) : { code: 0, stdout: "ok" }; });
@@ -95,10 +85,10 @@ for (const [name, failure, code, message] of [
   expect(await kata.run(NO_JOB, ["list"], "/fixture")).toBe("recovered");
 });
 
-// Kata 0.27 exits 7 for federation_offline; 0.24-0.26 exited 1, which stays a plain failure.
+// Kata exits 7 for federation_offline; an older daemon's exit 1 stays a plain failure.
 for (const [name, failure, expected] of [
-  ["federation_offline on 0.27", federationOffline, { code: "federation_offline", unusable: true }],
-  ["federation_offline before 0.27", () => ({ ...federationOffline(), code: 1 }), { code: "federation_offline", unusable: false }],
+  ["federation_offline with exit 7", federationOffline, { code: "federation_offline", unusable: true }],
+  ["federation_offline with exit 1, an older daemon", () => ({ ...federationOffline(), code: 1 }), { code: "federation_offline", unusable: false }],
 ] as const) test(`${name} is classified by its exit code and envelope`, async () => {
   const kata = client(async (_file, args) => args[0] === "version" ? reply(MINIMUM_VERSION) : failure());
   await expect(kata.run(NO_JOB, ["claim", "x"], "/fixture")).rejects.toMatchObject(expected);

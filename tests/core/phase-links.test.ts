@@ -7,7 +7,7 @@ import type { NativePhase } from "../../core/native-mirror";
 
 // The phase links the core writes for a plan: a task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, so `kata ready` lists only the first phase.
 // The hosts only pass the plan through; each keeps one test that its adapter does.
-const { lead, resume, show, kata, issue, fault, ticketRef, PROJECT, binary, run, cwd } = delegatesFixture();
+const { lead, resume, show, kata, fault, ticketRef, PROJECT, binary, run, cwd } = delegatesFixture();
 const IDLE_MS = 5000;
 
 type Lead = ReturnType<typeof lead>;
@@ -114,32 +114,17 @@ test("rm of a phase's only task links the next phase to the one before it", asyn
   expect(await blockers("Rm c")).toEqual(expect.arrayContaining(await refs("Rm a")));
 });
 
-// Kata after 0.24 bumps both ends of a link write. On a Kata that does not, the harness bumps the target of each link the core writes, as that Kata does;
-// either way every close is throttled until `lift`, and a close pended before the core's own link write still lands once the throttle clears.
-let bumpsLinks: Promise<boolean> | undefined;
-const kataBumpsLinks = () => bumpsLinks ??= (async () => {
-  const [target, source] = [await issue("Link bump probe target"), await issue("Link bump probe source")];
-  const before = (await show(target)).issue.revision;
-  await kata(["edit", source, "--blocked-by", target, "--json"]);
-  const bumped = (await show(target)).issue.revision !== before;
-  for (const ref of [source, target].map(refOf)) await kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
-  return bumped;
-})();
-function linkBumping(a: Lead) {
+// Every close is throttled until `lift`; Kata bumps both ends of each link written meanwhile, and a close pended before the core's own link write still lands once the throttle clears.
+function throttleCloses(a: Lead) {
   let throttled = true;
-  const bump = async (ref: string) => { if (!await kataBumpsLinks()) await kata(["meta", "set", ref, "test.bump", String(Date.now()), "--json"]); };
   fault.throttled = args => args[0] === "close" && throttled;
-  fault.holding = async args => {
-    if (args[0] === "edit") { const at = args.indexOf("--remove-blocked-by"); if (at >= 0) await bump(args[at + 1]!); }
-    if (args[0] === "create") for (let at = args.indexOf("--blocked-by"); at >= 0; at = args.indexOf("--blocked-by", at + 1)) await bump(args[at + 1]!);
-  };
   const timers = hostTimers(a.ctx);
   return { lift: () => { throttled = false; }, retry: () => { for (const timer of [...timers]) timer.run(); } };
 }
 
 test("a rm whose close Kata defers still closes the task once the throttle clears, though its dependants' link edits moved its revision", async () => {
   const a = lead();
-  const { lift, retry } = linkBumping(a);
+  const { lift, retry } = throttleCloses(a);
   await ok(a, "init", phases(["A", ["Bumped a"]], ["B", ["Bumped b"]], ["C", ["Bumped c"]]));
   const held = (await refs("Bumped b"))[0]!;
   await ok(a, "rm", { task: "Bumped b" });
@@ -152,7 +137,7 @@ test("a rm whose close Kata defers still closes the task once the throttle clear
 
 test("a drop whose close Kata defers still closes the task once the throttle clears, though a task appended behind it moved its revision", async () => {
   const a = lead();
-  const { lift, retry } = linkBumping(a);
+  const { lift, retry } = throttleCloses(a);
   await ok(a, "init", phases(["A", ["Survey the storage layer"]], ["B", ["Draft the migration guide"]]));
   const held = (await refs("Survey the storage layer"))[0]!;
   await ok(a, "drop", { task: "Survey the storage layer" });

@@ -9,8 +9,6 @@ import { daemonUnavailable, internalFailure } from "../support/kata-errors";
 import { kataWrapper } from "../support/kata-wrapper";
 import { LIMITS } from "../../plugins/hermes/core/limits";
 import { nodePlatform } from "../../plugins/hermes/core/node-host";
-import { testKataMeets } from "../support/kata-version";
-
 // The Hermes sidecar against a real Kata, fed the kwargs Hermes 1.0.2 passed its hooks (tests/hermes/fixtures), with fresh ids.
 const PROJECT = "hermestest";
 const { kata, show, cwd, scratch, issue, sessionParents, events } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
@@ -118,6 +116,12 @@ test("the lead's first prompt carries the contract once, and none when Kata's ho
 	const other = mkdtempSync(path.join(scratch, "other-"));
 	writeFileSync(path.join(other, ".kata.toml"), 'project = "other"\n');
 	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: other })).prompt(), CONTRACT)).toBe(0);
+});
+
+test("with a Kata below the minimum the first prompt names the found version and the minimum", async () => {
+	const old = kataWrapper(mkdtempSync(path.join(scratch, "old-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	old.answer("version*", '{"kata_api_version":1,"version":"0.27.9"}');
+	expect(await lead(sidecar({ options: { executable: old.path } })).prompt()).toContain("Kata 0.27.9 is below the minimum 0.28.0");
 });
 
 test("a child's prompt carries its assignment, neither the contract nor the lead's plan", async () => {
@@ -709,11 +713,27 @@ test("a child's `USER=x kata …` still runs as the lead's actor, and its Kata M
 		const mcp = await child.pre("mcp__kata__kata_comment", { ref, body: "progress", idempotency_key: `k-${unique()}` });
 		expect(mcp?.action).toBe("modify");
 		expect(mcp?.args?.teammate).toBeTruthy();
-		// Kata 0.27 and later take a teammate on every issue write; before it the call is left as written.
+		// Every issue write takes the teammate.
 		const claim = await child.pre("mcp__kata__kata_claim", { ref });
-		if (testKataMeets("0.27.0")) expect(claim?.args?.teammate).toBe(mcp?.args?.teammate);
-		else expect(claim).toBeNull();
+		expect(claim?.args?.teammate).toBe(mcp?.args?.teammate);
 		expect(await child.pre("mcp__kata__kata_show", { ref })).toBeNull();
+	});
+});
+
+test("a Kata MCP server that refuses a child's teammate on a close is left alone for the next close", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Refused step"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	await l.delegate({ goal: 'Do "Refused step".' }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		const args = { ref, reason: "done", message: MESSAGE };
+		expect((await child.pre("mcp__kata__kata_close", args))?.args?.teammate).toBeTruthy();
+		// What Hermes hands the hook for an `isError` MCP result: the error's text under `error`, and `status: "error"`.
+		const error = 'validating "arguments": unexpected additional properties ["teammate"]';
+		await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { session_id: child.session, task_id: child.sub, tool_name: "mcp__kata__kata_close", args, result: JSON.stringify({ error }), status: "error", error_type: "tool_error", error_message: error }));
+		expect(await child.pre("mcp__kata__kata_close", args)).toBeNull();
 	});
 });
 

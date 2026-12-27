@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { attentionOnly, openCodeKata, withHome, test } from "./opencode-fixture";
+import { openCodeKata, withHome } from "./opencode-fixture";
 import { openCodeTui, type FakeTui, type OpenCodeInstance, type OpenCodeTuiOptions } from "./opencode-host";
 import { LIMITS } from "../../plugins/opencode/core/limits";
 import { tuiPlugin } from "../../plugins/opencode/src/tui";
@@ -159,7 +159,7 @@ test("a missing hook is offered at launch: confirmed, it installs the hook in th
 	});
 });
 
-test.skipIf(!attentionOnly)("a hook that writes attention only is offered the full install at launch", async () => {
+test("a hook that writes attention only is offered the full install at launch", async () => {
 	const saved = process.env.KATA_INBOX_USER;
 	process.env.KATA_INBOX_USER = "oc-builder/attention-only";
 	try {
@@ -310,13 +310,13 @@ test("a Kata that cannot start is named once at launch, with the fix in the plug
 	});
 });
 
-test("a Kata older than OpenCode's own minimum is refused at launch with that minimum named", async () => {
+test("a Kata below the minimum is refused at launch with the minimum named", async () => {
 	await withHome(true, async () => {
-		const host = await startHost({ executable: stub(`printf '%s\\n' '{"kata_api_version":1,"version":"0.26.0"}'`) });
+		const host = await startHost({ executable: stub(`printf '%s\\n' '{"kata_api_version":1,"version":"0.27.0"}'`) });
 		const tui = tuiOn(host);
 		await tui.idle();
 		expect(tui.alerts).toHaveLength(1);
-		expect(tui.alerts[0].message).toContain("Kata 0.26.0 is below the minimum 0.27.0. Upgrade Kata");
+		expect(tui.alerts[0].message).toContain("Kata 0.27.0 is below the minimum 0.28.0. Upgrade Kata");
 		expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
 	});
 });

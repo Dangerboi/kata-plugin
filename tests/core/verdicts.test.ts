@@ -22,7 +22,7 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 			reads.push(after);
 			for (const w of fetching.filter(w => reads.length >= w.n)) w.reached();
 			// The page is fetched when the call starts; `afterFetch` holds the answer back, as a slow Kata does.
-			// A daemon restored from an older database, as Kata after 0.24.0 answers a cursor past its head: a reset to that head.
+			// A daemon restored from an older database, as Kata answers a cursor past its head: a reset to that head.
 			const page = events.filter(e => e.event_id > after).slice(0, limit), next = page.at(-1)?.event_id ?? Math.max(after, events.at(-1)?.event_id ?? 0), daemonHead = events.at(-1)?.event_id ?? 0;
 			await o.afterFetch?.(reads.length);
 			if (o.pageFails?.()) throw new Error("kata is down");

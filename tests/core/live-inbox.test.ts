@@ -151,8 +151,8 @@ test("a deleted or restored issue re-reads the inbox, which then omits or lists 
 	t.follow.stop();
 });
 
-// A Kata that holds `ids` (ascending) and, like 0.24.0, answers at most 1000 events per page whatever `--limit` asks. With `daemonHead`
-// (the newest event of any project), a cursor past it is answered as Kata after 0.24 does: a reset to that head, with no events.
+// A Kata that holds `ids` (ascending) and, like the real one, answers at most 1000 events per page whatever `--limit` asks. With `daemonHead`
+// (the newest event of any project), a cursor past it is answered as Kata does: a reset to that head, with no events.
 const fakeKata = (ids: number[], calls: number[] = [], uid = "uid", daemonHead?: number) => async (args: string[]) => {
 	const after = Number(args[args.indexOf("--after") + 1]);
 	calls.push(after);
@@ -960,10 +960,10 @@ test("a reply notice's target is read from the notice's issue by one show, kept 
 	const replies = createReplyStore();
 	expect(replies.get(verifier, answer.uid)).toBeUndefined();
 	const expected = { targetHandle: handle, targetIssue: target, replyHandle: `${verifier.split("#")[1]}:${answer.uid.toLowerCase().slice(-6)}`, replyIssue: verifier };
-	// Kata 0.27 adds the reply comment's attributed teammate; an older daemon leaves it out.
+	// Kata adds the reply comment's attributed teammate.
 	const loaded = await replies.load(verifier, answer.uid, show);
 	expect(loaded).toMatchObject(expected);
-	expect(loaded?.attributed ?? "verifier-1").toBe("verifier-1");
+	expect(loaded?.attributed).toBe("verifier-1");
 	expect(await replies.load(verifier.split("#")[1]!, answer.uid, show)).toEqual(loaded);
 	expect(replies.get(verifier, answer.uid)).toEqual(loaded);
 	expect(shows).toEqual([verifier]);

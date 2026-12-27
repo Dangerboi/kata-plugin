@@ -290,6 +290,17 @@ test("a ticket close that fails after the link errors naming the attachment, and
 
 const PR = "https://github.com/o/r/pull/9";
 
+test("a block that parks a task on its PR leaves the next plain task pending, and done starts it", async () => {
+  const app = await start();
+  await app.call({ op: "init", items: ["Ship it", "Plain follow-up", "Last one"] });
+  const parked = await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  expect(parked.content[0].text).toMatch(/\[ \] Plain follow-up/);
+  expect(parked.content[0].text).not.toContain("Started");
+  await app.call({ op: "start", task: "Plain follow-up" });
+  const done = await app.call({ op: "done", task: "Plain follow-up", message, evidence });
+  expect(done.content[0].text).toMatch(/\[\/\] Last one/);
+});
+
 test("a block, parked on a PR or not, starts neither a pending ticket item nor a pending plain task", async () => {
   const app = await start();
   const t = await issue("Ticket after a parked block");

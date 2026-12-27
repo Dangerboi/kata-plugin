@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.28.0 (was 0.25.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install antigravity`; an older Kata is refused with the upgrade message.
+  - kata-antigravity 0.10.0 is the last version for an older Kata. To stay on it, check out the tag `antigravity-v0.10.0` and run `agy plugin install /path/to/kata-plugin/plugins/antigravity`.
+
 ## [0.10.0] - 2026-12-27
 
 ### Added

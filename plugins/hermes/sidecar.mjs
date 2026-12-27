@@ -2478,692 +2478,6 @@ function unescapeToml(text) {
   return bad ? undefined : out;
 }
 
-// core/platform.ts
-var KATA_STORE_ENV = ["KATA_HOME", "KATA_DB", "KATA_DSN", "KATA_SERVER", "KATA_AUTH_TOKEN", "KATA_DAEMON"];
-var trimmed = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
-var switchValue = (value) => {
-  if (typeof value === "boolean")
-    return value;
-  if (typeof value !== "string")
-    return;
-  switch (value.trim().toLowerCase()) {
-    case "1":
-    case "true":
-    case "on":
-    case "yes":
-      return true;
-    case "0":
-    case "false":
-    case "off":
-    case "no":
-      return false;
-    default:
-      return;
-  }
-};
-var debugFileOf = (file) => file && switchValue(file) !== false ? file : undefined;
-var debugTo = (file, append) => (error) => {
-  const target = debugFileOf(file);
-  if (!target)
-    return;
-  try {
-    append(target, `${new Date().toISOString()} ${String(error)}
-`);
-  } catch {}
-};
-var messageOf = (error) => error?.message ?? String(error);
-async function waitAtMost(promise, ms, onError, timers) {
-  let timer;
-  try {
-    return await Promise.race([promise.catch((error) => {
-      onError(error);
-      return;
-    }), new Promise((resolve) => {
-      timer = timers.setTimer(() => resolve(undefined), ms);
-    })]);
-  } finally {
-    timers.clearTimer(timer);
-  }
-}
-var TRANSCRIPT_ENV = ["KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_CLOSE_TRANSCRIPT_ENABLED"];
-var [AGENT, SESSION, ENABLED] = TRANSCRIPT_ENV;
-function transcriptEnv(env, agent, sessionId) {
-  const enabled = env.get(ENABLED);
-  return { [AGENT]: agent, [SESSION]: sessionId, ...enabled === undefined ? {} : { [ENABLED]: enabled } };
-}
-function closeEnv(env, args, agent, sessionId) {
-  if (args[0] !== "close")
-    return;
-  return sessionId ? transcriptEnv(env, agent, sessionId) : { [ENABLED]: "false" };
-}
-
-// core/posix-path.ts
-function normalize(parts, absolute) {
-  const out = [];
-  for (const part of parts) {
-    if (!part || part === ".")
-      continue;
-    if (part === "..") {
-      if (out.length && out.at(-1) !== "..")
-        out.pop();
-      else if (!absolute)
-        out.push("..");
-    } else
-      out.push(part);
-  }
-  return out;
-}
-function resolve(...segments) {
-  let joined = "";
-  for (let i = segments.length - 1;i >= 0 && !joined.startsWith("/"); i--)
-    if (segments[i])
-      joined = joined ? `${segments[i]}/${joined}` : segments[i];
-  const absolute = joined.startsWith("/");
-  const body = normalize(joined.split("/"), absolute).join("/");
-  return absolute ? `/${body}` : body || ".";
-}
-function join(...segments) {
-  const joined = segments.filter(Boolean).join("/");
-  if (!joined)
-    return ".";
-  const absolute = joined.startsWith("/"), body = normalize(joined.split("/"), absolute).join("/");
-  return absolute ? `/${body}` : body || ".";
-}
-function basename(path) {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed.slice(trimmed.lastIndexOf("/") + 1);
-}
-function dirname(path) {
-  const trimmed = path.replace(/\/+$/, "");
-  const at = trimmed.lastIndexOf("/");
-  if (!trimmed && path)
-    return "/";
-  return at < 0 ? "." : at === 0 ? "/" : trimmed.slice(0, at).replace(/\/+$/, "") || "/";
-}
-function relative(from, to) {
-  const a = resolve(from).split("/").filter(Boolean), b = resolve(to).split("/").filter(Boolean);
-  let common = 0;
-  while (common < a.length && common < b.length && a[common] === b[common])
-    common++;
-  return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/");
-}
-var posixPath = { resolve, relative, join, basename, dirname };
-
-// core/settings.ts
-var HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity", "hermes"];
-var everyHost = (extra = {}) => Object.fromEntries(HOSTS.map((host) => [host, extra[host] ?? {}]));
-var TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-var teammateProblem = (value) => TEAMMATE_NAME.test(value) ? undefined : "is not a teammate name Kata accepts (1-64 letters, digits, dots, underscores or hyphens, starting with a letter or digit)";
-var pollProblem = (value) => readSeconds(value) === undefined ? `is not a number of seconds; ${LIMITS.inboxPollMs / 1000} is used` : undefined;
-var readSeconds = (raw) => {
-  const seconds = raw?.trim() ? Number(raw) : NaN;
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
-};
-var EITHER_OFF = "the option's default says nothing, so either source turning it off wins";
-var STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
-var JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
-var HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
-var OPT_IN = "Kata's own hook supplies the contract there unless the user opts in to the plugin supplying what that hook does not (#449)";
-var hermesSwitch = (name, variable) => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
-var SETTINGS = [
-  { name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
-  { name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, check: teammateProblem, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
-  { name: "author", env: "KATA_AUTHOR", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "author" }, dsh: { option: "author" } }) },
-  { name: "defaultProject", env: "KATA_DEFAULT_PROJECT", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "defaultProject" }, dsh: { option: "defaultProject" }, omp: { option: "defaultProject", order: "variable", reason: STORED_ONLY } }) },
-  { name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", path: true, scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {}, hermes: {} } },
-  { name: "refGuard", env: "KATA_REF_GUARD", kind: "switch", scope: "shared", default: true, accepts: ["block"], hosts: everyHost({
-    claude: { option: "refGuard", order: "either-off", reason: "plugin.json gives the boolean a default of true, which cannot be told from a choice, so either source turning it off wins" },
-    omp: { option: "refGuard", order: "variable", reason: STORED_ONLY },
-    opencode: { option: "refGuard", order: "either-off", reason: JSON_TRUE },
-    dsh: { option: "refGuard", order: "either-off", reason: JSON_TRUE }
-  }) },
-  { name: "agentsviewLabels", env: "KATA_AGENTSVIEW_LABELS", kind: "switch", scope: "shared", default: true, hosts: everyHost() },
-  { name: "inboxUser", env: "KATA_INBOX_USER", kind: "text", scope: "shared", default: "", hosts: everyHost() },
-  { name: "inboxPollSeconds", env: "KATA_INBOX_POLL_SECONDS", kind: "text", scope: "shared", default: String(LIMITS.inboxPollMs / 1000), check: pollProblem, hosts: everyHost() },
-  { name: "closeTranscript", env: "KATA_CLOSE_TRANSCRIPT_ENABLED", kind: "text", scope: "shared", default: "", hosts: everyHost() },
-  { name: "httpTimeout", env: "KATA_HTTP_TIMEOUT", kind: "text", scope: "shared", default: "", hosts: everyHost() },
-  { name: "executable", kind: "text", path: true, scope: "host", default: "kata", hosts: {
-    claude: { option: "kataExecutable", vars: ["KATA_CLAUDE_EXECUTABLE"] },
-    omp: { vars: ["KATA_OMP_EXECUTABLE"] },
-    opencode: { option: "executable", vars: ["KATA_OPENCODE_EXECUTABLE"] },
-    pi: { vars: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], reason: "pi also loads omp's variable so one setting serves both" },
-    dsh: { option: "executable", vars: ["KATA_DSH_EXECUTABLE"] },
-    codex: { vars: ["KATA_CODEX_EXECUTABLE"] },
-    antigravity: { vars: ["KATA_EXECUTABLE"] },
-    hermes: { option: "executable", vars: ["KATA_HERMES_EXECUTABLE"], order: "variable", reason: HERMES_VARIABLE }
-  } },
-  { name: "debugFile", kind: "text", path: true, scope: "host", default: "", hosts: {
-    codex: { vars: ["KATA_CODEX_DEBUG"] },
-    antigravity: { vars: ["KATA_ANTIGRAVITY_DEBUG"] },
-    claude: { option: "debugFile", vars: ["KATA_CLAUDE_DEBUG"], reason: "`$.fs` has no append, so each line rewrites the file; the 1,000,000-character cap bounds that" },
-    omp: { vars: ["KATA_OMP_DEBUG"] },
-    opencode: { option: "debugFile", vars: ["KATA_OPENCODE_DEBUG"] },
-    pi: { vars: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], reason: "pi also loads omp's variable so one setting serves both" },
-    dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] },
-    hermes: { option: "debugFile", vars: ["KATA_HERMES_DEBUG"], order: "variable", reason: HERMES_VARIABLE }
-  } },
-  { name: "liveInbox", kind: "switch", scope: "host", default: true, hosts: {
-    claude: { option: "liveInbox", vars: ["KATA_CLAUDE_LIVE_INBOX"], order: "either-off", reason: EITHER_OFF },
-    omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
-    pi: { vars: ["KATA_PI_LIVE_INBOX"] },
-    dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] }
-  } },
-  { name: "delegateEffort", kind: "text", scope: "host", default: "off", hosts: { omp: { option: "delegateEffort", vars: ["KATA_OMP_DELEGATE_EFFORT"], order: "variable", reason: STORED_ONLY } } },
-  { name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
-    claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
-    omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
-    pi: { vars: ["KATA_PI_SESSION_INBOX"] }
-  } },
-  { name: "refLinks", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "refLinks", vars: ["KATA_CLAUDE_REF_LINKS"], order: "either-off", reason: EITHER_OFF } } },
-  { name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
-  { name: "contract", kind: "switch", scope: "host", default: true, hosts: {
-    claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
-    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" },
-    codex: { vars: ["KATA_CODEX_CONTRACT"], default: false, reason: OPT_IN },
-    opencode: { option: "contract", vars: ["KATA_OPENCODE_CONTRACT"], default: false, reason: OPT_IN },
-    antigravity: { vars: ["KATA_ANTIGRAVITY_CONTRACT"], default: false, reason: OPT_IN }
-  } },
-  { name: "attention", kind: "switch", scope: "host", default: false, hosts: { pi: { vars: ["KATA_PI_ATTENTION"] } } },
-  { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
-  hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
-  { name: "node", kind: "text", path: true, scope: "host", default: "", hosts: { hermes: { option: "node" } } },
-  hermesSwitch("cron", "KATA_HERMES_CRON"),
-  hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
-  hermesSwitch("kanban", "KATA_HERMES_KANBAN")
-];
-var settingByName = (name) => SETTINGS.find((setting) => setting.name === name);
-var executableSettingOf = (host) => {
-  const h = settingByName("executable").hosts[host];
-  return [h.option, ...h.vars ?? []].filter(Boolean).join(" or ");
-};
-var settingsOf = (host) => SETTINGS.filter((setting) => host in setting.hosts);
-var varsOf = (setting, host) => setting.hosts[host]?.vars ?? (setting.env ? [setting.env] : []);
-var defaultOf = (setting, host) => setting.hosts[host]?.default ?? setting.default;
-var shown = (value) => {
-  const text = JSON.stringify(value) ?? String(value);
-  return text.length > 40 ? `${clip(text, 37)}...` : text;
-};
-function readSwitch(label, value, accepts = []) {
-  if (value === undefined || value === null || typeof value === "string" && !value.trim())
-    return {};
-  if (typeof value === "string" && accepts.includes(value.trim().toLowerCase()))
-    return { on: true };
-  const on = switchValue(value);
-  return on === undefined ? { warning: `${label} is not on/off` } : { on };
-}
-function readSetting(setting, host, from) {
-  const hostSetting = setting.hosts[host] ?? {};
-  const fallback = defaultOf(setting, host);
-  const order = hostSetting.order ?? "option";
-  const warnings = [];
-  const sources = [];
-  const key = hostSetting.option;
-  const option = key !== undefined && from.options && key in from.options ? [{ source: "option", raw: from.options[key], name: key, of: `${key} option`, label: `${key} option` }] : [];
-  const variables = varsOf(setting, host).map((name) => {
-    const raw = from.variable(name);
-    return { source: `env:${name}`, raw, name, of: `${name}=${shown(raw)}`, label: name };
-  });
-  sources.push(...order === "variable" ? [...variables, ...option] : [...option, ...variables]);
-  const candidates = [];
-  const expanded = (text) => setting.path ? expandHome({ path: posixPath, home: trimmed(from.variable("HOME")) ?? trimmed(from.variable("USERPROFILE")) }, text) : text;
-  const unreadable = [];
-  for (const entry of sources) {
-    if (setting.kind === "switch") {
-      const label = entry.source === "option" ? `${entry.label} ${shown(entry.raw)}` : `${entry.label}=${shown(entry.raw)}`;
-      const read = readSwitch(label, entry.raw, setting.accepts);
-      if (read.warning)
-        unreadable.push(read.warning);
-      if (read.on !== undefined)
-        candidates.push({ source: entry.source, value: read.on, name: entry.name, of: entry.of });
-    } else if (entry.source === "option") {
-      if (entry.raw === undefined || entry.raw === null)
-        continue;
-      if (typeof entry.raw !== "string") {
-        warnings.push(`${entry.name} must be text, not ${shown(entry.raw)}; it is ignored`);
-        continue;
-      }
-      const text = trimmed(entry.raw);
-      if (text !== undefined)
-        candidates.push({ source: entry.source, value: expanded(text), name: entry.name, of: entry.of });
-    } else if (typeof entry.raw === "string") {
-      const text = entry.raw.trim();
-      if (text || order === "variable")
-        candidates.push({ source: entry.source, value: expanded(text), name: entry.name, of: entry.of });
-    }
-  }
-  const winner = order === "either-off" ? candidates.find((c) => c.value === false) ?? candidates[0] : candidates[0];
-  const value = winner?.value ?? fallback;
-  if (order !== "either-off" && winner && winner.value !== "") {
-    const loser = candidates.find((c) => c !== winner && c.value !== winner.value && c.value !== fallback && (c.source === "option" || winner.source === "option"));
-    if (loser)
-      warnings.push(`${winner.of} wins over ${loser.source === "option" ? `the ${loser.of}` : loser.of}`);
-  }
-  const problem = winner?.value ? setting.check?.(String(winner.value)) : undefined;
-  if (problem)
-    warnings.push(`${winner.of} ${problem}`);
-  const word = (on) => on ? "on" : "off";
-  return {
-    value,
-    source: winner?.source ?? "default",
-    warnings: [...unreadable.map((text) => `${text}; treated as ${word(value === true)}`), ...warnings]
-  };
-}
-var coreValue = (setting, reading) => reading.source === "default" ? undefined : setting.kind === "switch" ? reading.value ? "on" : "off" : String(reading.value);
-function settingsReport(host, from, extra = []) {
-  const sources = {};
-  const warnings = [];
-  for (const setting of settingsOf(host)) {
-    const reading = readSetting(setting, host, from);
-    if (reading.source !== "default" && reading.value !== defaultOf(setting, host))
-      sources[setting.name] = reading.source;
-    warnings.push(...reading.warnings);
-    if (reading.source !== "default" || reading.warnings.length)
-      continue;
-    const own = varsOf(setting, host);
-    const key = setting.hosts[host]?.option;
-    if (key !== undefined && from.options?.[key] !== undefined && from.options[key] !== null)
-      continue;
-    for (const other of HOSTS) {
-      if (other === host || !setting.hosts[other])
-        continue;
-      const foreign = varsOf(setting, other).find((name) => !own.includes(name) && trimmed(from.variable(name)) !== undefined);
-      if (foreign) {
-        warnings.push(`${foreign} is set, but this is ${host}: ${setting.name} reads ${own.join(" or ")}`);
-        break;
-      }
-    }
-  }
-  return { sources, warnings: [...warnings, ...extra] };
-}
-var HOST_FACTS = {
-  claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries" } },
-  omp: { inboxPrefix: "omp", defaultTeammate: true, attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
-  opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
-  pi: { inboxPrefix: "pi", defaultTeammate: true, archive: { delegate: "pi:", lead: "pi:" } },
-  dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-  codex: { perHook: true, inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
-  antigravity: { perHook: true, agentHook: { attention: "status-rows", directions: ["start"] } },
-  hermes: { inboxPrefix: "hermes" }
-};
-var factsOf = (harness) => HOST_FACTS[harness];
-var archiveId = (namespace, sessionId) => {
-  const archive = factsOf(namespace)?.archive;
-  return archive ? `${archive.delegate}${sessionId}` : undefined;
-};
-var leadArchiveId = (namespace, sessionId) => {
-  const archive = factsOf(namespace)?.archive;
-  return archive ? `${archive.lead}${sessionId}` : undefined;
-};
-function inboxPollMs(raw) {
-  const seconds = readSeconds(raw);
-  return seconds === undefined ? LIMITS.inboxPollMs : seconds * 1000;
-}
-var byEnv = new Map(SETTINGS.flatMap((setting) => setting.env ? [[setting.env, setting]] : []));
-function unknownOptions(host, options) {
-  const known = settingsOf(host).flatMap((setting) => setting.hosts[host]?.option ?? []);
-  return Object.keys(options).filter((key) => !known.includes(key)).map((key) => {
-    const near = known.find((option) => option.toLowerCase() === key.toLowerCase());
-    return `${key} is not an option${near ? `; did you mean ${near}?` : ""}`;
-  });
-}
-function hostSettings(host, from, notes = () => []) {
-  const read = (name) => readSetting(settingByName(name), host, from);
-  const hasOptions = settingsOf(host).some((setting) => setting.hosts[host]?.option);
-  return {
-    host,
-    value: (name) => read(name).value,
-    on: (name) => read(name).value === true,
-    get executable() {
-      return String(read("executable").value);
-    },
-    get debugFile() {
-      return String(read("debugFile").value) || undefined;
-    },
-    env(name) {
-      const setting = byEnv.get(name);
-      return setting?.hosts[host]?.option ? coreValue(setting, readSetting(setting, host, from)) : undefined;
-    },
-    get kataEnv() {
-      return Object.fromEntries(SETTINGS.flatMap((setting) => {
-        const found = setting.kataReads && setting.hosts[host]?.option ? coreValue(setting, readSetting(setting, host, from)) : undefined;
-        return found === undefined ? [] : [[setting.env, found]];
-      }));
-    },
-    report() {
-      const { sources, warnings } = settingsReport(host, from, notes());
-      return { sources, warnings: [...hasOptions && from.options ? unknownOptions(host, from.options) : [], ...warnings] };
-    }
-  };
-}
-
-// core/kata-cli.ts
-class KataError extends Error {
-  info;
-  constructor(message, info) {
-    super(message);
-    this.info = info;
-  }
-  get code() {
-    return this.info.code;
-  }
-  get unusable() {
-    return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7);
-  }
-}
-
-class KataAbandoned extends KataError {
-  constructor(message = "kata call not started: the host's cleanup deadline has passed") {
-    super(message, { exit: -1, code: "abandoned", notRun: true });
-  }
-}
-
-class KataFrozen extends KataAbandoned {
-  constructor() {
-    super("kata write not started: the host has saved its state and is ending");
-  }
-}
-var envelopeOf = (result) => [result.stdout, result.stderr].map((text) => {
-  try {
-    return JSON.parse((text ?? "").trim().split(`
-`).pop() ?? "").error;
-  } catch {
-    return;
-  }
-}).find((e) => e && typeof e === "object");
-function blamed({ ref, project, teammate }, args, exit, code, data) {
-  const flag = args.indexOf("--teammate");
-  if (exit === 3 && teammate && !TEAMMATE_NAME.test(teammate.value) && (flag < 0 || args[flag + 1] === teammate.value))
-    return teammate;
-  if (ref && args.includes(ref.value) && (code === "issue_not_found" || code === "project_not_initialized" || exit === 3 && args[0] === "show"))
-    return ref;
-  return project && code === "project_not_initialized" && data?.project === project.value ? project : undefined;
-}
-var isUnusable = (error) => error instanceof KataError && error.unusable;
-var isKataCode = (error, code) => error instanceof KataError && error.code === code;
-var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
-var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
-var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
-var lastingRefusal = (error) => {
-  const found = kataErrorOf(error);
-  return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found");
-};
-var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
-var reasonOf = (error, max = 200, text = messageOf(error)) => {
-  const check = kataErrorOf(error)?.info.check ?? "";
-  const words = check && text.endsWith(check) ? text.slice(0, -check.length) : text;
-  return Array.from(words.replace(/\s+/g, " ").trim()).slice(0, max).join("") + check;
-};
-var outageKindOf = (error) => {
-  const found = kataErrorOf(error);
-  return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
-};
-var isHubOutage = (error) => {
-  const found = kataErrorOf(error);
-  return found?.code === "federation_offline" && found.info.exit === 7;
-};
-var MINIMUM = [0, 24, 0];
-var INIT_NAMES_FROM = "0.27.0";
-var MINIMUM_VERSION = MINIMUM.join(".");
-var FIX_UPGRADE = "Upgrade Kata and retry.";
-var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
-function meetsMinimum(version, minimum = MINIMUM_VERSION) {
-  const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
-  if (!match)
-    return;
-  const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
-  return order > 0 || order === 0 && !match[4];
-}
-var FOLDER_KEY = "kata-plugin.folder";
-var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
-var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
-var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
-var NO_JOB = {};
-async function locateDaemon(run, job, cwd, httpTimeout) {
-  const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
-  const daemon = route?.request_base_url || route?.address;
-  return typeof daemon === "string" && daemon ? daemon : undefined;
-}
-function createKata(env) {
-  let registered;
-  let forgotten = 0, listReads = 0, heardRead = 0;
-  let heard = { ...NO_NAMES };
-  const nameReads = new WeakMap;
-  let frozen = false, refused = 0, started = 0, changes = 0;
-  const shared = env.lasting ? { open: true, seen: new Map } : undefined;
-  async function operation(from, fn) {
-    if (from.reads?.open)
-      return fn(from);
-    if (shared)
-      return fn({ ...from, reads: shared });
-    const store = { open: true, seen: new Map };
-    try {
-      return await fn({ ...from, reads: store });
-    } finally {
-      store.open = false;
-      store.seen.clear();
-    }
-  }
-  function argv(args, cwd, workspace = true, bare = false) {
-    const plain = args[0] === "agent-contract-hook" || args[0] === "version";
-    const at = args.indexOf("--"), end = at < 0 ? args.length : at;
-    const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
-    const flags = [...plain || args.slice(0, end).includes("--json") ? [] : ["--json"], ...teammate !== undefined && !plain ? ["--teammate", teammate] : [], ...workspace ? ["--workspace", env.path.resolve(cwd)] : []];
-    return [...args.slice(0, end), ...flags, ...args.slice(end)].map(sendable);
-  }
-  async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin, bare } = {}) {
-    const args = argv(input, cwd, workspace, bare);
-    if (stdin !== undefined)
-      stdin = sendable(stdin);
-    if (!isRead(args)) {
-      if (frozen) {
-        refused++;
-        throw new KataFrozen;
-      }
-      started++;
-      writes.count++;
-      try {
-        const out = await call(job, args, cwd, timeout, childEnv, stdin);
-        changes++;
-        return out;
-      } catch (error) {
-        if (!(error instanceof KataError && (error.info.code !== undefined || error.info.notRun)))
-          changes++;
-        throw error;
-      } finally {
-        writes.count++;
-      }
-    }
-    const store = args[0] === "show" ? job.reads : undefined;
-    if (!store?.open)
-      return call(job, args, cwd, timeout, childEnv, stdin);
-    const key = args.join("\x00");
-    const seen = store.seen.get(key);
-    if (seen && seen.writes === writes.count)
-      return seen.out;
-    const out = call(job, args, cwd, timeout, childEnv, stdin);
-    store.seen.set(key, { writes: writes.count, out });
-    out.catch(() => {
-      if (store.seen.get(key)?.out === out)
-        store.seen.delete(key);
-    });
-    return out;
-  }
-  async function call(job, args, cwd, timeout, childEnv, input) {
-    if (env.abandoned?.())
-      throw new KataAbandoned;
-    let result;
-    try {
-      result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...input === undefined ? {} : { input } });
-    } catch (error) {
-      if (error?.code !== "ENOENT")
-        throw error;
-      throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
-    }
-    if (result.code !== 0 || result.killed) {
-      const envelope = envelopeOf(result);
-      const data = envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined;
-      const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split(`
-`).slice(-3).join(" ");
-      const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
-      if (envelope?.code === "project_not_initialized")
-        forgetProjects();
-      const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
-      const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
-      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
-    }
-    return result.stdout;
-  }
-  let compatible;
-  let release;
-  const minimum = env.minimum ?? MINIMUM_VERSION;
-  async function run(job, args, cwd, options) {
-    await (compatible ??= (async () => {
-      const kept = await env.versions?.read(env.executable);
-      let version = kept, output = "";
-      if (kept === undefined || !meetsMinimum(kept, minimum)) {
-        version = undefined;
-        try {
-          output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
-        } catch (error) {
-          if (!(error instanceof KataError) || isUnusable(error))
-            throw error;
-        }
-        try {
-          const identity = JSON.parse(output);
-          if (identity?.kata_api_version === 1)
-            version = identity.version;
-        } catch {}
-        if (typeof version === "string" && meetsMinimum(version, minimum))
-          await env.versions?.write(env.executable, version);
-      }
-      const meets = typeof version === "string" ? meetsMinimum(version, minimum) : undefined;
-      release = { version: typeof version === "string" ? version : undefined, meets, minimum };
-      if (meets === undefined) {
-        throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
-      }
-      if (!meets) {
-        throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
-      }
-    })().catch((error) => {
-      compatible = undefined;
-      throw error;
-    }));
-    return invoke(job, args, cwd, options);
-  }
-  const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
-  async function readProjects(job, cwd, timeout) {
-    const id = env.session(), started = ++listReads, before = forgotten;
-    const out = await run(job, ["projects", "list"], cwd, { timeout });
-    const list = JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
-    if (id === env.session() && started > heardRead) {
-      heardRead = started;
-      const listed = new Set(list.map((p) => p.name));
-      heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
-      if (before === forgotten)
-        registered = { id, pending: Promise.resolve(list), list };
-    }
-    return list;
-  }
-  function forgetProjects() {
-    registered = undefined;
-    forgotten++;
-  }
-  function projects(job, cwd, fresh = false) {
-    if (fresh)
-      forgetProjects();
-    else if (registered?.id !== env.session())
-      registered = undefined;
-    if (registered)
-      return registered.pending;
-    const entry = registered = { id: env.session(), pending: readProjects(job, cwd) };
-    entry.pending.then((list) => {
-      entry.list = list;
-    }, () => {
-      if (registered === entry)
-        registered = undefined;
-    });
-    return entry.pending;
-  }
-  async function qualify(job, issue, cwd, ref) {
-    const asked = ref?.includes("#") ? projectOf(ref) : undefined;
-    const known = await projects(job, cwd);
-    const stale = asked !== undefined && !known.some((p) => p.name === asked);
-    const project = (stale ? undefined : known.find((p) => p.id === issue.project_id)) ?? (await projects(job, cwd, true)).find((p) => p.id === issue.project_id);
-    if (!project)
-      throw new Error("Kata issue project could not be pinned.");
-    return `${project.name}#${issue.short_id}`;
-  }
-  async function aliases(job, project, cwd) {
-    const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
-    return Array.isArray(shown.aliases) ? shown.aliases.map((alias) => alias.alias_identity) : [];
-  }
-  return {
-    argv,
-    run,
-    show,
-    projects,
-    qualify,
-    aliases,
-    release: () => release,
-    minimum,
-    operation,
-    fresh: (job) => ({ ...job, reads: undefined }),
-    freeze() {
-      frozen = true;
-    },
-    refused: () => refused,
-    started: () => started,
-    changes: () => changes,
-    projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then((list) => new Set(list.map((p) => p.name)), (error) => {
-      env.debug(error);
-      return new Set;
-    }),
-    names: () => heard.id === env.session() ? heard : NO_NAMES,
-    forgetProjects,
-    async learnNames(job, names, cwd) {
-      const wanted = names.filter((name) => name !== undefined && asksList(name));
-      if (!wanted.length)
-        return;
-      const held = registered?.id === env.session() ? registered?.list : undefined;
-      if (held && wanted.every((name) => held.some((p) => p.name === name)))
-        return;
-      let reading = job.reads && nameReads.get(job.reads);
-      if (!reading) {
-        reading = readProjects(job, cwd, LIMITS.parentReadMs);
-        if (job.reads)
-          nameReads.set(job.reads, reading);
-      }
-      await reading;
-    },
-    pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
-    async initName(job, cwd, identity) {
-      const version = release?.version;
-      if (!version || !meetsMinimum(version, INIT_NAMES_FROM))
-        return;
-      const parts = identity.split("/");
-      const candidates = [identity.split(/[/:]/).at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
-      try {
-        const held = await projects(job, cwd, true);
-        for (const name of candidates) {
-          if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
-            return;
-          const project = held.find((p) => p.name === name);
-          if (!project || !(await aliases(job, project, cwd)).length)
-            return name;
-        }
-      } catch (error) {
-        env.debug(error);
-      }
-      return;
-    },
-    async createProject(job, name, cwd) {
-      forgetProjects();
-      return run(job, ["projects", "create", "--", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
-    }
-  };
-}
-
 // core/mcp.ts
 var MCP_VERBS = [
   "claim",
@@ -3189,10 +2503,7 @@ var MCP_VERBS = [
   "assign",
   "unassign"
 ];
-var TEAMMATE_SINCE = "0.27.0";
-var SINCE_VERBS = MCP_VERBS.filter((verb) => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
-var releaseTakesTeammate = (version) => version !== undefined && meetsMinimum(version, TEAMMATE_SINCE) === true;
-var mcpTakesTeammate = (verb, version) => verb !== undefined && FITS[verb] !== undefined && (!SINCE_VERBS.includes(verb) || releaseTakesTeammate(version));
+var EXTENDED_VERBS = MCP_VERBS.filter((verb) => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
 var VERBS_ALTERNATION = MCP_VERBS.join("|");
 var VERB_NAME = new RegExp(`(?:^|[^a-z0-9])kata_(${VERBS_ALTERNATION})$`, "i");
 var MCP_TOOL_PATTERN = `(?:^|[^a-z0-9])kata_(?:${VERBS_ALTERNATION})$`;
@@ -3207,7 +2518,7 @@ var mcpServers = () => ({ kata: new Set, foreign: new Set, noExtended: new Map }
 var failed = (source) => !!source.isError || isRecord(source.result) && source.result.isError === true;
 var delivered = (source) => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 var REFUSES_TEAMMATE = /teammate/i;
-var UNEXPECTED = /unexpected|unknown|additional propert/i;
+var UNEXPECTED = /unexpected|unknown|additional propert|unrecognized key|extra inputs are not permitted/i;
 function refusesTeammate(source) {
   const result = source.result;
   const text = [textOfContent(source.content), typeof result === "string" ? result : isRecord(result) ? textOfContent(result.content) : ""].join(`
@@ -3216,7 +2527,7 @@ function refusesTeammate(source) {
 }
 function mcpLearn(servers, tool, source, now) {
   const found = kataTool(tool);
-  if (found && SINCE_VERBS.includes(found.verb)) {
+  if (found && EXTENDED_VERBS.includes(found.verb)) {
     if (failed(source) && refusesTeammate(source))
       servers.noExtended.set(found.prefix, now);
     return;
@@ -3273,7 +2584,7 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   const refused = refusedFor !== undefined && refusedFor >= 0 && refusedFor < LIMITS.mcpRefusalMs;
   if (refusedAt !== undefined && !refused)
     evidence.servers.noExtended.delete(mcpPrefix(tool));
-  if (SINCE_VERBS.includes(verb) && (!evidence.since || refused))
+  if (refused && EXTENDED_VERBS.includes(verb))
     return false;
   if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true)))
     return false;
@@ -3286,18 +2597,10 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   return schemaDeclaresTeammate(schema) && required.every((field) => requires.includes(field));
 }
 var CHILD_UNBOUND = "Kata child binding is unavailable; retry after parent startup.";
-function createMcpRoute(delegates, options = {}) {
+function createMcpRoute(delegates, now = Date.now) {
   const known = mcpServers();
-  let remembered;
-  const version = () => options.release?.()?.version ?? remembered;
-  const since = () => releaseTakesTeammate(version());
-  const now = options.now ?? Date.now;
   return {
     known,
-    version,
-    remember(value) {
-      remembered = value;
-    },
     learn(tool, source, flagger) {
       mcpLearn(known, tool, source, now());
       const { input } = source;
@@ -3310,7 +2613,7 @@ function createMcpRoute(delegates, options = {}) {
       }
     },
     route(ctx, tool, input, caller = {}) {
-      const evidence = { servers: known, since: since(), now: now() };
+      const evidence = { servers: known, now: now() };
       if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence))
         return;
       if (caller.schema) {
@@ -3411,6 +2714,58 @@ function mcpToolCommands(details) {
     return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args) }] : [];
   });
 }
+
+// core/posix-path.ts
+function normalize(parts, absolute) {
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === ".")
+      continue;
+    if (part === "..") {
+      if (out.length && out.at(-1) !== "..")
+        out.pop();
+      else if (!absolute)
+        out.push("..");
+    } else
+      out.push(part);
+  }
+  return out;
+}
+function resolve(...segments) {
+  let joined = "";
+  for (let i = segments.length - 1;i >= 0 && !joined.startsWith("/"); i--)
+    if (segments[i])
+      joined = joined ? `${segments[i]}/${joined}` : segments[i];
+  const absolute = joined.startsWith("/");
+  const body = normalize(joined.split("/"), absolute).join("/");
+  return absolute ? `/${body}` : body || ".";
+}
+function join(...segments) {
+  const joined = segments.filter(Boolean).join("/");
+  if (!joined)
+    return ".";
+  const absolute = joined.startsWith("/"), body = normalize(joined.split("/"), absolute).join("/");
+  return absolute ? `/${body}` : body || ".";
+}
+function basename(path) {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1);
+}
+function dirname(path) {
+  const trimmed = path.replace(/\/+$/, "");
+  const at = trimmed.lastIndexOf("/");
+  if (!trimmed && path)
+    return "/";
+  return at < 0 ? "." : at === 0 ? "/" : trimmed.slice(0, at).replace(/\/+$/, "") || "/";
+}
+function relative(from, to) {
+  const a = resolve(from).split("/").filter(Boolean), b = resolve(to).split("/").filter(Boolean);
+  let common = 0;
+  while (common < a.length && common < b.length && a[common] === b[common])
+    common++;
+  return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/");
+}
+var posixPath = { resolve, relative, join, basename, dirname };
 
 // core/ref-guard.ts
 var INTERNAL_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -3839,7 +3194,7 @@ function exercisedByNoTest(place) {
   const dot = name.lastIndexOf(".");
   return dot > 0 && NO_TEST_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
-var shown2 = (text) => text.replace(/\\\n/g, "").trim().replace(/\s+/g, " ");
+var shown = (text) => text.replace(/\\\n/g, "").trim().replace(/\s+/g, " ");
 function folderOf(dir) {
   if (!dir)
     return;
@@ -3870,7 +3225,7 @@ function runOf(command, { words, context, dir }) {
   if (!own.length)
     return;
   const folder = folderOf(foldDirs(dir, context.directories));
-  return { text: shown2(command.slice(own[0].start, own[own.length - 1].end)), key: own.map((word) => word.value).join("\x00"), ...folder ? { dir: folder } : {} };
+  return { text: shown(command.slice(own[0].start, own[own.length - 1].end)), key: own.map((word) => word.value).join("\x00"), ...folder ? { dir: folder } : {} };
 }
 function provenRuns(shell, command, cwd) {
   const kata = shell.commands(command, cwd).map((invocation) => invocation.executable.start);
@@ -4041,6 +3396,65 @@ function createActorRecord(enabled = true) {
         lost.delete(LEAD_ACTOR);
     }
   };
+}
+
+// core/platform.ts
+var KATA_STORE_ENV = ["KATA_HOME", "KATA_DB", "KATA_DSN", "KATA_SERVER", "KATA_AUTH_TOKEN", "KATA_DAEMON"];
+var trimmed = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+var switchValue = (value) => {
+  if (typeof value === "boolean")
+    return value;
+  if (typeof value !== "string")
+    return;
+  switch (value.trim().toLowerCase()) {
+    case "1":
+    case "true":
+    case "on":
+    case "yes":
+      return true;
+    case "0":
+    case "false":
+    case "off":
+    case "no":
+      return false;
+    default:
+      return;
+  }
+};
+var debugFileOf = (file) => file && switchValue(file) !== false ? file : undefined;
+var debugTo = (file, append) => (error) => {
+  const target = debugFileOf(file);
+  if (!target)
+    return;
+  try {
+    append(target, `${new Date().toISOString()} ${String(error)}
+`);
+  } catch {}
+};
+var messageOf = (error) => error?.message ?? String(error);
+async function waitAtMost(promise, ms, onError, timers) {
+  let timer;
+  try {
+    return await Promise.race([promise.catch((error) => {
+      onError(error);
+      return;
+    }), new Promise((resolve) => {
+      timer = timers.setTimer(() => resolve(undefined), ms);
+    })]);
+  } finally {
+    timers.clearTimer(timer);
+  }
+}
+var TRANSCRIPT_ENV = ["KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_CLOSE_TRANSCRIPT_ENABLED"];
+var [AGENT, SESSION, ENABLED] = TRANSCRIPT_ENV;
+function transcriptEnv(env, agent, sessionId) {
+  const enabled = env.get(ENABLED);
+  return { [AGENT]: agent, [SESSION]: sessionId, ...enabled === undefined ? {} : { [ENABLED]: enabled } };
+}
+function closeEnv(env, args, agent, sessionId) {
+  if (args[0] !== "close")
+    return;
+  return sessionId ? transcriptEnv(env, agent, sessionId) : { [ENABLED]: "false" };
 }
 
 // core/shell.ts
@@ -4518,13 +3932,13 @@ function kataShell({ basename, executable, vars, names }) {
     }
     return found;
   }
-  function mcpDelegate(command, teammate, version, schema) {
+  function mcpDelegate(command, teammate, schema) {
     const edits = [];
     for (const { words, context } of provenSegments(command)) {
       const word = words[context.index], verb = builtinVerb(words, context.index);
-      if (!mcpTakesTeammate(verb, version))
+      if (!verb || !MCP_WRITES.includes(verb))
         continue;
-      if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
+      if (EXTENDED_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
         continue;
       const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
       edits.push(...pin.edits);
@@ -4991,6 +4405,575 @@ function createRefLearning(e) {
   return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, replyOutcomes, mcpCalls, learn, noteDelegateFolder, refGuard, adviseCall, takeAdvice, actorOf };
 }
 
+// core/settings.ts
+var HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity", "hermes"];
+var everyHost = (extra = {}) => Object.fromEntries(HOSTS.map((host) => [host, extra[host] ?? {}]));
+var TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+var teammateProblem = (value) => TEAMMATE_NAME.test(value) ? undefined : "is not a teammate name Kata accepts (1-64 letters, digits, dots, underscores or hyphens, starting with a letter or digit)";
+var pollProblem = (value) => readSeconds(value) === undefined ? `is not a number of seconds; ${LIMITS.inboxPollMs / 1000} is used` : undefined;
+var readSeconds = (raw) => {
+  const seconds = raw?.trim() ? Number(raw) : NaN;
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+};
+var EITHER_OFF = "the option's default says nothing, so either source turning it off wins";
+var STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
+var JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
+var HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+var OPT_IN = "Kata's own hook supplies the contract there unless the user opts in to the plugin supplying what that hook does not (#449)";
+var hermesSwitch = (name, variable) => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
+var SETTINGS = [
+  { name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
+  { name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, check: teammateProblem, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
+  { name: "author", env: "KATA_AUTHOR", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "author" }, dsh: { option: "author" } }) },
+  { name: "defaultProject", env: "KATA_DEFAULT_PROJECT", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "defaultProject" }, dsh: { option: "defaultProject" }, omp: { option: "defaultProject", order: "variable", reason: STORED_ONLY } }) },
+  { name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", path: true, scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {}, hermes: {} } },
+  { name: "refGuard", env: "KATA_REF_GUARD", kind: "switch", scope: "shared", default: true, accepts: ["block"], hosts: everyHost({
+    claude: { option: "refGuard", order: "either-off", reason: "plugin.json gives the boolean a default of true, which cannot be told from a choice, so either source turning it off wins" },
+    omp: { option: "refGuard", order: "variable", reason: STORED_ONLY },
+    opencode: { option: "refGuard", order: "either-off", reason: JSON_TRUE },
+    dsh: { option: "refGuard", order: "either-off", reason: JSON_TRUE }
+  }) },
+  { name: "agentsviewLabels", env: "KATA_AGENTSVIEW_LABELS", kind: "switch", scope: "shared", default: true, hosts: everyHost() },
+  { name: "inboxUser", env: "KATA_INBOX_USER", kind: "text", scope: "shared", default: "", hosts: everyHost() },
+  { name: "inboxPollSeconds", env: "KATA_INBOX_POLL_SECONDS", kind: "text", scope: "shared", default: String(LIMITS.inboxPollMs / 1000), check: pollProblem, hosts: everyHost() },
+  { name: "closeTranscript", env: "KATA_CLOSE_TRANSCRIPT_ENABLED", kind: "text", scope: "shared", default: "", hosts: everyHost() },
+  { name: "httpTimeout", env: "KATA_HTTP_TIMEOUT", kind: "text", scope: "shared", default: "", hosts: everyHost() },
+  { name: "executable", kind: "text", path: true, scope: "host", default: "kata", hosts: {
+    claude: { option: "kataExecutable", vars: ["KATA_CLAUDE_EXECUTABLE"] },
+    omp: { vars: ["KATA_OMP_EXECUTABLE"] },
+    opencode: { option: "executable", vars: ["KATA_OPENCODE_EXECUTABLE"] },
+    pi: { vars: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], reason: "pi also loads omp's variable so one setting serves both" },
+    dsh: { option: "executable", vars: ["KATA_DSH_EXECUTABLE"] },
+    codex: { vars: ["KATA_CODEX_EXECUTABLE"] },
+    antigravity: { vars: ["KATA_EXECUTABLE"] },
+    hermes: { option: "executable", vars: ["KATA_HERMES_EXECUTABLE"], order: "variable", reason: HERMES_VARIABLE }
+  } },
+  { name: "debugFile", kind: "text", path: true, scope: "host", default: "", hosts: {
+    codex: { vars: ["KATA_CODEX_DEBUG"] },
+    antigravity: { vars: ["KATA_ANTIGRAVITY_DEBUG"] },
+    claude: { option: "debugFile", vars: ["KATA_CLAUDE_DEBUG"], reason: "`$.fs` has no append, so each line rewrites the file; the 1,000,000-character cap bounds that" },
+    omp: { vars: ["KATA_OMP_DEBUG"] },
+    opencode: { option: "debugFile", vars: ["KATA_OPENCODE_DEBUG"] },
+    pi: { vars: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], reason: "pi also loads omp's variable so one setting serves both" },
+    dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] },
+    hermes: { option: "debugFile", vars: ["KATA_HERMES_DEBUG"], order: "variable", reason: HERMES_VARIABLE }
+  } },
+  { name: "liveInbox", kind: "switch", scope: "host", default: true, hosts: {
+    claude: { option: "liveInbox", vars: ["KATA_CLAUDE_LIVE_INBOX"], order: "either-off", reason: EITHER_OFF },
+    omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
+    pi: { vars: ["KATA_PI_LIVE_INBOX"] },
+    dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] }
+  } },
+  { name: "delegateEffort", kind: "text", scope: "host", default: "off", hosts: { omp: { option: "delegateEffort", vars: ["KATA_OMP_DELEGATE_EFFORT"], order: "variable", reason: STORED_ONLY } } },
+  { name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
+    claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
+    omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
+    pi: { vars: ["KATA_PI_SESSION_INBOX"] }
+  } },
+  { name: "refLinks", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "refLinks", vars: ["KATA_CLAUDE_REF_LINKS"], order: "either-off", reason: EITHER_OFF } } },
+  { name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
+  { name: "contract", kind: "switch", scope: "host", default: true, hosts: {
+    claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
+    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" },
+    codex: { vars: ["KATA_CODEX_CONTRACT"], default: false, reason: OPT_IN },
+    opencode: { option: "contract", vars: ["KATA_OPENCODE_CONTRACT"], default: false, reason: OPT_IN },
+    antigravity: { vars: ["KATA_ANTIGRAVITY_CONTRACT"], default: false, reason: OPT_IN }
+  } },
+  { name: "attention", kind: "switch", scope: "host", default: false, hosts: { pi: { vars: ["KATA_PI_ATTENTION"] } } },
+  { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
+  hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
+  { name: "node", kind: "text", path: true, scope: "host", default: "", hosts: { hermes: { option: "node" } } },
+  hermesSwitch("cron", "KATA_HERMES_CRON"),
+  hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
+  hermesSwitch("kanban", "KATA_HERMES_KANBAN")
+];
+var settingByName = (name) => SETTINGS.find((setting) => setting.name === name);
+var executableSettingOf = (host) => {
+  const h = settingByName("executable").hosts[host];
+  return [h.option, ...h.vars ?? []].filter(Boolean).join(" or ");
+};
+var settingsOf = (host) => SETTINGS.filter((setting) => host in setting.hosts);
+var varsOf = (setting, host) => setting.hosts[host]?.vars ?? (setting.env ? [setting.env] : []);
+var defaultOf = (setting, host) => setting.hosts[host]?.default ?? setting.default;
+var shown2 = (value) => {
+  const text = JSON.stringify(value) ?? String(value);
+  return text.length > 40 ? `${clip(text, 37)}...` : text;
+};
+function readSwitch(label, value, accepts = []) {
+  if (value === undefined || value === null || typeof value === "string" && !value.trim())
+    return {};
+  if (typeof value === "string" && accepts.includes(value.trim().toLowerCase()))
+    return { on: true };
+  const on = switchValue(value);
+  return on === undefined ? { warning: `${label} is not on/off` } : { on };
+}
+function readSetting(setting, host, from) {
+  const hostSetting = setting.hosts[host] ?? {};
+  const fallback = defaultOf(setting, host);
+  const order = hostSetting.order ?? "option";
+  const warnings = [];
+  const sources = [];
+  const key = hostSetting.option;
+  const option = key !== undefined && from.options && key in from.options ? [{ source: "option", raw: from.options[key], name: key, of: `${key} option`, label: `${key} option` }] : [];
+  const variables = varsOf(setting, host).map((name) => {
+    const raw = from.variable(name);
+    return { source: `env:${name}`, raw, name, of: `${name}=${shown2(raw)}`, label: name };
+  });
+  sources.push(...order === "variable" ? [...variables, ...option] : [...option, ...variables]);
+  const candidates = [];
+  const expanded = (text) => setting.path ? expandHome({ path: posixPath, home: trimmed(from.variable("HOME")) ?? trimmed(from.variable("USERPROFILE")) }, text) : text;
+  const unreadable = [];
+  for (const entry of sources) {
+    if (setting.kind === "switch") {
+      const label = entry.source === "option" ? `${entry.label} ${shown2(entry.raw)}` : `${entry.label}=${shown2(entry.raw)}`;
+      const read = readSwitch(label, entry.raw, setting.accepts);
+      if (read.warning)
+        unreadable.push(read.warning);
+      if (read.on !== undefined)
+        candidates.push({ source: entry.source, value: read.on, name: entry.name, of: entry.of });
+    } else if (entry.source === "option") {
+      if (entry.raw === undefined || entry.raw === null)
+        continue;
+      if (typeof entry.raw !== "string") {
+        warnings.push(`${entry.name} must be text, not ${shown2(entry.raw)}; it is ignored`);
+        continue;
+      }
+      const text = trimmed(entry.raw);
+      if (text !== undefined)
+        candidates.push({ source: entry.source, value: expanded(text), name: entry.name, of: entry.of });
+    } else if (typeof entry.raw === "string") {
+      const text = entry.raw.trim();
+      if (text || order === "variable")
+        candidates.push({ source: entry.source, value: expanded(text), name: entry.name, of: entry.of });
+    }
+  }
+  const winner = order === "either-off" ? candidates.find((c) => c.value === false) ?? candidates[0] : candidates[0];
+  const value = winner?.value ?? fallback;
+  if (order !== "either-off" && winner && winner.value !== "") {
+    const loser = candidates.find((c) => c !== winner && c.value !== winner.value && c.value !== fallback && (c.source === "option" || winner.source === "option"));
+    if (loser)
+      warnings.push(`${winner.of} wins over ${loser.source === "option" ? `the ${loser.of}` : loser.of}`);
+  }
+  const problem = winner?.value ? setting.check?.(String(winner.value)) : undefined;
+  if (problem)
+    warnings.push(`${winner.of} ${problem}`);
+  const word = (on) => on ? "on" : "off";
+  return {
+    value,
+    source: winner?.source ?? "default",
+    warnings: [...unreadable.map((text) => `${text}; treated as ${word(value === true)}`), ...warnings]
+  };
+}
+var coreValue = (setting, reading) => reading.source === "default" ? undefined : setting.kind === "switch" ? reading.value ? "on" : "off" : String(reading.value);
+function settingsReport(host, from, extra = []) {
+  const sources = {};
+  const warnings = [];
+  for (const setting of settingsOf(host)) {
+    const reading = readSetting(setting, host, from);
+    if (reading.source !== "default" && reading.value !== defaultOf(setting, host))
+      sources[setting.name] = reading.source;
+    warnings.push(...reading.warnings);
+    if (reading.source !== "default" || reading.warnings.length)
+      continue;
+    const own = varsOf(setting, host);
+    const key = setting.hosts[host]?.option;
+    if (key !== undefined && from.options?.[key] !== undefined && from.options[key] !== null)
+      continue;
+    for (const other of HOSTS) {
+      if (other === host || !setting.hosts[other])
+        continue;
+      const foreign = varsOf(setting, other).find((name) => !own.includes(name) && trimmed(from.variable(name)) !== undefined);
+      if (foreign) {
+        warnings.push(`${foreign} is set, but this is ${host}: ${setting.name} reads ${own.join(" or ")}`);
+        break;
+      }
+    }
+  }
+  return { sources, warnings: [...warnings, ...extra] };
+}
+var HOST_FACTS = {
+  claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries" } },
+  omp: { inboxPrefix: "omp", defaultTeammate: true, attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
+  opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
+  pi: { inboxPrefix: "pi", defaultTeammate: true, archive: { delegate: "pi:", lead: "pi:" } },
+  dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
+  codex: { perHook: true, inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
+  antigravity: { perHook: true, agentHook: { attention: "status-rows", directions: ["start"] } },
+  hermes: { inboxPrefix: "hermes" }
+};
+var factsOf = (harness) => HOST_FACTS[harness];
+var archiveId = (namespace, sessionId) => {
+  const archive = factsOf(namespace)?.archive;
+  return archive ? `${archive.delegate}${sessionId}` : undefined;
+};
+var leadArchiveId = (namespace, sessionId) => {
+  const archive = factsOf(namespace)?.archive;
+  return archive ? `${archive.lead}${sessionId}` : undefined;
+};
+function inboxPollMs(raw) {
+  const seconds = readSeconds(raw);
+  return seconds === undefined ? LIMITS.inboxPollMs : seconds * 1000;
+}
+var byEnv = new Map(SETTINGS.flatMap((setting) => setting.env ? [[setting.env, setting]] : []));
+function unknownOptions(host, options) {
+  const known = settingsOf(host).flatMap((setting) => setting.hosts[host]?.option ?? []);
+  return Object.keys(options).filter((key) => !known.includes(key)).map((key) => {
+    const near = known.find((option) => option.toLowerCase() === key.toLowerCase());
+    return `${key} is not an option${near ? `; did you mean ${near}?` : ""}`;
+  });
+}
+function hostSettings(host, from, notes = () => []) {
+  const read = (name) => readSetting(settingByName(name), host, from);
+  const hasOptions = settingsOf(host).some((setting) => setting.hosts[host]?.option);
+  return {
+    host,
+    value: (name) => read(name).value,
+    on: (name) => read(name).value === true,
+    get executable() {
+      return String(read("executable").value);
+    },
+    get debugFile() {
+      return String(read("debugFile").value) || undefined;
+    },
+    env(name) {
+      const setting = byEnv.get(name);
+      return setting?.hosts[host]?.option ? coreValue(setting, readSetting(setting, host, from)) : undefined;
+    },
+    get kataEnv() {
+      return Object.fromEntries(SETTINGS.flatMap((setting) => {
+        const found = setting.kataReads && setting.hosts[host]?.option ? coreValue(setting, readSetting(setting, host, from)) : undefined;
+        return found === undefined ? [] : [[setting.env, found]];
+      }));
+    },
+    report() {
+      const { sources, warnings } = settingsReport(host, from, notes());
+      return { sources, warnings: [...hasOptions && from.options ? unknownOptions(host, from.options) : [], ...warnings] };
+    }
+  };
+}
+
+// core/kata-cli.ts
+class KataError extends Error {
+  info;
+  constructor(message, info) {
+    super(message);
+    this.info = info;
+  }
+  get code() {
+    return this.info.code;
+  }
+  get unusable() {
+    return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7);
+  }
+}
+
+class KataAbandoned extends KataError {
+  constructor(message = "kata call not started: the host's cleanup deadline has passed") {
+    super(message, { exit: -1, code: "abandoned", notRun: true });
+  }
+}
+
+class KataFrozen extends KataAbandoned {
+  constructor() {
+    super("kata write not started: the host has saved its state and is ending");
+  }
+}
+var envelopeOf = (result) => [result.stdout, result.stderr].map((text) => {
+  try {
+    return JSON.parse((text ?? "").trim().split(`
+`).pop() ?? "").error;
+  } catch {
+    return;
+  }
+}).find((e) => e && typeof e === "object");
+function blamed({ ref, project, teammate }, args, exit, code, data) {
+  const flag = args.indexOf("--teammate");
+  if (exit === 3 && teammate && !TEAMMATE_NAME.test(teammate.value) && (flag < 0 || args[flag + 1] === teammate.value))
+    return teammate;
+  if (ref && args.includes(ref.value) && (code === "issue_not_found" || code === "project_not_initialized" || exit === 3 && args[0] === "show"))
+    return ref;
+  return project && code === "project_not_initialized" && data?.project === project.value ? project : undefined;
+}
+var isUnusable = (error) => error instanceof KataError && error.unusable;
+var isKataCode = (error, code) => error instanceof KataError && error.code === code;
+var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
+var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
+var passingRefusal = (error) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
+var lastingRefusal = (error) => {
+  const found = kataErrorOf(error);
+  return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found");
+};
+var sendable = (text) => text.includes("\x00") ? text.replaceAll("\x00", "") : text;
+var reasonOf = (error, max = 200, text = messageOf(error)) => {
+  const check = kataErrorOf(error)?.info.check ?? "";
+  const words = check && text.endsWith(check) ? text.slice(0, -check.length) : text;
+  return Array.from(words.replace(/\s+/g, " ").trim()).slice(0, max).join("") + check;
+};
+var outageKindOf = (error) => {
+  const found = kataErrorOf(error);
+  return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
+};
+var isHubOutage = (error) => {
+  const found = kataErrorOf(error);
+  return found?.code === "federation_offline" && found.info.exit === 7;
+};
+var MINIMUM = [0, 28, 0];
+var MINIMUM_VERSION = MINIMUM.join(".");
+var FIX_UPGRADE = "Upgrade Kata and retry.";
+var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
+function meetsMinimum(version, minimum = MINIMUM_VERSION) {
+  const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
+  if (!match)
+    return;
+  const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
+  return order > 0 || order === 0 && !match[4];
+}
+var FOLDER_KEY = "kata-plugin.folder";
+var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
+var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
+var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
+var NO_JOB = {};
+async function locateDaemon(run, job, cwd, httpTimeout) {
+  const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
+  const daemon = route?.request_base_url || route?.address;
+  return typeof daemon === "string" && daemon ? daemon : undefined;
+}
+function createKata(env) {
+  let registered;
+  let forgotten = 0, listReads = 0, heardRead = 0;
+  let heard = { ...NO_NAMES };
+  const nameReads = new WeakMap;
+  let frozen = false, refused = 0, started = 0, changes = 0;
+  const shared = env.lasting ? { open: true, seen: new Map } : undefined;
+  async function operation(from, fn) {
+    if (from.reads?.open)
+      return fn(from);
+    if (shared)
+      return fn({ ...from, reads: shared });
+    const store = { open: true, seen: new Map };
+    try {
+      return await fn({ ...from, reads: store });
+    } finally {
+      store.open = false;
+      store.seen.clear();
+    }
+  }
+  function argv(args, cwd, workspace = true, bare = false) {
+    const plain = args[0] === "agent-contract-hook" || args[0] === "version";
+    const at = args.indexOf("--"), end = at < 0 ? args.length : at;
+    const teammate = bare || args.slice(0, end).includes("--teammate") ? undefined : env.teammate();
+    const flags = [...plain || args.slice(0, end).includes("--json") ? [] : ["--json"], ...teammate !== undefined && !plain ? ["--teammate", teammate] : [], ...workspace ? ["--workspace", env.path.resolve(cwd)] : []];
+    return [...args.slice(0, end), ...flags, ...args.slice(end)].map(sendable);
+  }
+  async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin, bare } = {}) {
+    const args = argv(input, cwd, workspace, bare);
+    if (stdin !== undefined)
+      stdin = sendable(stdin);
+    if (!isRead(args)) {
+      if (frozen) {
+        refused++;
+        throw new KataFrozen;
+      }
+      started++;
+      writes.count++;
+      try {
+        const out = await call(job, args, cwd, timeout, childEnv, stdin);
+        changes++;
+        return out;
+      } catch (error) {
+        if (!(error instanceof KataError && (error.info.code !== undefined || error.info.notRun)))
+          changes++;
+        throw error;
+      } finally {
+        writes.count++;
+      }
+    }
+    const store = args[0] === "show" ? job.reads : undefined;
+    if (!store?.open)
+      return call(job, args, cwd, timeout, childEnv, stdin);
+    const key = args.join("\x00");
+    const seen = store.seen.get(key);
+    if (seen && seen.writes === writes.count)
+      return seen.out;
+    const out = call(job, args, cwd, timeout, childEnv, stdin);
+    store.seen.set(key, { writes: writes.count, out });
+    out.catch(() => {
+      if (store.seen.get(key)?.out === out)
+        store.seen.delete(key);
+    });
+    return out;
+  }
+  async function call(job, args, cwd, timeout, childEnv, input) {
+    if (env.abandoned?.())
+      throw new KataAbandoned;
+    let result;
+    try {
+      result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...input === undefined ? {} : { input } });
+    } catch (error) {
+      if (error?.code !== "ENOENT")
+        throw error;
+      throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
+    }
+    if (result.code !== 0 || result.killed) {
+      const envelope = envelopeOf(result);
+      const data = envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined;
+      const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split(`
+`).slice(-3).join(" ");
+      const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
+      if (envelope?.code === "project_not_initialized")
+        forgetProjects();
+      const cause = envelope && env.configured ? blamed(env.configured(), args, result.code, envelope.code, data) : undefined;
+      const check = cause ? ` (check ${cause.name}=${JSON.stringify(cause.value)})` : "";
+      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${check}`, { exit: result.code, code: envelope?.code, data, killed: result.killed, notRun, detail: detail || undefined, ...check ? { check } : {} });
+    }
+    return result.stdout;
+  }
+  let compatible;
+  let release;
+  async function run(job, args, cwd, options) {
+    await (compatible ??= (async () => {
+      const kept = await env.versions?.read(env.executable);
+      let version = kept, output = "";
+      if (kept === undefined || !meetsMinimum(kept)) {
+        version = undefined;
+        try {
+          output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
+        } catch (error) {
+          if (!(error instanceof KataError) || isUnusable(error))
+            throw error;
+        }
+        try {
+          const identity = JSON.parse(output);
+          if (identity?.kata_api_version === 1)
+            version = identity.version;
+        } catch {}
+        if (typeof version === "string" && meetsMinimum(version))
+          await env.versions?.write(env.executable, version);
+      }
+      const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
+      release = { version: typeof version === "string" ? version : undefined, meets };
+      if (meets === undefined) {
+        throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
+      }
+      if (!meets) {
+        throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
+      }
+    })().catch((error) => {
+      compatible = undefined;
+      throw error;
+    }));
+    return invoke(job, args, cwd, options);
+  }
+  const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
+  async function readProjects(job, cwd, timeout) {
+    const id = env.session(), started = ++listReads, before = forgotten;
+    const out = await run(job, ["projects", "list"], cwd, { timeout });
+    const list = JSON.parse(out).projects.map((p) => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] }));
+    if (id === env.session() && started > heardRead) {
+      heardRead = started;
+      const listed = new Set(list.map((p) => p.name));
+      heard = { id, listed, earlier: new Set([...heard.id === id ? heard.earlier : [], ...listed]) };
+      if (before === forgotten)
+        registered = { id, pending: Promise.resolve(list), list };
+    }
+    return list;
+  }
+  function forgetProjects() {
+    registered = undefined;
+    forgotten++;
+  }
+  function projects(job, cwd, fresh = false) {
+    if (fresh)
+      forgetProjects();
+    else if (registered?.id !== env.session())
+      registered = undefined;
+    if (registered)
+      return registered.pending;
+    const entry = registered = { id: env.session(), pending: readProjects(job, cwd) };
+    entry.pending.then((list) => {
+      entry.list = list;
+    }, () => {
+      if (registered === entry)
+        registered = undefined;
+    });
+    return entry.pending;
+  }
+  async function qualify(job, issue, cwd, ref) {
+    const asked = ref?.includes("#") ? projectOf(ref) : undefined;
+    const known = await projects(job, cwd);
+    const stale = asked !== undefined && !known.some((p) => p.name === asked);
+    const project = (stale ? undefined : known.find((p) => p.id === issue.project_id)) ?? (await projects(job, cwd, true)).find((p) => p.id === issue.project_id);
+    if (!project)
+      throw new Error("Kata issue project could not be pinned.");
+    return `${project.name}#${issue.short_id}`;
+  }
+  async function aliases(job, project, cwd) {
+    const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
+    return Array.isArray(shown.aliases) ? shown.aliases.map((alias) => alias.alias_identity) : [];
+  }
+  return {
+    argv,
+    run,
+    show,
+    projects,
+    qualify,
+    aliases,
+    release: () => release,
+    operation,
+    fresh: (job) => ({ ...job, reads: undefined }),
+    freeze() {
+      frozen = true;
+    },
+    refused: () => refused,
+    started: () => started,
+    changes: () => changes,
+    projectNames: (job, cwd) => (job.reads && nameReads.get(job.reads) || projects(job, cwd)).then((list) => new Set(list.map((p) => p.name)), (error) => {
+      env.debug(error);
+      return new Set;
+    }),
+    names: () => heard.id === env.session() ? heard : NO_NAMES,
+    forgetProjects,
+    async learnNames(job, names, cwd) {
+      const wanted = names.filter((name) => name !== undefined && asksList(name));
+      if (!wanted.length)
+        return;
+      const held = registered?.id === env.session() ? registered?.list : undefined;
+      if (held && wanted.every((name) => held.some((p) => p.name === name)))
+        return;
+      let reading = job.reads && nameReads.get(job.reads);
+      if (!reading) {
+        reading = readProjects(job, cwd, LIMITS.parentReadMs);
+        if (job.reads)
+          nameReads.set(job.reads, reading);
+      }
+      await reading;
+    },
+    pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
+    async initName(job, cwd, identity) {
+      const parts = identity.split("/");
+      const candidates = [identity.split(/[/:]/).at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
+      try {
+        const held = await projects(job, cwd, true);
+        for (const name of candidates) {
+          if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
+            return;
+          const project = held.find((p) => p.name === name);
+          if (!project || !(await aliases(job, project, cwd)).length)
+            return name;
+        }
+      } catch (error) {
+        env.debug(error);
+      }
+      return;
+    },
+    async createProject(job, name, cwd) {
+      forgetProjects();
+      return run(job, ["projects", "create", "--", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
+    }
+  };
+}
+
 // core/agent-hook.ts
 var failureOf = (error) => {
   const info = kataErrorOf(error)?.info;
@@ -5093,8 +5076,8 @@ function hookText(hook, harness) {
 }
 
 // core/session-status.ts
-function fixFor(fault, setting, minimum = MINIMUM_VERSION) {
-  return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
+function fixFor(fault, setting) {
+  return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh"];
@@ -5126,22 +5109,22 @@ function teammateHint(address, teammate) {
 }
 var others = (n) => `${n} request${n === 1 ? "" : "s"} from another actor not shown`;
 var DELIVERY = { live: "live", "per prompt": "per prompt", failed: "last read failed", kata: "kata supplies it" };
-function versionsText({ plugin, kata, minimum = MINIMUM_VERSION, host, hostBelow }) {
-  const release = !kata ? "unknown" : kata.version === undefined ? "unproven (reports no version)" : kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${minimum})` : kata.meets === undefined ? `${kata.version} (unproven)` : kata.version.replace(/^v/, "");
+function versionsText({ plugin, kata, host, hostBelow }) {
+  const release = !kata ? "unknown" : kata.version === undefined ? "unproven (reports no version)" : kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${MINIMUM_VERSION})` : kata.meets === undefined ? `${kata.version} (unproven)` : kata.version.replace(/^v/, "");
   return [...plugin ? [`plugin ${plugin}`] : [], `kata ${release}`, ...host ? [hostBelow ? `${host} (below ${hostBelow})` : host] : []].join(" · ");
 }
 var refusedFault = (kata) => !kata ? undefined : kata.meets === false ? "below" : kata.meets === undefined ? "unproven" : undefined;
-function startupProblemOf(outage, kata, minimum) {
+function startupProblemOf(outage, kata) {
   if (outage.kind)
-    return { kind: outage.kind, detail: outage.detail, minimum };
+    return { kind: outage.kind, detail: outage.detail };
   if (kata?.meets === false)
-    return { kind: "below", version: kata.version, minimum };
-  return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version, minimum } : undefined;
+    return { kind: "below", version: kata.version };
+  return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version } : undefined;
 }
-function startupProblemOfError(error, kata, minimum) {
+function startupProblemOfError(error, kata) {
   if (isUnusable(error))
-    return { kind: outageKindOf(error), detail: messageOf(error), minimum };
-  return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version, minimum } : undefined;
+    return { kind: outageKindOf(error), detail: messageOf(error) };
+  return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version } : undefined;
 }
 var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
@@ -5151,13 +5134,13 @@ var hookNotice = ({ hook, harness }) => {
   return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 function startupProblemText(problem, setting) {
-  return problem.kind === "notRun" || problem.kind === "unreachable" ? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
+  return problem.kind === "notRun" || problem.kind === "unreachable" ? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
 }
 var startupText = (problem, setting) => `${startupProblemText(problem, setting)} ${STATUS_POINTER}`;
 function statusText(view) {
   const setting = view.settings.executableSetting;
   const fixes = [];
-  const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting, view.versions.minimum) : undefined;
+  const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting) : undefined;
   if (down)
     fixes.push(down);
   const hookFixText = view.hook && view.hookHarness ? hookFix(view.hook, view.hookHarness) : undefined;
@@ -5298,7 +5281,7 @@ function createSessionView(e) {
     const asked = await askKata(NO_JOB, cwd);
     if (asked.kind !== "down" && asked.kind !== "other")
       return;
-    const problem = startupProblemOfError(asked.error, kata.release(), kata.minimum);
+    const problem = startupProblemOfError(asked.error, kata.release());
     if (!problem && asked.kind === "other")
       debug(asked.error);
     return problem;
@@ -5331,12 +5314,12 @@ function createSessionView(e) {
     const target = parent ? undefined : e.candidate(ctx.cwd);
     return {
       hook,
-      problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum),
+      problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release),
       attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
       attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
       ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {},
       hookHarness: opts.harness,
-      versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+      versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
       ...opts.todoBackend !== undefined ? { todoBackend: opts.todoBackend } : {},
       workspace: path.resolve(ctx.cwd),
       scope: state.scope,
@@ -7988,24 +7971,8 @@ function createDelegates(env) {
     wrote.teammate = to ?? "";
     return { revision: read.revision + 1, wrote };
   }
-  const cliRefusedFlag = (error) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
-  const daemonLacksNoReplace = (error) => isKataCode(error, "daemon_api_too_old");
-  let noReplace = true;
-  let ifFrom = true;
   async function clearSlot(job, ref, cwd, to, from) {
-    const clear = ["notify", ref, "--to", to, "--clear"];
-    if (!ifFrom || !from) {
-      await env.kata.run(job, clear, cwd);
-      return;
-    }
-    try {
-      await env.kata.run(job, [...clear, "--if-from", from], cwd);
-    } catch (error) {
-      if (!cliRefusedFlag(error))
-        throw error;
-      await env.kata.run(job, clear, cwd);
-      ifFrom = false;
-    }
+    await env.kata.run(job, ["notify", ref, "--to", to, "--clear", ...from ? ["--if-from", from] : []], cwd);
   }
   async function handBack(job, r, ref, cwd, quiet, rebase, status = "pending") {
     const lead = r.leadTeammate;
@@ -8033,23 +8000,16 @@ function createDelegates(env) {
       await env.kata.run(job, reviewLabelArgs(ref), cwd);
       const to = env.inbox.kept(r.leadInbox) ?? (env.store.left?.().includes(r) ? undefined : env.inbox.derived()) ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
       const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited, ref)];
-      if (!noReplace)
-        await env.kata.run(job, notify, cwd);
-      else {
-        try {
-          await env.kata.run(job, [...notify, "--no-replace"], cwd);
-        } catch (error) {
-          if (cliRefusedFlag(error)) {
+      try {
+        await env.kata.run(job, [...notify, "--no-replace"], cwd);
+      } catch (error) {
+        if (isKataCode(error, "daemon_api_too_old"))
+          await env.kata.run(job, notify, cwd);
+        else if (isKataCode(error, "notification_held")) {
+          if (isHandBackNotice(error.info.data?.message))
             await env.kata.run(job, notify, cwd);
-            noReplace = false;
-          } else if (daemonLacksNoReplace(error))
-            await env.kata.run(job, notify, cwd);
-          else if (isKataCode(error, "notification_held")) {
-            if (isHandBackNotice(error.info.data?.message))
-              await env.kata.run(job, notify, cwd);
-          } else
-            throw error;
-        }
+        } else
+          throw error;
       }
     }
     if (holding(r, issue))
@@ -10275,7 +10235,6 @@ async function tickSteps(target, items, out, refuse) {
 }
 
 // core/local-project.ts
-var LOCAL_NAMES_FROM = "0.28.0";
 function refName(name) {
   if (QUALIFIED_REF_ONLY.test(`${name}#0000`))
     return name;
@@ -10323,10 +10282,6 @@ function localProjects({ kata, platform }) {
     return own || await owner() !== "elsewhere";
   }
   return {
-    supported() {
-      const version = kata.release()?.version;
-      return !!version && !!meetsMinimum(version, LOCAL_NAMES_FROM);
-    },
     async locate(alias, cwd) {
       const written = alias ? alias.slice("local://".length) : path.resolve(cwd);
       return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
@@ -10638,7 +10593,7 @@ function createIssueGuard(deps) {
     if (issue.status !== "open" && !(allowClosed && issue.status === "closed"))
       throw new OwnershipRefused(ownership.closed(ref));
     const assignedTeammate = teammateOf(issue);
-    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
+    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate;
     const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
     const fits = (i) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
     const hint = async (i) => {
@@ -13461,7 +13416,7 @@ function createShellRoute(deps) {
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
     const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
     const inbox = !extra.KATA_INBOX_USER && shell.readsOwnInbox(command) ? `${pinned.KATA_AUTHOR ?? await delegateActor(deps, binding?.workspace ?? cwd, binding?.parent)}/${teammate}` : undefined;
-    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, deps.kataVersion(), options.schema);
+    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where, inbox), teammate, options.schema);
   };
 }
 
@@ -13960,14 +13915,11 @@ function repoName(path, data, cwd) {
   return (text(data.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, "");
 }
 var usedAsWritten = (name) => !!name && !name.startsWith("-");
-function inferredName(path, data, cwd, readable) {
+function inferredName(path, data, cwd) {
   if (typeof data.named === "string")
     return data.named;
   if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
-    if (usedAsWritten(data.project))
-      return data.project;
-    if (readable)
-      return refName(data.project);
+    return usedAsWritten(data.project) ? data.project : refName(data.project);
   }
   return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
@@ -14152,7 +14104,6 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     abandoned: options.abandoned,
     lasting: options.perEventProcess,
     versions: host.versions,
-    minimum: options.minimumKata,
     configured: () => {
       const { sources = {} } = options.settingsReport?.() ?? {};
       const set = (option, variable) => {
@@ -15089,7 +15040,7 @@ ${task.content}` : task.ref || task.content;
       const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
       return project ? { ...refusal, project } : refusal;
     }
-    if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported())
+    if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim())
       return refusal;
     const local = await folders.locate(alias, cwd);
     return { ...refusal, local, named: await folders.marked(job, local, cwd) };
@@ -15149,7 +15100,7 @@ ${task.content}` : task.ref || task.content;
     const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
     if (configured)
       return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
-    return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
+    return { project: inferredName(path, state.refusal, cwd), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
   }
   async function tellOldProject(job, ctx, cwd, planned) {
     if (!isCurrentLead(ctx))
@@ -19278,7 +19229,7 @@ ${planText}` : planText;
     ticketOf: ticketRefOf,
     readItems
   });
-  const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
+  const mcpRoute = createMcpRoute(delegates);
   const mcp = { ...mcpRoute, route(ctx, tool, input, caller) {
     adviseCall(ctx, { mcp: { tool, input } }, false);
     return mcpRoute.route(ctx, tool, input, caller);
@@ -19292,8 +19243,7 @@ ${planText}` : planText;
     delegates: () => delegates,
     actor: (cwd, ref) => actor(NO_JOB, cwd, ref),
     localActor: issues.localActor,
-    derivedAddress: () => box.derivedFor(),
-    kataVersion: mcp.version
+    derivedAddress: () => box.derivedFor()
   });
   return {
     shell: { variableCommand: shell.variableCommand, route, runsKata: (command) => shell.commands(command).length > 0 || shell.variableCommand(command) !== undefined },
@@ -20915,7 +20865,7 @@ ${JSON.stringify(changed)}`);
       } catch {}
       event = { shell: { command: args.command, cwd: str2(args.workdir) }, content: output, details: { exitCode } };
     } else if (mcpVerb(tool))
-      event = { mcp: tool, input: args, content: data.result };
+      event = { mcp: tool, input: args, content: data.result, isError: data.status === "error" };
     else
       event = {};
     const pick = () => ({ ctx: ctxOf(root, extra.cwd, route.child), core: route.child ? root.core.delegate(route.child) : root.core });

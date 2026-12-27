@@ -29,7 +29,7 @@ function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, op
   const context = (id = "lead", kind = "main", ui = true, cwd = "/tmp") => ({ cwd, agent: { kind }, sessionManager: { getSessionId: () => id, getBranch: () => [] }, ...(ui ? { ui: { notify: (message: string) => warnings.push(message) } } : {}) });
   const platform = { ...nodePlatform, ...timers, ...(options.home ? { home: options.home } : {}), env: { get: (name: string) => name === "KATA_CONTRACT_SOURCE" ? options.source : undefined, set: () => {} } };
   const core = createKataCore({ platform, appendEntry() {}, delegateStore: memoryDelegateStore(), isMain: ctx => ctx.agent.kind === "main", exec: async (_file, args, opts) => {
-    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: options.version ?? "0.24.0" }) };
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: options.version ?? "0.28.0" }) };
     if (args[0] === "list" && options.probe) return options.probe();
     if (args[0] === "agent-contract-hook") { timeouts.push(opts.timeout); sources.push(args[args.indexOf("--source") + 1]); return hook(++attempts); }
     return { code: 0, stdout: "{}" };

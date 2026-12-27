@@ -313,7 +313,7 @@ test("a lead resumed past the head of a daemon restored from an older database t
 		data.verdicts = past;
 		data.lead = { ...data.lead, told: [...(data.lead?.told ?? []), ...Array.from({ length: 50 }, (_, i) => `verdict:${restored + 1 + i}`)] };
 	});
-	// Kata after 0.24.0 answers a cursor past the daemon's head with a reset to that head.
+	// Kata answers a cursor past the daemon's head with a reset to that head.
 	fault.rewrite = (args, out) => args.includes("events") && Number(args[args.indexOf("--after") + 1]) > restored + 50_000
 		? { ...out, stdout: JSON.stringify({ events: [], reset_required: true, next_after_id: restored }) } : out;
 	const b = lead({ entries, id: a.id });

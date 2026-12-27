@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { fakeKata } from "../support/fake-kata";
 import { kataStore, MESSAGE, MISSING_ID, START_BUDGET, startDaemon } from "../support/kata-fixture";
-import { testKataMeets } from "../support/kata-version";
 import { notInitialized } from "../support/kata-errors";
 import type { Delegates } from "../../core/delegates";
 import { asksLeaveOpen, refusesLeaveOpen } from "../../core/delegate-text";
@@ -11,8 +10,8 @@ import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // Untracked delegates and reports: an untracked delegate's report on the plan parent, its follow-ups, and the report posted under its teammate.
-// Against Kata 0.27.0 and later these run on `fakeKata()`, in memory, and the last two tests hold the fake's answers equal to the
-// real binary's, so a later release that answers differently fails there. Against an older Kata, every test runs on the real binary.
+// These run on `fakeKata()`, in memory, and the last two tests hold the fake's answers equal to the real binary's, so a later
+// release that answers differently fails there.
 // A report comment is "Report from subagent <name>[ (note)]:\n\n<text>"; its heading is pinned in the first test only.
 const texts = (comments: { body: string }[]) => comments.map(c => c.body.replace(/^Report from subagent [^\n]*:\n\n/, ""));
 // The line names the delegate, what it did, its issue and the comment of its finding: the issue's ref and the comment's handle suffix.
@@ -23,13 +22,12 @@ function expectFinding(lines: string[], name: string, ref: string, comment: { ha
   expect(lines[0]).toEndWith(`${ref}:${comment.handle!.replace(/^c:/, "")}`);
 }
 
-const faked = testKataMeets("0.27.0");
-const fake = faked ? fakeKata() : undefined;
-const fakeSide = delegatesFixture({ launch: fake?.launch });
+const fake = fakeKata();
+const fakeSide = delegatesFixture({ launch: fake.launch });
 const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, childRef, ticketRef, resume, closeByDelegate, reportsOf, requestsFor, savedDelegates } = fakeSide;
-const real = faked ? delegatesFixture() : undefined;
+const real = delegatesFixture();
 // The core logs a failed call and goes on, so a call the fake lacks fails here: after its test, or after a later one or the last when background work sent it.
-const nothingUnsupported = () => { expect(fake?.unsupported.splice(0) ?? []).toEqual([]); };
+const nothingUnsupported = () => { expect(fake.unsupported.splice(0)).toEqual([]); };
 afterEach(nothingUnsupported);
 afterAll(nothingUnsupported);
 
@@ -701,8 +699,8 @@ async function calls(store: Store) {
     const out = await store.run([args[0]!, "--json", ...args.slice(1)], store.cwd);
     if (out.code) {
       const { message: _message, hint: _hint, ...error } = JSON.parse(out.stderr.trim().split("\n").pop()!).error;
-      // A look-alike's state came with Kata 0.28.0, and nothing reads it.
-      for (const twin of error.data?.candidates ?? []) for (const key of ["exact_title", "labels", "metadata", "status"]) delete twin[key];
+      // The fake's look-alikes are open ones, which take no more than their status.
+      for (const twin of error.data?.candidates ?? []) for (const key of ["exact_title", "labels", "metadata"]) delete twin[key];
       seen.push([args, out.code, comparable(error)]);
       return undefined;
     }
@@ -822,15 +820,15 @@ async function calls(store: Store) {
 }
 
 // A store of its own: the calls name event positions and keys, so an earlier test's would count.
-const contract = faked ? kataStore("contract-real", "lead-actor", {}, "delegates-test") : undefined;
-beforeAll(async () => { if (contract) await startDaemon(contract); }, START_BUDGET);
-afterAll(async () => { await contract?.run.end(); });
+const contract = kataStore("contract-real", "lead-actor", {}, "delegates-test");
+beforeAll(async () => { await startDaemon(contract); }, START_BUDGET);
+afterAll(async () => { await contract.run.end(); });
 
-test.skipIf(!faked)("the fake Kata answers each call the delegate lifecycle sends, and its refusals, as the real binary does", async () => {
+test("the fake Kata answers each call the delegate lifecycle sends, and its refusals, as the real binary does", async () => {
   const own = fakeKata(), store = kataStore("contract-fake", "lead-actor", {}, "delegates-test", own.launch);
   const actual = await calls(store);
   expect(own.unsupported).toEqual([]);
-  expect(JSON.parse(actual)).toEqual(JSON.parse(await calls(contract!)));
+	expect(JSON.parse(actual)).toEqual(JSON.parse(await calls(contract)));
 });
 
 // What the core leaves in a store after its delegates ran: an untracked report and its follow-up, a hand back, a quiet hand back, an
@@ -870,7 +868,7 @@ async function lifecycle(f: Fixture) {
   return anonymous({ issues, inbox }, ids);
 }
 
-test.skipIf(!faked)("the core's delegate lifecycle leaves the fake Kata as it leaves the real one", async () => {
+test("the core's delegate lifecycle leaves the fake Kata as it leaves the real one", async () => {
   const actual = await lifecycle(fakeSide);
-  expect(JSON.parse(actual)).toEqual(JSON.parse(await lifecycle(real!)));
+	expect(JSON.parse(actual)).toEqual(JSON.parse(await lifecycle(real)));
 });

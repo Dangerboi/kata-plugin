@@ -1,10 +1,10 @@
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assignmentOf, EVIDENCE as evidence, eventually, finishes, MESSAGE as message, until } from "../support/kata-fixture";
 import { subagentMessage, userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { kataMcp } from "../support/mcp-fixture";
-import { openCodeKata, statusOf, todos, write, test } from "./opencode-fixture";
+import { openCodeKata, statusOf, todos, write } from "./opencode-fixture";
 import opencode from "../../plugins/opencode/src/kata";
 
 // What a real `kata mcp serve` answers a create or a comment with, as an MCP tool of OpenCode returns it (`output` the structured content): one call each time.
@@ -460,10 +460,10 @@ test("a delegate's todowrite while another delegate exits hands the other's issu
 	await turnEnd(host, id);
 	expect(planned.status, planned.text).toBe("completed");
 	// The exit note replies to the delegate's report, and the slot Kata fills for the delegate is cleared; only the hand-back's notify counts.
-	// One hand back tries `--no-replace` once; a Kata without the flag (0.24.0) refuses it and gets the plain notify after it.
+	// One hand back sends one notify, with `--no-replace`.
 	const sends = notifiesAbout(a.ref).filter(call => !call.includes("--clear"));
-	expect(sends.filter(call => call.includes("--no-replace"))).toHaveLength(1);
-	expect(sends.filter(call => !call.includes("--no-replace")).length).toBeLessThanOrEqual(1);
+	expect(sends).toHaveLength(1);
+	expect(sends[0]).toContain("--no-replace");
 	const bTeammate = assignmentOf(b.system).teammate;
 	expect(kataCalls().filter(call => call.includes(bTeammate) && call.includes(a.ref.split("#")[1]))).toEqual([]);
 	const handed = (await show(a.ref)).issue;

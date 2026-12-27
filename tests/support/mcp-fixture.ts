@@ -38,7 +38,7 @@ export function kataMcp(store: Pick<ReturnType<typeof kataStore>, "binary" | "cw
   }
   /**
    * The name of the Kata tool for a verb (`claim`, `show`, ...), loading the section that holds it first, as an agent must; undefined when this
-   * Kata has no such tool. Kata 0.24 names its tools `kata.<verb>`; later versions `kata_<verb>`, the separator its loaders show.
+   * Kata has no such tool. Kata names its tools `kata_<verb>`, the separator its loaders show.
    */
   async function find(verb: string): Promise<string | undefined> {
     await start();

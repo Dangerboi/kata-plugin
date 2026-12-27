@@ -20,6 +20,15 @@ test("tool.list takes the task tools out, keeps TaskStop and adds todo with the 
 	expect(todo.inputSchema.required).toEqual(["op"]);
 });
 
+test("a call of a subagent the lead does not track is refused and never reaches the lead's plan", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Lead task"] });
+	const sub = await h.todo({ op: "done", task: "Lead task", message: MESSAGE, evidence: EVIDENCE }, "agent-7");
+	expect(sub.isError).toBe(true);
+	expect((await h.todo({ op: "view" })).result).toContain("[/] Lead task");
+});
+
 test("todo init, start, done and view run against Kata; done closes from evidence recorded for the Claude session", async () => {
 	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } });
 	await h.start();

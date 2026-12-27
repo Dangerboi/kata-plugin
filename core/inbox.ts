@@ -97,7 +97,7 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 
 /** Handles are Kata's `<issue>:<suffix of the uid, 6 characters or more>`. */
 type ReplyFacts = { replier: string; kind: string;
-	/** The replier's routing teammate and the contributor Kata attributes the reply to (0.27): ` (as <attributed>)` follows the replier only when it is non-empty and differs from the routing teammate. */
+	/** The replier's routing teammate and the contributor Kata attributes the reply to: ` (as <attributed>)` follows the replier only when it is non-empty and differs from the routing teammate. */
 	teammate?: string; attributed?: string; targetHandle: string; targetIssue: string; replyHandle: string; replyIssue: string;
 	/** Whose comment it was, when that is not the reader's own: a lead is told of its delegate's. */
 	of?: string };
@@ -288,12 +288,12 @@ export function deliveryText(ref: string, address: string, slot: Slot, target?: 
 	return [header, message, notes.join("\n")].join("\n\n");
 }
 
-// Kata answers at most this many events per page, whatever `--limit` asks (0.24.0); a shorter page is the last one.
+// Kata answers at most this many events per page, whatever `--limit` asks; a shorter page is the last one.
 const HEAD_PAGE = 1000;
 
 type HeadWalk = { head: number; project?: string };
 
-// Kata has no head-only query, but `--after N` past the head is an empty page (0.24) or a reset to the daemon's head (later versions), so
+// Kata has no head-only query, but `--after N` past the head is a reset to the daemon's head (an empty page from an older daemon), so
 // "is there anything after N" is one cheap call.
 async function walkHead(run: (args: string[]) => Promise<string>, from: number, known?: (project: string) => number | undefined): Promise<HeadWalk> {
 	let floor = from, ceiling: number | undefined, step = HEAD_PAGE, probe = from, project: string | undefined;
@@ -329,7 +329,7 @@ async function walkHead(run: (args: string[]) => Promise<string>, from: number, 
 	}
 }
 
-/** From a floor past a restored daemon's head (Kata after 0.24.0) it is that head, which may belong to another project. */
+/** From a floor past a restored daemon's head it is that head, which may belong to another project. */
 export async function projectHead(run: (args: string[]) => Promise<string>, from = 0): Promise<number> {
 	return (await walkHead(run, from)).head;
 }

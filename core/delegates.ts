@@ -971,7 +971,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const mine = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		let current = mine ?? issue;
 		if (mine && !standingQuestion(mine.metadata ?? {})) {
-			// A value Kata 0.24 refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
+			// A value Kata refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
 			const saved = restore.meta[META.attention];
 			current = await env.guard.work(job, ref, META.attention, typeof saved === "string" && ATTENTION_VALUES.includes(saved) ? saved : undefined, cwd, mine);
 			current = await env.guard.work(job, ref, META.attentionMsg, restore.meta[META.attentionMsg] as string | undefined, cwd, current);
@@ -1048,29 +1048,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return { revision: read.revision + 1, wrote };
 	}
 
-	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
-	const cliRefusedFlag = (error: unknown) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
-	const daemonLacksNoReplace = (error: unknown) => isKataCode(error, "daemon_api_too_old");
-	// Whether hand backs still try `--no-replace`. The CLI's refusal is remembered by this Delegates (one per core: on omp, pi and Claude Code it lives with the process, on OpenCode
-	// with the lead session), so a Kata CLI without the flag pays one failing call; a CLI upgraded meanwhile is picked up by the next core.
-	// A daemon's is not remembered: a restarted or other daemon may have the flag, so each hand back asks again.
-	let noReplace = true;
-	// The same latch for `kata notify --clear --if-from`, which arrived with `--no-replace`: a CLI that refuses it gets the plain clear. The flag needs no daemon version (the CLI reads the slot
-	// and guards the write itself), so there is no daemon fallback.
-	let ifFrom = true;
-
 	// Clears the slot `to` the plugin checked, but only while its sender is still `from`: Kata leaves a slot another sender replaced since (exit 0, changed=false), and that is done, not an error.
 	// `--if-from` compares the sender's actor alone, so another delegate of the same lead, or the lead's own plain request, is still cleared. Kata refuses a blank `--if-from`, so a slot with no sender gets the plain clear.
+	// `--if-from` needs no fallback for an older daemon, unlike `--no-replace` in `handBack`: the CLI reads the slot and guards the write itself.
 	async function clearSlot(job: Job, ref: string, cwd: string, to: string, from: string) {
-		const clear = ["notify", ref, "--to", to, "--clear"];
-		if (!ifFrom || !from) { await env.kata.run(job, clear, cwd); return; }
-		try { await env.kata.run(job, [...clear, "--if-from", from], cwd); }
-		catch (error) {
-			if (!cliRefusedFlag(error)) throw error;
-			// Latched once the plain clear lands: a usage error that is not the flag fails it the same way and leaves the flag on.
-			await env.kata.run(job, clear, cwd);
-			ifFrom = false;
-		}
+		await env.kata.run(job, ["notify", ref, "--to", to, "--clear", ...(from ? ["--if-from", from] : [])], cwd);
 	}
 
 	// `rebase`: the delegate's own held close stands on this item, and what the hand back wrote is what it now stands on.
@@ -1094,19 +1076,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// The derived address is the live session's, which a left session's delegate is not to write to.
 			const to = env.inbox.kept(r.leadInbox) ?? (env.store.left?.().includes(r) ? undefined : env.inbox.derived()) ?? `${await env.guard.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
 			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
-			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
+			// Kata keeps one request per issue and recipient and a plain notify replaces it. With `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
 			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.
-			// The decision is the conflict's own answer, not an earlier read. A Kata or daemon from before `--no-replace` refuses the flag: the plain notify then replaces the held request, as those releases always did.
-			if (!noReplace) await env.kata.run(job, notify, cwd);
-			else {
-				try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
-				catch (error) {
-					// Latched once the plain notify lands: a usage error that is not the flag fails it the same way and leaves the flag on.
-					if (cliRefusedFlag(error)) { await env.kata.run(job, notify, cwd); noReplace = false; }
-					else if (daemonLacksNoReplace(error)) await env.kata.run(job, notify, cwd);
-					else if (isKataCode(error, "notification_held")) { if (isHandBackNotice((error as KataError).info.data?.message)) await env.kata.run(job, notify, cwd); }
-					else throw error;
-				}
+			// The decision is the conflict's own answer, not an earlier read. An older daemon refuses the flag (`daemon_api_too_old`): the plain notify then replaces the held request.
+			try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
+			catch (error) {
+				if (isKataCode(error, "daemon_api_too_old")) await env.kata.run(job, notify, cwd);
+				else if (isKataCode(error, "notification_held")) { if (isHandBackNotice((error as KataError).info.data?.message)) await env.kata.run(job, notify, cwd); }
+				else throw error;
 			}
 		}
 		if (holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
@@ -1131,7 +1108,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const flagged = earlier && own && (flag === "needs-human" || flag === "stuck");
 		const marked = earlier && isPluginAttention(message, runName(r)), notices = handBackNotices(meta);
 		if (!flagged && !marked && !notices.length && !hasLabel(issue, NEEDS_REVIEW)) return;
-		// Kata after 0.24 bumps the revision on a label write, so the flag writes below are guarded by the revision the label write shows.
+		// A label write bumps the revision, so the flag writes below are guarded by the revision the label write shows.
 		let current = issue;
 		if (hasLabel(issue, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
 		current = await env.guard.work(job, ref, META.handedBack, undefined, cwd, current);
