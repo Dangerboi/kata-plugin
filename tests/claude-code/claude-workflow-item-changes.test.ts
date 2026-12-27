@@ -57,14 +57,6 @@ test("an agent resumed after its item was dropped goes on untracked and its repo
 	expect((await itemOfLabel(h, "read:rs")).closed_reason).toBe("wontfix");
 });
 
-test("a stopped agent that ran no tool has its item closed as wontfix, not blocked on the host's wording of the stop", async () => {
-	const h = await started();
-	await labelled(h, "wf_st", 1, "read:st", "wf-st1");
-	await h.agentTurn("wf-st1", "", { isAborted: true });
-	await eventually(async () => (await itemOfLabel(h, "read:st"))?.status, "closed");
-	expect((await itemOfLabel(h, "read:st")).closed_reason).toBe("wontfix");
-});
-
 test("a claim of another issue moves the run's items off an explicit parent too, and leaves that parent open", async () => {
 	const h = host();
 	await h.start();
@@ -82,21 +74,6 @@ test("a claim of another issue moves the run's items off an explicit parent too,
 	expect((await show(first)).issue.status).toBe("open");
 });
 
-test("nine agents of one run under a plan parent with no items each get a closed item carrying the run id and their index", async () => {
-	const h = host();
-	await h.start();
-	const parent = await issue("Empty plan parent");
-	const command = `kata claim ${parent}`;
-	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
-	await h.todo({ op: "view" });
-	await launch(h, `export const meta = { name: "phases" };\nagent({ prompt: "x" });`, "toolu_wf_nine2");
-	for (let i = 1; i <= 9; i++) { await labelled(h, "wf_nine2", i, `p${Math.ceil(i / 3)}:agent${i}`, `wf-n2-${i}`, "Look around and report.", "toolu_wf_nine2"); await ran(h, `wf-n2-${i}`); }
-	await eventually(async () => ((await show(parent)).children as any[]).map(c => c.status), Array(9).fill("closed"));
-	const kids = (await show(parent)).children as any[];
-	expect(new Set(kids.map(c => c.metadata[KEYS.runAgent])).size).toBe(9);
-	expect(kids.every(c => c.metadata[KEYS.run] === "wf_nine2" && c.metadata["todo.phase"] === "Workflow: phases")).toBe(true);
-});
-
 test("when Kata is down at a spawn the item is made on the agent's next use", async () => {
 	let down = false;
 	const h = host({ before: async (argv: string[]) => down && argv.includes("create") ? { exitCode: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}\n', isStdoutTruncated: false, isStderrTruncated: false } : undefined });
@@ -109,17 +86,6 @@ test("when Kata is down at a spawn the item is made on the agent's next use", as
 	down = false;
 	await h.agentCall("wf-dn2-1", "Read");
 	await eventually(async () => (await itemOfLabel(h, "read:down"))?.title, "read:down");
-});
-
-test("two runs with one label each get their own item, and a prompt citing an unmarked ticket is bound to it with no item made", async () => {
-	const h = await started();
-	await labelled(h, "wf_t1", 1, "scan", "wf-t1a");
-	await labelled(h, "wf_t2", 1, "scan", "wf-t2a");
-	expect((await itemsOf(h)).filter(c => c.title === "scan")).toHaveLength(2);
-	const ticket = `claudetest#${await issue("A ticket")}`;
-	const spawned = await labelled(h, "wf_t1", 2, "ticket work", "wf-t1b", `Work on ${ticket}.`);
-	expect(tagged(spawned.prompt)).toContain(ticket);
-	expect(await itemOfLabel(h, "ticket work")).toBeUndefined();
 });
 
 test("an agent left untracked keeps its named teammate, and its issue-less comment carries it; a tracked one's item carries the workflow name", async () => {

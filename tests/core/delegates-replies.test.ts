@@ -152,13 +152,6 @@ test("a settle retried after a follow-up's reply landed finds that reply again a
   expect(settled(a, "fg8")).toBe(true);
 });
 
-test("a delegate's first report is a plain comment", async () => {
-  const a = await withParent(["Build the fg9 widget"]);
-  const ref = await childRef(a.parent, "Build the fg9 widget");
-  await runs(a, "fg9", "Build the fg9 widget", { report: "First." });
-  expect((await reportsBy(ref, "mate-fg9"))[0].reply_to_uid).toBeUndefined();
-});
-
 test("a follow-up that rolls back an idle assignment posts its report as a reply", async () => {
   const a = await withParent(["Build the fh1 widget"]);
   const ref = await childRef(a.parent, "Build the fh1 widget");

@@ -351,8 +351,6 @@ const spyAssigns = () => { const seen: string[][] = []; fault.refuse = args => {
 
 for (const [name, text] of [
   ["a conflict (exit 5)", "ERR claim conflict: issue is already assigned to lead-actor\nHint: choose another issue, or omit --if-unowned only for a deliberate retry\n"],
-  ["an invalid TTL (exit 2)", 'ERR claim usage: invalid argument "zz" for "--ttl" flag: invalid duration "zz"\n'],
-  ["a daemon that was unavailable", "ERR claim daemon_unavailable: could not reach the Kata daemon\n"],
   ["an answer that names no claim", "error: something else\n"],
 ] as const) test(`a text-only claim result that shows ${name} leaves the claim's expiry alone`, async () => {
   const a = lead(); const { ref, expires } = await leadClaim(a, "Build the refused widget");

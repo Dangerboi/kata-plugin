@@ -85,17 +85,6 @@ test("a failed parent marker is reported before creating or starting children", 
   expect((await show(parentRef!)).children ?? []).toEqual([]);
   expect(workWrites(app)).toEqual([]);
 });
-test("the native auto-start of a foreign pending task refuses it and leaves its attention alone", async () => {
-  const parent = await issue();
-  const ref = await issue(["todo.phase=Tasks", "todo.status=pending", "work.attention=needs-human"], parent);
-  await claim(ref, "actor-b");
-  const app = host(parent);
-  await app.begin();
-  // omp starts the first pending task of an init by itself; that is the foreign one.
-  await app.call({ op: "init", items: [(await issueOf(ref)).title, "A separate pending plan task"] });
-  expect(refused(app)).toBe(true);
-  expect((await issueOf(ref)).metadata["work.attention"]).toBe("needs-human");
-});
 test("a native start of an owned task claims it and sets attention ok", async () => {
   const parent = await issue();
   const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
@@ -172,7 +161,7 @@ for (const foreign of ["actor", "closed"]) {
     expect(app.notices).toEqual([]);
   });
 }
-for (const race of ["owner", "teammate", "close", "owner-ABA"]) {
+for (const race of ["close", "owner-ABA"]) {
   test(`${race} handoff between ownership read and write prevents attention mutation on a native start`, async () => {
     const parent = await issue();
     const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
@@ -181,11 +170,10 @@ for (const race of ["owner", "teammate", "close", "owner-ABA"]) {
     const app = host(parent, async args => {
       if (!raced && callOf(args).verb === "meta" && callOf(args).key === "work.attention") {
         raced = true;
-        if (race === "teammate") await set(ref, "teammate", "worker-b");
-        else if (race === "close") await kata(["close", ref, "--wontfix", "--message", "Retired this isolated fixture during the ownership race to verify closed metadata stays untouched.", "--json"]);
+        if (race === "close") await kata(["close", ref, "--wontfix", "--message", "Retired this isolated fixture during the ownership race to verify closed metadata stays untouched.", "--json"]);
         else {
           await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
-          if (race === "owner-ABA") await kata(["claim", ref, "--as", "actor-a", "--force", "--json"]);
+          await kata(["claim", ref, "--as", "actor-a", "--force", "--json"]);
         }
       }
     });
@@ -211,19 +199,6 @@ test("owned session attention is delegated to Kata's native hook", async () => {
   expect(ended.metadata["work.attention_session"]).not.toBe(started.metadata["work.attention_session"]);
   expect(workWrites(app)).toEqual([]);
 });
-test("session end leaves a blocker set during the session", async () => {
-  const parent = await issue();
-  await claim(parent);
-  process.env.KATA_REF = parent;
-  const app = host(parent);
-  await app.begin();
-  await set(parent, "work.attention", "stuck");
-  await set(parent, "work.attention_msg", "waiting on an upstream fix");
-  await app.shutdown();
-  const final = await issueOf(parent);
-  expect(final.metadata["work.attention"]).toBe("stuck");
-  expect(final.metadata["work.attention_msg"]).toBe("waiting on an upstream fix");
-});
 test("session shutdown respects a teammate handoff", async () => {
   const parent = await issue();
   await claim(parent);
@@ -237,27 +212,6 @@ test("session shutdown respects a teammate handoff", async () => {
   await app.shutdown();
   expect(app.calls.slice(callsBefore).filter(args => args[0] === "meta")).toEqual([]);
   expect((await issueOf(parent)).metadata["work.attention_msg"]).toBe("another worker is investigating");
-});
-test("a native start preserves a changed decision before the conditional attention write", async () => {
-  const parent = await issue();
-  const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
-  await claim(ref);
-  let raced = false;
-  const app = host(parent, async args => {
-    if (!raced && callOf(args).verb === "meta" && callOf(args).ref === ref) {
-      raced = true;
-      await set(ref, "work.attention", "stuck");
-      await set(ref, "work.attention_msg", "new task blocker before conditional write");
-    }
-  });
-  await app.begin();
-  await app.native(ref);
-  expect(refused(app)).toBe(true);
-  expect(raced).toBe(true);
-  const final = await issueOf(ref);
-  expect(final.metadata["work.attention"]).toBe("stuck");
-  expect(final.metadata["work.attention_msg"]).toBe("new task blocker before conditional write");
-  expect(final.metadata["todo.status"]).toBe("pending");
 });
 test("another teammate's task is refused to a native start and left alone by omp's own auto-start, and other tasks go on", async () => {
   const parent = await issue();

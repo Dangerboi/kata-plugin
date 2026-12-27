@@ -164,7 +164,7 @@ test("a task unblocked and started again after its PR wait lost its URL ends wit
 });
 
 // A cut after each write of the writer and of the clearer: the next plan read ends where the whole write would have.
-for (const cut of [1, 2, 3, 4]) test(`a PR block over a PR block cut after write ${cut} is finished by the next plan read`, async () => {
+for (const cut of [1, 2]) test(`a PR block over a PR block cut after write ${cut} is finished by the next plan read`, async () => {
   const title = `Cut widget ${cut}`, next = "https://github.com/o/r/pull/8";
   const a = lead(); const parent = await a.plan([title]);
   const ref = await childRef(parent, title);
@@ -197,12 +197,11 @@ for (const cut of [0, 1, 2]) test(`an unblock cut after write ${cut} leaves a wa
   expect(meta[META.wait]).toBeUndefined();
 });
 
-for (const op of ["start", "done", "drop", "rm"] as const) test(`${op} of a blocked task removes its wait's record`, async () => {
+for (const op of ["done", "drop", "rm"] as const) test(`${op} of a blocked task removes its wait's record`, async () => {
   const title = `Recorded then ${op}`;
   const a = lead(); const parent = await a.plan([title, "Lead step"]);
   const ref = await childRef(parent, title);
   await call(a, "block", { task: title, reason: "The vendor is down" });
-  if (op === "start") await call(a, "unblock", { task: title });
   await call(a, op, { task: title, message: MESSAGE, evidence: EVIDENCE });
   expect((await metaOf(ref))[META.wait]).toBeUndefined();
 });

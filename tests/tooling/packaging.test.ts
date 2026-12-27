@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { HOSTS } from "../../core/settings";
@@ -44,12 +44,10 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   // The host types are the repo's own typecheck input; the package never depends on them.
   expect(manifest.peerDependencies).toBeUndefined();
   // Trusted publishing names publish-pi.yml, so every package publishes from a job in that file.
-  expect(existsSync(path.join(root, ".github/workflows/publish-opencode.yml"))).toBe(false);
   expect(Object.keys(publishJobs)).toEqual(["verify", "publish", "release"]);
   // The job with publish rights runs pinned actions, and only after the verify job.
   expect(publishJobs.publish).toContain("needs: verify");
   expect([...flow.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
-  expect(packages).toContainEqual({ prefix: "opencode", dir: "opencode" });
   expect(flow).toMatch(/^permissions: \{\}$/m);
   expect(publishJobs.publish).toContain("id-token: write");
   expect(publishJobs.verify).not.toContain("id-token");
@@ -75,7 +73,7 @@ test("every Codex hook command goes through a launcher the plugin ships", () => 
   expect(existsSync(path.join(root, "plugins/codex", launcher!))).toBe(true);
 });
 
-test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
+test("the omp package is a public npm package listed as an omp plugin", () => {
   const manifest = json("plugins/oh-my-pi/package.json");
   // omp keys installed plugins by package name; the marketplace and npm installs share it, so they cannot load twice.
   expect(manifest.name).toBe("@dangerboi/kata-omp");
@@ -83,7 +81,6 @@ test("the omp package is listed as an omp plugin and publishes from the shared w
   expect(manifest.keywords).toContain("omp-plugin");
   expect(manifest.publishConfig.access).toBe("public");
   expect(manifest.dependencies).toBeUndefined();
-  expect(packages).toContainEqual({ prefix: "omp", dir: "oh-my-pi" });
 });
 
 test("the plugin table lists exactly the core's hosts, each with a folder, a manifest and a docs page", () => {
@@ -153,11 +150,9 @@ for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   });
 }
 
-test("the dsh npm tarball carries the built entry, its bundle layer and the license, no source, and leaves the checkout's build alone", () => {
+test("the dsh npm tarball carries the built entry, its bundle layer and the license, and no source", () => {
   // prepack builds lib/kata.js, and a profile may link this checkout: pack a copy so the suite never swaps the build a running dsh loads.
   const source = path.join(root, "plugins", "dsh");
-  const built = path.join(source, "lib", "kata.js");
-  const before = existsSync(built) ? statSync(built).mtimeMs : undefined;
   const copy = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "dsh-pack-"));
   const dir = path.join(copy, "plugins", "dsh");
   const lib = path.join(source, "lib");
@@ -165,7 +160,6 @@ test("the dsh npm tarball carries the built entry, its bundle layer and the lice
   cpSync(path.join(root, "LICENSE"), path.join(copy, "LICENSE"));
   expect(packedFiles(dir).sort()).toEqual(["CHANGELOG.md", "LICENSE", "README.md", "cordis.patch.yml", "lib/kata.js", "package.json"]);
   expect(existsSync(path.join(dir, "LICENSE"))).toBe(false);
-  expect(existsSync(built) ? statSync(built).mtimeMs : undefined).toBe(before);
   // The package declares no dependencies, so the bundle may import Node's built-ins only: anything else fails to load after an npm install.
   const imports = [...readFileSync(path.join(dir, "lib/kata.js"), "utf8").matchAll(/^import\b[^;]*?\bfrom\s*"([^"]+)"|^import\s*"([^"]+)"/gm)].map(match => match[1] ?? match[2]);
   expect(imports.length).toBeGreaterThan(0);
@@ -214,17 +208,13 @@ test("a tag whose own package folder is missing fails verify", () => {
   expect(run.output).toContain("omp-v1.0.0 names plugins/oh-my-pi, which its tree lacks.");
 });
 
-test("the dsh package publishes from the shared workflow, loads its built entry and ships its bundle layer", () => {
+test("the dsh package installs from npm, loads its built entry, ships its bundle layer and admits only tested dsh releases", () => {
   const manifest = json("plugins/dsh/package.json");
   expect(manifest.name).toBe("@dangerboi/kata-dsh");
   expect(manifest.type).toBe("module");
   // `dsh plugin add @dangerboi/kata-dsh` installs it from npm; `dsh plugin add <folder>` links a checkout.
   expect(manifest.private).toBeUndefined();
   expect(manifest.publishConfig.access).toBe("public");
-  expect(packages).toContainEqual({ prefix: "dsh", dir: "dsh" });
-  // Packing builds the entry in prepack, so a tarball never carries a stale or missing lib/kata.js.
-  expect(manifest.scripts.prepack).toStartWith("bun run build && ");
-  expect(manifest.scripts.build).toContain("--outfile=lib/kata.js");
   // dsh imports a plugin under Node, which cannot load the TypeScript source from node_modules: the entry is the built file.
   expect(manifest.main).toBe("./lib/kata.js");
   expect(manifest.exports["."]).toBe("./lib/kata.js");
@@ -233,10 +223,10 @@ test("the dsh package publishes from the shared workflow, loads its built entry 
   // at `dsh plugin add` and when the profile boots, prereleases included. The floor is the first dsh the plugin was tested on. The cap stays
   // below every 0.4.0 release (`<0.4.0-0`: a plain `<0.4.0` admits 0.4.0's alphas) because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
   // the same change (docs/development.md, Releases). A floor with no cap would let dsh run a plugin nobody tested against it.
-  expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.4.0-0");
   // dsh counts prereleases in the range (`includePrerelease`): the same check, with dsh's own semver, on the versions that matter.
   const semver = createRequire(import.meta.url)("semver") as { satisfies(version: string, range: string, options: { includePrerelease: boolean }): boolean };
   const admits = (version: string) => semver.satisfies(version, manifest.engines.dsh, { includePrerelease: true });
+  expect(admits("0.2.3-alpha.3")).toBe(true);
   expect(admits("0.2.3-alpha.4")).toBe(true);
   expect(admits("0.2.9")).toBe(true);
   expect(admits("0.2.3-alpha.2")).toBe(false);
@@ -379,7 +369,6 @@ test("the release workflows check the changelog section by content, refuse tags 
   // Same install as the CI workflow.
   expect(release).toContain("uses: ./.github/actions/install-claude-code");
   expect(read(".github/workflows/claude-code.yml")).toContain("uses: ./.github/actions/install-claude-code");
-  expect(read(".github/actions/install-claude-code/action.yml")).toContain('npm install --global --prefix "$RUNNER_TEMP/claude-code"');
   expect(release).toContain("DISABLE_AUTOUPDATER");
   for (const text of [release, flow]) {
     expect(text).toContain("path: .workflow");

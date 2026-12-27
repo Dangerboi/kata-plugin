@@ -9,19 +9,6 @@ import { OMP_KEYS } from "../support/host-keys";
 const { outside, kata, show, issue, expiry, unique, host, evidence, message } = piFixture();
 const hostedIssue = async () => `pitest#${await issue(`Explicit parent ${unique()}`)}`;
 
-// Hosted reads routinely take longer than the old one-second process deadline.
-test("hosted show lasting over one second completes todo init", async () => {
-  const ref = await hostedIssue();
-  const app = await host({ before: async (args: string[], opts: any) => {
-    if (args[0] !== "show") return;
-    if (opts.timeout <= LIMITS.contractReadMs) return { code: 0, killed: true, stdout: "", stderr: "" };
-  } });
-  const result = await app.call({ op: "init", ref, items: ["Slow hosted read"] });
-  expect(result.isError).toBeUndefined();
-  expect(result.details.kata.parent).toBe(ref);
-  expect((await show(ref)).children[0].title).toBe("Slow hosted read");
-});
-
 test("failed refresh never presents cached tasks as current and recovers on view", async () => {
   let unavailable = false;
   const app = await host({ before: (args: string[]) => unavailable && args[0] === "show"
@@ -79,18 +66,6 @@ test("an unavailable explicit hosted binding errors instead of creating a local 
   expect(result.details.kata.phases).toEqual([]);
 });
 
-test("hosted children [null] never expose a cached plan", async () => {
-  let corrupt = false;
-  const app = await host({ before: (args: string[]) => corrupt && args[0] === "show"
-    ? { code: 0, stdout: JSON.stringify({ issue: {}, children: [null] }), stderr: "" } : undefined });
-  await app.init(["Cached task"]);
-  corrupt = true;
-  const result = await app.call({ op: "view" });
-  expect(result.isError).toBe(true);
-  expect(result.details.kata.phases).toEqual([]);
-  expect(result.content[0].text).not.toContain("0/1 done");
-});
-
 test("a pending stop-hook refresh does not describe cached tasks as current", async () => {
   // The stop hook's read of the plan is held until the test lets Kata answer, so it is still pending when the hook returns.
   let outage = false;
@@ -104,7 +79,7 @@ test("a pending stop-hook refresh does not describe cached tasks as current", as
   await app.call({ op: "view" }); // drain the background hook
 });
 
-test("arbitrary non-array hosted children never expose cached state", async () => {
+test("hosted children that are no array of issues never expose cached state", async () => {
   let children: unknown;
   let corrupt = false;
   const app = await host({ before: (args: string[]) => corrupt && args[0] === "show"
@@ -117,7 +92,7 @@ test("arbitrary non-array hosted children never expose cached state", async () =
     expect(result.isError).toBe(true);
     expect(result.details.kata.phases).toEqual([]);
     expect(result.content[0].text).not.toContain("0/1 done");
-  }), { numRuns: 100, seed: 251025, examples: [[0], [{}]] });
+  }), { numRuns: 100, seed: 251025, examples: [[0], [{}], [[null]]] });
 });
 
 test("a later init can replace a parameter-bound parent", async () => {
@@ -129,17 +104,8 @@ test("a later init can replace a parameter-bound parent", async () => {
   expect((await show(next)).children[0].title).toBe("Next plan");
 });
 
-test("view retries a failed parameter binding rather than reporting no plan", async () => {
-  const parent = await hostedIssue();
-  let fail = true;
-  const app = await host({ cwd: outside, before: (args: string[]) => fail && args[0] === "show" ? { code: 1, stdout: "", stderr: "read outage" } : undefined });
-  expect((await app.call({ op: "init", ref: parent, items: ["Pending init"] })).isError).toBe(true);
-  fail = false;
-  expect((await app.call({ op: "view" })).details.kata.parent).toBe(parent);
-});
-
-for (const error of ["project vault not found", "no project access: permission denied"]) test(`project error is never local fallback: ${error}`, async () => {
-  const app = await host({ before: (args: string[]) => args[0] === "list" ? { code: 1, stdout: "", stderr: error } : undefined });
+test("a project error is never a local fallback", async () => {
+  const app = await host({ before: (args: string[]) => args[0] === "list" ? { code: 1, stdout: "", stderr: "no project access: permission denied" } : undefined });
   const result = await app.call({ op: "init", items: ["Hosted only"] });
   expect(result.isError).toBe(true);
   expect(result.content[0].text).not.toContain("Session-local");

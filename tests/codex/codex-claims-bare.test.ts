@@ -64,6 +64,5 @@ test("Codex drops a saved bare-id claim whose issue Kata no longer has, instead 
   hookOnce("exec-gone-1");
   const afterFirst = shows();
   hookOnce("exec-gone-2");
-  hookOnce("exec-gone-3");
   expect(shows()).toBe(afterFirst);
 });

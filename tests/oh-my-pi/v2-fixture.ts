@@ -28,8 +28,7 @@ export function v2Fixture() {
     return Object.assign(app, { init: (items = ["Implement fixture", "Verify fixture"]) => init(items) });
   }
 
-  // Like omp: the host owns retry timers, and sweeps whatever is pending on shutdown. Returns the timers `app` has armed.
-  const hostTimers = (app: ReturnType<typeof host>) => armTimers(app.ctx);
+  // A host whose first closes are throttled. Like omp's, it owns the retry timers: `timers` holds those `app` has armed.
   function throttledClose() {
     let throttled = true, reached!: () => void;
     const closing = new Promise<void>(resolve => reached = resolve);
@@ -39,7 +38,7 @@ export function v2Fixture() {
       reached();
       return undefined;
     } });
-    return { app, timers: hostTimers(app), closing, lift: () => { throttled = false; } };
+    return { app, timers: armTimers(app.ctx), closing, lift: () => { throttled = false; } };
   }
   // A delegate that exits having run no tool has its assignment rolled back; these tests need one that did work.
   async function ran(lead: ReturnType<typeof host>, id: string, sessionFile: string) {
@@ -58,6 +57,6 @@ export function v2Fixture() {
     down: daemonUnavailable,
     evidence: EVIDENCE,
     message: MESSAGE,
-    hostTimers, throttledClose, ran, closeSessions, total, sessionParents,
+    throttledClose, ran, closeSessions, total, sessionParents,
   };
 }

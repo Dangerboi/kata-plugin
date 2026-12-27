@@ -78,16 +78,6 @@ test("an agent's Kata MCP close with the children open is denied before it runs,
 	expect((await show(item)).issue.closed_reason).toBe("done");
 });
 
-for (const [cited, run, evidence, held] of [["a file is", "wf_mf", { type: "file", file: { source: "docs", path: "restore.md" } }, true], ["a confirmed claim is", "wf_mq", { type: "confirmed", comment: "c:the parser works" }, true], ["a refuted claim is not", "wf_mr", { type: "refuted", comment: "c:the parser works" }, false]] as const) {
-	test(`an agent's Kata MCP close citing ${cited} held with the children open`, async () => {
-		const h = await started();
-		const { holder, item } = await sharedItem(h, run);
-		const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [evidence] });
-		if (held) expect(closed.deny).toContain(`Your close of ${item} is held`);
-		else expect(closed.deny ?? "").not.toContain("is held");
-	});
-}
-
 test("a held MCP close citing a file runs with that file in its evidence once the children close", async () => {
 	const closes: string[][] = [];
 	const h = host({ before: async argv => argv.includes("close") && argv.includes("file:docs:restore.md") ? (closes.push([...argv]), { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });

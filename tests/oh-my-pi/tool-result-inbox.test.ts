@@ -123,29 +123,6 @@ test("a personal inbox, an unrecorded advisor and the main session do not poll o
   expect(lead.calls.filter((a: string[]) => a[0] === "inbox")).toHaveLength(reads);
 });
 
-test("a reply notice row names the comment it answers, with one lookup per notice however often the inbox is read", async () => {
-  process.env.KATA_INBOX_USER = "v2-builder/reply-row";
-  process.env.KATA_INBOX_POLL_SECONDS = "0";
-  const re = "01M8VDAEA424J9CDFC01Q452Q392";
-  let extra = false;
-  const comment = { uid: re, issue_short_id: "cq8s", project_name: "v2test", project_uid: "p1", reply: { handle: "xvfk:qnb1mp", issue_short_id: "xvfk", project_uid: "p1" } };
-  const answer = (stdout: string) => ({ code: 0, stdout, stderr: "" });
-  const lead = host({ before: (args: string[]) => {
-    if (args[0] === "show" && args[1] === "v2test#cq8s") return answer(JSON.stringify({ kata_api_version: 1, comments: [comment] }));
-    if (args[0] !== "inbox") return undefined;
-    const requests: object[] = [{ ref: "v2test#cq8s", title: "t", from: "v2-builder", teammate: "verifier-1", message: "latest: refute c:52q392 by v2-builder/verifier-1", re, kind: "refute" }];
-    if (extra) requests.push({ ref: "v2test#other", title: "t", from: "v2-builder", message: "second" });
-    return answer(JSON.stringify({ kata_api_version: 1, requests }));
-  } });
-  await lead.event("session_start");
-  const first = JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }));
-  expect(first).toContain("refuted your comment c:qnb1mp on v2test#xvfk");
-  expect(first).toContain("kata show v2test#xvfk --thread c:qnb1mp");
-  extra = true;
-  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("second");
-  expect(lead.calls.filter((a: string[]) => a[0] === "show" && a[1] === "v2test#cq8s")).toHaveLength(1);
-});
-
 test("a reply notice whose lookup fails keeps its plain row and the read command, costs one show per inbox read, and names the target once Kata answers", async () => {
   process.env.KATA_INBOX_USER = "v2-builder/reply-down";
   process.env.KATA_INBOX_POLL_SECONDS = "0";

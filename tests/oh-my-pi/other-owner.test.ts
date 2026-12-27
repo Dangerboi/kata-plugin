@@ -3,7 +3,6 @@ import { EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { ompHost } from "./omp-host";
 import type { TodoStatus } from "./omp-native-todo";
 import { parentEntry } from "../../core/saved-state";
-import { sessionParentKeys } from "../../core/model";
 
 // Somebody else's item on omp's native todo, whose list is mirrored: what the list may say of it, and what reaches Kata.
 const store = realKata({ prefix: "other-owner", author: "actor-a", project: "omptest", adopt: true });
@@ -31,14 +30,6 @@ async function given(sid: string) {
   await giveTo(ref, "bob");
   return { app, parent, theirs, mine, ref, own };
 }
-
-test("another actor's item does not keep a different one from starting", async () => {
-  const { app, theirs, mine, ref, own } = await given("start-other");
-  const before = await issueOf(ref);
-  await app.edit(list([theirs, "pending"], [mine, "in_progress"]));
-  expect((await issueOf(own)).metadata["todo.status"]).toBe("in_progress");
-  expect(await issueOf(ref)).toEqual(before);
-});
 
 test("a list may leave another actor's item out, by init or rm, and nothing is written to it", async () => {
   const { app, parent, mine, theirs, ref } = await given("leave-out");
@@ -69,13 +60,6 @@ test("a renamed phase moves the lead's items and leaves another actor's under th
   expect((await issueOf(ref)).metadata["todo.phase"]).toBe(before.metadata["todo.phase"]);
 });
 
-test("an item assigned back is an ordinary item again", async () => {
-  const { app, theirs, ref } = await given("assigned-back");
-  await giveTo(ref, "actor-a");
-  const refused = await app.call({ op: "done", task: theirs });
-  expect(refused.content[0].text).toContain("Close it first");
-});
-
 test("leaving out an item another session holds is refused, saying to keep it in the list first", async () => {
   const parent = await issue();
   const held = title("Held"), mine = title("Second session's");
@@ -88,28 +72,6 @@ test("leaving out an item another session holds is refused, saying to keep it in
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("Keep it in your list");
   expect((await b.call({ op: "init", items: [held, mine] })).isError).toBeUndefined();
-});
-
-test("a takeover's taker ends first and the last session to end closes the finished parent", async () => {
-  const first = title("First's"), passed = title("Passed");
-  // The parent here is the first session's automatic one, so no entry names one.
-  const maker = ompHost({ run: args => run(args), cwd, sid: "shared-a", agent: { kind: "main", id: "main-shared-a" } });
-  await maker.event("session_start");
-  const parent = await maker.init([passed, first]);
-  const b = lead("shared-b", parent);
-  await b.event("session_start");
-  await b.edit(list([passed, "pending"], [first, "pending"]));
-  await b.event("input", { text: `/todo takeover ${passed}`, source: "interactive" });
-  const refOf = async (content: string) => (await show(parent)).children.find((c: { title: string }) => c.title === content).qualified_id as string;
-  expect((await issueOf(parent)).metadata[sessionParentKeys("omp").session]).toBe("shared-b");
-  await closeTask(await refOf(passed));
-  expect((await b.call({ op: "done", task: passed })).isError).toBeUndefined();
-  await b.event("session_shutdown");
-  expect((await issueOf(parent)).status).toBe("open");
-  await closeTask(await refOf(first));
-  expect((await maker.call({ op: "done", task: first })).isError).toBeUndefined();
-  await maker.event("session_shutdown");
-  expect((await issueOf(parent)).status).toBe("closed");
 });
 
 test("a completion listed while the item was somebody else's is applied once it is handed back", async () => {

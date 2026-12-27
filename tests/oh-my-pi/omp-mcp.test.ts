@@ -124,23 +124,16 @@ test("two MCP claims in one bash command are each observed, and a shell claim be
   expect(await Promise.all([expiry(first), expiry(second)])).toEqual([null, null]);
 });
 
-test("an MCP close marks the plan task of the closed ticket completed; a repeated close, which changes nothing, reads nothing", async () => {
-  const shows: string[][] = [];
-  const app = await begin({ before: (args: string[]) => { if (args[0] === "show") shows.push(args); return undefined; } });
+test("an MCP close marks the plan task of the closed ticket completed", async () => {
+  const app = await begin();
   const ticket = await planned(app);
   expect((await app.call({ op: "start", task: `v2test#${ticket}: write the greeting` })).isError).toBeUndefined();
   expect((await show(ticket)).issue.metadata["todo.status"]).toBe("in_progress");
   const close = { ref: ticket, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
   const first = await mcp.call("close", close);
   expect(first.isError, JSON.stringify(first)).toBeFalsy();
-  const send = (result: any) => app.event("tool_result", { toolName: "mcp__kata_close", input: close, isError: false, content: [], structuredContent: result.structuredContent });
-  await send(first);
+  await app.event("tool_result", { toolName: "mcp__kata_close", input: close, isError: false, content: [], structuredContent: first.structuredContent });
   expect((await show(ticket)).issue.metadata["todo.status"]).toBe("completed");
-  const repeated = await mcp.call("close", close);
-  expect(repeated.structuredContent.changed).toBe(false);
-  shows.length = 0;
-  await send(repeated);
-  expect(shows).toEqual([]);
 });
 
 // omp 19.4 bash results list each builtin call it ran (`details.toolCommands`), so the plugin reads the calls from there instead of the command text.

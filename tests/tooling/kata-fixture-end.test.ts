@@ -20,7 +20,7 @@ test("a failed call throws Kata's stderr with the exit status, or the signal tha
   await expect(failing("echo stopped >&2; kill -TERM $$")).rejects.toThrow(/kata init: signal SIGTERM: stopped/);
 });
 
-test("end waits for a call in flight before it stops the daemon", async () => {
+test("end waits for a call in flight before it stops the daemon, then refuses a call by name without a process", async () => {
   const fake = fakeLaunch(), run = store(fake.launch);
   const inFlight = run(["list"]);
   const ended = run.end();
@@ -30,6 +30,11 @@ test("end waits for a call in flight before it stops the daemon", async () => {
   await settle();
   expect(fake.stops()).toHaveLength(1);
   fake.stops()[0].finish(); await ended;
+  const before = fake.calls.length;
+  const refused = await run(["close", "abc#1"]);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("close abc#1");
+  expect(fake.calls).toHaveLength(before);
 });
 
 test("end stops the daemon again when a call started and finished during the stop", async () => {
@@ -58,16 +63,4 @@ test("end without a stop waits for calls in flight, launches no daemon stop, the
   const refused = await run(["close", "abc#1"]);
   expect(refused.code).toBe(1);
   expect(fake.calls).toHaveLength(1);
-});
-
-test("calls after end are refused without a process, and the refusal names the call", async () => {
-  const fake = fakeLaunch(), run = store(fake.launch);
-  const ended = run.end();
-  await settle();
-  fake.stops()[0].finish(); await ended;
-  const before = fake.calls.length;
-  const refused = await run(["close", "abc#1"]);
-  expect(refused.code).toBe(1);
-  expect(refused.stderr).toContain("close abc#1");
-  expect(fake.calls).toHaveLength(before);
 });

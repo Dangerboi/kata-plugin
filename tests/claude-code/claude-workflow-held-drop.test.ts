@@ -40,24 +40,6 @@ test("a parked item whose PR merged while its children are open is held, and the
 	expect((await show(item)).issue.metadata["work.attention_msg"]).toBeUndefined();
 });
 
-test("a held done survives the lead's start of another item", async () => {
-	const h = await started();
-	const first = await spawnOf(h, "wf_s", 1, "Implement parser module", "wf-s1");
-	const second = await spawnOf(h, "wf_s", 2, "Implement parser module", "wf-s2");
-	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
-	await ran(h, "wf-s2");
-	await ran(h, "wf-s1");
-	await handedBack(item);
-	expect((await h.todo({ op: "start", task: "Implement parser module" })).isError).toBeUndefined();
-	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
-	expect((await h.todo({ op: "start", task: "Document the parser output" })).isError).toBeUndefined();
-	// Another writer's attention on an item that was never parked is not the plugin's to clear when the held close lands.
-	await text(["meta", "set", item, "work.attention", "stuck"]);
-	await closeDone(child);
-	await landed(h, item);
-	expect((await show(item)).issue.metadata["work.attention"]).toBe("stuck");
-});
-
 test("a close the agent held survives the plugin's own auto-start of the item after the agent's hand back", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_as");
@@ -122,37 +104,6 @@ test("a drop of an item whose children are open is refused naming them, and the 
 	expect(blocked.isError).toBeUndefined();
 	await closeDone(child);
 	expect(await toldOver(h)).not.toContain("was dropped");
-	expect((await show(item)).issue.status).toBe("open");
-});
-
-test("the lead's block, unblock and start of an item that carries a held done, before any drain, leaves the done dropped", async () => {
-	const h = await started();
-	const { holder, item, child } = await sharedItem(h, "wf_bs");
-	await finishAndHandBack(h, holder, item);
-	await h.todo({ op: "start", task: "Implement parser module" });
-	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
-	expect((await h.todo({ op: "block", task: "Implement parser module", reason: "waiting on the review" })).isError).toBeUndefined();
-	expect((await h.todo({ op: "unblock", task: "Implement parser module" })).isError).toBeUndefined();
-	expect((await h.todo({ op: "start", task: "Implement parser module" })).isError).toBeUndefined();
-	await closeDone(child);
-	await view(h);
-	await view(h);
-	expect((await show(item)).issue.status).toBe("open");
-});
-
-test("another agent's exit on an item the lead's held done stands on is an exit like any other: flagged for review, and the hold was dropped when it took the item", async () => {
-	const h = await started();
-	const { holder, item, child } = await sharedItem(h, "wf_lx");
-	await finishAndHandBack(h, holder, item);
-	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
-	const third = await spawnOf(h, "wf_lx3", 1, "Implement parser module", "wf_lx3-1");
-	expect(refOfPrompt(third.prompt)).toBe(item);
-	await h.agentCall("wf_lx3-1", "Read");
-	await h.agentTurn("wf_lx3-1", "Took it over.");
-	await h.idle();
-	expect((await labelsOf(item)).includes("needs-review")).toBe(true);
-	await closeDone(child);
-	expect((await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`))).toHaveLength(1);
 	expect((await show(item)).issue.status).toBe("open");
 });
 

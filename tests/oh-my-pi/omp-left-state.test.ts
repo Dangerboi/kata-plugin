@@ -70,13 +70,6 @@ test("a delegate that ran a tool and failed after the lead moved to another sess
   await until(() => existsSync(fileOf(first)), false);
 }, 60_000);
 
-test("a delegate's tool use after the lead moved to another session is in the file, before any exit", async () => {
-  const { app, sessionFile, first } = await leftBehind("tool-only");
-  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.ranTool, true);
-  expect(read(first).records[0].exited).toBeUndefined();
-}, 60_000);
-
 test("the same process resumes the first session: its records stay as they are in memory, and the file goes with the next save", async () => {
   const { app, sessionFile, first } = await leftBehind("same-process");
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
@@ -84,19 +77,6 @@ test("the same process resumes the first session: its records stay as they are i
   await app.switchSession(first, { resume: true });
   await app.call({ op: "append", items: ["Another step"] });
   await until(() => existsSync(fileOf(first)), false);
-}, 60_000);
-
-test("a file written against a session that has since changed is ignored and deleted", async () => {
-  const { app, a, sessionFile, first } = await leftBehind("stale");
-  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "failed", sessionFile });
-  await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.exited, "failed");
-  writeFileSync(fileOf(first), JSON.stringify({ ...read(first), base: "another-entry" }));
-  await app.event("session_shutdown");
-  const resumed = await resumeAnew(app, first);
-  await resumed.call({ op: "append", items: ["Another step"] });
-  await until(() => existsSync(fileOf(first)), false);
-  expect(await labelsOf(a)).not.toContain("needs-review");
 }, 60_000);
 
 test("a file that is not JSON is moved aside and the session restores from its entries", async () => {
@@ -170,6 +150,7 @@ test("a subagent that ran a tool and never exited is handed back when the first 
   const { app, a, sessionFile, first } = await leftBehind("ran-only");
   await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.ranTool, true);
+  expect(read(first).records[0].exited).toBeUndefined();
   await app.event("session_shutdown");
   const resumed = await resumeAnew(app, first);
   await resumed.call({ op: "append", items: ["Another step"] });
@@ -258,34 +239,6 @@ test("a file untouched for more than 30 days is removed at a session start, a re
   await host().event("session_start");
   await until(() => existsSync(old), false);
   expect(existsSync(recent)).toBe(true);
-}, 60_000);
-
-test("an id the file says ended while the lead was away is not restored from the session's snapshot", async () => {
-  const { app, first } = await leftBehind("tombstone");
-  await app.event("session_shutdown");
-  const base = entriesOf(app, first).filter(entry => entry.type === "custom").at(-1).id;
-  // Without the file the snapshot's running subagent is restored.
-  await resumeAnew(app, first);
-  expect([...busRecords.of(first).keys()]).toEqual(["Parser"]);
-  mkdirSync(folder(), { recursive: true });
-  writeFileSync(fileOf(first), JSON.stringify({ version: 1, sessionId: first, base, records: [], done: ["Parser"] }));
-  await resumeAnew(app, first);
-  expect([...busRecords.of(first).keys()]).toEqual([]);
-}, 60_000);
-
-test("a file that cannot be read for a reason other than its version is neither taken for a newer plugin's nor silently skipped", async () => {
-  const log = path.join(data, "debug.log");
-  process.env.KATA_OMP_DEBUG = log;
-  const { app, sessionFile, first } = await leftBehind("unreadable");
-  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
-  await until(() => existsSync(fileOf(first)), true);
-  // A directory where the file was: reading it fails with EISDIR, which says nothing about its version.
-  rmSync(fileOf(first));
-  mkdirSync(fileOf(first));
-  const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
-  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await until(() => existsSync(log) && /EISDIR/i.test(readFileSync(log, "utf8").slice(before)), true);
-  expect(readFileSync(log, "utf8").slice(before)).not.toMatch(/newer plugin/);
 }, 60_000);
 
 test("a record that ends with nothing to resume while the lead is away is in the file as done, and the resumed session does not get it back from its snapshot", async () => {

@@ -106,8 +106,6 @@ export interface ActorRecord {
 	recent(actor: string, count?: number): string[];
 	// True when the actor wrote files, all by the write tools, and every one is prose, data or media.
 	docsOnly(actor: string): boolean;
-	// How many written paths the record holds for the actor: none once it cannot name them all.
-	heldWrites(actor: string): number;
 	// A note owed to a delegate, delivered with its next tool result; a delegate's own core and the lead's read the same list.
 	advise(actor: string, line: string): void;
 	take(actor: string): string | undefined;
@@ -170,7 +168,6 @@ export function createActorRecord(enabled = true): ActorRecord {
 			const mine = actors.get(actor);
 			return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
 		},
-		heldWrites: actor => actors.get(actor)?.wrote.size ?? 0,
 		advise(actor, line) {
 			if (none) return;
 			const list = notes.get(actor) ?? [];

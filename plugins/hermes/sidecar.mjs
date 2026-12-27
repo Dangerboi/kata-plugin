@@ -4000,7 +4000,6 @@ function createActorRecord(enabled = true) {
       const mine = actors.get(actor);
       return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
     },
-    heldWrites: (actor) => actors.get(actor)?.wrote.size ?? 0,
     advise(actor, line) {
       if (none)
         return;

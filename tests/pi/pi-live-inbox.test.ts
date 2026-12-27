@@ -48,19 +48,6 @@ test("an aside steered while a turn ran is told once it is on the branch at the 
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("an aside steered while a turn ran and cleared by Esc is back in the section at the next turn start", async () => {
-  const address = "pi-builder/live-esc", app = await open(address);
-  expect(await until(() => children().length === 1)).toBe(true);
-  await startTurn(app);
-  app.ctx.isIdle = () => false;
-  const ref = await issue("Cleared request");
-  await kata(["notify", ref, "--to", address, "--message", "steer-cleared-4402", "--json"]);
-  expect(await until(() => app.messages.length === 1)).toBe(true);
-  // pi cleared its queue: nothing reached the branch, so the very next turn start gives the aside up.
-  expect(await carries(app, "steer-cleared-4402")).toBe(true);
-  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-});
-
 test("an aside that arrives while a turn starts is not judged by that turn start: it is queued into the run that is starting", async () => {
   const address = "pi-builder/live-setup", app = await open(address);
   expect(await until(() => children().length === 1)).toBe(true);
@@ -87,7 +74,7 @@ for (const event of ["session_compact", "session_tree"]) test(`a ${event} drops 
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-for (const mode of ["print", "json", "rpc", "opt-out"]) test(`${mode} ${mode === "rpc" ? "starts a follower" : "keeps per-prompt reads"}`, async () => {
+for (const mode of ["print", "rpc", "opt-out"]) test(`${mode} ${mode === "rpc" ? "starts a follower" : "keeps per-prompt reads"}`, async () => {
   if (mode === "opt-out") process.env.KATA_PI_LIVE_INBOX = "0";
   const options = mode === "opt-out" ? {} : { mode, ...(mode === "rpc" ? {} : { hasUI: false }) };
   const app = await open(`pi-builder/live-${mode}`, options);

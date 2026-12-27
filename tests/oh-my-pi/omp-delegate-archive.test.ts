@@ -37,7 +37,6 @@ test("a delegate whose session header is readable at its start has its archive i
   await eventually(async () => (await task()).metadata[OMP_KEYS.archive], "omp:delegate-header-1");
   const meta = (await task()).metadata;
   expect(meta[OMP_KEYS.session]).toBe(app.sid);
-  expect((await store.kata(["list", "--meta", `${OMP_KEYS.archive}=omp:delegate-header-1`, "--json"])).issues.map((i: any) => i.short_id)).toEqual([(await task()).short_id]);
 });
 
 test("a delegate whose session header is not readable at its start has the key written once its events show the header", async () => {

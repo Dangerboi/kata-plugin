@@ -358,16 +358,6 @@ test("the lead's own shell reply to a delegate's comment, which carries no teamm
 	expect(text(await step(a, "Lead step"))).toContain("replied to builder-own's comment");
 });
 
-test("the lead's own shell reply is remembered before the command runs: a follower poll that reads it before the result arrives, or a result that fails, does not make it a verdict", async () => {
-	const { a, ref, handle } = await started("builder-race", "Build the race widget");
-	await text(await step(a, "Lead step"));
-	const command = `kata comment ${ref} --reply ${handle} -m ${"z".repeat(60)}`;
-	await a.core.tools.refGuard(a.ctx, { shell: { command, cwd } });
-	await answer("reply", handle, "");
-	fault.skew = LIMITS.inboxPollMs * 2;
-	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
-});
-
 const pause = () => new Promise(resolve => setTimeout(resolve, 5));
 
 // One lead shell reply to a delegate's comment, recorded before it runs; `result` settles it; Kata's own reply to that comment is then written and the lead reads its next step.

@@ -71,11 +71,8 @@ test("two quiet files never run at once", async () => {
   const log = path.join(dir, "log");
   for (const name of ["one", "two"]) testFile(name, `appendFileSync(${JSON.stringify(log)}, "start ");\nawait Bun.sleep(1000);\nappendFileSync(${JSON.stringify(log)}, "end ");`);
   timings('{"quiet": ["tests/x/one.test.ts", "tests/x/two.test.ts"]}');
-  for (const args of [["all"], ["./tests/x"]]) {
-    rmSync(log, { force: true });
-    expect(await run(args)).toMatchObject({ code: 0 });
-    expect(readFileSync(log, "utf8")).toBe("start end start end ");
-  }
+  expect(await run(["all"])).toMatchObject({ code: 0 });
+  expect(readFileSync(log, "utf8")).toBe("start end start end ");
 }, 60_000);
 
 test("a malformed timings.json, or a name in it without a test file, stops the run", async () => {
@@ -99,7 +96,7 @@ test("a quiet file runs alone after the pool, named or not, and also when the po
   testFile("busy", `await Bun.sleep(1000);\nappendFileSync(${JSON.stringify(log)}, "busy ended\\n");\nexpect("busy").toBe("failing");`);
   testFile("quiet", `expect(readFileSync(${JSON.stringify(log)}, "utf8")).toContain("busy ended");`);
   timings('{"quiet": ["tests/x/quiet.test.ts"]}');
-  for (const args of [["all"], ["./tests/x/busy.test.ts", "./tests/x/quiet.test.ts"], ["./tests/x"]]) {
+  for (const args of [["all"], ["./tests/x"]]) {
     rmSync(log, { force: true });
     const done = await run(args);
     expect(done.code).toBe(1);

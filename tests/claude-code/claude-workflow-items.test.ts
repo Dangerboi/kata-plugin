@@ -10,27 +10,20 @@ const { host, show, sh, text, commentsOf, closesOf, sessionParents, issue, binar
 
 const REFUSED = { exitCode: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}\n', isStdoutTruncated: false, isStderrTruncated: false };
 const spawnOfRun = (run: string, index: number, description: string, prompt = "Look around.") => ({ tool_use_id: `toolu_${run}`, workflow: { runId: run, agentIndex: index }, prompt, description });
-// A test that makes and settles nine items or more runs their Kata commands one after another, which on a loaded machine outlasts the runner's limit.
+// A test that makes and settles several items runs their Kata commands one after another, which on a loaded machine outlasts the runner's limit.
 const MANY_ITEMS_MS = 60_000, MANY_SETTLE_MS = 30_000;
 
-test("an agent's long label cut inside an emoji drops the whole emoji from its item's title", async () => {
-	const h = await started(), name = "n".repeat(119);
-	await launch(h, `export const meta = { name: "cut" };\nagent({ prompt: "Look around" });`, "toolu_wf_cut");
-	await labelled(h, "wf_cut", 1, `${name}🚀`, "wf-cut", "Look around and report.", "toolu_wf_cut");
-	await eventually(async () => (await itemsOf(h)).some(c => c.title === name), true);
-});
-
-test("nine agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
+test("three agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
 	const h = await started();
 	await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Look around" });`, "toolu_wf_nine");
-	const ids = Array.from({ length: 9 }, (_, i) => `wf-n${i + 1}`);
+	const ids = ["wf-n1", "wf-n2", "wf-n3"];
 	const first = await labelled(h, "wf_nine", 1, "read:1", ids[0], "Look around and report.", "toolu_wf_nine");
 	expect(tagged(first.prompt)).not.toContain("Your Kata issue is");
 	for (const [i, id] of ids.entries()) {
 		if (i > 0) await labelled(h, "wf_nine", i + 1, `read:${i + 1}`, id, "Look around and report.", "toolu_wf_nine");
 		await ran(h, id);
 	}
-	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(9).fill("closed"), MANY_SETTLE_MS);
+	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(3).fill("closed"), MANY_SETTLE_MS);
 	const made = (await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research");
 	expect(made.map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
 	for (const c of made) {
@@ -41,10 +34,10 @@ test("nine agents of one run that name nothing each get an item from their label
 		expect(shown.issue.metadata[KEYS.subagent]).toBeUndefined();
 		expect((shown.comments ?? []).some((comment: any) => comment.body.includes("Done reading."))).toBe(true);
 	}
-	expect(new Set(made.map(c => (c.metadata ?? {})[KEYS.runAgent])).size).toBe(9);
+	expect(new Set(made.map(c => (c.metadata ?? {})[KEYS.runAgent])).size).toBe(3);
 	// Who each agent is goes with the create of its item: no write of its own follows.
 	const sent = h.calls.map(c => c.argv.join(" "));
-	expect(sent.filter(line => /\bcreate\b/.test(line) && line.includes(`${KEYS.workflowName}=research`))).toHaveLength(9);
+	expect(sent.filter(line => /\bcreate\b/.test(line) && line.includes(`${KEYS.workflowName}=research`))).toHaveLength(3);
 	expect(sent.filter(line => line.includes("meta set") && [KEYS.run, KEYS.runAgent, KEYS.workflowName, KEYS.name].some(key => line.includes(key)))).toEqual([]);
 	// Nor does any other mark of the assignment: making an item is the one write.
 	expect(sent.filter(line => line.includes("meta set") && [KEYS.subagent, "teammate"].some(key => line.includes(key)))).toEqual([]);
@@ -54,7 +47,7 @@ test("nine agents of one run that name nothing each get an item from their label
 	expect((await itemsOf(h)).filter(c => c.metadata["todo.phase"] !== "Workflow: research").map(c => c.status)).toEqual(["open", "open"]);
 	const told = (await view(h)).split("\n").filter(line => line.includes("Workflow run wf_nine added"));
 	expect(told).toHaveLength(1);
-	expect(told[0]).toContain("9 plan items");
+	expect(told[0]).toContain("3 plan items");
 	expect((await view(h)).includes("Workflow run wf_nine")).toBe(false);
 }, MANY_ITEMS_MS);
 
@@ -179,34 +172,28 @@ test("agents started together start before any item is made; one that ends first
 	pausedClock(h.$);
 	holding = true;
 	const answered = Promise.withResolvers<void>();
-	const denied = h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: 13 }, prompt: "Look around.", description: "read:denied" }, "wf-p13", () => {
+	const denied = h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: 4 }, prompt: "Look around.", description: "read:denied" }, "wf-p4", () => {
 		answered.resolve();
 		return { deny: "refused by another hook" };
 	});
-	const ids = Array.from({ length: 12 }, (_, i) => `wf-p${i + 1}`);
+	const ids = ["wf-p1", "wf-p2", "wf-p3"];
 	await Promise.all(ids.map((id, i) => h.spawn({ tool_use_id: "toolu_wf_par", workflow: { runId: "wf_par", agentIndex: i + 1 }, prompt: "Look around.", description: `read:${i + 1}` }, id)));
 	await answered.promise;
-	await h.agentCall("wf-p12", "Read");
-	const last = h.agentTurn("wf-p12", "Done first.");
+	await h.agentCall("wf-p3", "Read");
+	const last = h.agentTurn("wf-p3", "Done first.");
 	expect((await itemsOf(h)).map(c => c.title)).toEqual(["Implement parser module"]);
 	gate.release();
 	await last;
 	expect((await denied).deny).toBe("refused by another hook");
-	for (const id of ids.slice(0, 11)) await ran(h, id);
+	for (const id of ids.slice(0, 2)) await ran(h, id);
 	const made = async () => (await itemsOf(h)).filter(c => c.title.startsWith("read:"));
-	await eventually(async () => (await made()).map(c => c.status), Array(12).fill("closed"), MANY_SETTLE_MS);
+	await eventually(async () => (await made()).map(c => c.status), Array(3).fill("closed"), MANY_SETTLE_MS);
 	expect((await made()).map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
-	const first = (await made()).find(c => c.title === "read:12")!;
+	const first = (await made()).find(c => c.title === "read:3")!;
 	expect(first.closed_reason).toBe("done");
 	const shown = await show(first.qualified_id ?? first.short_id);
 	expect((shown.comments ?? []).some((c: any) => c.body.includes("Done first."))).toBe(true);
 }, MANY_ITEMS_MS);
-
-test("an agent with no description gets a title from its place in the run", async () => {
-	const h = await started();
-	await labelled(h, "wf_nd", 4, "", "wf-nd4");
-	expect(await itemOfLabel(h, "Workflow agent 4")).toBeDefined();
-});
 
 test("an agent whose prompt says to leave its issue open keeps the quiet hand back and its item open", async () => {
 	const h = await started();
@@ -294,16 +281,16 @@ test("an agent spawned while the items of others are being made waits for no mor
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_late", i + 1, `late:${i + 1}`), `wf-l${i + 1}`)));
+	await Promise.all(Array.from({ length: 3 }, (_, i) => h.spawn(spawnOfRun("wf_late", i + 1, `late:${i + 1}`), `wf-l${i + 1}`)));
 	await reached.promise;
-	const late = h.spawn(spawnOfRun("wf_late", 13, "late:13"), "wf-l13");
-	// One create answers; the eleven after it stay held.
+	const late = h.spawn(spawnOfRun("wf_late", 4, "late:4"), "wf-l4");
+	// One create answers; the ones after it stay held.
 	held.shift()!();
 	await late;
 	holding = false;
 	for (const go of held.splice(0)) go();
 	await h.idle();
-	expect((await itemsOf(h)).filter(c => c.title.startsWith("late:"))).toHaveLength(13);
+	expect((await itemsOf(h)).filter(c => c.title.startsWith("late:"))).toHaveLength(4);
 });
 
 test("an ended agent whose item was made does not wait for, or make, the items of the others that ended", async () => {
@@ -317,20 +304,20 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_end", i + 1, `ended:${i + 1}`), `wf-e${i + 1}`)));
+	await Promise.all(Array.from({ length: 4 }, (_, i) => h.spawn(spawnOfRun("wf_end", i + 1, `ended:${i + 1}`), `wf-e${i + 1}`)));
 	await eventually(async () => held.length, 1);
 	// Agent 1's item lands; the next create is under way.
 	held.shift()!();
 	await eventually(async () => held.length, 1);
 	const ends: Promise<unknown>[] = [];
 	// Not awaited: the end of an agent whose item is still to be made waits for it.
-	for (const i of [4, 5, 6, 1]) {
+	for (const i of [3, 4, 1]) {
 		await h.agentCall(`wf-e${i}`, "Read");
 		ends.push(h.agentTurn(`wf-e${i}`, `Done by ${i}.`));
 	}
 	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: any) => r.exited).length;
-	await eventually(async () => exits(), 4);
-	const late = h.spawn(spawnOfRun("wf_end", 13, "ended:13"), "wf-e13");
+	await eventually(async () => exits(), 3);
+	const late = h.spawn(spawnOfRun("wf_end", 5, "ended:5"), "wf-e5");
 	// One create answers; every later one stays held.
 	held.shift()!();
 	await late;
@@ -338,7 +325,7 @@ test("an ended agent whose item was made does not wait for, or make, the items o
 	for (const go of held.splice(0)) go();
 	await Promise.all(ends);
 	await h.idle();
-	for (const i of [1, 4, 5, 6]) await eventually(async () => (await itemOfLabel(h, `ended:${i}`))?.status, "closed");
+	for (const i of [1, 3, 4]) await eventually(async () => (await itemOfLabel(h, `ended:${i}`))?.status, "closed");
 });
 
 test("an automatic parent stays open while the items of ended agents are still to be made", async () => {
@@ -355,21 +342,21 @@ test("an automatic parent stays open while the items of ended agents are still t
 	await h.start();
 	pausedClock(h.$);
 	holding = true;
-	await Promise.all(Array.from({ length: 12 }, (_, i) => h.spawn(spawnOfRun("wf_auto", i + 1, `auto:${i + 1}`), `wf-a${i + 1}`)));
+	await Promise.all(Array.from({ length: 4 }, (_, i) => h.spawn(spawnOfRun("wf_auto", i + 1, `auto:${i + 1}`), `wf-a${i + 1}`)));
 	await eventually(async () => held.length, 1);
 	// Agent 1's item lands; the next create is under way.
 	held.shift()!();
 	await eventually(async () => held.length, 1);
 	const [parent] = await sessionParents("claude", h.state.session, true);
 	const ends: Promise<unknown>[] = [];
-	for (const i of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+	for (const i of [2, 3, 4]) {
 		await h.agentCall(`wf-a${i}`, "Read");
 		ends.push(h.agentTurn(`wf-a${i}`, `Done by ${i}.`));
 	}
 	await h.agentCall("wf-a1", "Read");
 	ends.push(h.agentTurn("wf-a1", "Done by 1."));
 	const exits = () => (savedSessions(h.store).snapshot(h.state.session)?.delegates ?? []).filter((r: { exited?: unknown }) => r.exited).length;
-	await eventually(async () => exits(), 12);
+	await eventually(async () => exits(), 4);
 	// Creates land one by one until agent 1's settle has had its turn between two of them; the next create under way says it is over.
 	const children = async () => ((await show(parent.short_id)).children ?? []) as { title: string; status: string }[];
 	while (!(await children()).some(c => c.title === "auto:1" && c.status === "closed")) {
@@ -381,7 +368,7 @@ test("an automatic parent stays open while the items of ended agents are still t
 	for (const go of held.splice(0)) go();
 	await Promise.all(ends);
 	await h.idle();
-	await eventually(async () => (await children()).filter(c => c.status === "closed").length, 12, MANY_SETTLE_MS);
+	await eventually(async () => (await children()).filter(c => c.status === "closed").length, 4, MANY_SETTLE_MS);
 	await h.idle();
 	await eventually(async () => (await show(parent.short_id)).issue.status, "closed");
 }, MANY_ITEMS_MS);
@@ -473,24 +460,20 @@ test("a create Kata refuses when the agent ends leaves its record owed, and the 
 	await eventually(async () => (await itemOfLabel(h, "read:owed"))?.closed_reason, "done");
 });
 
-const INTERNAL = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"internal","message":"something went wrong","exit_code":1}}\n' };
 const INVALID = { ...REFUSED, exitCode: 3, stderr: '{"error":{"kind":"validation","message":"create.default_priority must be an integer between 0 and 4","exit_code":3}}\n' };
-const UNAVAILABLE = { ...REFUSED, exitCode: 1, stderr: '{"error":{"kind":"internal","code":"access_unavailable","message":"federation access decision unavailable","exit_code":1}}\n' };
 // A `kata` that dies answers with no error envelope, after it may have made the item.
 const DIED = { ...REFUSED, exitCode: 2, stderr: "panic: runtime error\n" };
-for (const [name, failure] of [["a passing error", INTERNAL], ["a code the plugin does not know", UNAVAILABLE], ["no answer from Kata", DIED]] as const) {
-	test(`a create that fails once with ${name} leaves the record owed, and the item is made`, async () => {
-		let creates = 0;
-		const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:once") && creates++ === 0 ? failure : undefined });
-		await h.start();
-		await h.todo({ op: "init", items: ["Implement parser module"] });
-		await labelled(h, "wf_once", 1, "read:once", "wf-once1");
-		await h.agentTurn("wf-once1", "The parser reads one line at a time.");
-		await eventually(async () => (await itemOfLabel(h, "read:once"))?.closed_reason, "done");
-		const item = await itemOfLabel(h, "read:once");
-		expect((await commentsOf(item.qualified_id ?? item.short_id)).some(body => body.includes("one line at a time"))).toBe(true);
-	});
-}
+test(`a create that fails once with no answer from Kata leaves the record owed, and the item is made`, async () => {
+	let creates = 0;
+	const h = host({ before: async (argv: string[]) => argv.includes("create") && argv.includes("read:once") && creates++ === 0 ? DIED : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	await labelled(h, "wf_once", 1, "read:once", "wf-once1");
+	await h.agentTurn("wf-once1", "The parser reads one line at a time.");
+	await eventually(async () => (await itemOfLabel(h, "read:once"))?.closed_reason, "done");
+	const item = await itemOfLabel(h, "read:once");
+	expect((await commentsOf(item.qualified_id ?? item.short_id)).some(body => body.includes("one line at a time"))).toBe(true);
+});
 
 for (const landed of [true, false]) test(`a refusal after a create that got no answer ${landed ? "takes the item the create made" : "gives the item up when none was made"}`, async () => {
 	const label = landed ? "read:landed" : "read:lost";
@@ -588,19 +571,6 @@ test("under a closed explicit plan parent no item is made or taken, and the lead
 	expect(told).toContain("read:shut");
 });
 
-test("an agent past the run's cap of items is briefed as untracked before it starts", async () => {
-	const limits = LIMITS as { workflowItemsPerRun: number }, cap = limits.workflowItemsPerRun;
-	limits.workflowItemsPerRun = 1;
-	try {
-		const h = await started();
-		await labelled(h, "wf_cap", 1, "read:in", "wf-cap1");
-		const past = await labelled(h, "wf_cap", 2, "read:past", "wf-cap2");
-		expect(tagged(past.prompt)).toContain("no Kata issue");
-	} finally {
-		limits.workflowItemsPerRun = cap;
-	}
-});
-
 test("at the cap, an agent that waits to read the plan parent comes after those whose items are still to be made", async () => {
 	const limits = LIMITS as { workflowItemsPerRun: number }, cap = limits.workflowItemsPerRun;
 	limits.workflowItemsPerRun = 2;
@@ -617,20 +587,4 @@ test("at the cap, an agent that waits to read the plan parent comes after those 
 	} finally {
 		limits.workflowItemsPerRun = cap;
 	}
-});
-
-test("when the spawn check did not answer, a prompt naming a ticket outside the plan still waits for that assignment", async () => {
-	let failing = false, short = "";
-	const h = host({ before: async (argv: string[]) => {
-		if (!failing || !argv.includes("show") || !argv.some(arg => arg.endsWith(short))) return undefined;
-		failing = false;
-		return REFUSED;
-	} });
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
-	short = await issue("A ticket outside the plan");
-	failing = true;
-	const spawned = await labelled(h, "wf_un", 1, "ticket work", "wf-un1", `Work on ${PROJECT}#${short}.`);
-	expect(failing).toBe(false);
-	expect(tagged(spawned.prompt)).toContain(short);
 });

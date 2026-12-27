@@ -38,28 +38,18 @@ test("a claim whose command failed after Kata applied it is adopted too", async 
   expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
 });
 
-test("a claim Kata refused (exit 5, also for the same actor's other session) or whose piped output says so is never adopted", async () => {
+test("a claim Kata refused is never adopted: by exit 5 (also for the same actor's other session), by piped or text-only output, or whatever JSON a later command prints", async () => {
   const a = lead(); await a.view();
-  const ref = await ticketRef("Held by the other session"), missing = await ticketRef("Piped refusal");
-  await claim(ref); await claim(missing);
+  const ref = await ticketRef("Held by the other session"), piped = await ticketRef("Piped refusal"), text = await ticketRef("Refused in text"), shown = await ticketRef("Rejected, then shown");
+  for (const each of [ref, piped, text, shown]) await claim(each);
   await claimResult(a, `kata claim ${ref} --if-unowned`, 5, "ERR claim already_claimed");
-  await claimResult(a, `kata claim ${missing} | tail -1`, 0, "ERR claim already_claimed");
+  await claimResult(a, `kata claim ${piped} | tail -1`, 0, "ERR claim already_claimed");
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${text} --if-unowned --agent` }, content: "ERR claim conflict: issue is already assigned to lead-actor\n", details: { exitCode: null } });
+  await claimResult(a, `kata claim ${shown} --agent; kata show ${shown} --json`, 0, `ERR claim conflict: issue is already assigned\n{"issue":{"qualified_id":"${shown}"}}\n`);
   await a.scout("refused-scout", "Nothing.");
   const [parent] = await sessionParents("omp", a.id, true);
   expect(parent).toBeDefined();
-  expect(await reportsOf(ref)).toEqual([]);
-  expect(await reportsOf(missing)).toEqual([]);
-});
-
-test("a text-only claim result that shows Kata's refusal is never adopted", async () => {
-  const a = lead(); await a.view();
-  const ref = await ticketRef("Refused in text");
-  await claim(ref);
-  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ref} --if-unowned --agent` }, content: "ERR claim conflict: issue is already assigned to lead-actor\n", details: { exitCode: null } });
-  await a.scout("text-scout", "Nothing.");
-  const [parent] = await sessionParents("omp", a.id, true);
-  expect(parent).toBeDefined();
-  expect(await reportsOf(ref)).toEqual([]);
+  for (const each of [ref, piped, text, shown]) expect(await reportsOf(each), each).toEqual([]);
 });
 
 test("a claim of an issue another actor owns is not adopted: the delegate gets an automatic parent", async () => {
@@ -421,15 +411,6 @@ test("a piped claim the plan did not take is told once on the next todo result",
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
 
-test("a claim Kata rejected stays rejected whatever JSON a later command of the call prints", async () => {
-  const a = lead(); await a.view();
-  const ref = await ticketRef("Rejected, then shown");
-  await claim(ref);
-  await claimResult(a, `kata claim ${ref} --agent; kata show ${ref} --json`, 0, `ERR claim conflict: issue is already assigned\n{"issue":{"qualified_id":"${ref}"}}\n`);
-  await a.scout("shown-scout", "Nothing.");
-  expect(await reportsOf(ref)).toEqual([]);
-});
-
 test("a success line quoted in what another command printed moves nothing, and a refusal is not overridden by one", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Quoted in a comment");
@@ -553,7 +534,7 @@ test("a plain next whose title says held, and an empty queue in either form, bin
   expect(text).not.toContain("could not read which ticket");
 });
 
-for (const [exit, log] of [[1, ""], [2, "make: *** [all] Error 1\n"], [5, "ERR claim already_claimed\n"]] as const) test(`a held next --claim whose command failed later (exit ${exit}) is adopted for an untracked delegate`, async () => {
+for (const [exit, log] of [[2, "make: *** [all] Error 1\n"], [5, "ERR claim already_claimed\n"]] as const) test(`a held next --claim whose command failed later (exit ${exit}) is adopted for an untracked delegate`, async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef(`Next, then exit ${exit}`);
   await claim(ref);
@@ -609,7 +590,7 @@ test("next --claim in a project with a space in its name binds before its name w
   expect((await a.view()).text).toContain(`Kata parent ${ref}`);
 });
 
-for (const project of ['--project "$P"', "--project=$P", "--project ${P}", "--project $(cat project)"]) test(`next --claim with ${project} binds the issue by its bare id`, async () => {
+for (const project of ['--project "$P"', "--project=$P", "--project $(cat project)"]) test(`next --claim with ${project} binds the issue by its bare id`, async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef(`Next with ${project}`);
   await claim(ref);

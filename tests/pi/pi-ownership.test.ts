@@ -6,7 +6,7 @@ import { callOf } from "../support/kata-calls";
 // alone at every point a handoff can race them.
 
 const ACTOR = "pi-builder";
-const { kata, host: piHost, issue: makeIssue, unique, message, issueOf } = piFixture();
+const { kata, show, host: piHost, issue: makeIssue, unique, message, issueOf } = piFixture();
 const issue = (meta: string[] = [], parent?: string) => makeIssue(`Pi ownership regression ${unique()}`, { meta, parent });
 async function set(ref: string, key: string, value: string) { await kata(["meta", "set", ref, key, value, "--json"]); }
 async function claim(ref: string, actor = ACTOR) { await kata(["claim", ref, "--as", actor, "--json"]); }
@@ -130,10 +130,23 @@ test("slash command start reports ownership failure without attention writes", a
   expect((await issueOf(ref)).metadata["work.attention"]).toBe("stuck");
 });
 
-test("a claim whose ref the plugin cannot read is said with the next todo result, once", async () => {
-  const app = await piHost();
-  await app.event("session_start", { reason: "startup" });
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim "$ref"` }, content: [{ type: "text", text: "" }], isError: false });
-  expect((await app.call({ op: "view" })).content[0].text).toContain("could not read which ticket `kata claim $ref` claimed");
-  expect((await app.call({ op: "view" })).content[0].text).not.toContain("kata claim $ref");
+test("a /todo command is refused on another pi lead's task; /todo takeover takes it over", async () => {
+  const lead = async () => { const app = await piHost(); await app.event("session_start", { reason: "startup" }); return app; };
+  const a = await lead();
+  const parent = await a.init(["Commanded pi task"]);
+  await a.call({ op: "start", task: "Commanded pi task" });
+  process.env.KATA_REF = parent;
+  const b = await lead();
+  const ref = (await show(parent)).children[0].qualified_id as string;
+  // A refused /todo answers the person through notify.
+  const told = () => String(b.notices.at(-1)[0]);
+  await b.command("done Commanded pi task");
+  expect(told()).toContain(`held by another session (${a.sid})`);
+  expect((await show(ref)).issue.status).toBe("open");
+  await b.command("takeover Commanded pi task");
+  const taken = await show(ref);
+  expect(taken.issue.metadata["todo.session"]).toBe(b.sid);
+  expect(taken.comments.some((c: { body: string }) => c.body.startsWith(`Taken over by session ${b.sid}`))).toBe(true);
+  await b.command("done Commanded pi task");
+  expect((await show(ref)).issue.status).toBe("closed");
 });

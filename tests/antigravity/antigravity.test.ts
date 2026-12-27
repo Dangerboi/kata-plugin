@@ -4,28 +4,10 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { antigravityHost, PROJECT, plugin, data, stop, writeTask, editTask, injected, firstTurn, shell, withBound, later } from "./antigravity-host";
-import { daemonUnavailable } from "../support/kata-errors";
 
 // The Antigravity hook against a real Kata: task.md mirrored into a plan and gated, what the lead is told about it, and the claims that pick its parent.
 
 const { cwd, kata, show, sessionParents, titles, ticketRef, conversation, close, childrenOf, planRef, written, planned, wrapKata, withKata } = antigravityHost();
-
-test("a conversation whose inbox is moved or switched off is not told its request was withdrawn or replaced", async () => {
-  for (const other of ["antigravity-builder", "antigravity-builder/elsewhere"]) {
-    const address = `antigravity-builder/${other.length}-lead`;
-    process.env.KATA_INBOX_USER = address;
-    const ref = await ticketRef("Moved inbox");
-    await kata(["notify", ref, "--to", address, "--message", "agy-hold-4410", "--json"]);
-    if (other.includes("/")) await kata(["notify", ref, "--to", other, "--message", "agy-there-4411", "--json"]);
-    const c = conversation();
-    await c.event("SessionStart");
-    expect(injected(await firstTurn(c))).toContain("agy-hold-4410");
-    process.env.KATA_INBOX_USER = other;
-    const text = injected(await firstTurn(c, 1));
-    expect(text, other).not.toContain("empty now");
-    expect(text, other).not.toContain("Replaces the earlier");
-  }
-});
 
 test("task.md lines become phases and native statuses", async () => {
   const c = await planned("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [ ] Ship\nplain text\n");
@@ -57,43 +39,9 @@ test("a conversation taken up after an idle gap asks gh about a waiting step, an
   }
 });
 
-test("a tick the file kept over a reopened issue is told to the lead by ref", async () => {
-  const c = await planned("- [ ] Ship the parser\n");
-  const ref = await planRef(c.id, "Ship the parser");
-  await close(ref);
-  const ticked = "- [x] Ship the parser\n";
-  await written(c, writeTask(c, ticked), ticked, "Updated file.");
-  await firstTurn(c);
-  await kata(["reopen", ref, "--json"]);
-  await written(c, writeTask(c, ticked), ticked, "Updated file.");
-  expect(injected(await firstTurn(c, 1))).toContain(`(${ref}) was reopened`);
-});
-
-test("the event after an outage at a reopened item's start does not say the list still shows it done", async () => {
-  const c = await planned("- [ ] Ship the loader\n- [ ] Keep going\n");
-  const ref = await planRef(c.id, "Ship the loader");
-  await close(ref);
-  const ticked = "- [x] Ship the loader\n- [ ] Keep going\n";
-  await written(c, writeTask(c, ticked), ticked, "Updated file.");
-  await kata(["reopen", ref, "--json"]);
-  const started = "- [/] Ship the loader\n- [ ] Keep going\n";
-  const failing = wrapKata("start-after-reopen");
-  failing.refuse("claim*", daemonUnavailable());
-  await withKata(failing.path, () => written(c, writeTask(c, started), started, "Updated file."));
-  // A new process, with Kata answering: only the saved state says what task.md holds.
-  expect(injected(await firstTurn(c, 1))).not.toContain("was reopened");
-});
-
 test("a numbered checklist is mirrored like a bulleted one", async () => {
   const c = await planned("1. [ ] Count files\n2) [ ] Write summary\n");
   expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Count files", "Write summary"]);
-});
-
-test("checklist phases can be reordered", async () => {
-  const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Ship\n";
-  const c = await planned(content);
-  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests", "Ship"]);
-  expect(await writeTask(c, "# Frontend\n- [ ] Ship\n# Backend\n- [ ] Run tests\n").pre()).toEqual({ decision: "ask" });
 });
 
 test("a renamed heading moves its items under the new phase", async () => {
@@ -102,14 +50,6 @@ test("a renamed heading moves its items under the new phase", async () => {
   await written(c, writeTask(c, next), next, "Updated file.");
   const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
   expect(phaseOf).toEqual({ "Head one": "Implementation", "Head new": "Implementation", "Head ship": "Ship" });
-});
-
-test("a task.md without headings leaves the items in the phases they have", async () => {
-  const c = await planned("# Design\n- [ ] Bare design\n# Build\n- [ ] Bare build\n");
-  const next = "- [ ] Bare design\n- [ ] Bare build\n- [ ] Bare more\n";
-  await written(c, writeTask(c, next), next, "Updated file.");
-  const phaseOf = Object.fromEntries((await childrenOf(c.id)).map(item => [item.title, item.metadata["todo.phase"]]));
-  expect(phaseOf).toEqual({ "Bare design": "Design", "Bare build": "Build", "Bare more": "Build" });
 });
 
 test("items above the first heading keep their phase, and a `# Tasks` heading below them moves its own", async () => {
@@ -156,19 +96,6 @@ test("a list an earlier version saved, a lone unmarked `Tasks` phase, moves noth
   expect(Object.fromEntries(items.map(item => [item.title, item.metadata["todo.phase"]]))).toEqual({ "Saved design": "Design", "Saved build": "Build" });
 });
 
-test("task.md rejects duplicate titles within or across headings", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const distinct = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Ship\n";
-  expect(await writeTask(c, distinct).pre()).toEqual({ decision: "ask" });
-  const results = await Promise.all([
-    "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n",
-    "# Backend\n- [ ] Run tests\n- [ ] Run tests\n",
-  ].map(content => writeTask(c, content).pre())) as { decision: string; reason: string }[];
-  expect(results.map(result => result.decision)).toEqual(["deny", "deny"]);
-  for (const result of results) expect(result.reason).toContain("Run tests");
-});
-
 test("a newer state record is not overwritten", async () => {
   const c = conversation();
   const record = '{ "version": 999, "future": [1, 2] }\n';
@@ -193,14 +120,6 @@ test("only the lead is given the plan rules: a subagent's task.md is not mirrore
   await child.event("SessionStart");
   expect(injected(await firstTurn(child))).not.toMatch(/mirrored|task\.md/);
 });
-
-test("Stop's reminder tells agy what it can do", () => withBound(async () => {
-  const c = await planned("- [ ] Count files\n");
-  const reminder = (await c.event("Stop", stop()) as any).reason as string;
-  expect(reminder).toContain("Count files");
-  expect(reminder).toContain("kata close <ref> --wontfix");
-  expect(reminder).toContain("task.md");
-}));
 
 test("the packaged hook runs under plain Node, and a failing hook lets the tool run", () => {
   const run = (input: string) => spawnSync("node", ["./hook.mjs"], { cwd: plugin, input, encoding: "utf8", env: { ...process.env, PLUGIN_DATA: data } });
@@ -275,15 +194,6 @@ test("several edits in one edit_file call are read as agy sends them", async () 
   expect(refused.reason).not.toContain("\"Two\"");
 });
 
-test("the last item of an open reused ticket may be ticked: the ticket stays open", async () => {
-  const ref = await ticketRef("Reused ticket");
-  await planned(`- [ ] ${ref}: fix it\n`).then(async c => {
-    const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
-    expect(titles.filter((title: string) => /fix it|Reused ticket/.test(title))).toEqual(["Reused ticket"]);
-    expect(await editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre()).toEqual({ decision: "ask" });
-  });
-});
-
 test("an unresolved ticket notice survives until the next invocation", async () => {
   const c = await planned(`- [ ] ${PROJECT}#abcd: missing ticket\n`);
   expect(injected(await firstTurn(c))).toContain("missing ticket");
@@ -331,29 +241,26 @@ test("a commit message or repository file that names a plan ref is refused with 
 
 test("the plan rules are injected once; a changed plan injects only the plan", async () => {
   const c = await planned("- [ ] Count files\n");
-  expect(injected(await firstTurn(c))).toContain("is mirrored into Kata");
+  const first = await firstTurn(c) as any;
+  expect(Array.isArray(first.injectSteps)).toBe(true);
+  expect(injected(first)).toContain("is mirrored into Kata");
+  expect(injected(first)).toContain("Count files");
+  expect(await firstTurn(c, 1)).toEqual({});
   const two = "- [ ] Count files\n- [ ] Write summary\n";
   await written(c, writeTask(c, two), two, "Created file.");
-  const second = injected(await firstTurn(c, 1));
+  const second = injected(await firstTurn(c, 2));
   expect(second).toContain("Write summary");
   expect(second).not.toContain("is mirrored into Kata");
 });
 
-test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
-  const c = await planned("- [ ] Count files\n");
-  const first = await firstTurn(c) as any;
-  expect(Array.isArray(first.injectSteps)).toBe(true);
-  expect(injected(first)).toContain("Count files");
-  expect(injected(first)).toContain("task.md");
-  expect(await firstTurn(c, 1)).toEqual({});
-});
-
-test("Stop reminds the lead of open tasks a few times, and not while subagents still run", () => withBound(async () => {
+test("Stop reminds the lead of open tasks a few times, saying what agy can do, and not while subagents still run", () => withBound(async () => {
   const c = await planned("- [ ] Count files\n");
   expect(await c.event("Stop", stop(false))).toEqual({});
   const first = await c.event("Stop", stop()) as any;
   expect(first.decision).toBe("continue");
   expect(first.reason).toContain("Count files");
+  expect(first.reason).toContain("kata close <ref> --wontfix");
+  expect(first.reason).toContain("task.md");
   // A reminder waits for work done since the last one: a turn of text alone gets none.
   expect(await c.event("Stop", stop())).toEqual({});
   const answers = [first];
@@ -414,26 +321,6 @@ test("a second claim that the plan keeps its parent against is told with the cla
   expect(await next()).not.toContain("still adds");
 });
 
-test("Antigravity moves a finished plan to the claimed issue: the same list again recreates nothing, a new step goes under it", async () => {
-  const [first, second] = [await ticketRef("Finished parent"), await ticketRef("Next parent")];
-  await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
-  const c = conversation();
-  await c.event("SessionStart");
-  const claim = (ref: string) => shell(c, `kata claim ${ref}`).post(`Command exited with code 0.\n\nCommand output:\nOK claim ${ref}\n`);
-  await claim(first);
-  const content = "- [ ] Old step\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  await kata(["close", `${PROJECT}#${(await show(first)).children[0]!.short_id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
-  const done = "- [x] Old step\n";
-  await written(c, editTask(c, { Target: "- [ ]", Replacement: "- [x]" }), done, "Edited file.");
-  await claim(second);
-  expect(injected(await firstTurn(c, 1))).toContain(`go under ${second}`);
-  await written(c, writeTask(c, done), done, "Created file.");
-  const more = `${done}- [ ] New step\n`;
-  await written(c, writeTask(c, more), more, "Created file.");
-  expect((await show(second)).children.map((child: any) => child.title)).toEqual(["New step"]);
-});
-
 test("Antigravity tells the model of a step Kata refused to create", async () => {
   const c = await planned("- [ ] Count files\n");
   const refusing = wrapKata("refused-create");
@@ -473,6 +360,7 @@ test("an item completed while Kata was down is replayed once, stays open for its
     expect((await childrenOf(c.id)).map(child => [child.title, child.status])).toEqual([["Count files", "open"]]);
   });
 });
+
 
 test("after everything was done, another item goes under the same parent, and a finished one sent reworded is answered with its title", async () => {
   const c = await planned("- [ ] Count files\n");

@@ -310,17 +310,6 @@ test("a Kata that cannot start is named once at launch, with the fix in the plug
 	});
 });
 
-test("a Kata below the minimum is named once at launch", async () => {
-	await withHome(true, async () => {
-		const host = await startHost({ executable: stub(`printf '%s\\n' '{"kata_api_version":1,"version":"0.23.0"}'`) });
-		const tui = tuiOn(host);
-		await tui.idle();
-		expect(tui.alerts).toHaveLength(1);
-		expect(tui.alerts[0].message).toContain("Upgrade Kata");
-		expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
-	});
-});
-
 test("a Kata older than OpenCode's own minimum is refused at launch with that minimum named", async () => {
 	await withHome(true, async () => {
 		const host = await startHost({ executable: stub(`printf '%s\\n' '{"kata_api_version":1,"version":"0.26.0"}'`) });
@@ -328,6 +317,7 @@ test("a Kata older than OpenCode's own minimum is refused at launch with that mi
 		await tui.idle();
 		expect(tui.alerts).toHaveLength(1);
 		expect(tui.alerts[0].message).toContain("Kata 0.26.0 is below the minimum 0.27.0. Upgrade Kata");
+		expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
 	});
 });
 

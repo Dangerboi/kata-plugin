@@ -3,7 +3,7 @@ import { eventually, MISSING_ID } from "../support/kata-fixture";
 import { execKata } from "../../core/node-host";
 import { federationOffline } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
-import { v2Tickets, notified, resultText, stays } from "./v2-tickets-host";
+import { v2Tickets, notified, resultText } from "./v2-tickets-host";
 
 // Plan items that name tickets: what init, append, done and drop write to them, and when they leave the plan.
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.
@@ -49,19 +49,6 @@ test("an item without a ref in a plan of tickets creates exactly that issue and 
   expect(parents[0].metadata[OMP_KEYS.auto]).toBe(true);
   expect((await show(a)).issue.metadata[OMP_KEYS.session]).toBeUndefined();
   expect(app.list().find(phase => phase.name === "Inbox")!.tasks.map(task => task.content)).toContain("update CHANGELOG");
-});
-
-test("a plan mixing a plain item and a ticket item creates a child for the plain item only", async () => {
-  const app = await begin();
-  const a = await issue("Ticket A");
-  const before = await total();
-  const init = await app.call({ op: "init", items: ["update the docs", `v2test#${a}: write the script`] });
-  expect(init.isError).toBeUndefined();
-  expect(await total()).toBe(before + 2); // the automatic parent and the plain item's child
-  const parents = await sessionParents(app.sid);
-  expect(parents).toHaveLength(1);
-  expect(titles(await show(parents[0].qualified_id))).toEqual(["update the docs"]);
-  expect((await show(a)).issue.metadata[OMP_KEYS.session]).toBeUndefined();
 });
 
 test("with /todo ref, items without a ref become children of it and named items stay on their tickets", async () => {
@@ -228,15 +215,18 @@ test("an unresolvable or closed ticket in the list is reported and creates nothi
   expect(await sessionParents(bareApp.sid)).toHaveLength(1);
 });
 
-test("drop and rm of an item that names a ticket only comment and leave it open", async () => {
+test("drop and rm of an item that names a ticket only comment, say the ticket stays open and leave it open", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
   await app.call({ op: "init", items: [`v2test#${a}: first step`, `v2test#${a}: second step`] });
   const dropped = await app.call({ op: "drop", task: `v2test#${a}: first step` });
   expect(dropped.isError).toBeUndefined();
+  expect(resultText(dropped)).toContain(`("v2test#${a}: first step") stays open`);
+  expect(resultText(dropped)).not.toContain("wontfix");
   expect(app.list()[0].tasks[0].status).toBe("abandoned");
   const removed = await app.call({ op: "rm", task: `v2test#${a}: second step` });
   expect(removed.isError).toBeUndefined();
+  expect(resultText(removed)).toContain(`("v2test#${a}: second step") stays open`);
   const shown = (await show(a)).issue;
   expect(shown.status).toBe("open");
   expect(shown.closed_reason).toBeFalsy();
@@ -316,28 +306,6 @@ test("done on the last item of a ticket with open children is accepted and leave
   expect(await closesOf(umbrella)).toHaveLength(0);
 });
 
-test("a claimed ticket that is the plan parent: its item is done without marking it completed while a plain child is open; the ticket stays open and claimed", async () => {
-  const app = await begin();
-  const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
-  const item = `v2test#${ticket}: write the greeting`;
-  const init = await app.call({ op: "init", items: [item, "Add the ignore file"] });
-  expect(init.isError, resultText(init)).toBeUndefined();
-  expect(titles(await show(ticket))).toEqual(["Add the ignore file"]);
-  const last = await app.call({ op: "done", task: item });
-  expect(last.isError, resultText(last)).toBeUndefined();
-  expect(stays(resultText(last))).toHaveLength(0);
-  const shown = (await show(ticket)).issue;
-  expect(shown.status).toBe("open");
-  expect(shown.owner).toBeTruthy();
-  expect(shown.metadata?.["todo.status"]).not.toBe("completed");
-  expect(await commentsOf(ticket)).toHaveLength(1);
-  expect(await closesOf(ticket)).toHaveLength(0);
-  const plain = await app.call({ op: "done", task: "Add the ignore file" });
-  expect(plain.isError).toBe(true);
-  expect(resultText(plain)).toContain("Close it first");
-});
-
 test("a task delegated to an item that names a ticket works that ticket and creates no issue", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
@@ -368,15 +336,6 @@ test("when a delegate closes the ticket an item names, no reminder is due and do
   expect(await commentsOf(a)).toHaveLength(0);
 });
 
-test("a ticket named by two open items is not delegated: its delegate would close the ticket under the other item", async () => {
-  const app = await begin();
-  const a = await issue("Ticket A");
-  await app.call({ op: "init", items: [`v2test#${a}: write the gadget parser`, `v2test#${a}: document the gadget parser`] });
-  const input = { name: "Parser", task: `Finish v2test#${a} and close it.` };
-  expect(await app.event("tool_call", { toolName: "task", toolCallId: "shared", input })).toMatchObject({ block: true, reason: expect.stringContaining("other open plan items name it") });
-  expect((await show(a)).issue.metadata?.[OMP_KEYS.subagent]).toBeUndefined();
-});
-
 test("an item whose ticket was closed wontfix elsewhere is done without a refusal or a comment", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
@@ -390,17 +349,19 @@ test("an item whose ticket was closed wontfix elsewhere is done without a refusa
   expect((await show(a)).issue.closed_reason).toBe("wontfix");
 });
 
-test("init refuses a plan with open tasks left out, naming them, and writes nothing to Kata", async () => {
-  const app = host(); await app.event("session_start"); const parent = await app.init(["Started task", "Waiting task", "Pending task"]);
+test("init refuses a plan with open tasks left out, naming only those, and writes nothing to Kata", async () => {
+  const app = host(); await app.event("session_start"); const parent = await app.init(["Kept task", "Waiting task", "Pending task"]);
   await app.call({ op: "start", task: "Waiting task" });
   const before = await show(parent);
-  const result = await app.call({ op: "init", items: ["Brand new task"] });
+  const result = await app.call({ op: "init", items: ["Kept task", "Brand new task"] });
   expect(result.isError).toBe(true);
-  const text = result.content[0].text;
-  for (const title of ["Started task", "Waiting task", "Pending task"]) expect(text).toContain(title);
-  expect(text).toContain("todo drop");
+  expect(result.content[0].text).toContain("todo drop");
+  // The first line is the refusal; the lines after it are omp's own summary of the unchanged list, which names every task.
+  const refusal = result.content[0].text.split("\n")[0];
+  for (const title of ["Waiting task", "Pending task"]) expect(refusal).toContain(title);
+  for (const title of ["Kept task", "Brand new task"]) expect(refusal).not.toContain(title);
   expect(await show(parent)).toEqual(before);
-  expect(app.list()[0].tasks.map(task => task.content)).toEqual(["Started task", "Waiting task", "Pending task"]);
+  expect(app.list()[0].tasks.map(task => task.content)).toEqual(["Kept task", "Waiting task", "Pending task"]);
 });
 
 test("init goes through when the new list keeps every open task", async () => {
@@ -410,18 +371,6 @@ test("init goes through when the new list keeps every open task", async () => {
   const children = (await show(parent)).children;
   expect(children.map((c: any) => c.title).sort()).toEqual(["One", "Three", "Two"]);
   expect(children.every((c: any) => c.status === "open")).toBe(true);
-});
-
-test("init names only the open tasks the new list leaves out", async () => {
-  const app = host(); await app.event("session_start"); const parent = await app.init(["One", "Two", "Three"]);
-  const before = await show(parent);
-  const result = await app.call({ op: "init", items: ["One", "Four"] });
-  expect(result.isError).toBe(true);
-  // The first line is the refusal; the lines after it are omp's own summary of the unchanged list, which names every task.
-  const text = result.content[0].text.split("\n")[0];
-  expect(text).toContain("Two"); expect(text).toContain("Three");
-  expect(text).not.toContain("One"); expect(text).not.toContain("Four");
-  expect(await show(parent)).toEqual(before);
 });
 
 test("init that leaves out an open ticket item is not refused; the ticket stays open and gets one comment", async () => {
@@ -459,11 +408,14 @@ async function closedPlan(app: ReturnType<typeof host>) {
   return parent;
 }
 
-test("appending only ticket items, several at once, to a plan whose automatic parent is closed leaves the parent closed; an append that also creates a Plan task reopens it", async () => {
+test("an init or append of only ticket items leaves a closed automatic parent closed; an append that also creates a plan task reopens it", async () => {
   const app = host({ execKata });
   const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
   const parent = await closedPlan(app);
   const before = await reopenings(parent), total0 = await total();
+  const initOnly = await app.call({ op: "init", items: [`v2test#${a}: draft the script`] });
+  expect(initOnly.isError, initOnly.content[0].text).toBeUndefined();
+  expect((await show(parent)).issue.status).toBe("closed");
   const ticketOnly = await app.call({ op: "append", items: [`v2test#${a}: write the script`, `v2test#${b}: bump the version`], phase: "More" });
   expect(ticketOnly.isError).toBeUndefined();
   expect((await show(parent)).issue.status).toBe("closed");
@@ -474,17 +426,6 @@ test("appending only ticket items, several at once, to a plan whose automatic pa
   expect(mixed.isError).toBeUndefined();
   expect((await show(parent)).issue.status).toBe("open");
   expect(titles(await show(parent))).toContain("plain step");
-});
-
-test("an init of only ticket items leaves a closed automatic parent closed", async () => {
-  const app = host({ execKata });
-  const a = await issue("Ticket A");
-  const parent = await closedPlan(app);
-  const before = await reopenings(parent);
-  const result = await app.call({ op: "init", items: [`v2test#${a}: write the script`] });
-  expect(result.isError, result.content[0].text).toBeUndefined();
-  expect((await show(parent)).issue.status).toBe("closed");
-  expect(await reopenings(parent)).toBe(before);
 });
 
 // What an older plugin version or a hand-back left on an issue the plugin later sees closed: blocked status, stuck flag and its message.

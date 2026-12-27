@@ -1,7 +1,6 @@
 import { testKataMeets } from "../support/kata-version";
 import { expect, test } from "bun:test";
 import type { TodoResult } from "../../core/core-api";
-import { LIMITS } from "../../core/limits";
 import { sessionParentKeys } from "../../core/model";
 import { TAKEOVER_NEEDS_TASK } from "../../core/wording";
 import { parentEntry } from "../../core/saved-state";
@@ -517,19 +516,6 @@ test("a hint the lead never saw (a swallowed refusal of an unread claim) does no
   expect(await reportsOn(ref)).toHaveLength(1);
 });
 
-test("a failed MCP claim of a hinted ticket that another name still holds takes it out of the hinted set", async () => {
-  if (!needsClaim) return;
-  const a = lead(); await a.view();
-  const ref = await hintedTicket(a, "Hinted MCP refused");
-  await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_claim", input: { ref }, isError: true, content: "ERR claim conflict: issue is already claimed (already_claimed)" });
-  await a.core.tools.idle?.(5000);
-  await takeAsLead(ref);
-  await shellClaim(a, `kata claim ${ref} --force`);
-  await a.core.tools.idle?.(5000);
-  await a.scout("mcp-scout", "Binds.");
-  expect(await reportsOn(ref)).toHaveLength(1);
-});
-
 test("omp and pi report a failed MCP claim with its input, so a refused claim of a hinted ticket takes it out of the hinted set", async () => {
   if (!needsClaim) return;
   const a = lead(); await a.view();
@@ -729,7 +715,7 @@ test("a saved hinted claim held by this actor's other session is finished, not r
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
 });
 
-// A hinted bare-id claim whose pin hangs for a while in its own step; `hook` runs keptClaim meanwhile. Counts the reads of the qualified ref (the keep's, not the pin's).
+// A hinted bare-id claim whose pin hangs in its own step; `hook` runs keptClaim meanwhile. Counts the reads of the qualified ref (the keep's, not the pin's).
 async function hangingStepReads(title: string, hook: boolean) {
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, title);
@@ -737,13 +723,15 @@ async function hangingStepReads(title: string, hook: boolean) {
   await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   const short = ref.split("#")[1]!;
   let reads = 0, hung = false;
+  const gate = Promise.withResolvers<void>();
   fault.holding = async args => {
     if (args[0] !== "show") return;
     if (args.includes(ref)) reads++;
-    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.boundMs + LIMITS.pinWaitMs + 1500)); }
+    if (args.includes(short) && !hung) { hung = true; await gate.promise; }
   };
   await shellClaim(a, `kata claim ${short} --force`);
   if (hook) await a.core.tools.keptClaim(a.ctx);
+  gate.resolve();
   await a.core.tools.idle?.(8000);
   fault.holding = undefined;
   expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();

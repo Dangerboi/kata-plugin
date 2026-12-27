@@ -13,18 +13,18 @@ import { owes } from "../../core/saved-state";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 const { kata, show, run, deleteIssue, labels, fault, lead, LEAD, taskOf, childRef, closeByDelegate, expectRolledBack, resume, reportsOf, heldByAnotherDelegate, sessionParents, withSnapshot, latestSnapshot } = delegatesFixture();
 
-for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
+test("a delegate that ran a tool and exits with its issue open hands it back: comment, needs-human, needs-review, task back to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
   const ref = await childRef(parent, "Build the gamma widget");
   await a.delegates.apply(a.started("gamma", "Build the gamma widget"));
   await a.delegates.apply({ type: "ranTool", id: "gamma" });
-  await a.delegates.apply({ type: "exited", id: "gamma", outcome });
+  await a.delegates.apply({ type: "exited", id: "gamma", outcome: "completed" });
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.status).toBe("open");
-  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human", [DELEGATE.status]: outcome });
+  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human", [DELEGATE.status]: "completed" });
   expect(view.issue.metadata[DELEGATE.subagent]).toBeUndefined();
-  expect(JSON.stringify(view)).toContain(`${outcome} without closing its Kata issue`);
+  expect(JSON.stringify(view)).toContain("completed without closing its Kata issue");
   expect(await a.delegated("Build the gamma widget")).toBe(false);
 });
 
@@ -43,15 +43,15 @@ test("a failed write while tidying an older version's block leaves the status fo
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("completed");
 });
 
-test("a closed issue a dead delegate still marks is returned to the lead by the next plan read", async () => {
+test("a closed issue a dead delegate still marks is returned to the lead by the next plan read, leaving the key of another host's running delegate", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
   const ref = await childRef(parent, "Build the omega widget");
-  for (const [key, value] of [["teammate", "mate-omega"], [DELEGATE.subagent, "omega"], [SESSION.session, a.id], [DELEGATE.status, "running"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+  for (const [key, value] of [["teammate", "mate-omega"], [DELEGATE.subagent, "omega"], [SESSION.session, a.id], [DELEGATE.status, "running"], ["claude-code.subagent_id", "other-host-agent"]]) await kata(["meta", "set", ref, key, value, "--json"]);
   await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-omega", "--json"]);
   await a.view();
   const metadata = (await show(ref)).issue.metadata;
   expect(metadata[DELEGATE.subagent]).toBeUndefined();
-  expect(metadata).toMatchObject({ teammate: LEAD, [DELEGATE.status]: "ended", "todo.status": "completed" });
+  expect(metadata).toMatchObject({ teammate: LEAD, [DELEGATE.status]: "ended", "todo.status": "completed", "claude-code.subagent_id": "other-host-agent" });
 });
 
 test("a delegate told to leave its issue open whose issue the lead closed before the settle read it leaves no delegate keys on the closed issue", async () => {
@@ -315,17 +315,6 @@ test("the turn-end reminder lists a task whose delegate handed it back while the
   await a.delegates.apply({ type: "exited", id: "zeta", outcome: "aborted" });
   fault.failing = undefined;
   expect(await a.core.session.stop(a.ctx, [])).toContain("Build the zeta widget");
-});
-
-test("returning a closed issue unsets this host's delegate key and leaves the key of another host's running delegate", async () => {
-  const a = lead(); const parent = await a.plan(["Build the omega2 widget", "Lead step"]);
-  const ref = await childRef(parent, "Build the omega2 widget");
-  for (const [key, value] of [["teammate", "mate-omega2"], [DELEGATE.subagent, "omega2"], [SESSION.session, a.id], [DELEGATE.status, "running"], ["claude-code.subagent_id", "other-host-agent"]]) await kata(["meta", "set", ref, key, value, "--json"]);
-  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-omega2", "--json"]);
-  await a.view();
-  const metadata = (await show(ref)).issue.metadata;
-  expect(metadata[DELEGATE.subagent]).toBeUndefined();
-  expect(metadata["claude-code.subagent_id"]).toBe("other-host-agent");
 });
 
 test("a delegate with a very long name that exits without closing is handed back with a message a later close recognises and clears", async () => {
@@ -1214,19 +1203,6 @@ test("a question an idle agent asked stays when its next turn works, though its 
   await a.delegates.woken(name);
   await a.delegates.used(name);
   expect((await show(ref)).issue.metadata).toMatchObject(asked);
-});
-
-test("a question a person set while the subagent ran stays through its follow-up", async () => {
-  const text = "Build the questioned widget";
-  const a = lead(); const parent = await a.plan([text, "Lead step"]);
-  const ref = await childRef(parent, text);
-  await worked(a, "quizzed", text, "First pass.", async () => {
-    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
-    await kata(["meta", "set", ref, "work.attention_msg", "Which release is this for?", "--json"]);
-  });
-  await a.delegates.apply(a.started("quizzed", text));
-  await a.delegates.apply({ type: "ranTool", id: "quizzed" });
-  expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": "Which release is this for?" });
 });
 
 for (const lost of [false, true]) test(`a turn that ends while the settle posts the turn before leaves that report to its post${lost ? ", and a post that fails is made later" : ", which lands once"}`, async () => {

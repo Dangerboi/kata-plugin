@@ -45,7 +45,9 @@ test("failed fetch supplies a stub, warns once, retries and recovers", async () 
     expect(section).toContain("kata quickstart --format contract");
   }
   expect(a.warnings).toHaveLength(1);
-  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("real contract");
+  const real = (await a.core.session.beforePrompt(ctx)).sections;
+  expect(real.contract).toBe("real contract");
+  expect(real.contractStub).toBeUndefined();
   expect(a.warnings).toHaveLength(1);
   expect(a.timeouts).toEqual([LIMITS.contractFetchMs, LIMITS.contractFetchMs, LIMITS.contractFetchMs]);
 });
@@ -162,16 +164,6 @@ test("a custom source Kata refuses is decided by the folder of the fetch: quiet 
     await bound.core.session.beforePrompt(ctx);
     expect(bound.warnings).toHaveLength(1);
   });
-});
-
-test("the prompt says whether its contract section is the failure stub", async () => {
-  const a = fixture(n => n === 1 ? fail() : success("real contract")), ctx = a.context();
-  const stub = (await a.core.session.beforePrompt(ctx)).sections;
-  expect(stub.contract).toContain("boom");
-  expect(stub.contractStub).toBe(true);
-  const real = (await a.core.session.beforePrompt(ctx)).sections;
-  expect(real.contract).toBe("real contract");
-  expect(real.contractStub).toBeUndefined();
 });
 
 test("an unreachable Kata stays quiet: no stub and no warning, and the contract arrives after recovery", async () => {

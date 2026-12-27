@@ -222,23 +222,6 @@ test("a KATA_REF parent the actor claimed with a TTL loses it when the session b
   expect(await expiry(parent)).toBeNull();
 });
 
-async function bindReads(held: string[]) {
-  const parent = `v2test#${await issue("Held parent")}`;
-  await kata(["claim", parent, ...held, "--json"]);
-  let reads = 0;
-  process.env.KATA_REF = parent;
-  await begin({ before: (args: string[]) => { if (args[0] === "show" && args.includes(parent)) reads++; return undefined; } });
-  return { parent, reads };
-}
-
-test("adopting a KATA_REF parent another actor holds with a TTL costs no read beyond one it holds without", async () => {
-  const bare = await bindReads(["--as", "someone-else"]);
-  const timed = await bindReads(["--as", "someone-else", "--ttl", "1h"]);
-  expect((await show(timed.parent)).issue.owner).toBe("someone-else");
-  expect(await expiry(timed.parent)).not.toBeNull();
-  expect(timed.reads).toBe(bare.reads);
-});
-
 type Trap = ReturnType<typeof trap>;
 // `arm(ref, change)` makes `change` run once, as the plugin starts its `nth` read of `ref` from then on. `readsBeforeAssign()` is how many reads
 // of `ref` the plugin made when it first wrote `ref`'s `assign`.

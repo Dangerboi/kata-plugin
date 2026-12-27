@@ -10,21 +10,7 @@ const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 15
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 const reminderBlock = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
 
-test("an append whose ticket does not exist ends the result with one line naming the reason and the way out, and says it once", async () => {
-  const app = host(); await app.event("session_start"); await app.contractReady;
-  await app.init(["Plan one"]);
-  const ghost = `v2test#${MISSING_ID}`;
-  const appended = textOf(await app.call({ op: "append", items: [`${ghost}: implement power`] }));
-  expect(appended).toContain(`Kata: item "${ghost}: implement power"`);
-  expect(appended).toContain(`${ghost} was not found`);
-  expect(appended).toContain("todo rm and append");
-  const again = textOf(await app.call({ op: "append", items: ["Plan two"] }));
-  expect(appended).toContain("is not tracked");
-  expect(again).not.toContain("is not tracked");
-  await app.event("session_shutdown");
-});
-
-test("every unresolved item of one call is named, a ref of a project that does not exist counts as not found, and a list refused at the first plan is told once", async () => {
+test("every unresolved item of one call is named with the reason and the way out, a ref of a project that does not exist counts as not found, and the list refused at the first plan is told once", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   const nowhere = "nosuchproject#abcd", ghost = `v2test#${MISSING_ID}`;
   const first = textOf(await app.call({ op: "init", items: [`${nowhere}: first`, `${ghost}: second`, "Plain first"] }));
@@ -32,6 +18,7 @@ test("every unresolved item of one call is named, a ref of a project that does n
   expect(first).toContain(`${nowhere} was not found`);
   expect(first).toContain(`Kata: item "${ghost}: second"`);
   expect(first).toContain(`${ghost} was not found`);
+  expect(first).toContain("todo rm and append");
   const again = textOf(await app.call({ op: "append", items: ["Another plain"] }));
   expect(first).toContain("is not tracked");
   expect(again).not.toContain("is not tracked");
@@ -74,14 +61,9 @@ test("a ticket item removed from the list and added again is told again", async 
   await app.event("session_shutdown");
 });
 
-test("a ticket item that is closed, or held by another actor, says so in the same line", async () => {
+test("a ticket item held by another actor says so in the same line", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one"]);
-  const closed = `v2test#${await issue("Closed ticket")}`;
-  await kata(["close", closed, "--done", "--message", "Closed before the plan named it, so the plugin leaves it alone.", "--test", "setup", "--json"]);
-  const result = textOf(await app.call({ op: "append", items: [`${closed}: late step`] }));
-  expect(result).toContain(`Kata: item "${closed}: late step"`);
-  expect(result).toContain(`${closed} is already closed`);
   const foreign = `v2test#${await issue("Someone else's ticket")}`;
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
   const held = textOf(await app.call({ op: "append", items: [`${foreign}: foreign step`] }));

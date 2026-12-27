@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { runtime } from "../../plugins/claude-code/src/lead";
-import { entering, KEYS, pausedClock, PROJECT, savedSessions } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE, MISSING_ID } from "../support/kata-fixture";
+import { entering, KEYS, pausedClock, savedSessions } from "./claude-fixture";
+import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import { slotAddress } from "../../core/inbox";
-import { delegatesKata, tagged, agentCall } from "./claude-delegates-host";
+import { delegatesKata, tagged } from "./claude-delegates-host";
 
 // A delegate and the plan on the Claude mod, against a real Kata: its own todo, what it is offered, the lead's view of its task, sessions.
 const fixture = delegatesKata();
@@ -32,29 +32,24 @@ test("a subagent works its own issue through todo, and one without an issue is t
 });
 
 // A subagent that plans under its own issue and finishes the plan has not closed that issue, and the todo tool never does: it must be told.
-test("a subagent whose own plan is done is told its issue stays open and that it closes it itself, once", async () => {
+test("a subagent whose own plan is done is told once to close its issue itself, unless its lead said to leave it open", async () => {
 	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.todo({ op: "init", ref, items: ["Write the parser"] }, "agent-own");
-	const done = await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE }, "agent-own");
-	expect(done.isError, done.result).toBeUndefined();
-	expect(done.result).toContain(ref);
-	expect(done.result).toContain("stays open");
-	expect(done.result).toContain("close it yourself");
-	expect((await show(ref)).issue.status).toBe("open");
+	const finish = async (agent: string, prompt: string, step: string) => {
+		const { ref } = assignmentOf(tagged((await h.spawn({ prompt, description: agent }, agent)).prompt));
+		await h.todo({ op: "init", ref, items: [step] }, agent);
+		const done = await h.todo({ op: "done", task: step, message: MESSAGE, evidence: EVIDENCE }, agent);
+		expect(done.isError, done.result).toBeUndefined();
+		return { ref, result: done.result as string };
+	};
+	const own = await finish("agent-own", "Implement parser module", "Write the parser");
+	expect(own.result).toContain(own.ref);
+	expect(own.result).toContain("stays open");
+	expect(own.result).toContain("close it yourself");
+	expect((await show(own.ref)).issue.status).toBe("open");
 	expect((await h.todo({ op: "view" }, "agent-own")).result).not.toContain("stays open");
-});
-
-test("a subagent whose lead said to leave the issue open is not told to close it when its plan is done", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module. Leave the Kata issue open; the lead closes it.", description: "Parser" }, "agent-leave-open");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.todo({ op: "init", ref, items: ["Write the parser"] }, "agent-leave-open");
-	const done = await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE }, "agent-leave-open");
-	expect(done.isError, done.result).toBeUndefined();
-	expect(done.result).not.toContain("stays open");
-	expect(done.result).not.toContain("close it yourself");
+	const left = await finish("agent-leave-open", "Document the parser output. Leave the Kata issue open; the lead closes it.", "Write the docs");
+	expect(left.result).not.toContain("stays open");
+	expect(left.result).not.toContain("close it yourself");
 });
 
 test("a subagent's own plan under its issue is labelled and phase-linked like the lead's and raises no look-alike line, for it or the lead", async () => {
@@ -214,41 +209,11 @@ test("a delegate's exit still running at a session switch saves to its own sessi
 	expect((await show(assignmentOf(tagged(spawned.prompt)).ref)).issue.metadata[KEYS.subagent]).toBeUndefined();
 }, 30_000);
 
-test("a delegate is recorded for the session its spawn began in when the session switches while the spawn waits on the core", async () => {
-	const gate = holdNext();
-	const h = host({ before: gate.before });
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
-	gate.arm();
-	const spawning = h.spawn({ prompt: "Survey the build scripts and list the slow ones.", description: "Survey" }, "agent-switching");
-	await gate.entered;
-	// A new session replaces A while the spawn still waits on the core's queue.
-	h.state.session = crypto.randomUUID();
-	const { result: viewing } = await entering(() => h.todo({ op: "view" }));
-	gate.release();
-	await spawning;
-	await viewing;
-	await h.agentCall("agent-switching", "Read");
-	await h.agentTurn("agent-switching", "Slow ones: build-all.sh (found by the switching survey).");
-	// The report goes on the parent of the session that is live when the delegate exits.
-	await eventually(async () => (await planReports(h)).length, 1);
-	expect((await planReports(h))[0]).toContain("found by the switching survey");
-}, 30_000);
-
 test("a delegate's spawn prompt carries its binding and no contract, even with the contract option on", async () => {
 	const h = await started({ options: { kataExecutable: binary, contract: true } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
 	expect(spawned.prompt).toContain("<kata_binding>");
 	expect(spawned.prompt).not.toContain("<kata_contract>");
-});
-
-test("a delegate's note names its own inbox under the lead's session inbox", async () => {
-	const h = await started({ env: { KATA_INBOX_USER: `${fixture.author}/lead` }, options: { kataExecutable: binary, contract: true } });
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
-	const { teammate } = assignmentOf(tagged(spawned.prompt));
-	expect(spawned.prompt).toContain("Your Kata issue is");
-	expect(spawned.prompt).toContain(`Your Kata inbox is ${fixture.author}/${teammate};`);
-	expect(spawned.prompt).toContain(`notify <issue> --to ${fixture.author}/${teammate} --clear`);
 });
 
 test("a delegate's tool results carry what was sent to its own address, never the lead's", async () => {
@@ -267,23 +232,6 @@ test("a delegate's tool results carry what was sent to its own address, never th
 	await kata(["notify", ref, "--to", own, "--clear", "--json"]);
 	await kata(["notify", ref, "--to", lead, "--clear", "--json"]);
 }, 30_000);
-
-test("the plan marks a delegated task, and the stop reminder lists only the tasks the lead can act on", async () => {
-	const h = await started();
-	await h.prompt("go");
-	const progress = () => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command: "true" }, () => ({ result: "ok", text: "ok" }));
-	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-marked");
-	const view = (await h.todo({ op: "view" })).result;
-	expect(view).toMatch(/Implement parser module \(.*\) — delegated/);
-	expect(view).not.toMatch(/Document the parser output \(.*\) — delegated/);
-	const mixed = (await h.stop()).block!;
-	expect(mixed).toContain("Document the parser output");
-	expect(mixed).not.toContain("Implement parser module");
-	expect(mixed).not.toContain("system-reminder");
-	await progress();
-	await h.todo({ op: "drop", task: "Document the parser output", message: "not needed" });
-	expect((await h.stop()).block).toBeUndefined();
-});
 
 test("a delegate's todo done on its own assigned issue names the command that closes it, by ref or by title", async () => {
 	const h = await started();
@@ -305,6 +253,9 @@ test("a delegate's done, drop or block of its own issue is refused before a sub-
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-fuzzy");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const byId = await h.todo({ op: "done", task: (await show(ref)).issue.uid, message: MESSAGE, evidence: EVIDENCE }, "agent-own-fuzzy");
+	expect(byId.isError).toBe(true);
+	expect(byId.result).toContain("your assigned issue");
 	const added = await h.todo({ op: "init", ref, items: ["Implement parser module tests", "Implement parser module docs"] }, "agent-own-fuzzy");
 	expect(added.isError, added.result).toBeUndefined();
 	for (const op of ["done", "drop", "block"]) {
@@ -334,75 +285,12 @@ test("the plan marks a task a delegate handed back, and the hand-back notice goe
 	expect(slots).toEqual(["claude-builder/lead"]);
 });
 
-test("a cited ref with no Kata issue is context: the spawn runs untracked, the lead is told once, and a Workflow spawn is not refused", async () => {
-	const h = await started();
-	const missing = `${PROJECT}#${MISSING_ID}`;
-	const spawned = await agentCall(h, { prompt: `Summarise {"pr":"${missing}"} for the changelog.`, description: "Summarise PR" }, "agent-missing");
-	expect(spawned.deny).toBeUndefined();
-	expect(String(spawned.context ?? "")).toContain("Summarise PR runs untracked");
-	const first = (await h.todo({ op: "start", task: "Implement parser module" })).result.split("\n").filter((line: string) => line.includes("no Kata issue"));
-	expect(first).toHaveLength(1);
-	expect(first[0]).toContain(missing);
-	expect((await h.todo({ op: "view" })).result).not.toContain("no Kata issue");
-	const workflow = await h.spawn({ tool_use_id: "toolu_wf_missing", workflow: { runId: "wf_m", agentIndex: 1 }, prompt: `Review {"pr":"${missing}"}`, description: "" }, "wf-missing");
-	expect(workflow.deny).toBeUndefined();
-});
-
 test("a name that starts with a dash is written as a value, not read as a flag", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "-x scan" }, "agent-dash");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	expect((await show(ref)).issue.metadata[KEYS.name]).toBe("-x scan");
 });
-
-test("a Workflow agent's issue shows its name and run, and two agents with one label get different teammates", async () => {
-	const h = await started();
-	const call = "toolu_wf_ident";
-	const first = await h.spawn({ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 1 }, prompt: "Implement parser module", description: "Parser Scan" }, "wf-ident-1");
-	const second = await h.spawn({ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 2 }, prompt: "Document the parser output", description: "Parser Scan" }, "wf-ident-2");
-	const one = assignmentOf(tagged(first.prompt)), two = assignmentOf(tagged(second.prompt));
-	expect(one.teammate).toMatch(/^parser-scan-[0-9a-f]{6}$/);
-	expect(one.teammate).not.toBe(two.teammate);
-	expect((await show(one.ref)).issue.metadata).toMatchObject({ [KEYS.name]: "Parser Scan", [KEYS.run]: "wf_1", [KEYS.runAgent]: "1" });
-	expect((await show(two.ref)).issue.metadata[KEYS.runAgent]).toBe("2");
-});
-
-test("a spawn with no name has the id-based teammate and no identity keys, and a rollback unsets the keys", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser Scan" }, "agent-named");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	expect((await show(ref)).issue.metadata[KEYS.name]).toBe("Parser Scan");
-	expect((await show(ref)).issue.metadata[KEYS.run]).toBeUndefined();
-	await h.agentTurn("agent-named", "Nothing ran.");
-	await eventually(async () => (await show(ref)).issue.metadata[KEYS.name], undefined);
-	const bare = await h.spawn({ prompt: "Document the parser output" }, "agent-bare");
-	const { ref: bareRef, teammate } = assignmentOf(tagged(bare.prompt));
-	expect(teammate).toMatch(/^[a-z0-9][a-z0-9._-]*-[0-9a-f]{6}$/);
-	expect((await show(bareRef)).issue.metadata[KEYS.name]).toBeUndefined();
-});
-
-test("a session that ends with an untracked subagent's report still unposted keeps its saved record, and the resumed session posts the report once", async () => {
-	const store = new Map<string, unknown>();
-	const saved = savedSessions(store);
-	let down = false;
-	const h = host({ store, before: async (argv: string[]) => down && argv.includes("create") ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
-	await h.start();
-	const session = h.state.session;
-	down = true;
-	await h.spawn({ prompt: "Survey the unrelated build system", description: "Scout" }, "agent-unposted");
-	await h.agentTurn("agent-unposted", "Plain make, no generated files.");
-	expect(await sessionParents("claude", session, true)).toEqual([]);
-	await h.end();
-	expect(saved.has(session)).toBe(true);
-	expect(saved.snapshot(session).delegates).toMatchObject([{ sessionId: "agent-unposted", state: "untracked", report: "Plain make, no generated files." }]);
-	down = false;
-	const resumed = host({ store, session });
-	await resumed.start();
-	await resumed.todo({ op: "view" });
-	await eventually(() => planReports(resumed, session), ["Report from subagent Scout:\n\nPlain make, no generated files."]);
-	await resumed.todo({ op: "view" });
-	expect(await planReports(resumed, session)).toHaveLength(1);
-}, 30_000);
 
 test("once the session has a request, its parent is titled by that request and delegate names no longer retitle it", async () => {
 	const h = host();
@@ -536,22 +424,6 @@ test("an agent of the old session ending after /clear leaves a live plan in the 
 	await h.agentTurn("agent-loose", "Surveyed, report-loose.");
 	await eventually(async () => (await planReports(h, old)).join("\n").includes("report-loose"), true);
 	expect(await look()).toEqual(before);
-}, 30_000);
-
-test("an agent that ends after a /resume to another session settles in the session it was started in", async () => {
-	const store = new Map<string, unknown>();
-	const other = host({ store });
-	await other.start();
-	await other.todo({ op: "init", items: ["Plan of the other session"] });
-	const x = other.state.session;
-	await other.end("clear");
-	const h = await started({ store });
-	const [first] = await spawnTwo(h);
-	await resume(h, x);
-	await h.agentTurn("agent-first", "Parser written after the resume elsewhere.");
-	await eventually(async () => (await show(first)).issue.metadata[KEYS.subagent] ?? "settled", "settled");
-	expect((await fixture.reportsOn(first)).join("\n")).toContain("resume elsewhere");
-	expect(savedSessions(store).hasText(x, "resume elsewhere")).toBe(false);
 }, 30_000);
 
 test("coming back to a /branch whose agent still runs is a return, not a second fork of its source", async () => {

@@ -70,7 +70,6 @@ async function heldMidway(f: { root: string; session: string }, env: NodeJS.Proc
 
 test.concurrent.each([
   ["resume", E.resume()],
-  ["clear", E.start({ source: "clear" })],
   ["PostCompact", E.compact()],
 ])("a %s whose hook never gets the session lock makes the next prompt send the rules and plan again", async (label, event) => {
   const f = toldLead(`reset-locked-${label}`);

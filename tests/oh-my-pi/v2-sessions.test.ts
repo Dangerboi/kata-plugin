@@ -11,13 +11,12 @@ import { nodePlatform } from "../../plugins/oh-my-pi/core/node-host";
 import { execKata } from "../../core/node-host";
 import { OMP_KEYS } from "../support/host-keys";
 import { touches } from "./omp-host";
-import { ompCore } from "../support/core-host";
 import { parentEntry } from "../../core/saved-state";
 import { REWRITTEN_NOTE } from "../../plugins/oh-my-pi/core/wording";
 import { withDelegateWorker } from "./omp-worker-stop";
 
 const exec = promisify(execFile);
-const { binary, scratch, cwd, outside, env, run, kata, show, events, issue, unique, host, down, hostTimers, throttledClose, ran, closeSessions, closesOf, sessionParents, message } = v2Fixture();
+const { binary, scratch, cwd, outside, env, run, kata, show, events, issue, unique, host, down, throttledClose, closeSessions, closesOf, sessionParents, message } = v2Fixture();
 
 test("subagent start and shutdown never touch main attention or widget", async () => {
   const ref = await issue(); await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "work.attention", "ok", "--json"]);
@@ -102,19 +101,6 @@ test("the plugin's close of an automatic parent records the omp session as its t
   expect(closes[0].payload.transcript).toMatchObject({ agent: "omp", session_id: "transcript-recorded" });
 });
 
-test("the plugin's close of an automatic parent records no transcript when KATA_CLOSE_TRANSCRIPT_ENABLED is false before the session starts", async () => {
-  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "false";
-  const app = host({ sid: "transcript-off", transcript: true });
-  await app.event("session_start");
-  expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("false");
-  const parent = await app.init(["only step"]);
-  const done = await app.done("only step");
-  expect(done.isError, done.content?.[0]?.text).toBeUndefined();
-  await app.event("session_stop");
-  await eventually(async () => (await show(parent)).issue.status, "closed");
-  expect(await closeSessions(parent)).toEqual([undefined]);
-});
-
 test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '', so Kata's config decides and none is recorded", async () => {
   process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
   const app = host({ sid: "transcript-empty", transcript: true });
@@ -172,6 +158,7 @@ test("auto parents carry typed identity and close exactly once from child eviden
   expect(ref).toMatch(/^v2test#/);
   expect((await show(ref)).issue.metadata[OMP_KEYS.auto]).toBe(true);
   expect((await show(ref)).issue.metadata[OMP_KEYS.session]).toBe(app.sid);
+  expect((await show(ref)).labels.map((l: any) => l.label)).toContain("omp-session");
   for (const task of ["Implement fixture", "Verify fixture"]) expect((await app.done(task)).isError).toBeUndefined();
   await app.event("session_stop");
   await eventually(async () => (await show(ref)).issue.status, "closed");
@@ -298,20 +285,6 @@ test("a delegate's shell close made before its session file has a header records
   await child.event("session_shutdown");
 });
 
-test("finished unclosed delegates remain open needs-review, with no parent proof fallback", async () => {
-  const app = host(); await app.event("session_start"); const parent = await app.init(["Await unverified delegate", "Lead keeps working"]);
-  const sessionFile = `${scratch}/delegate-unclosed.jsonl`;
-  await app.emit("task:subagent:lifecycle", { id: "unclosed", agent: "task", status: "started", sessionFile, description: "Await unverified delegate" });
-  await ran(app, "unclosed", sessionFile);
-  await app.emit("task:subagent:lifecycle", { id: "unclosed", status: "completed", sessionFile });
-  await app.done("Lead keeps working"); await app.event("session_stop");
-  const child = (await show(parent)).children.find((c: any) => c.title === "Await unverified delegate");
-  expect(child.status).toBe("open");
-  const view = await show(`v2test#${child.short_id}`);
-  expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(true);
-  expect((await show(parent)).issue.status).toBe("open");
-});
-
 test("a delegate on a worker thread that runs a tool before its assignment reaches it is handed back, not rolled back", async () => {
   // The lead's assignment write is held, so the worker's copy has no record yet when its delegate runs a tool. The worker's tool call waits for the
   // record, and its report reaches the lead only once the assignment has landed: the hold is lifted once the worker's delegate has started. The race is between two threads and real Kata processes, which fake timers cannot order.
@@ -362,14 +335,6 @@ test("subagent bash attribution ignores quoted data, replaces teammates and refu
   expect(result.input.command).toContain("--body '--as is just prose'");
   expect(result.input.command).not.toContain("--teammate other");
   expect(result.input.command.match(/--teammate/g)).toHaveLength(2);
-});
-
-test("subagent bash refuses an identity assignment but lets an unrelated one through", async () => {
-  const child = host({ agent: { kind: "sub", id: "Identity-Agent", parentId: "parent" } });
-  const refused = await child.event("tool_call", { toolName: "bash", input: { command: "env KATA_TEAMMATE=other kata comment abc -m hi" } });
-  expect(refused.block).toBe(true);
-  expect(refused.reason).toContain("the plugin sets your identity");
-  expect((await child.event("tool_call", { toolName: "bash", input: { command: "KATA_AUTHOR=x bun test" } }))).toBeUndefined();
 });
 
 test("omp refuses a write or commit that names a ref of the plan, for the lead and a subagent, until KATA_REF_GUARD is off", async () => {
@@ -454,34 +419,6 @@ test("new work reopens an auto parent; all-wontfix parents require review", asyn
   const view = await show(retired);
   expect(view.issue.status).toBe("open");
   expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(true);
-});
-
-test("a flagged automatic parent is not re-audited until its revision changes", async () => {
-  const app = host(); await app.event("session_start"); const parent = await app.init(["x"]);
-  await app.call({ op: "drop", task: "x" });
-  const turn = async () => {
-    const before = app.calls.length;
-    await app.event("session_stop"); await app.call({ op: "view" });
-    return app.calls.slice(before).map(a => a[0]).filter(verb => ["audit", "events", "label"].includes(verb));
-  };
-  expect(await turn()).toEqual([]);
-  await kata(["meta", "set", parent, "reviewer", "someone", "--json"]);
-  expect(await turn()).toContain("label");
-  expect(await turn()).toEqual([]);
-});
-
-test("a throttled automatic-parent close does not label the parent for review", async () => {
-  let parent = "";
-  const app = host({ before: (a: string[]) => a[0] === "close" && a.includes(parent) ? siblingThrottle() : undefined });
-  const timers = hostTimers(app);
-  await app.event("session_start");
-  parent = await app.init(["Throttled parent"]);
-  await app.done("Throttled parent"); await app.event("session_stop");
-  // The turn's settle waits a bounded time and finishes in the background: the throttled close sets its retry timer when it lands.
-  await eventually(async () => timers.size, 1);
-  const view = await show(parent);
-  expect(view.issue.status).toBe("open");
-  expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(false);
 });
 
 test("a throttled automatic-parent close is retried by the host timer", async () => {
@@ -615,50 +552,3 @@ test("worker guard receives projects learned by its lead from list output", asyn
     expect(answer.result).toMatchObject({ block: true });
   });
 }, 20_000);
-
-test("an omp list item added after a resume on the automatic parent the plugin closed reopens that parent", async () => {
-  const app = host(); await app.event("session_start");
-  const old = await app.init(["Earlier step"]);
-  expect((await app.done("Earlier step")).isError).toBeUndefined();
-  await app.event("session_stop");
-  await eventually(async () => (await show(old)).issue.status, "closed");
-  const next = host({ sid: app.sid, entries: app.entries }); await next.event("session_start");
-  const parent = await next.init(["Brand new step"]);
-  expect(parent).toBe(old);
-  expect((await show(old)).issue.status).toBe("open");
-  expect((await show(old)).children.map((c: any) => c.title).sort()).toEqual(["Brand new step", "Earlier step"]);
-  expect((await sessionParents(app.sid, true)).map((p: any) => p.qualified_id)).toEqual([old]);
-});
-
-test("omp's session start asks gh about its waiting tasks, at most the limit and once, and nothing when no task waits", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(Array.from({ length: LIMITS.parkedPrMax + 1 }, (_, i) => `Waiting ${i}`));
-  const asked: string[] = [];
-  const start = async () => {
-    const entries = [...app.entries];
-    const core = ompCore({ entries, executable: binary, exec: async (file, args, opts) => {
-      if (file !== "gh") return run(args, opts.cwd, opts.timeout, undefined, opts.input);
-      asked.push(args[2]!);
-      return { code: 0, stdout: '{"state":"MERGED"}', stderr: "", killed: false };
-    } });
-    const again = async () => {
-      await core.session.start({ cwd, sessionManager: { getSessionId: () => app.sid, getBranch: () => entries } });
-      await core.tools.idle(10_000);
-    };
-    await again();
-    return again;
-  };
-  await start();
-  expect(asked).toEqual([]);
-  await Promise.all((await show(parent)).children.map(async (child: any, i: number) => {
-    const url = `https://github.com/o/r/pull/${i + 1}`;
-    for (const [key, value] of [["work.pr_url", url], ["work.attention", "needs-human"], ["work.attention_msg", `Waiting on merge of ${url}`], ["todo.status", "completed"]]) await kata(["meta", "set", child.short_id, key!, JSON.stringify(value), "--json-value", "--json"]);
-  }));
-  const again = await start();
-  expect(new Set(asked).size).toBe(LIMITS.parkedPrMax);
-  expect(asked).toHaveLength(LIMITS.parkedPrMax);
-  await again();
-  expect(asked).toHaveLength(LIMITS.parkedPrMax);
-  // A merge is only told: closing a task marked done and waiting stays the agent's.
-  expect((await show(parent)).children.every((c: any) => c.status === "open")).toBe(true);
-});

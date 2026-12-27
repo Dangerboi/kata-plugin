@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
-import { createActorRecord, provenRuns } from "../../core/actor-record";
+import { createActorRecord, mayWrite, provenRuns } from "../../core/actor-record";
 import { citedEvidence, citedTests } from "../../core/cited-tests";
 import { kataShell } from "../../core/shell";
 import { LIMITS } from "../../core/limits";
@@ -33,15 +33,6 @@ test("the lead is told, never refused, when a close cites a test it did not run,
   expect(text).toContain("bun tests/run.ts ./tests/core/x.test.ts");
 });
 
-for (const earlier of ['echo "bun test"', 'grep -r "bun test" docs', "bun test || true", "bun test | tee log", "bun test; true", "kata close demo#9 --done --message 'x' --test 'bun test'"]) {
-  test(`${earlier} is no run of bun test`, async () => {
-    const a = await started();
-    await ran(a, earlier);
-    await ran(a, close("bun test"));
-    expect(await told(a)).toContain("cites test:bun test");
-  });
-}
-
 test("only a link the exit proves counts: bun test && close is silent, bun test; close is noted", async () => {
   const a = await started();
   await ran(a, `bun test && ${close("bun test")}`);
@@ -50,14 +41,6 @@ test("only a link the exit proves counts: bun test && close is silent, bun test;
   await ran(b, `bun test; ${close("bun test")}`);
   expect(await told(b)).toContain("cites test:bun test");
 });
-
-for (const prefix of ["FOO=1 ", "env FOO=1 ", "time ", "command "]) {
-  test(`a close written with the prefix "${prefix}" does not count its own text as run`, async () => {
-    const a = await started();
-    await ran(a, close("bun test", prefix));
-    expect(await told(a)).toContain("cites test:bun test");
-  });
-}
 
 test("a failed close is not noted, and a failed command was never run", async () => {
   const a = await started();
@@ -75,7 +58,7 @@ test("an actor with nothing recorded gets no note", async () => {
   expect(await told(a)).not.toContain("cites test:");
 });
 
-test("a record that dropped old commands says nothing, and neither does a resumed session", async () => {
+test("a record that dropped old commands says nothing", async () => {
   const control = await started();
   for (let i = 0; i < 5; i++) await ran(control, `echo ${i}`);
   await ran(control, close("bun test"));
@@ -84,13 +67,6 @@ test("a record that dropped old commands says nothing, and neither does a resume
   for (let i = 0; i < 205; i++) await ran(a, `echo ${i}`);
   await ran(a, close("bun test"));
   expect(await told(a)).not.toContain("cites test:");
-  const first = lead();
-  await first.plan(["Task A"]);
-  const resumed = lead({ entries: first.entries, id: first.id });
-  await resumed.view();
-  await ran(resumed, "ls");
-  await ran(resumed, close("bun test"));
-  expect(await told(resumed)).not.toContain("cites test:");
 });
 
 test("a resumed lead says nothing, a subagent that starts after the resume is recorded whole, and an actor dropped for room is the only one that falls silent", async () => {
@@ -204,17 +180,14 @@ test("a variable-prefixed command is recorded once, so the limit covers its dist
   expect(await told(a)).toContain("cites test:bun test");
 });
 
-test("writes stop being collected once they are unknown", () => {
+test("too many paths or an unknown write end docs-only, and later docs writes do not bring it back", () => {
   const record = createActorRecord();
   for (let i = 0; i < LIMITS.ranPathsMax + 50; i++) record.wrote("a", [`docs/n${i}.md`]);
-  expect(record.heldWrites("a")).toBe(0);
   record.wrote("a", ["docs/last.md"]);
-  expect(record.heldWrites("a")).toBe(0);
   expect(record.docsOnly("a")).toBe(false);
   record.wrote("b", ["docs/one.md"]);
   record.wroteUnknown("b");
   record.wrote("b", ["docs/two.md"]);
-  expect(record.heldWrites("b")).toBe(0);
   expect(record.docsOnly("b")).toBe(false);
 });
 
@@ -249,18 +222,8 @@ test("a refused done after docs-only edits names external and reviewed evidence 
   const docs = await bareDone(a);
   expect(docs.failed).toBeTruthy();
   expect(docs.text).toMatch(/external:[^.]*--reviewed[^.]*before a test/);
-  for (const command of ["echo x > src/a.ts", "sed -i s/a/b/ src/a.ts", "tee out.txt", "git apply fix.patch", "mv a b", "cp a b", "./build.sh"]) {
-    const b = lead();
-    await b.plan(["Task A"]);
-    await b.core.tools.refGuard(b.ctx, { changes: [{ file: "docs/guide.md", text: "words" }] });
-    await b.core.tools.refGuard(b.ctx, { shell: { command } });
-    expect((await bareDone(b)).text, command).not.toContain("only docs or data");
-  }
-  const c = lead();
-  await c.plan(["Task A"]);
-  await c.core.tools.refGuard(c.ctx, { changes: [{ file: "docs/guide.md", text: "words" }] });
-  await c.core.tools.refGuard(c.ctx, { shell: { command: "git diff --stat && grep -r x docs" } });
-  expect((await bareDone(c)).text).toContain("only docs or data");
+  for (const command of ["echo x > src/a.ts", "sed -i s/a/b/ src/a.ts", "tee out.txt", "git apply fix.patch", "mv a b", "cp a b", "./build.sh"]) expect(mayWrite(command), command).toBe(true);
+  expect(mayWrite("git diff --stat && grep -r x docs")).toBe(false);
 });
 
 test("a subagent's refused done reads the writes recorded under its own id, and says to leave the issue open when work remains", async () => {
@@ -326,6 +289,17 @@ test("a test in a subshell, quoted or continued its own way, counts as run only 
     ["x=(bun test)", "bun test", true],
     ["echo $(bun test)", "bun test", true],
     ["bun test --grep two words", "bun test --grep 'two words'", true],
+    ['echo "bun test"', "bun test", true],
+    ['grep -r "bun test" docs', "bun test", true],
+    ["bun test || true", "bun test", true],
+    ["bun test | tee log", "bun test", true],
+    ["bun test; true", "bun test", true],
+    // A close's own text is no run of the test it cites, whatever prefix the call carries.
+    ["kata close demo#9 --done --message 'x' --test 'bun test'", "bun test", true],
+    ["FOO=1 kata close demo#9 --done --message 'x' --test 'bun test'", "bun test", true],
+    ["env FOO=1 kata close demo#9 --done --message 'x' --test 'bun test'", "bun test", true],
+    ["time kata close demo#9 --done --message 'x' --test 'bun test'", "bun test", true],
+    ["command kata close demo#9 --done --message 'x' --test 'bun test'", "bun test", true],
   ] as const) expect(citing(command, cited), command).toBe(noted);
 });
 

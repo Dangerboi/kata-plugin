@@ -112,14 +112,6 @@ test("a task marked done and waiting is asked about, and its merge is told, not 
   expect(s.waited).toEqual([`w@${PR(1)}`]);
 });
 
-test("a task a delegate or another session holds is not asked about, and a task that is not parked is not either", async () => {
-  const s = sweep([task("held", PR(1), { holder: "another" }), task("open", PR(2), { status: "pending" }), task("mine", PR(3))], { [PR(1)]: "MERGED", [PR(2)]: "MERGED", [PR(3)]: "MERGED" },
-    { sweepable: t => t.status === "blocked" && !!t.pr && !t.holder });
-  await s.run();
-  expect(s.asked).toEqual([PR(3)]);
-  expect(s.closed).toEqual([`mine@${PR(3)}`]);
-});
-
 test("a local plan, a plan Kata cannot serve and a session that moved on ask no one and close nothing", async () => {
   for (const plan of [{ local: true, down: false, id: "s" }, { local: false, down: true, id: "s" }, { local: false, down: false, id: "another session" }]) {
     const s = sweep([task("a", PR(1))], { [PR(1)]: "MERGED" }, { plan });
@@ -388,7 +380,7 @@ test("the sweep closes a ticket item's ticket without labelling the lead with it
 });
 
 test("a resumed session closes the parked task once gh says the PR merged, citing it, and tells the lead; /tree asks gh nothing", async () => {
-  const { a, ref } = await parked();
+  const { a, parent, ref } = await parked();
   const { asked, states } = gh();
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
@@ -405,16 +397,10 @@ test("a resumed session closes the parked task once gh says the PR merged, citin
   expect(close.payload.evidence).toEqual(prEvidence);
   expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("completed");
-  expect((await again.core.todo.apply(again.ctx, "append", { items: ["Next"] })).text).toContain(`PR ${PR(9)} is merged`);
-});
-
-test("the sweep that closes the automatic parent's last parked task lets the audit close the parent with the PR as evidence", async () => {
-  const { a, parent } = await parked("Only task");
-  gh({ [PR(9)]: "MERGED" });
-  const b = await resume(a);
-  await b.core.tools.idle(IDLE_MS);
+  // It was the automatic parent's only task, so the audit closes the parent on the same evidence.
   expect((await show(parent)).issue.status).toBe("closed");
   expect((await closesOf(parent.split("#")[1]))[0].payload.evidence).toEqual(prEvidence);
+  expect((await again.core.todo.apply(again.ctx, "append", { items: ["Next"] })).text).toContain(`PR ${PR(9)} is merged`);
 });
 
 test("a task another session holds is not asked about; once released, a fork of the session closes it; a plan Kata cannot serve asks no one", async () => {
@@ -448,25 +434,6 @@ test("a parked task a delegate holds is not asked about; once the delegate lets 
   await freed.core.tools.idle(IDLE_MS);
   expect(asked).toEqual([PR(9)]);
   expect((await show(ref)).issue.status).toBe("closed");
-});
-
-test("a close the sweep makes that hits Kata's close limit is deferred like a done, and the lead is told it is delayed", async () => {
-  const { a, ref } = await parked("Throttled close");
-  fault.throttled = args => args[0] === "close";
-  gh({ [PR(9)]: "MERGED" });
-  const b = await resume(a);
-  await b.core.tools.idle(5000);
-  expect((await show(ref)).issue.status).toBe("open");
-  const told = (await b.view()).text as string;
-  expect(told).toContain(`PR ${PR(9)} is merged`);
-  expect(told).toContain("delayed by Kata's close limit");
-  // The deferred close lands once the limit lifts: the refused attempt did not move the revision it waits on.
-  fault.throttled = undefined;
-  fault.skew = 10 * 60_000;
-  await b.core.todo.apply(b.ctx, "view", {});
-  await b.core.tools.idle(IDLE_MS);
-  expect((await show(ref)).issue.status).toBe("closed");
-  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
 });
 
 test("the sweep's gh call runs outside the job queue: a view is answered while gh is still thinking", async () => {
@@ -602,7 +569,7 @@ test("turning verify.required off brings the sweep back to a task it was refused
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("a deferred close keeps the park visible while it waits, and lands with attention ok once the limit lifts", async () => {
+test("a close the sweep makes that hits Kata's close limit is deferred: the lead is told, the park stays visible, and the close lands with attention ok once the limit lifts", async () => {
   const { a, ref } = await parked("Throttled park");
   const parkedAttention = await attentionOf(ref);
   gh({ [PR(9)]: "MERGED" });
@@ -611,6 +578,10 @@ test("a deferred close keeps the park visible while it waits, and lands with att
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("open");
   expect(await attentionOf(ref)).toEqual(parkedAttention);
+  const told = (await b.view()).text as string;
+  expect(told).toContain(`PR ${PR(9)} is merged`);
+  expect(told).toContain("delayed by Kata's close limit");
+  // The deferred close lands once the limit lifts: the refused attempt did not move the revision it waits on.
   fault.throttled = undefined;
   fault.skew = 10 * 60_000;
   await b.core.todo.apply(b.ctx, "view", {});

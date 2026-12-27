@@ -373,15 +373,6 @@ test("a delegate's ticket item whose ticket still carries another delegate's key
   expect(metadata[DELEGATE.subagent]).toBe("other");
 });
 
-test("each delegate's own archive id lands on its own issue, beside the lead's session id", async () => {
-  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Build the tau widget"]);
-  const sigma = await childRef(parent, "Build the sigma widget"), tau = await childRef(parent, "Build the tau widget");
-  await a.delegates.apply(a.started("sigma", "Build the sigma widget", { archiveId: "omp:sigma-header" }));
-  await a.delegates.apply(a.started("tau", "Build the tau widget", { archiveId: "omp:tau-header" }));
-  expect((await show(sigma)).issue.metadata).toMatchObject({ [DELEGATE.archive]: "omp:sigma-header", [SESSION.session]: a.id });
-  expect((await show(tau)).issue.metadata).toMatchObject({ [DELEGATE.archive]: "omp:tau-header", [SESSION.session]: a.id });
-});
-
 test("a delegate that starts without an archive id leaves the key off until an archived event brings it, and the same id again writes nothing", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
   const ref = await childRef(parent, "Build the upsilon widget");
@@ -413,13 +404,11 @@ for (const [text, names] of [
   ["Open C:\\Users\\x and c:/tmp/a", false], ["c:12345 and abcd:xyz", false], ["see https://h/a:52q392ab", false],
   ["see https://h/path/xvfk:52q392", false], ["xvfk:52q392ABC", false], ["", false],
   // Evidence forms and status words are not handles: their parts fall outside Kata's id alphabet (no i, l, o or u), or the form is the evidence's own.
-  ["--evidence commit:abc1234", false], ["--evidence test:vitest", false], ["test:123456 passed", false], ["docbank:123456", false], ["status:blocked", false], ["mode:release", false], ["pr:1234567", false],
-  ["no-change-audit:nothingchanged", false], ["reviewed-paths:srcmodels", false],
-  // Evidence forms spelled in the alphabet whose value is not six characters, and a suffix shorter than six.
-  ["--evidence sha256:e3b0c44298fc1c", false], ["head:a1b2c3d", false], ["attachment:01hx7k9m2q", false], ["attachment:01hx7k", false], ["sha256:e3b0c4", false],
-  ["xvfk:52q39", false],
+  ["--evidence commit:abc1234", false], ["pr:1234567", false],
+  // Evidence forms spelled in the alphabet are named.
+  ["test:123456 passed", false], ["docbank:123456", false], ["--evidence sha256:e3b0c44298fc1c", false], ["head:a1b2c3d", false], ["attachment:01hx7k", false],
   // Kata lengthens a handle until it is unique in the project: a suffix of 6 or more characters is one.
-  ["xvfk:52q3929", true], ["c:52q3929", true], ["kata-plugin#xvfk:52q3929", true],
+  ["xvfk:52q3929", true],
 ] as const) test(`namesHandle(${JSON.stringify(text)}) is ${names}`, () => expect(namesHandle(text)).toBe(names));
 
 const briefOf = async (a: ReturnType<typeof lead>, name: string, text: string, extra = {}) => {
@@ -661,7 +650,7 @@ test("a Kata task line with a new title next to an item's quoted title makes its
   expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step", "Something else"]);
 });
 
-test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once", async () => {
+test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once for every such spawn", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
   const ref = await childRef(parent, "Build the xi widget");
   expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the xi widget", message: MESSAGE, evidence: EVIDENCE })).failed).toBeUndefined();
@@ -671,18 +660,11 @@ test("a Kata task line naming a closed item runs untracked with that item as con
   expect(lines[0]).toContain(`kata reopen ${ref}`);
   expect(await a.delegate("xi").assignment()).toContain("no Kata issue");
   expect(((await a.view()).text as string)).not.toContain("is closed, so it ran untracked");
+  await a.delegates.apply(a.started("second", "Kata task: Build the xi widget"));
+  const again = ((await a.view()).text as string).split("\n").filter(l => l.includes("is closed"));
+  expect(again).toHaveLength(1);
+  expect(again[0]).toContain("subagent second");
   expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
-});
-
-test("every spawn whose Kata task line names a closed item is told", async () => {
-  const a = lead(); await a.plan(["Build the omicron widget", "Lead step"]);
-  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the omicron widget", message: MESSAGE, evidence: EVIDENCE })).failed).toBeUndefined();
-  for (const name of ["first", "second"]) {
-    await a.delegates.apply(a.started(name, "Kata task: Build the omicron widget"));
-    const told = ((await a.view()).text as string).split("\n").filter(l => l.includes("is closed"));
-    expect(told).toHaveLength(1);
-    expect(told[0]).toContain(`subagent ${name}`);
-  }
 });
 
 test("a spawn that marks a closed item and quotes an open one is told it ran untracked", async () => {

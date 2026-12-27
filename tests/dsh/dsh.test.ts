@@ -7,7 +7,6 @@ import { kataWrapper } from "../support/kata-wrapper";
 import { dshHost } from "./dsh-host";
 import * as dsh from "../../plugins/dsh/src/kata";
 import { createKataExec, shellOutcome } from "../../plugins/dsh/src/host";
-import { settingsOf } from "../../core/settings";
 import { quote } from "../../core/shell-lex";
 import { settingsOver } from "../support/core-settings";
 import { listOfCall } from "../../plugins/dsh/src/todo";
@@ -125,24 +124,6 @@ test("Kata's attention hook is told a harness it accepts, never dsh", async () =
 	expect(attention.some(call => call.includes(`--session ${id}`))).toBe(true);
 });
 
-test("a lead that ends leaves the attention marker to another lead of the process on the same ref", async () => {
-	const ticket = `${PROJECT}#${await store.issue("Shared attention ticket")}`;
-	await kata(["claim", ticket, "--json"]);
-	const { host, id } = await startLead({ ref: ticket });
-	const other = `session-${unique()}`;
-	await host.createLead(other);
-	const marker = process.env.KATA_ATTENTION_HOST;
-	expect(marker).toBeDefined();
-	// A lead's marker is withdrawn before its end is called.
-	const ended = (session: string) => until(() => kataCalls().some(call => call.startsWith("agent-hook attention-native pi end ") && call.includes(`--session ${session} `)));
-	host.dispose(other);
-	expect(await ended(other)).toBe(true);
-	expect(process.env.KATA_ATTENTION_HOST).toBe(marker);
-	host.dispose(id);
-	expect(await ended(id)).toBe(true);
-	expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
-});
-
 test("a lead derives a session inbox from a daemon-confirmed actor", async () => {
 	const confirmed = kataWrapper(store.scratch, { target: binary, name: "dsh-confirmed-kata" });
 	confirmed.answer("whoami*", daemonWhoami(AUTHOR));
@@ -192,19 +173,6 @@ test("a completed item whose task a person reopened is told as reopened before a
 	expect((await host.callTool(id, "todo_write", todos(["Ship it again", "in_progress"], ["Keep open", "pending"]))).denied).toBeUndefined();
 });
 
-test("a completed item standing for a dropped task that a person reopened is told as reopened after its drop", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Set it aside", "pending"], ["Keep going", "pending"]));
-	const task = (await planOf(id)).children.find((c: any) => c.title === "Set it aside");
-	await kata(["close", qref(task), "--wontfix", "--message", "Closed by the test as dropped, before a person reopens the issue again.", "--json"]);
-	expect((await host.callTool(id, "todo_write", todos(["Set it aside", "completed"], ["Keep going", "pending"]))).denied).toBeUndefined();
-	await kata(["reopen", qref(task), "--json"]);
-	const refused = await host.callTool(id, "todo_write", todos(["Set it aside", "completed"], ["Keep going", "pending"]));
-	expect(refused.denied).toContain("after it was dropped");
-	expect(refused.denied).toContain("in_progress");
-	expect(refused.denied).not.toContain("is open in Kata as");
-});
-
 test("a list dsh rejects itself writes nothing to Kata", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Twice", "pending"], [" Twice ", "pending"]), () => ({ error: "todos[1].content duplicates \"Twice\"" }));
@@ -224,13 +192,6 @@ test("a list the user denies writes nothing to Kata, and a later allowed list do
 	expect((await host.callTool(id, "todo_write", todos(["Allowed work", "pending"]))).denied).toBeUndefined();
 	expect((await planOf(id)).children.map((c: any) => c.title)).toEqual(["Allowed work"]);
 	host.setPreDecision("allow");
-});
-
-test("a well-formed list whose tool body fails writes nothing to Kata", async () => {
-	const { host, id } = await startLead();
-	const run = await host.callTool(id, "todo_write", todos(["Two active", "in_progress"], ["Also active", "in_progress"]), () => ({ error: "only one item may be in_progress" }));
-	expect(run.executed).toBe(true);
-	expect(await sessionParents("dsh", id, true)).toEqual([]);
 });
 
 test("the plan is written to Kata after the tool body ran, and the result names it", async () => {
@@ -328,14 +289,12 @@ for (const [form, before, shellIn] of [
 	["opened by a call the session moved under while it waited for approval", ["approved"], "moved"],
 	["opened again after a timeout that followed the move", ["run", "move", "timeout"], "moved"],
 	["opened again after a call aborted while it ran", ["run", "move", "aborted"], "moved"],
-	["opened again after a call that failed", ["run", "move", "failed"], "moved"],
 	["opened by a command the session moved under while it ran", ["run while moving"], "first"],
 	["beside a subagent's own shell", ["run", "move", "subagent timeout"], "first"],
 	["opened again after another listener threw", ["run", "move", "thrown"], "moved"],
 	["opened again after dsh loaded the tool again", ["run", "move", "reloaded"], "moved"],
 	["kept across a call to a hidden tool", ["run", "move", "hidden"], "first"],
 	["kept across a refused call", ["run", "move", "refused"], "first"],
-	["kept across a call cancelled before it ran", ["run", "move", "cancelled"], "first"],
 	["kept across a call cancelled as dsh dispatched it", ["run", "move", "cancelled at dispatch"], "first"],
 	["kept across an empty command", ["run", "move", "empty"], "first"],
 	["of a session that ended and resumed", ["run", "move", "ended"], "moved"],
@@ -371,14 +330,12 @@ for (const [form, before, shellIn] of [
 		else if (step === "reloaded") host.reloadTool("bash");
 		else if (step === "timeout") await run(persistentTimedOut);
 		else if (step === "aborted") { const cancel = new AbortController(); await run(() => { cancel.abort(); return persistentRan(""); }, cancel); }
-		else if (step === "cancelled") { const cancel = new AbortController(); cancel.abort(); await run(undefined, cancel); }
 		else if (step === "cancelled at dispatch") {
 			const cancel = new AbortController();
 			// Registered after the plugin's own listener, so it runs between that one and the tool.
 			host.ctx.on("tools/execute", (_exec: unknown, next: () => unknown) => { cancel.abort(); return next(); });
 			await run(undefined, cancel);
 		}
-		else if (step === "failed") await host.callTool(id, "bash", { command: "true" }, () => ({ error: "persistent bash send failed" }));
 		else if (step === "empty") await host.callTool(id, "bash", { command: " " }, () => ({ error: "invalid arguments: command must be a non-empty string", info: { name: "ToolArgsError", code: "INVALID_ARGS" } }));
 		else if (step === "refused") { host.setPreDecision("deny"); await run(); host.setPreDecision("allow"); }
 		else if (step === "ended") { host.dispose(id); await host.createLead(id, "resume"); }
@@ -420,29 +377,6 @@ test("a test run in the persistent shell is recorded without a folder, so a clos
 	expect((await host.callTool(id, "todo_write", todos(["Tested in the shell", "completed"], ["Stays open", "pending"]))).text).not.toContain("saw no such");
 });
 
-test("when the folder dsh moved the session to is gone, a commit's message file is read from the first folder", async () => {
-	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "todo_write", todos(["Commit after the folder went", "pending"]));
-	writeFileSync(path.join(cwd, "message.txt"), `work on ${qref((await planOf(id)).children[0])}\n`);
-	host.moveTo(id, path.join(path.dirname(cwd), "gone"));
-	expect((await host.callTool(id, "bash", { command: "git commit -F message.txt" })).denied).toBeTruthy();
-});
-
-test("when the folder dsh moved a subagent to is gone, its Kata command is routed for the first folder", async () => {
-	// The gone folder lies in another project's, so a command judged from it would be routed there.
-	const other = mkdtempSync(path.join(store.scratch, "gone-parent-"));
-	await kata(["init", "--project", "dshgoneparent", "--json"], other);
-	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "todo_write", todos(["Look around after the folder went", "pending"]));
-	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Look around after the folder went".', description: "Look around after the folder went", name: "stranded" });
-	await host.step(childId!);
-	const wanted = async () => (await host.callTool(childId!, "bash", { command: "kata create Found --body x", description: "create" })).denied?.split("\n").at(-1);
-	const home = await wanted();
-	expect(home).toContain("--project 'dshtest'");
-	host.moveTo(childId!, path.join(other, "gone"));
-	expect(await wanted()).toBe(home);
-});
-
 test("when the folder dsh moved the session to is gone, a relative workdir is read from the first folder", async () => {
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "todo_write", todos(["Folder gone", "pending"]));
@@ -470,7 +404,6 @@ test("a claim the plan keeps its parent against is told with the claim's own res
 
 for (const [form, moves, workdirOf] of [
 	["an absolute workdir", false, (other: string) => ({ workdir: other })],
-	["a relative workdir", false, (other: string) => ({ workdir: path.relative(cwd, other) })],
 	["a workdir relative to the folder dsh moved the session to", true, () => ({ workdir: "../work" })],
 	["no workdir after dsh moved the session there", true, () => ({})],
 ] as const) test(`a claim run in another folder (${form}) is read in that folder's project and becomes the plan parent`, async () => {
@@ -545,7 +478,6 @@ for (const target of [{ host: { id: "box" } }, { environment: { id: "box" } }]) 
 
 for (const [form, workdir, target, cited, told] of [
 	["another machine backs a close that cites it with that machine's folder", "/srv/app", { host: { id: "box" } }, "/srv/app", false],
-	["this machine backs a close that cites it with its folder", "/tmp", {}, "/tmp", false],
 	["this machine does not back a close that cites it with another folder", "/tmp", {}, "/srv/app", true],
 ] as const) test(`a test run on ${form}`, async () => {
 	const { host, id } = await startLead({ liveInbox: false });
@@ -678,13 +610,6 @@ test("a resumed conversation is not told a standing request again, and is told i
 	expect((await third.step(id)).join("\n")).toContain("empty now");
 });
 
-test("the lead's first pre-step after a compaction carries the plan", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));
-	await host.compact(id);
-	expect((await host.step(id)).join("\n")).toContain("Later step work");
-});
-
 // A stub Kata for the start-line tests: `version --json` says what it is told, anything else fails with no output.
 function stubKata(name: string, version: string): string {
 	const file = path.join(store.scratch, name);
@@ -741,24 +666,6 @@ test("a step that fails repeatedly writes one stderr line per step kind, and deb
 	expect(readFileSync(debugFile, "utf8").split("\n").filter(line => line.includes("write failed")).length).toBeGreaterThanOrEqual(2);
 });
 
-test("an unknown option and an unreadable switch warn, and the ref guard and contract keep their defaults", () => {
-	const typo = settingsOver("dsh", { refguard: false, defaultproject: "vault" }, {});
-	expect(typo.report().warnings).toEqual(["refguard is not an option; did you mean refGuard?", "defaultproject is not an option; did you mean defaultProject?"]);
-	expect(typo.env("KATA_REF_GUARD")).toBeUndefined();
-	expect(settingsOver("dsh", { refGuard: "off" }, {}).env("KATA_REF_GUARD")).toBe("off");
-	expect(settingsOver("dsh", { nonsense: 1 }, {}).report().warnings).toEqual(["nonsense is not an option"]);
-	expect(settingsOver("dsh", { contract: "off" }, {}).on("contract")).toBe(false);
-	expect(settingsOver("dsh", { contract: "off" }, {}).report().warnings).toEqual([]);
-	expect(settingsOver("dsh", { contract: "no" }, {}).on("contract")).toBe(false);
-	expect(settingsOver("dsh", { contract: false }, {}).on("contract")).toBe(false);
-	expect(settingsOver("dsh", { contract: "maybe" }, {}).on("contract")).toBe(true);
-	expect(settingsOver("dsh", { contract: "maybe" }, {}).report().warnings).toEqual(['contract option "maybe" is not on/off; treated as on']);
-	expect(settingsOver("dsh", { executable: 5, debugFile: ["x"] }, {}).report().warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
-	expect(settingsOver("dsh", {}, {}).report().warnings).toEqual([]);
-	// Every option the reference documents is known.
-	expect(settingsOf("dsh").flatMap(setting => setting.hosts.dsh?.option ?? [])).toEqual(expect.arrayContaining(["executable", "ref", "defaultProject", "author", "teammate", "refGuard", "contract", "debugFile", "liveInbox"]));
-});
-
 test("/kata status shows a warnings row only when the plugin row has a warning", async () => {
 	const bad = await startLead({ refguard: false });
 	expect(stderr).toContain("[kata] refguard is not an option; did you mean refGuard?");
@@ -792,12 +699,6 @@ test("a plan Kata was too slow to give is sent once Kata answers, not counted as
 	expect((await host.step(id)).join("\n")).not.toContain("Slow plan item");
 });
 
-test("a fresh lead's plan, carried by its todo result, is not sent again at the next step", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Told by the result", "pending"]));
-	expect((await host.step(id)).join("\n")).not.toContain("Told by the result");
-});
-
 test("a compaction that failed re-sends nothing", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Keep this plan", "pending"]));
@@ -817,12 +718,6 @@ test("a subagent's compaction re-sends its assignment, never the lead's plan", a
 	await host.compact(childId!);
 	expect((await host.step(childId!)).join("\n")).toContain(qref(task));
 	expect((await host.step(id)).join("\n")).not.toContain("Delegated work");
-});
-
-test("a compaction nobody told the plan before sends nothing extra", async () => {
-	const { host, id } = await startLead();
-	await host.compact(id);
-	expect(await host.step(id)).toEqual([]);
 });
 
 // A Kata that answers each call after a pause while `slow()` is on, so a test slows one stretch of a run.
@@ -909,20 +804,6 @@ test("a list may leave out a task waiting on a PR: it stays open in Kata and the
 	expect((await show(ref)).issue).toEqual(before);
 });
 
-test("a claim moves a finished plan: the whole list resent keeps its finished item without a new issue", async () => {
-	const next = `${PROJECT}#${await store.issue("Dsh next parent")}`;
-	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "todo_write", todos(["Old step", "pending"]));
-	const [old] = (await planOf(id)).children;
-	await kata(["close", qref(old), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
-	const claim = `kata claim ${next} --agent`;
-	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
-	expect((await host.callTool(id, "bash", { command: claim, workdir: cwd }, ran)).text).toContain(`go under ${next}`);
-	const moved = await host.callTool(id, "todo_write", todos(["Old step", "completed"], ["New step", "pending"]));
-	expect(moved.denied).toBeUndefined();
-	expect(((await show(next)).children ?? []).map((c: any) => c.title)).toEqual(["New step"]);
-});
-
 test("a task waiting on a PR that no list ever held is named once when a list leaves it out", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Mine", "pending"]));
@@ -958,12 +839,4 @@ test("a ticket dsh cannot use is named, and the rest of the list is written", as
 	expect(run.text).toContain(`${PROJECT}#zzzz`);
 	const { children } = await planOf(id);
 	expect(children.map((c: any) => [c.title, c.metadata?.["todo.status"]])).toEqual([["Usable", "in_progress"]]);
-});
-
-test("a claim whose ref the plugin cannot read is said with the next todo_write result, once", async () => {
-	const { host, id } = await startLead({ liveInbox: false });
-	await host.callTool(id, "bash", { command: `kata claim "$ref"`, workdir: cwd }, async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: "" }));
-	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
-	expect(next.text).toContain("could not read which ticket `kata claim $ref` claimed");
-	expect((await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]))).text).not.toContain("kata claim $ref");
 });

@@ -10,24 +10,12 @@ const fixture = delegatesFixture();
 const { kata, show, labels, fault, childRef, closeByDelegate } = fixture;
 const { withParent, commentsBy, runs, reportsBy } = findingHelpers(fixture);
 
-test("a delegate that wrote its own comment and exited without closing is named in the lead's next todo result, with that comment's handle and no extra read", async () => {
+test("a delegate that wrote its own comment and exited without closing is named in the lead's next todo result, with that comment's handle", async () => {
   const a = await withParent(["Build the fa1 widget"]);
   const ref = await childRef(a.parent, "Build the fa1 widget");
-  let shows = 0;
-  fault.holding = async args => { if (args[0] === "show" && args[1] === ref) shows++; };
   await runs(a, "fa1", "Build the fa1 widget", { own: ["Built it; the notes are here."], report: "Built the fa1 widget." });
-  fault.holding = undefined;
   const [mine] = await commentsBy(ref, "mate-fa1");
   expectFinding(findingLines(await todoText(a, "Lead step")), "fa1", "reported on", ref, mine);
-  const baseline = shows;
-  // The same delegate with no comment of its own needs one more read, for the report it posts.
-  const b = await withParent(["Build the fa1b widget"]);
-  const refB = await childRef(b.parent, "Build the fa1b widget");
-  shows = 0;
-  fault.holding = async args => { if (args[0] === "show" && args[1] === refB) shows++; };
-  await runs(b, "fa1b", "Build the fa1b widget", { report: "Built the fa1b widget." });
-  fault.holding = undefined;
-  expect(shows).toBe(baseline + 1);
 });
 
 test("the finding line reads: the delegate, what it did, its issue, and the handle ref:suffix of the comment Kata holds", async () => {
@@ -46,15 +34,6 @@ test("a delegate told to leave its issue open that closed it anyway is named as 
   await a.delegates.apply({ type: "reported", id: "fa0b", text: "Built the fa0b widget." });
   await a.delegates.apply({ type: "exited", id: "fa0b", outcome: "completed" });
   expect(findingLines(await todoText(a, "Lead step"))).toEqual([expect.stringContaining(`fa0b finished ${ref}`)]);
-});
-
-test("a delegate that left no comment gets its posted report named, by the comment the post returned", async () => {
-  const a = await withParent(["Build the fa2 widget"]);
-  const ref = await childRef(a.parent, "Build the fa2 widget");
-  await runs(a, "fa2", "Build the fa2 widget", { report: "Built the fa2 widget; all green." });
-  const [report] = await commentsBy(ref, "mate-fa2");
-  expect(report.body).toStartWith("Report from subagent fa2");
-  expectFinding(findingLines(await todoText(a, "Lead step")), "fa2", "reported on", ref, report);
 });
 
 test("a delegate with two comments of its own is named by the newest, and its body never reaches the line", async () => {

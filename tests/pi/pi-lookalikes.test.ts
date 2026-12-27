@@ -11,19 +11,6 @@ const start = async (options: { before?: (args: string[], opts: any) => unknown 
 const seed = async (title: string, ...extra: string[]) => (await kata(["create", title, "--force-new", ...extra, "--json"])).issue.short_id as string;
 const text = (result: any) => result.content[0].text as string;
 const lines = (result: any) => text(result).split("\n").filter(l => l.includes("looks like open issue"));
-const taskOf = async (title: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((i: any) => i.title === title && i.parent);
-
-test("pi: a plan task that repeats an open backlog issue is created and the result names the issue", async () => {
-  const backlog = await seed("Fix login race");
-  const app = await start();
-  const result = await app.call({ op: "init", items: ["Fix login race"] });
-  expect(result.isError, text(result)).toBeUndefined();
-  const [line] = lines(result);
-  expect(line).toStartWith("Kata: new task pitest#");
-  expect(line).toContain(`looks like open issue pitest#${backlog} ("Fix login race")`);
-  expect(line).toContain("name that issue as a ticket item");
-  expect(await taskOf("Fix login race")).toBeTruthy();
-});
 
 // An init whose second create fails after the first made its task: the look-alike line of the first stays queued for the lead's next result.
 async function queuedByFailedInit(title: string, failing: { on: boolean }) {

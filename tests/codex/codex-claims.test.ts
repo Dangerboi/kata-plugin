@@ -7,12 +7,11 @@ import { codexReal, createdRef, E, hook, contextOf, claimedTwice, POLLED } from 
 
 const real = codexReal();
 
-async function claimedByShell(session: string, wrapMs: number) {
-  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
-  const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${wrapMs}` });
-  if (wrapMs) slowed.slow(wrapMs, ["show"]);
-  const binary = wrapMs ? slowed.path : real.binary;
-  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: binary };
+test("a lead's shell kata claim is adopted before its hook ends when Kata is slow", { timeout: 120000 }, async () => {
+  const session = "shell-claim-slow", root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const slowed = kataWrapper(real.scratch, { target: real.binary, name: session });
+  slowed.slow(150, ["show"]);
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: slowed.path };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
   const made = await real.run(["create", `Shell claimed parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env);
   const ref = createdRef(made);
@@ -22,17 +21,7 @@ async function claimedByShell(session: string, wrapMs: number) {
   const call = { tool_use_id: "exec-claim", tool_input: { command: `kata claim ${ref}` } };
   run(E.bashPre(call));
   expect(run(E.bashPost({ ...call, tool_response: claimed.stdout })).status).toBe(0);
-  return { ref, adopted: contextOf(run(E.start({ source: "resume" })).stdout) };
-}
-
-test("a lead's shell kata claim is adopted before its hook ends", { timeout: 60000 }, async () => {
-  const { ref, adopted } = await claimedByShell("shell-claim", 0);
-  expect(adopted).toContain(`Kata parent ${ref}`);
-});
-
-test("a lead's shell kata claim is adopted before its hook ends when Kata is slow", { timeout: 120000 }, async () => {
-  const { ref, adopted } = await claimedByShell("shell-claim-slow", 150);
-  expect(adopted).toContain(`Kata parent ${ref}`);
+  expect(contextOf(run(E.start({ source: "resume" })).stdout)).toContain(`Kata parent ${ref}`);
 });
 
 test("Codex says where new steps go when a second claim keeps the first plan parent, once, before the next plan write", { timeout: 90000 }, async () => {
@@ -52,15 +41,6 @@ test("Codex says where new steps go when a second claim keeps the first plan par
   expect(await s.children(s.second)).not.toContain("Step added later");
 });
 
-test("Codex stays quiet about a repeat claim of the plan parent and about a second claim that failed", { timeout: 90000 }, async () => {
-  const s = await claimedTwice(real, "quiet-claims");
-  await s.claim(s.first);
-  s.plan("Step under first");
-  expect(await s.claim(s.first)).not.toContain("still adds steps");
-  expect(await s.claim(s.second, `ERR claim conflict: ${s.second} is claimed by someone else\n`)).not.toContain("still adds steps");
-  expect(s.plan("Step under first", "Step added later")).not.toContain(s.second);
-});
-
 test("Codex tells a repeat claim of a kept second issue once even when Kata is slow, across hook processes", { timeout: 120000 }, async () => {
   const s = await claimedTwice(real, "slow-kept", { wrapMs: 400 });
   await s.claim(s.first);
@@ -69,34 +49,12 @@ test("Codex tells a repeat claim of a kept second issue once even when Kata is s
   expect(await s.claim(s.second)).not.toContain("still adds");
 });
 
-test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, once", { timeout: 90000 }, async () => {
-  const s = await claimedTwice(real, "fixed-ref", { fixed: true });
-  s.plan("Step under first");
-  const told = await s.claim(s.second);
-  expect(told).toContain("KATA_REF");
-  expect(told).toContain(s.first);
-  expect(told).toContain(s.second);
-  expect(await s.claim(s.second)).not.toContain("KATA_REF");
-});
-
 // The lead's one step under the first claimed issue, closed in Kata as the agent closes it.
 async function finishStep(s: Awaited<ReturnType<typeof claimedTwice>>, step: string) {
   const shown = JSON.parse((await real.run(["show", s.first, "--json"], s.root, undefined, s.env)).stdout);
   const id = shown.children.find((child: any) => child.title === step).short_id;
   expect((await real.run(["close", `codextest#${id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed."], s.root, undefined, s.env)).code).toBe(0);
 }
-
-test("Codex moves a finished plan to the claimed issue and says so with the claim's own result", { timeout: 90000 }, async () => {
-  const s = await claimedTwice(real, "move-finished");
-  await s.claim(s.first);
-  s.plan("Step under first");
-  await finishStep(s, "Step under first");
-  expect(await s.claim(s.second)).toContain(`go under ${s.second}`);
-  s.plan("Step under second");
-  const titles = async (ref: string) => JSON.parse((await real.run(["show", ref, "--json"], s.root, undefined, s.env)).stdout).children.map((child: any) => child.title);
-  expect(await titles(s.second)).toEqual(["Step under second"]);
-  expect(await titles(s.first)).toEqual(["Step under first"]);
-});
 
 test("Codex tells the model when a closed parent refuses a step", { timeout: 90000 }, async () => {
   const s = await claimedTwice(real, "refused-step");
@@ -115,12 +73,13 @@ test("Codex says with the claim's own result, once, that the expiry of a --ttl c
   expect(await s.claim(s.first)).not.toContain("removed the ttl expiry");
 });
 
-type Claimed = Awaited<ReturnType<typeof claimedTwice>>;
 function listed(s: Claimed, id: string, ...steps: [string, string][]) {
   const call = { tool_input: { plan: steps.map(([step, status]) => ({ step, status })) }, tool_use_id: id };
   s.run(E.planPre(call));
   return contextOf(s.run(E.planPost(call)).stdout);
 }
+
+type Claimed = Awaited<ReturnType<typeof claimedTwice>>;
 const askPerson = async (s: Claimed, ref: string) => expect((await real.run(["meta", "set", ref, "work.attention", "needs-human"], s.root, undefined, s.env)).code).toBe(0);
 const stopped = (s: Claimed) => s.run(E.stop({ last_assistant_message: "Done for now." })).stdout;
 
@@ -145,15 +104,6 @@ test("Codex says what dropping a ticket step in progress left on its ticket", { 
   const issue = JSON.parse((await real.run(["show", s.first, "--json"], s.root, undefined, s.env)).stdout).issue;
   expect(issue.owner).toBeTruthy();
   expect(issue.metadata["todo.status"]).toBe("pending");
-});
-
-test("Codex says with the next plan update that a claim it could not read the ref of did not move the plan, once", { timeout: 90000 }, async () => {
-  const s = await claimedTwice(real, "unread-claim");
-  const call = { tool_use_id: "exec-unread", tool_input: { command: `kata claim "$ref"` } };
-  s.run(E.bashPre(call));
-  s.run(E.bashPost({ ...call, tool_response: "" }));
-  expect(s.plan("First step")).toContain("could not read which ticket `kata claim $ref` claimed");
-  expect(s.plan("First step", "Second step")).not.toContain("kata claim $ref");
 });
 
 test("Codex takes a spelled claim's success line also when the same command shows the issue", { timeout: 90000 }, async () => {

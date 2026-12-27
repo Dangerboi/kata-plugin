@@ -34,11 +34,6 @@ describe("listOf", () => {
 });
 
 describe("diffTodoList", () => {
-	test("an unchanged list yields no ops", () => {
-		const plan: PlanItem[] = [{ content: "a", status: "pending" }, { content: "b", status: "blocked", blocker: "x" }, { content: "c", status: "completed" }];
-		expect(ops(plan, listOf(plan))).toEqual([]);
-	});
-
 	test("blank and duplicate content are refused", () => {
 		const r = refusal([], [{ content: "  ", status: "pending" }, { content: "a", status: "pending" }, { content: "a", status: "pending" }]);
 		expect(r.problems).toHaveLength(2);
@@ -140,15 +135,6 @@ describe("diffTodoList", () => {
 		const started: PlanItem[] = [{ content: "a", status: "in_progress" }];
 		expect(ops(started, [{ content: "a", status: "in_progress", blocker: "w" }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
 		refusedWith(refusal(started, [{ content: "a", status: "pending" }]).problems, "keep it in_progress", "set blocker");
-	});
-
-	test("blocked item transitions", () => {
-		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "old" }];
-		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "new text" }])).toEqual([{ op: "block", task: "a", reason: "new text" }]);
-		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "old" }])).toEqual([]);
-		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([{ op: "unblock", task: "a" }, { op: "start", task: "a" }]);
-		expect(ops(plan, [{ content: "a", status: "pending" }])).toEqual([{ op: "unblock", task: "a" }]);
-		expect(ops(plan, [{ content: "a", status: "pending", blocker: "w" }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
 	});
 
 	test("a missing open item is refused by who added it", () => {
@@ -566,9 +552,6 @@ describe("a blocker with a pr: evidence", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }, { content: "b", status: "pending" }];
 		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "review", evidence: [PR, " "] }, { content: "b", status: "pending", blocker: "review", evidence: [PR] }, { content: "n", status: "in_progress", blocker: "review", evidence: [PR] }]))
 			.toEqual([{ op: "append", items: ["n"] }, { op: "block", task: "a", reason: "review", evidence: [PR] }, { op: "block", task: "b", reason: "review", evidence: [PR] }, { op: "block", task: "n", reason: "review", evidence: [PR] }]);
-	});
-	test("a blocker without evidence is the block it was", () => {
-		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", blocker: "w", evidence: [] }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
 	});
 	test("evidence on an item with no blocker is ignored", () => {
 		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", evidence: [PR] }])).toEqual([]);

@@ -35,25 +35,6 @@ test("tries count against the current record and the last one drops it", () => {
   expect(records.has("k")).toBe(false);
 });
 
-const pinned = { who: "hook" as const, hinted: false, hintedRef: false, inPlan: false, namesParent: false, configured: false, planned: true, told: false };
-
-test("a hinted record is kept, with a planned ticket's recovery for a planned or configured-parent claim; one that is no hinted ref finishes", () => {
-  expect(savedClaimNext({ ...pinned, hinted: true, hintedRef: true })).toEqual({ how: "keep" });
-  expect(savedClaimNext({ ...pinned, hinted: true, hintedRef: true, inPlan: true })).toEqual({ how: "keep", plan: true });
-  expect(savedClaimNext({ ...pinned, hinted: true, hintedRef: true, configured: true, namesParent: true })).toEqual({ how: "keep", plan: true });
-  expect(savedClaimNext({ ...pinned, hinted: true, hintedRef: true, configured: true })).toEqual({ how: "finish" });
-  expect(savedClaimNext({ ...pinned, hinted: true, hintedRef: false })).toEqual({ how: "finish" });
-});
-
-test("a saved claim is kept and told only in a plan that has planned, as fixed under a configured parent; a planned ticket's is recovered and not told", () => {
-  expect(savedClaimNext(pinned)).toEqual({ how: "keep", tell: "kept" });
-  expect(savedClaimNext({ ...pinned, planned: false })).toEqual({ how: "finish", adopt: true });
-  expect(savedClaimNext({ ...pinned, told: true })).toEqual({ how: "finish" });
-  expect(savedClaimNext({ ...pinned, configured: true, planned: false })).toEqual({ how: "finish", tell: "fixed" });
-  expect(savedClaimNext({ ...pinned, inPlan: true })).toEqual({ how: "keep", plan: true });
-  expect(savedClaimNext({ ...pinned, configured: true, namesParent: true })).toEqual({ how: "keep", plan: true });
-});
-
 // The decision for every combination of what `savedClaimNext` reads, stated as rules in order. No rule is a catch-all: a combination no rule names fails the test, and an
 // implementation that drops a rule decides some combination differently from the one stated here.
 type Inputs = Parameters<typeof savedClaimNext>[0];

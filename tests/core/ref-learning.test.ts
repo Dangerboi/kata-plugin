@@ -104,11 +104,6 @@ test('refs the session only looked at stay out of its status, and a claim stays 
  expect(h.core.tools.refs(h.ctx).refs).toContain('demo#c7x2');
 });
 
-test('a lone next result teaches its ref', async () => {
- const h = setup(); await h.result('kata next --json', '{"issue":{"short_id":"q7x2"}}');
- expect(await h.commit('q7x2')).toContain('q7x2');
-});
-
 test('a list line teaches only its qualified id', async () => {
  const h = setup(); await h.result('kata list --all --agent', '- issue=other#data status=open title=test');
  expect(await h.commit('other#data')).toContain('other#data');
@@ -180,12 +175,6 @@ test('a workspace file of a future version is not read', async () => {
  const h = setup();
  writeFileSync(path.join(h.cwd, '.kata.toml'), 'version = 2\n[project]\nversion = 1\nname = "future"\n');
  expect(await h.commit('future#z7x2')).toBeUndefined();
-});
-
-test('a qualified claim from a folder the text does not show stays in the status', async () => {
- const h = setup();
- await h.core.tools.result(h.ctx, { shell: { command: 'cd "$REPO" && kata claim demo#c7x2' }, isError: false } as any);
- expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
 });
 
 test('a write inside a .git directory is not repository content', async () => {

@@ -15,7 +15,7 @@ const { show, refOf, childRef, issueOf, labelsOf, titles, issue, host, down, tot
 // A pre-existing plan task (todo.phase set), as an earlier session's mirror leaves it; `issue` suffixes the title.
 const planTask = (title: string, parent: string) => issue(title, { parent, meta: ["todo.phase=Tasks", "todo.status=pending"] });
 
-test("done on a task whose Kata child is open is refused with the child's ref and the close command, leaving Kata and omp's list as they were", async () => {
+test("done on a task whose Kata child is open is refused with the close command, leaving Kata and omp's list as they were, and passes after the close, which Kata keeps with its evidence", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);
   const child = await childRef(parent, "Write parser");
@@ -29,13 +29,6 @@ test("done on a task whose Kata child is open is refused with the child's ref an
   expect((await issueOf(child)).status).toBe("open");
   expect(app.mirrorFailures()).toEqual([]);
   expect(app.list()).toEqual(before);
-});
-
-test("done passes after the child's close, and Kata keeps that close with its evidence", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Write parser", "Write docs"]);
-  const child = await childRef(parent, "Write parser");
-  expect((await app.call({ op: "done", task: "Write parser" })).isError).toBe(true);
   await app.close("Write parser");
   const done = await app.call({ op: "done", task: "Write parser" });
   expect(done.isError, done.content[0].text).toBeUndefined();
@@ -46,8 +39,8 @@ test("done passes after the child's close, and Kata keeps that close with its ev
   expect(closes[0].payload.reason).toBe("done");
 });
 
-test("omp completes /kata subcommands", async () => {
-  const app = host(); await app.event("session_start");
+test("omp completes /kata subcommands", () => {
+  const app = host();
   const names = (prefix: string) => app.commands.get("kata").getArgumentCompletions(prefix)?.map((c: any) => c.value) ?? null;
   expect(names("")).toEqual([...KATA_SUBCOMMANDS]);
   expect(names("in")).toEqual(["inbox"]);
@@ -175,11 +168,11 @@ test("a task already labeled needs-review is parked on its PR and loses the labe
   expect(await labelsOf(child)).not.toContain("needs-review");
 });
 
-for (const url of ["http://github.com/o/r/pull/9", "not a url"]) test(`done on a task whose work.pr_url is ${JSON.stringify(url)} is still refused`, async () => {
+test("done on a task whose work.pr_url is not an https URL is still refused", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Ship feature", "Other"]);
   const child = await childRef(parent, "Ship feature");
-  await kata(["meta", "set", child, "work.pr_url", url, "--json"]);
+  await kata(["meta", "set", child, "work.pr_url", "http://github.com/o/r/pull/9", "--json"]);
   const refused = await app.call({ op: "done", task: "Ship feature" });
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain(`kata close ${child}`);
@@ -214,7 +207,7 @@ test("a user's /todo edit marking an open task completed labels it needs-review 
   list[0]!.tasks[0]!.status = "completed";
   list[0]!.tasks[1]!.status = "in_progress";
   await app.edit(list);
-  expect(await labelsOf(child)).toContain("needs-review");
+  expect(await labelsOf(child)).toEqual(expect.arrayContaining(["kata-plan", "needs-review"]));
   expect(await commentsOf(child)).toHaveLength(1);
   expect((await issueOf(child)).status).toBe("open");
   // A second sync that still holds the task completed (another task changed, so omp sends the list again) adds nothing.
@@ -225,56 +218,21 @@ test("a user's /todo edit marking an open task completed labels it needs-review 
   expect((await issueOf(child)).status).toBe("open");
 });
 
-for (const op of ["drop", "rm"] as const) test(`native ${op} closes the task's child wontfix`, async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Write parser", "Write docs", "Write tests"]);
-  const child = await childRef(parent, "Write docs");
-  expect((await app.call({ op, task: "Write docs" })).isError).toBeUndefined();
-  expect(await issueOf(child)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
-  expect((await issueOf(await childRef(parent, "Write tests"))).status).toBe("open");
-});
-
-type Binding = "KATA_REF" | "/todo ref";
-const bindings: Binding[] = ["KATA_REF", "/todo ref"];
-async function startUnder(parent: string, binding: Binding) {
+async function startUnder(parent: string, binding: "KATA_REF" | "/todo ref") {
   if (binding === "KATA_REF") process.env.KATA_REF = parent;
   const app = host(); await app.event("session_start");
   if (binding === "/todo ref") await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
   return app;
 }
 
-for (const binding of bindings) test(`a task omp's list never held stays open when the list starts empty under a ${binding} parent and another task is appended`, async () => {
+test("a task omp's list never held stays open when the list starts empty under a /todo ref parent and another task is appended", async () => {
   const parent = refOf(await issue("Explicit parent"));
   const existing = refOf(await planTask("Existing work", parent));
-  const app = await startUnder(parent, binding);
+  const app = await startUnder(parent, "/todo ref");
   const appended = await app.call({ op: "append", items: ["Fresh work"] });
   expect(appended.isError, appended.content[0].text).toBeUndefined();
   expect((await issueOf(existing)).status).toBe("open");
   expect(await titles(parent)).toEqual([(await issueOf(existing)).title, "Fresh work"]);
-});
-
-test("/todo ref makes the issue the plan parent before the first init, whose tasks become its children", async () => {
-  const parent = refOf(await issue("Explicit parent"));
-  const app = host(); await app.event("session_start");
-  await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
-  expect(app.notices.at(-1)![0]).toContain(parent);
-  const init = await app.call({ op: "init", items: ["Fresh one", "Fresh two"] });
-  expect(init.isError, init.content[0].text).toBeUndefined();
-  expect(await titles(parent)).toEqual(["Fresh one", "Fresh two"]);
-  expect(await sessionParents(app.sid)).toHaveLength(0);
-});
-
-test("after /todo ref an init that leaves out the parent's open child is refused", async () => {
-  const parent = refOf(await issue("Explicit parent"));
-  const existing = refOf(await planTask("Existing work", parent));
-  const app = host(); await app.event("session_start");
-  await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
-  const refused = await app.call({ op: "init", items: ["Fresh one"] });
-  expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain("Existing work");
-  expect(app.list()).toEqual([]);
-  expect((await issueOf(existing)).status).toBe("open");
-  expect(await titles(parent)).toEqual([(await issueOf(existing)).title]);
 });
 
 test("with todo.backend native the plugin neither asks `apply` nor mirrors and says so once; switching back mirrors the current list", async () => {
@@ -460,6 +418,7 @@ test("after /todo ref the init refusal for a child omp never listed advises appe
   expect(text).toContain("never in your list");
   expect(text).toContain("todo append");
   expect(text).not.toMatch(/drop (them )?first/i);
+  expect(app.list()).toEqual([]);
 
   expect((await app.call({ op: "append", items: [existingTitle] })).isError).toBeUndefined();
   const dropped = await app.call({ op: "drop", task: existingTitle });
@@ -495,6 +454,7 @@ test("/todo ref with a bare short id makes that issue the plan parent", async ()
   const init = await app.call({ op: "init", items: ["Fresh one"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   expect(await titles(parent)).toEqual(["Fresh one"]);
+  expect(await sessionParents(app.sid)).toHaveLength(0);
 });
 
 test("/todo ref while KATA_REF names another issue is refused and the plan stays under KATA_REF", async () => {
@@ -631,10 +591,10 @@ test("/todo takeover with todo.backend native is not handled by the plugin", asy
   expect((await app.event("input", { text: "/todo takeover Write parser", source: "interactive" }))?.handled).toBe(true);
 });
 
-for (const binding of bindings) test(`an init with no op and only items, sent while omp's list is empty, is refused when it leaves out an open task from ${binding}`, async () => {
+test("an init with no op and only items, sent while omp's list is empty, is refused when it leaves out an open task under KATA_REF", async () => {
   const parent = refOf(await issue("Explicit parent"));
   const existing = refOf(await planTask("Existing work", parent));
-  const app = await startUnder(parent, binding);
+  const app = await startUnder(parent, "KATA_REF");
   const refused = await app.call({ items: ["Fresh one"] });
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("leaves out tasks that are open in Kata");
@@ -944,7 +904,7 @@ test("when Kata does not answer within apply's bound the call is accepted unchec
   stalled = false; hold.release(); resume(); await app.settled();
 }), 30_000);
 
-test("on an omp older than 19.3.0 the plugin says once per session that it cannot refuse todo calls; on 19.3.0 it says nothing", async () => {
+test("on an omp older than 19.3.0 the plugin says once per session that it cannot refuse todo calls, also beside a Kata problem; on 19.3.0 it says nothing", async () => {
   const old = host({ ompVersion: "19.2.1", sid: `v2-old-${unique()}` });
   await old.event("session_start");
   await old.event("before_agent_start", { systemPrompt: [] });
@@ -955,6 +915,11 @@ test("on an omp older than 19.3.0 the plugin says once per session that it canno
   const current = host(); await current.event("session_start");
   await current.event("before_agent_start", { systemPrompt: [] });
   expect(current.notices.filter(n => /cannot refuse/.test(String(n[0])))).toEqual([]);
+  const unreachable = host({ ompVersion: "19.2.1", before: down, sid: `v2-old-down-${unique()}` });
+  await unreachable.event("session_start");
+  await unreachable.event("before_agent_start", { systemPrompt: [] });
+  await eventually(async () => unreachable.notices.some(n => /Kata is unreachable/.test(String(n[0]))), true);
+  expect(unreachable.notices.filter(n => /cannot refuse your todo calls/.test(String(n[0])))).toHaveLength(1);
 });
 
 test("omp shows one startup notice with the fix when Kata cannot run, is too old or is unreachable, and says nothing when Kata answers", async () => {
@@ -973,14 +938,6 @@ test("omp shows one startup notice with the fix when Kata cannot run, is too old
   await healthy.event("session_start");
   await healthy.event("before_agent_start", { systemPrompt: [] });
   expect(warned(healthy)).toEqual([]);
-});
-
-test("an old omp's notice is still shown when Kata is healthy, and beside a Kata problem", async () => {
-  const old = host({ ompVersion: "19.2.1", before: down, sid: `v2-old-down-${unique()}` });
-  await old.event("session_start");
-  await old.event("before_agent_start", { systemPrompt: [] });
-  await eventually(async () => old.notices.some(n => /Kata is unreachable/.test(String(n[0]))), true);
-  expect(old.notices.filter(n => /cannot refuse your todo calls/.test(String(n[0])))).toHaveLength(1);
 });
 
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
@@ -1014,18 +971,6 @@ test("a drop whose replace is still queued names the close from the result itsel
   expect(dropped).toContain(`kata reopen ${docs}`);
   release(); await app.settled();
   expect(app.mirrorFailures()).toEqual([]);
-});
-
-test("a drop and an rm of ticket items say the ticket stays open, and name no close", async () => {
-  const app = host(); await app.event("session_start");
-  const a = await issue("Ticket A");
-  await app.call({ op: "init", items: [`v2test#${a}: first step`, `v2test#${a}: second step`] });
-  const dropped = textOf(await app.call({ op: "drop", task: `v2test#${a}: first step` }));
-  expect(dropped).toContain(`("v2test#${a}: first step") stays open`);
-  expect(dropped).not.toContain("wontfix");
-  const removed = textOf(await app.call({ op: "rm", task: `v2test#${a}: second step` }));
-  expect(removed).toContain(`("v2test#${a}: second step") stays open`);
-  expect((await show(a)).issue.status).toBe("open");
 });
 
 test("a drop Kata refuses says the close failed and how to do it by hand, rather than claiming it", async () => {
@@ -1113,31 +1058,6 @@ test("a claim piped before the first init is not the parent: the init result nam
   expect(notices(textOf(await app.call({ op: "append", items: ["Write tests"] })))).toEqual([]);
 });
 
-test("a claim chained with a semicolon before the first init is told the same way, in the init result", async () => {
-  const claimed = refOf(await issue("Chained claim"));
-  const app = host(); await app.event("session_start");
-  await claimOutput(app, `kata claim ${claimed} --agent; echo done`);
-  const init = await app.call({ op: "init", items: ["Write parser"] });
-  expect(init.isError, init.content[0].text).toBeUndefined();
-  expect(notices(textOf(init))).toHaveLength(1);
-  expect(await titles(claimed)).toEqual([]);
-});
-
-test("a claim made while KATA_REF fixes the parent leaves the plan under it, and the claim's own result names that parent, once", async () => {
-  const parent = refOf(await issue("Explicit parent"));
-  const other = refOf(await issue("Late claim"));
-  process.env.KATA_REF = parent;
-  const app = host(); await app.event("session_start");
-  const init = await app.call({ op: "init", items: ["Write parser"] });
-  expect(notices(textOf(init))).toEqual([]);
-  const [line] = kept(await claimOutput(app, `kata claim ${other} --agent`));
-  expect(line).toContain(`${other}, but KATA_REF fixes the plan parent to ${parent}`);
-  const next = await app.call({ op: "append", items: ["Write docs"] });
-  expect(notices(textOf(next))).toEqual([]);
-  expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
-  expect(await titles(other)).toEqual([]);
-});
-
 test("a claim made on its own before the first init becomes the parent and the todo result says nothing of it", async () => {
   const claimed = refOf(await issue("Claimed parent"));
   const app = host(); await app.event("session_start");
@@ -1172,19 +1092,6 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
   expect(await titles(other)).toEqual([]);
   expect(notices(textOf(await app.call({ op: "append", items: ["Write tests"] })))).toEqual([]);
-});
-
-test("the todo call that closes the last open task under an explicit parent does not say the plugin closes it", async () => {
-  const claimed = refOf(await issue("Claimed parent"));
-  const app = host(); await app.event("session_start");
-  await kata(["claim", claimed, "--json"]);
-  await claimOutput(app, `kata claim ${claimed} --agent`);
-  const init = await app.call({ op: "init", items: ["Write parser"] });
-  expect(init.isError, init.content[0].text).toBeUndefined();
-  await app.close("Write parser");
-  const done = textOf(await app.call({ op: "done", task: "Write parser" }));
-  expect(done).not.toContain("automatic");
-  expect(done).not.toContain("parent_ready");
 });
 
 test("a bare id claimed in a folder the plugin cannot follow is told as unknown, not qualified with the plan's project", async () => {
@@ -1338,20 +1245,6 @@ test("a claim on a plan whose tasks are all closed moves the plan, and the old p
   expect(await titles(parent)).toEqual(["Write parser"]);
 });
 
-test("claiming two tickets in a row while a task is open moves nothing", async () => {
-  const first = refOf(await issue("First of two")), second = refOf(await issue("Second of two"));
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Write parser"]);
-  for (const ref of [first, second]) {
-    await kata(["claim", ref, "--json"]);
-    expect(kept(await claimOutput(app, `kata claim ${ref} --agent`))[0]).toContain("is still open");
-  }
-  expect((await app.call({ op: "append", items: ["Write docs"] })).isError).toBeUndefined();
-  expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
-  expect(await titles(first)).toEqual([]);
-  expect(await titles(second)).toEqual([]);
-});
-
 test("after a move, a step omp still lists finished is neither made again nor removed under the new parent", async () => {
   const claimed = refOf(await issue("Claim after a mirrored plan"));
   const app = host(); await app.event("session_start");
@@ -1386,18 +1279,6 @@ test("a claim made while the plan holds only ticket items is told as kept, with 
   expect(line).toContain(`${claimed} is not the plan parent`);
   expect(line).toContain("once it has nothing open");
   expect(line).toContain("The plan has no parent issue yet");
-});
-
-test("a claim after the only task was removed moves the plan: nothing is open", async () => {
-  const claimed = refOf(await issue("Claim after rm"));
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Write parser"]);
-  await app.call({ op: "rm", task: "Write parser" });
-  await kata(["claim", claimed, "--json"]);
-  expect(kept(await claimOutput(app, `kata claim ${claimed} --agent`))[0]).toContain(`go under ${claimed}`);
-  expect((await app.call({ op: "append", items: ["Write docs"] })).isError).toBeUndefined();
-  expect(await titles(claimed)).toEqual(["Write docs"]);
-  expect(await titles(parent)).not.toContain("Write docs");
 });
 
 test("a claim in a session that starts on its closed automatic parent becomes the new plan's parent", async () => {
@@ -1486,28 +1367,7 @@ test("a task marked completed in omp's list while Kata stops answering after the
   expect(await commentsOf(child)).toHaveLength(1);
 });
 
-test("an item appended and started in omp's list while Kata stops answering after the append warns that it was added but not started, and the next change starts it", async () => {
-  let unreachable = false;
-  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") && args.some(a => a.includes("in_progress")) ? down() : undefined });
-  await app.event("session_start");
-  const parent = await app.init(["Write parser"]);
-  const list = app.list();
-  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
-  unreachable = true;
-  await app.edit(list);
-  await childRef(parent, "Write docs");
-  const warnings = app.mirrorFailures().map(args => String(args[0]));
-  expect(warnings).toHaveLength(1);
-  expect(warnings[0]).toContain("added");
-  expect(warnings[0]).toContain("did not start it");
-  expect(warnings[0]).not.toContain("did not take the latest change");
-  unreachable = false;
-  list[0]!.tasks[0]!.status = "pending";
-  await app.edit(list);
-  expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
-});
-
-test("an outage behind a landed start warns once across passes that stay down, and the pass after recovery starts the item without a new warning", async () => {
+test("an item appended and started in omp's list while Kata stops answering after the append warns once that it was added but not started, and the pass after recovery starts it without a new warning", async () => {
   let stage: "up" | "write" | "blackout" = "up";
   const app = host({ before: (args: string[]) => stage === "blackout" || (stage === "write" && args.includes("todo.status") && args.some(a => a.includes("in_progress"))) ? down() : undefined });
   await app.event("session_start");
@@ -1518,7 +1378,9 @@ test("an outage behind a landed start warns once across passes that stay down, a
   await app.edit(list);
   const shown = () => app.mirrorFailures().map(args => String(args[0]));
   expect(shown()).toHaveLength(1);
+  expect(shown()[0]).toContain("added");
   expect(shown()[0]).toContain("did not start it");
+  expect(shown()[0]).not.toContain("did not take the latest change");
   stage = "blackout";
   list[0]!.tasks[0]!.status = "in_progress";
   await app.edit(list);

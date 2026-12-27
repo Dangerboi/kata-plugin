@@ -212,28 +212,6 @@ test("a subagent's long last message reaches Kata whole through the call's stdin
 	expect(comments).not.toContain("(cut at");
 });
 
-test("a child the lead continues after the lead's exit and resume is not waited for, and takes its assignment back", async () => {
-	const storage = new Map<string, Map<string, unknown>>();
-	const first = await startLead({ liveInbox: false }, storage);
-	await first.host.callTool(first.id, "todo_write", todos(["Continue after exit", "pending"]));
-	const [task] = (await planOf(first.id)).children;
-	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Continue after exit".', description: "Continue after exit", name: "continued" });
-	await first.host.step(childId!);
-	// The first process exits with the child's issue assigned: the lead's end hands it back to the lead.
-	await first.host.shutdown();
-	hosts.splice(hosts.indexOf(first.host), 1);
-	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
-	hosts.push(second);
-	await second.start(dsh);
-	await second.createLead(first.id, "resume");
-	await second.continueChild(first.id, childId!);
-	// The step does not wait out the binding for a spawn call that never comes; the resumed lead's records are back, so it carries the assignment again.
-	const step = second.step(childId!);
-	expect(await finishes(step)).toBe(true);
-	expect((await step).join("\n")).toContain("Your Kata issue is");
-	expect((await show(qref(task))).issue.status).toBe("open");
-});
-
 test("a spawn dsh refused after the plugin reserved its item leaves the item free", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Reserved then refused", "pending"]));
@@ -372,7 +350,10 @@ test("a child that ran a tool before the lead's exit gets its assignment again w
 	await second.createLead(first.id, "resume");
 	// dsh continues the child once the lead is back; createLead returns after the lead's delegate records are restored.
 	await second.continueChild(first.id, childId!);
-	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
+	// The step does not wait out the binding for a spawn call that never comes.
+	const step = second.step(childId!);
+	expect(await finishes(step)).toBe(true);
+	expect((await step).join("\n")).toContain("Your Kata issue is");
 }, 60_000);
 
 test("an item a subagent handed back with a question stays unstarted until the list sends it pending first, also across another spawn", async () => {

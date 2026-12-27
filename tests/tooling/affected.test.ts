@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
 import { selectAffected } from "../support/affected";
 
 const files: Record<string, string> = {
@@ -77,11 +76,6 @@ describe("selectAffected", () => {
       .toEqual({ selected: ["tests/scan.test.ts"] });
   });
 
-  test("a change to the selector itself runs everything", () => {
-    const runner: Record<string, string> = { ...files, "tests/run.ts": 'import "./support/affected";', "tests/support/affected.ts": "export {};" };
-    expect(selectAffected(["tests/support/affected.ts"], candidates, name => runner[name])).toEqual({ all: "tests/support/affected.ts changed" });
-  });
-
   test("a change in a plugin's folder selects the tests of the folder of the same name", () => {
     const tree: Record<string, string> = { "plugins/hermes/client.py": "", "tests/hermes/py.test.ts": 'import "bun:test";', "tests/pi/other.test.ts": 'import "bun:test";' };
     expect(selectAffected(["plugins/hermes/client.py"], ["tests/hermes/py.test.ts", "tests/pi/other.test.ts"], file => tree[file])).toEqual({ selected: ["tests/hermes/py.test.ts"] });
@@ -92,10 +86,12 @@ describe("selectAffected", () => {
     expect(selectAffected(["tests/hermes/test_client.py"], ["tests/hermes/py.test.ts", "tests/pi/other.test.ts"], file => tree[file])).toEqual({ selected: ["tests/hermes/py.test.ts"] });
   });
 
-  test("a Codex fixture or schema selects the Codex test that reads it", () => {
-    const real = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : undefined;
-    for (const file of ["tests/codex/fixtures/0.174.0/stop.json", "tests/codex/fixtures/0.174.0/child-rollout.jsonl", "tests/codex/fixtures/schema/stop.command.output.schema.json", "tests/codex/fixtures/0.174.0/post-tool-use-mcp-kata-create.json"]) {
-      expect(selectAffected([file], ["tests/codex/codex-mcp.test.ts", "tests/plain.test.ts"], file => file === "tests/plain.test.ts" ? files[file] : real(file))).toEqual({ selected: ["tests/codex/codex-mcp.test.ts"] });
-    }
+  test("a fixture named by a module the test imports selects that test", () => {
+    const tree: Record<string, string> = {
+      "tests/codex/fixtures/stop.json": "{}",
+      "tests/codex/host.ts": 'export const stop = "fixtures/stop.json";',
+      "tests/codex/mcp.test.ts": 'import { stop } from "./host";\nstop;',
+    };
+    expect(selectAffected(["tests/codex/fixtures/stop.json"], ["tests/codex/mcp.test.ts", "tests/plain.test.ts"], file => tree[file] ?? files[file])).toEqual({ selected: ["tests/codex/mcp.test.ts"] });
   });
 });

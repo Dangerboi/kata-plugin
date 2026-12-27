@@ -29,6 +29,9 @@ test("new tasks under a closed explicit parent are refused with the way back, an
   expect(init.failed).toBe("error");
   expect(init.text).toContain(`kata reopen ${parent}`);
   expect(init.text).toContain("new session");
+  // KATA_REF fixes this parent, so the way out is to change it, not to claim.
+  expect(init.text).toContain("set KATA_REF to the new issue, or unset it");
+  expect(init.text).not.toContain("kata claim");
   const append = await a.core.todo.apply(a.ctx, "append", { items: ["Another follow-up"] });
   expect(append.failed).toBe("error");
   await expectUntouched(parent);
@@ -78,14 +81,6 @@ test("a closed explicit parent reopened by the user takes new tasks again", asyn
   const result = await a.core.todo.apply(a.ctx, "init", { items: ["Follow-up"] });
   expect(result.failed, result.text).toBeUndefined();
   expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["First step", "Follow-up"]);
-});
-
-test("KATA_REF naming the closed parent is told to change KATA_REF, not to claim", async () => {
-  const { a } = await finishedPlan();
-  const result = await a.core.todo.apply(a.ctx, "init", { items: ["Follow-up"] });
-  expect(result.failed).toBe("error");
-  expect(result.text).toContain("set KATA_REF to the new issue, or unset it");
-  expect(result.text).not.toContain("kata claim");
 });
 
 test("without KATA_REF the refusal of a closed explicit parent advises a new session bound by a claim", async () => {

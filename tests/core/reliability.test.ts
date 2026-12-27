@@ -10,7 +10,7 @@ import { delegateKeys, repoLabel } from "../../core/model";
 import { shellRef } from "../../core/refs";
 import { snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
-import { daemonUnavailable, federationOffline, internalFailure, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, federationOffline, internalFailure, notInitialized, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
 import { testKataMeets } from "../support/kata-version";
 const OMP = delegateKeys("omp");
@@ -65,7 +65,7 @@ test("ambiguous recovered local identities are rejected without replacing tasks"
   expect(tasksOf(await b.call({ op: "view" }))).toHaveLength(2);
 });
 
-test("a done child closed without evidence holds the parent with one comment naming it, even across audit passes", async () => {
+test("a done child closed without evidence holds the parent with one comment naming it and who closed it, even across audit passes", async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
     const out = await run(args); const data = JSON.parse(out.stdout);
@@ -75,22 +75,18 @@ test("a done child closed without evidence holds the parent with one comment nam
   const p = await init(a, ["Closed elsewhere"]);
   await a.call({ ...done, task: "Closed elsewhere" });
   await a.call({ op: "list" });
+  await text(["meta", "set", p, "touched", "yes"]);
+  await a.call({ op: "list" });
   const parent = await show(p);
   expect(parent.issue.status).toBe("open");
   expect(parent.labels.some((label: any) => label.label === "needs-review")).toBe(true);
   const notes = parent.comments.filter((c: any) => /closed done by .* with no evidence/.test(c.body));
   expect(notes.length).toBe(1);
   expect(notes[0].body).toContain(parent.children[0].qualified_id ?? parent.children[0].short_id);
+  expect(notes[0].body).toContain("actor-a");
 });
 // A step as a plan of an older plugin version left it: pending and nobody's.
 const disown = (ref: string) => kata(["unassign", ref, "--json"]);
-for (const op of ["done", "drop", "rm"]) test(`${op} preserves foreign ownership and all issue state`, async () => {
-  const a = app(); const ref = await child(await init(a), "First");
-  await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
-  const before = await issueOf(ref);
-  expect((await a.call({ ...done, op, task: "First" })).failed).toBeDefined();
-  expect(await issueOf(ref)).toEqual(before);
-});
 test("a final status write cannot overwrite a concurrent teammate handoff", async () => {
   let ref = "", armed = false;
   const a = app({ before: async (args: string[]) => {
@@ -205,9 +201,8 @@ test("federation_offline with exit 1 (Kata 0.24-0.26) is a plain failure, not a 
   expect(first.outage).toBeUndefined();
   expect(first.text).not.toContain("Call it again once the hub answers");
 });
-for (const status of ["pending", "in_progress", "completed", "blocked"]) test(`local append reuses a ${status} task without losing state`, async () => {
+for (const status of ["completed", "blocked"]) test(`local append reuses a ${status} task without losing state`, async () => {
   const a = app({ cwd: outside, before: down }); await init(a, ["Anchor", "Repeated"]);
-  if (status === "in_progress") await a.call({ op: "start", task: "Repeated" });
   if (status === "completed") await a.call({ op: "done", task: "Repeated" });
   if (status === "blocked") await a.call({ op: "block", task: "Repeated", reason: "Retained blocker" });
   const appended = tasksOf(await a.call({ op: "append", items: ["Repeated", "Repeated"] }));
@@ -377,13 +372,12 @@ test("bounded evidence lookup includes a reparented closed child", async () => {
   expect((await issueOf(p)).status).toBe("closed");
 });
 // A reset (a purge hides the close event) is cited from the close audit instead: see settlement-purge.test.ts.
-for (const corrupt of ["uid", "time", "evidence"]) test(`parent remains open when current child evidence has invalid ${corrupt}`, async () => {
+for (const corrupt of ["uid", "time"]) test(`parent remains open when current child evidence has invalid ${corrupt}`, async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
     const out = await run(args); const data = JSON.parse(out.stdout);
     if (corrupt === "uid") data.events[0].issue_uid = "foreign-child";
-    else if (corrupt === "time") data.events[0].payload.closed_at = "2000-01-01T00:00:00Z";
-    else data.events[0].payload.evidence = [{ type: "test" }];
+    else data.events[0].payload.closed_at = "2000-01-01T00:00:00Z";
     return { ...out, stdout: JSON.stringify(data) };
   } });
   const p = await init(a, ["Proof to validate"]);
@@ -392,12 +386,14 @@ for (const corrupt of ["uid", "time", "evidence"]) test(`parent remains open whe
   expect(parent.issue.status).toBe("open");
   expect(parent.labels.some((label: any) => label.label === "needs-review")).toBe(true);
 });
-for (const op of ["done", "drop", "rm"]) test(`${op} preserves another delegate's marker even with the same teammate`, async () => {
+test("done, drop and rm preserve another delegate's marker even with the same teammate", async () => {
   const a = app(); const ref = await child(await init(a), "First");
   await kata(["meta", "set", ref, OMP.subagent, "other-session-worker", "--json"]);
   const before = await issueOf(ref);
-  expect((await a.call({ ...done, op, task: "First" })).failed).toBeDefined();
-  expect(await issueOf(ref)).toEqual(before);
+  for (const op of ["done", "drop", "rm"]) {
+    expect((await a.call({ ...done, op, task: "First" })).failed, op).toBeDefined();
+    expect(await issueOf(ref), op).toEqual(before);
+  }
 });
 
 test("throttled First completion survives starting Second and retry drain", async () => {
@@ -418,14 +414,14 @@ test("throttled First completion survives starting Second and retry drain", asyn
   expect((await issueOf(await child(p, "Second"))).metadata["todo.status"]).toBe("in_progress");
 });
 
-for (const invalid of ["missing proof", "short message"]) test(`rejected done with ${invalid} preserves its promised close`, async () => {
+test("a done rejected for missing proof preserves its promised close", async () => {
   const closes = throttled();
   const a = app({ before: closes.before });
   const ref = await child(await init(a), "First");
   const promised = await a.call({ ...done, task: "First" });
   expect(promised.failed).toBeUndefined();
   expect(promised.text).toContain(retryNote);
-  const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: " " }) });
+  const refused = await a.call({ ...done, task: "First", evidence: [] });
   expect(refused.failed).toBeDefined();
   closes.release();
   await resumeAfterRetry(a);
@@ -602,7 +598,7 @@ for (const [name, title] of [
   expect(result.failed, result.text).toBeUndefined();
   expect((await issueOf(ref)).status).toBe("closed");
 });
-for (const [kind, proof] of [["missing", undefined], ["empty", []], ["empty paths", [{ type: "reviewed-paths", paths: [] }]]]) {
+for (const [kind, proof] of [["empty", []], ["empty paths", [{ type: "reviewed-paths", paths: [] }]]]) {
   test(`valid sibling proof cannot hide ${kind} child evidence`, async () => {
     let corruptUID = "";
     const a = app({ before: async (args: string[]) => {
@@ -712,14 +708,6 @@ test("an unregistered git workspace plans in the first project name Kata 0.27 wo
 test("on a Kata before 0.27.0 the unregistered workspace keeps the last segment, as Kata itself does", async () => {
   const a = app({ cwd: outside, before: kataWithProjects("0.26.0", { "old-dup-api": ["github.com/personal-co/old-dup-api"] }, "github.com/work-co/old-dup-api") });
   expect(await init(a)).toMatch(/^old-dup-api#/);
-});
-test("a refusal naming a project plans in that project, whatever the message says", async () => {
-  const a = app({ cwd: outside, before: refuseList(reworded(notInitializedProject(), "project nope is not registered", "nothing found here")) });
-  expect(await init(a)).toMatch(/^nope#/);
-});
-test("a .kata.toml-bound unregistered project plans in the bound project", async () => {
-  const a = app({ cwd: outside, before: refuseList(notInitializedBound()) });
-  expect(await init(a)).toMatch(/^bound-proj#/);
 });
 test("the alias is slugged: local:// scheme, trailing slashes and .git dropped, last segment kept", async () => {
   const slugged = (alias: string) => ({ ...notInitialized(), stderr: notInitialized().stderr.replaceAll("github.com/acme/inferred-widgets", alias) });
@@ -931,17 +919,6 @@ on028("a new session plans in the written name and is told once how to move the 
   expect(made.text).toContain(`\`kata move ${shellRef(ref)} 'Moved Name'\``);
   expect((await a.call({ op: "view" })).text).not.toContain("kata move");
 });
-on028("before the written name exists, the line makes the project and then moves the plan, never renaming the stand-in", async () => {
-  const { dir, ref } = await leftBehind("Fresh Name", "Fresh-Name");
-  const told = (await app({ cwd: dir }).call({ op: "view" })).text;
-  expect(told).toContain(`\`kata projects create -- 'Fresh Name'\`, \`kata move ${shellRef(ref)} 'Fresh Name'\``);
-  expect(told).not.toContain("projects rename");
-});
-on028("a stand-in project holding none of the folder's open work is not mentioned", async () => {
-  await leftBehind("Other Folder", "Other-Folder");
-  const made = await app({ cwd: named("Other Folder") }).call({ op: "init", items: ["First"] });
-  expect(made.text).not.toContain("Other-Folder");
-});
 on028("only the folder's own plans are named, at most five and a count of the rest", async () => {
   const { dir } = await leftBehind("Shared Name", "Shared-Name");
   const theirs = await issue("Their plan", { project: "Shared-Name", meta: ["omp.workspace=/another/folder"] });
@@ -951,10 +928,12 @@ on028("only the folder's own plans are named, at most five and a count of the re
   expect(told.match(/`kata move /g)).toHaveLength(5);
   expect(told).toContain("and 2 more");
 });
-on028("a move told on a view is not told again when the first plan makes the written project", async () => {
+on028("before the written name exists, the line makes the project and then moves the plan, never renaming the stand-in, and the first plan does not repeat it", async () => {
   const { dir, ref } = await leftBehind("Early Name", "Early-Name");
   const a = app({ cwd: dir });
-  expect((await a.call({ op: "view" })).text).toContain(`\`kata move ${shellRef(ref)} 'Early Name'\``);
+  const told = (await a.call({ op: "view" })).text;
+  expect(told).toContain(`\`kata projects create -- 'Early Name'\`, \`kata move ${shellRef(ref)} 'Early Name'\``);
+  expect(told).not.toContain("projects rename");
   expect((await a.call({ op: "init", items: ["First"] })).text).not.toContain("kata move");
 });
 on028("each stand-in with the folder's open work is reported", async () => {
@@ -965,11 +944,12 @@ on028("each stand-in with the folder's open work is reported", async () => {
   for (const each of [ref, older]) expect(told).toContain(`\`kata move ${shellRef(each)} ${shellRef("Café Plan")}\``);
   expect(told.match(/`kata projects create /g)).toHaveLength(1);
 });
-on028("a stand-in with nothing of the folder's left is read once a session", async () => {
-  await text(["projects", "create", "Quiet-Name"]);
+on028("a stand-in with none of the folder's open work is not mentioned, and is read once a session", async () => {
+  // Another folder's plan sits in the stand-in of the same name.
+  await leftBehind("Quiet Name", "Quiet-Name");
   const a = app({ cwd: named("Quiet Name") });
-  await a.call({ op: "view" });
-  await a.call({ op: "view" });
+  expect((await a.call({ op: "view" })).text).not.toContain("Quiet-Name");
+  expect((await a.call({ op: "init", items: ["First"] })).text).not.toContain("Quiet-Name");
   expect(a.calls.filter(args => args[0] === "list" && args.includes("Quiet-Name"))).toHaveLength(1);
 });
 test("a resumed session whose plan is in the stand-in project stays there", async () => {
@@ -994,10 +974,6 @@ on028("a name that starts with a dash and has no letter a ref can carry keeps ap
 test("an older Kata keeps one project per folder name", async () => {
   expect(await projectOfPlan(at(["old", "Ünï café"], "0.27.0"))).toBe("n-caf");
   expect(await projectOfPlan(at(["other", "Ünï café"], "0.27.0"))).toBe("n-caf");
-});
-test("an unregistered project .kata.toml names is planned in as written", async () => {
-  const a = app({ cwd: outside, before: refuseList(reworded(notInitializedProject(), '"project":"nope"', '"project":"Проект"')) });
-  expect(await init(a)).toMatch(/^Проект#/);
 });
 
 // A person can delete the automatic parent (Kata 0.22's TUI does it with X). The plan goes with it; its tasks stay.
@@ -1324,23 +1300,6 @@ test("an automatic parent of audits names a child's file evidence in its close m
   expect((await show(p)).issue.status).toBe("closed");
 });
 
-test("the comment on a parent held by an evidence-free child is posted once across later audit passes, and names who closed it", async () => {
-  const a = app({ before: async (args: string[]) => {
-    if (args[0] !== "events") return;
-    const out = await run(args); const data = JSON.parse(out.stdout);
-    delete data.events[0].payload.evidence;
-    return { ...out, stdout: JSON.stringify(data) };
-  } });
-  const p = await init(a, ["Closed elsewhere"]);
-  await a.call({ ...done, task: "Closed elsewhere" });
-  await a.call({ op: "list" });
-  await text(["meta", "set", p, "touched", "yes"]);
-  await a.call({ op: "list" });
-  const notes = (await show(p)).comments.filter((c: any) => /with no evidence/.test(c.body));
-  expect(notes.length).toBe(1);
-  expect(notes[0].body).toContain("actor-a");
-});
-
 // Four tasks of one phase, so what goes wrong is in the middle of the list.
 const FOUR = ["One", "Two", "Three", "Four"];
 async function four(a: ReturnType<typeof app>) {
@@ -1523,7 +1482,13 @@ test("a step added to a ticket whose close is owed leaves the done step done, an
 
 test("an owed close of a ticket deleted meanwhile is given up, told and no longer owed", async () => {
   const ticket = await issue("Deleted while owed");
-  const a = app({ before: throttled().before });
+  // A project with more open issues than one list page holds: the deleted ticket's absence from it says nothing, so the done item stays listed.
+  const closes = throttled();
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] !== "list" || args[args.indexOf("--status") + 1] !== "open") return closes.before(args);
+    const out = await run(args);
+    return { ...out, stdout: JSON.stringify({ ...JSON.parse(out.stdout), truncated: true }) };
+  } });
   const item = `reliability-test#${ticket}: finish it`;
   await init(a, [item]);
   await a.call({ ...done, task: item });

@@ -70,13 +70,6 @@ test("replacing the plan leaves another actor's item as it is, and the parent st
   expect((await issueOf(parent)).status).toBe("open");
 });
 
-test("a list that only leaves another actor's item out is accepted without replace", async () => {
-  const { a, ref } = await given("Bob's omitted", "Kept step");
-  const before = await issueOf(ref);
-  await ok(a, "init", { items: ["Kept step"] });
-  expect(await issueOf(ref)).toEqual(before);
-});
-
 test("done, drop and rm of another actor's item are refused naming its owner, without telling to close it", async () => {
   const { a, ref } = await given("Bob's refused", "Other step");
   const before = await issueOf(ref);

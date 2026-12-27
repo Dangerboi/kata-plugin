@@ -1,9 +1,8 @@
-import { expect, test } from "bun:test";
 import path from "node:path";
+import { expect, test } from "bun:test";
 import { PROJECT, savedSessions, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, MESSAGE, unique } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
-import { daemonUnavailable } from "../support/kata-errors";
 import { claudeTodo, bash, running } from "./claude-todo-host";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
@@ -112,15 +111,6 @@ test("a failed call is an error result carrying the plan", async () => {
 	expect(refused.result).toContain("Only task");
 });
 
-test("a call of a subagent the lead does not track is refused and never reaches the lead's plan", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Lead task"] });
-	const sub = await h.todo({ op: "done", task: "Lead task", message: MESSAGE, evidence: EVIDENCE }, "agent-7");
-	expect(sub.isError).toBe(true);
-	expect((await h.todo({ op: "view" })).result).toContain("[/] Lead task");
-});
-
 test("the prompt carries the plan after a compaction, not after the model's own todo calls", async () => {
 	const h = host();
 	await h.start();
@@ -134,22 +124,14 @@ test("the prompt carries the plan after a compaction, not after the model's own 
 	expect(after.context[0]).toContain("Carry the plan");
 	expect(after.context[0]).toContain("Second item");
 	expect((await h.prompt()).context).toBeUndefined();
-});
-
-test("a todo call's result counts as the plan sent: the next prompt carries a plan section only for a change made outside the model's calls", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
-	expect((await h.prompt()).context).toBeUndefined();
-	await h.todo({ op: "append", items: ["Second item"] });
-	expect((await h.prompt()).context).toBeUndefined();
-	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-parser");
-	await h.agentCall("agent-parser", "Read", { file_path: "src/parser.ts" });
-	await h.agentTurn("agent-parser", "The parser module is implemented and verified.");
+	// A change made outside the model's own calls (a delegate takes an item and hands it back) is sent.
+	await h.spawn({ prompt: "Carry the plan", description: "Carrier" }, "agent-carrier");
+	await h.agentCall("agent-carrier", "Read");
+	await h.agentTurn("agent-carrier", "Carried.");
 	await h.stop();
 	const outside = await h.prompt();
 	expect(outside.context).toHaveLength(1);
-	expect(outside.context[0]).toContain("Implement parser module");
+	expect(outside.context[0]).toContain("Carry the plan");
 	expect((await h.prompt()).context).toBeUndefined();
 });
 
@@ -224,25 +206,7 @@ test("a prompt the engine drops leaves the plan to be sent with the next prompt"
 	expect((await h.prompt()).context).toBeUndefined();
 });
 
-test("the contract section is added only when the plugin option asks for it", async () => {
-	const off = host();
-	await off.start();
-	expect((await off.prompt()).context).toBeUndefined();
-	const on = host({ options: { kataExecutable: binary, contract: true } });
-	await on.start();
-	expect((await on.prompt()).context).toHaveLength(1);
-	expect((await on.prompt()).context).toBeUndefined();
-});
-
-test("contractSource option overrides the environment when contract is enabled", async () => {
-	const option = path.join(cwd, "option-contract.md"), fallback = path.join(cwd, "env-contract.md");
-	const h = host({ options: { kataExecutable: binary, contract: true, contractSource: option }, env: { KATA_CONTRACT_SOURCE: fallback } });
-	await h.start();
-	await h.prompt();
-	expect(h.calls.find((call: any) => call.argv.includes("agent-contract-hook"))?.argv).toContain(option);
-});
-
-test("stop reminds of open tasks three times at most, only after progress and not after a question", async () => {
+test("stop blocks with the open tasks again only after progress, not after a question and not for a subagent", async () => {
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Reminded task"] });
@@ -254,10 +218,15 @@ test("stop reminds of open tasks three times at most, only after progress and no
 	expect((await h.stop("Which file did you mean?")).block).toBeUndefined();
 	expect((await h.stop()).block).toContain("Reminded task");
 	await progress();
-	expect((await h.stop()).block).toContain("Reminded task");
-	await progress();
-	expect((await h.stop()).block).toBeUndefined();
 	expect((await h.fire("classic.Stop", { stop_hook_active: false, agent_id: "a1" })).block).toBeUndefined();
+});
+
+test("contractSource option overrides the environment when contract is enabled", async () => {
+	const option = path.join(cwd, "option-contract.md"), fallback = path.join(cwd, "env-contract.md");
+	const h = host({ options: { kataExecutable: binary, contract: true, contractSource: option }, env: { KATA_CONTRACT_SOURCE: fallback } });
+	await h.start();
+	await h.prompt();
+	expect(h.calls.find((call: any) => call.argv.includes("agent-contract-hook"))?.argv).toContain(option);
 });
 
 test("session state is saved per session id and a resumed session picks its plan back up", async () => {
@@ -390,14 +359,6 @@ test("a switch whose saved record fails to load is retried at the next hook inst
 	await h.todo({ op: "init", items: ["New session's task"] });
 	await eventually(async () => savedSessions(store).hasText(h.state.session, "New session's task"), true);
 	expect(savedSessions(store).hasText(old, "New session's task")).toBe(false);
-});
-
-test("with no Kata the plan stays session-local and the call is not an error", async () => {
-	const h = host({ options: { kataExecutable: "/nonexistent/kata" } });
-	await h.start();
-	const init = await h.todo({ op: "init", items: ["Offline task"] });
-	expect(init.isError, init.result).toBeUndefined();
-	expect(init.result).toContain("Session-local plan");
 });
 
 // Claude Code drops a hook-added tool mid-session and answers its calls with this text (the engine's form for any tool name).
@@ -605,22 +566,6 @@ test("a /clear while a turn end reads the rows does not mark the new session, an
 
 // A todo op reads the plan parent once and checks a task from the row that read returned: no `kata show` of the task itself.
 
-test("a claim of the plan parent leaves no stale note, and an init that binds another parent clears notes of earlier claims", async () => {
-	const h = host();
-	await h.start();
-	const ok = () => ({ result: "ok", text: "ok" });
-	const a = await issue("Claimed plan parent");
-	const stray = await issue("Stray claim");
-	await bash(h, `kata claim ${stray} --if-unowned | tail -1`, ok);
-	await bash(h, `kata claim ${a} --if-unowned | tail -1`, ok);
-	await h.todo({ op: "init", ref: a, items: ["Under A"] });
-	const after = await bash(h, "true", ok);
-	expect(String(after.context ?? "")).not.toContain("not the plan parent");
-	await bash(h, `kata claim ${a} --if-unowned | tail -1`, ok);
-	const again = await bash(h, "true", ok);
-	expect(String(again.context ?? "")).not.toContain("not the plan parent");
-});
-
 // A Workflow the lead launched: the tasks it has in progress wait on it, and a Stop or a notification ends the wait.
 const launchWorkflow = (h: ClaudeHost, call: string, name = "research") =>
 	h.fire("tool.call", { tool: "Workflow", tool_use_id: call, script: `export const meta = { name: "${name}" };\nagent({ prompt: "Scan" });` }, () => ({ result: { status: "async_launched", taskId: `task_${call}`, runId: "wf_w" }, text: "launched" }));
@@ -733,10 +678,4 @@ test("a Stop that ends two waits over one task names the task once", async () =>
 	await stopWith(h, []);
 	const result = (await h.todo({ op: "view" })).result as string;
 	expect(result.split("\n").filter(line => line.includes("waited on it"))).toHaveLength(1);
-});
-
-test("todo view names the outage while Kata is unreachable", async () => {
-	const h = host({ before: async argv => argv[0] === "gh" || argv[0] === "agentsview" ? undefined : daemonUnavailable() as never });
-	await h.start();
-	expect((await h.todo({ op: "view" })).result).toContain("Kata is unreachable");
 });

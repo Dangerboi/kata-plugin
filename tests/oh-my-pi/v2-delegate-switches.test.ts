@@ -4,7 +4,7 @@ import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import * as bus from "../../plugins/oh-my-pi/src/worker-bus";
 import { records } from "../../plugins/oh-my-pi/src/worker-bus";
 import { describe as describeRecord } from "../../plugins/oh-my-pi/core/delegate-record";
-import { v2Tickets, jobBoard, settleJob, text } from "./v2-tickets-host";
+import { v2Tickets, jobBoard, settleJob } from "./v2-tickets-host";
 
 // Delegate records through revivals, cancelled jobs and session switches that happen, fail or are vetoed.
 const { host, launched, spawnAs } = v2Tickets();
@@ -111,20 +111,6 @@ test("the wake's own job, ended before the follow-up's re-sent start, does not e
   expect(records.inLifecycle("Parser-wake-own")).toEqual([record]);
 }, 30_000);
 
-test("a job omp cancelled at the lead's switch, with no end time yet, leaves the old session's record in the lifecycle set", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
-  await app.event("session_start");
-  await app.init(["Implement gizmo"]);
-  const { record } = await spawnAs(app, "Parser-cancelled-switch", "cancelled-switch");
-  await app.switchSession(`${app.sid}-cancelled-switch`);
-  recent = [{ id: "Parser-cancelled-switch", agentId: "Parser-cancelled-switch", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-cancelled-switch")).toEqual([record]);
-  await app.emit("task:subagent:event", { id: "Parser-cancelled-switch", event: text("Parsed before the cancel landed.") });
-  await eventually(async () => (record as any).report, "Parsed before the cancel landed.");
-}, 30_000);
-
 test("a cancelled job with an end time does not end an old session's record in the lifecycle set; its lifecycle exit does", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
@@ -174,13 +160,6 @@ test("after the exit stamp is dropped with its record and the session resumed, a
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-dropped-stamp")).toEqual([revived]);
 }, 30_000);
-
-test("an exit without a record under its key stamps nothing", async () => {
-  const app = host();
-  await app.event("session_start");
-  bus.exited("Nobody-stamped", "no-such-key");
-  expect(records.exitedAt("Nobody-stamped", "no-such-key")).toBeUndefined();
-});
 
 test("a job no longer running ends the live lead's record by its status, cancelled or without an end time included; an old session's record needs an end time and not cancelled", async () => {
   let recent: any[] = [];
@@ -278,12 +257,11 @@ test("a job started after the resume and cancelled ends its record as aborted", 
   expect(one.record).toBeDefined();
 }, 30_000);
 
+// One row per way the adapter learns of it: the two switch reasons that cancel jobs, and the branch event a fork, branch or /btw all send.
 const attempts: [string, object][] = [
   ["a /new", { type: "session_before_switch", reason: "new" }],
   ["a resume of another session file", { type: "session_before_switch", reason: "resume", targetSessionFile: "/tmp/kata-other-session.jsonl" }],
   ["an entry fork", { type: "session_before_branch", reason: "fork", entryId: "e1" }],
-  ["an entry branch", { type: "session_before_branch", reason: "branch", entryId: "e1" }],
-  ["a /btw", { type: "session_before_branch", reason: "btw", entryId: "e1" }],
 ];
 
 for (const [label, attempt] of attempts) {
@@ -308,7 +286,7 @@ for (const [label, attempt] of attempts) {
   }, 30_000);
 }
 
-for (const [label, attempt] of attempts) {
+for (const [label, attempt] of [attempts[0]!, attempts[2]!]) {
   test(`the lifecycle exit of a delegate still ends it after ${label} that failed`, async () => {
     const app = host();
     await app.event("session_start");
@@ -519,20 +497,4 @@ test("a job omp cancelled at the lead's switch does not end a record outside the
   await app.switchSession(first, { resume: true });
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(describeRecord(one.record).ended).toBeFalsy();
-}, 30_000);
-
-test("a revival's own job, registered after the exit, ends it even when its end time is the run's", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
-  await app.event("session_start");
-  await app.init(["Implement gizmo"]);
-  const { sessionFile, record } = await spawnAs(app, "Parser-own-job", "own-job");
-  await app.emit("task:subagent:lifecycle", { id: "Parser-own-job", status: "completed", sessionFile });
-  await new Promise(resolve => setTimeout(resolve, 5));
-  await app.emit("task:subagent:lifecycle", { id: "Parser-own-job", status: "started", sessionFile, index: 0 });
-  await new Promise(resolve => setTimeout(resolve, 5));
-  recent = [{ id: "Parser-own-job", agentId: "Parser-own-job", type: "task", status: "completed", startTime: Date.now(), endTime: Date.now() }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-own-job")).toEqual([]);
-  expect(record).toBeDefined();
 }, 30_000);

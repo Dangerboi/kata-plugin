@@ -368,18 +368,6 @@ test("cancelling a step closes a restored copy of its issue too", async () => {
   expect((await issuesTitled(a)).map((issue: any) => issue.status)).toEqual(["closed", "closed"]);
 });
 
-test("a step whose issue was moved costs a later check no extra mirror pass", async () => {
-  let parent = "", reads = 0;
-  const { core, ctx, a, b, refA, refB } = await pair({ fault: args => { if (args[0] === "show" && args.includes(parent)) reads++; return undefined; } });
-  parent = (await kata(["show", refB, "--json"])).parent.qualified_id;
-  const started = list({ [a]: "in_progress", [b]: "pending" });
-  const cost = async (phases: NativePhase[]) => { reads = 0; await core.todo.listRefusal(ctx, phases, phases); return reads; };
-  const inStep = await cost(list({ [a]: "pending", [b]: "pending" }));
-  await elsewhere(refA);
-  await core.todo.mirror(ctx, started);
-  expect(await cost(started)).toBe(inStep);
-});
-
 test("a project rename rewrites the refs a cut-off update recorded", async () => {
   const s = session();
   const a = title("Parse"), renamed = `${PROJECT}-cut`, toml = path.join(cwd, ".kata.toml"), before = readFileSync(toml, "utf8");

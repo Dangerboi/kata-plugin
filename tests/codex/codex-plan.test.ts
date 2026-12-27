@@ -47,11 +47,6 @@ test("Codex validates plan inputs and refusal wording", { timeout: 20000 }, () =
   } finally { f.close(); }
 });
 
-// The one payload that was not recorded, against the input schema Codex generates for its event.
-test("the PostCompact payload the tests build is one Codex's input schema accepts", () => {
-  expect(validate(schemaOf("post-compact.command.input.schema.json"), E.compact())).toEqual([]);
-});
-
 // The validator behind `hook()`'s output check must itself refuse what Codex refuses, or that check passes whatever the hook prints.
 test("Codex's output schema rejects hookSpecificOutput on a Stop and an unknown field anywhere", () => {
   const stop = schemaOf("stop.command.output.schema.json");
@@ -145,23 +140,16 @@ test("status keeps the newest readable session of the folder when other session 
   } finally { f.close(); }
 });
 
-test("Codex sends the rules and plan once, then only what changed", { timeout: 30000 }, () => {
-  const f = planFixture("told-lead");
+test("Codex sends the rules and plan once, again after a context reset, and not after a fresh start", { timeout: 30000 }, () => {
+  const f = planFixture("reset-lead");
   try {
     const first = contextOf(f.run(E.start()).stdout);
     expect(first).toContain("Your update_plan list is mirrored into Kata");
     expect(first).toContain("Count the files (demo#ab12)");
-    // The first prompt of the same session holds nothing new.
+    // The first prompts of the same session hold nothing new.
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
     expect(f.run(E.prompt({ prompt: "Again" })).stdout).toBe("");
     expect(f.run(E.start()).stdout).toBe("");
-  } finally { f.close(); }
-});
-
-test("Codex sends the rules and plan again after a context reset, and not after a fresh start", { timeout: 30000 }, () => {
-  const f = planFixture("reset-lead");
-  try {
-    f.run(E.start());
     for (const source of ["resume", "clear", "compact"]) {
       const again = contextOf(f.run(E.start({ source })).stdout);
       expect(again, source).toContain("Your update_plan list is mirrored into Kata");

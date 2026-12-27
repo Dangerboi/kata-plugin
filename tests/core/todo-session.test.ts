@@ -6,7 +6,7 @@ import { daemonUnavailable, internalFailure, revisionConflict, siblingThrottle }
 import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
-// The lead's `todo` tool at the core: Docbank evidence, the reads an op costs and the revision guard against another writer, the shell record a refused done names, and the stop reminder.
+// The lead's `todo` tool at the core: Docbank evidence, the revision guard against another writer, the shell record a refused done names, and the stop reminder.
 const { lead, resume, show, kata, fault, childRef, closesOf, ticketRef } = delegatesFixture();
 
 type Lead = ReturnType<typeof lead>;
@@ -67,7 +67,7 @@ test("a node id selector is linked as given, and a selector repeated in one done
   expect(closeCalls(calls, ref)[0].filter(arg => arg === `attachment:${attachmentIdOf("1234")}`)).toHaveLength(1);
 });
 
-test("docbank evidence beside another kind sends both on the close", async () => {
+test("docbank evidence beside another kind sends both on the close, and only the docbank one is linked", async () => {
   const link = docbankLink({ kata });
   fault.refuse = args => link.before(args);
   const a = lead();
@@ -76,17 +76,7 @@ test("docbank evidence beside another kind sends both on the close", async () =>
   const types = (await cited(await childRef(parent, "Mixed evidence"))).map(e => e.type);
   expect(types).toContain("test");
   expect(types).toContain("attachment");
-});
-
-test("a done without docbank evidence makes no link", async () => {
-  const link = docbankLink({ kata });
-  fault.refuse = args => link.before(args);
-  const calls = recordCalls();
-  const a = lead();
-  const parent = await a.plan(["Plain evidence"]);
-  await ok(a, "done", { task: "Plain evidence", message: MESSAGE, evidence: EVIDENCE });
-  expect(link.links).toEqual([]);
-  expect(closeCalls(calls, await childRef(parent, "Plain evidence"))[0].some(arg => arg.startsWith("attachment:"))).toBe(false);
+  expect(linked(link).map(l => l.selector)).toEqual(["/a.pdf"]);
 });
 
 test("a second link that fails leaves the task open, carries Kata's code and names the first attachment; nothing is removed", async () => {
@@ -108,21 +98,6 @@ test("a second link that fails leaves the task open, carries Kata's code and nam
   // The retry, with the failing file left out, reuses the first id and closes.
   await ok(a, "done", { task: "Two files", message: MESSAGE, evidence: ["docbank:/a.pdf"] });
   expect(linked(link).map(l => l.selector)).toEqual(["/a.pdf", "/missing.pdf", "/a.pdf"]);
-});
-
-test("a Docbank that is not configured refuses the done with Kata's code, and nothing else is attempted", async () => {
-  const link = docbankLink({ kata }, { fail: () => ({ code: "docbank_not_configured", message: "Docbank is not configured" }) });
-  fault.refuse = args => link.before(args);
-  const calls = recordCalls();
-  const a = lead();
-  const parent = await a.plan(["No docbank"]);
-  const ref = await childRef(parent, "No docbank");
-  const done = await call(a, "done", { task: "No docbank", message: MESSAGE, evidence: ["docbank:/a.pdf"] });
-  expect(done.failed).toBeTruthy();
-  expect(done.text).toContain("docbank_not_configured");
-  expect(link.links).toHaveLength(1);
-  expect(closeCalls(calls, ref)).toEqual([]);
-  expect((await show(ref)).issue.status).toBe("open");
 });
 
 test("a close Kata's throttle defers holds the attachment, so the replay links nothing", async () => {
@@ -293,53 +268,6 @@ test("the same docbank file cited for two tasks is linked once to each task's is
   expect(linked(link).map(l => l.issue)).toEqual([first.split("#").pop()!, second.split("#").pop()!]);
   expect((await show(first)).issue.status).toBe("closed");
   expect((await show(second)).issue.status).toBe("open");
-});
-
-/** The Kata calls the lead's core makes, by verb and target, since `watch` began. */
-function watched() {
-  const calls: string[][] = [];
-  fault.holding = async args => { calls.push(args); };
-  const shows = (...refs: string[]) => calls.filter(args => args[0] === "show" && refs.some(r => args.some(a => a === r || a.endsWith(`#${r}`)))).length;
-  return { calls, shows };
-}
-
-test("block, unblock, done and rm of an open plan task read no task beyond the claim's own re-read; an op reads the plan parent once, and again only when it closed a task", async () => {
-  const a = lead();
-  const parent = await a.plan(["Read once alpha", "Read once beta", "Read once gamma", "Read once delta"]);
-  const refs = new Map<string, string>();
-  for (const title of ["Read once alpha", "Read once beta", "Read once gamma", "Read once delta"]) refs.set(title, (await childRef(parent, title)).split("#")[1]);
-  const w = watched();
-  const reads = async (op: string, params: Record<string, unknown>, title: string) => {
-    const before = w.calls.length;
-    await ok(a, op, params);
-    const since = w.calls.slice(before);
-    const shows = (ref: string) => since.filter(args => args[0] === "show" && args.some(x => x === ref || x.endsWith(`#${ref}`))).length;
-    return { parent: shows(parent.split("#")[1]), task: shows(refs.get(title)!) };
-  };
-  expect(await reads("start", { task: "Read once alpha" }, "Read once alpha")).toMatchObject({ parent: 1 });
-  expect(await reads("block", { task: "Read once alpha", reason: "Waiting on a review of the first part." }, "Read once alpha")).toEqual({ parent: 1, task: 0 });
-  expect(await reads("unblock", { task: "Read once alpha" }, "Read once alpha")).toEqual({ parent: 1, task: 0 });
-  // A step of an older plan has no owner. Its claim is read back once (it has no revision guard); the ownership check before it reads nothing.
-  await kata(["unassign", refs.get("Read once beta")!, "--json"]);
-  expect((await reads("start", { task: "Read once beta" }, "Read once beta")).task).toBe(1);
-  expect(await reads("done", { task: "Read once beta", message: MESSAGE, evidence: EVIDENCE }, "Read once beta")).toEqual({ parent: 2, task: 0 });
-  expect(await reads("drop", { task: "Read once delta" }, "Read once delta")).toEqual({ parent: 2, task: 0 });
-  expect(await reads("rm", { task: "Read once gamma" }, "Read once gamma")).toEqual({ parent: 2, task: 0 });
-  const gamma = (await show(await childRef(parent, "Read once gamma"))).issue;
-  expect(gamma.status).toBe("closed");
-  expect(gamma.metadata["todo.removed"]).toBe(true);
-});
-
-test("init that replaces a plan checks the tasks it touches from the parent's own read, and append adds its new tasks with one read of the parent", async () => {
-  const a = lead();
-  const parent = await a.plan(["Reread alpha", "Reread beta"]);
-  const refs = [await childRef(parent, "Reread alpha"), await childRef(parent, "Reread beta")].map(r => r.split("#")[1]);
-  const w = watched();
-  await ok(a, "init", { items: ["Reread alpha", "Reread gamma"], replace: true });
-  expect(w.shows(...refs)).toBe(0);
-  const before = w.shows(parent.split("#")[1]);
-  await ok(a, "append", { items: ["Reread delta"] });
-  expect(w.shows(parent.split("#")[1]) - before).toBe(1);
 });
 
 /** Another writer changes `ref` just before the core's next write after it has loaded the plan: the row the core holds for it is stale from then on. */

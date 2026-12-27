@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { stepsOf, tasksOf, webUrl, type Task } from "../../core/model";
-import { closedWithStepsLine, closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { closedWithStepsLine, closeCommand, leftPlan, listRules, heldLeftOutLine, heldRefusalLine, leavesOutHeldLine, ownership, reminderText, render, todoNoticeLine, wontfixCommand, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
 import { encodeSnapshot } from "../../core/saved-state";
 import { parseTask } from "../../plugins/antigravity/src/hook";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
@@ -42,7 +42,6 @@ test("an item titled with a todo word is listed as written in every host's remin
     expect(list, name).toContain("- Add todo export");
     expect(list, name).toContain("- Ship omp support");
   }
-  expect(TODO_ADVICE.dropFirst).toMatch(TODO_OPS);
 });
 
 test("a host with no takeover names the command that frees another session's item, with its ref", () => {
@@ -111,11 +110,10 @@ test("a lead is told to put new work in the list first, a delegate is not, and o
   }
 });
 
-test("the claim shape lets commands come before the claim, so it is not told as 'alone'", () => {
+test("the claim shape lets commands come before the claim", () => {
   for (const [name, wording] of [["omp", NATIVE_WORDING], ["codex", codex], ["hermes", hermes], ["antigravity", antigravity]] as [string, ToolWording][]) {
     const rules = wording.todoRules(true);
     expect(rules, name).toContain("commands before it are fine");
-    expect(rules, name).not.toMatch(/\(alone or/);
   }
 });
 

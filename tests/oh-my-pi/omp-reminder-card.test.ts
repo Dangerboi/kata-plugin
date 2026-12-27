@@ -8,13 +8,13 @@ const reminderAs = (id: string, ...todos: [string, string][]) => ({ type: "event
 let blocks = 0;
 const reminder = (...todos: [string, string][]) => reminderAs(`reminder-${++blocks}`, ...todos);
 
-test("the reminder card names the plan parent and each open item's Kata ref", async () => {
+test("the reminder card names the plan parent and each open item's Kata ref, and shows an item with no ref as written", async () => {
   const app = host(); await app.event("session_start");
   try {
     const parent = await app.init(["Patch parser", "Write docs", "Ship it"]);
     const patch = await childRef(parent, "Patch parser"), docs = await childRef(parent, "Write docs");
-    expect(app.present(reminder(["Patch parser", "in_progress"], ["Write docs", "pending"], ["Ship it", "completed"]))).toEqual({
-      compact: { label: `Kata plan ${parent}`, rows: [`${patch} Patch parser (in progress)`, `${docs} Write docs (pending)`] },
+    expect(app.present(reminder(["Patch parser", "in_progress"], ["Write docs", "pending"], ["Ship it", "completed"], ["Unplanned step", "in_progress"], ["v2test#zz99: Fix X", "pending"]))).toEqual({
+      compact: { label: `Kata plan ${parent}`, rows: [`${patch} Patch parser (in progress)`, `${docs} Write docs (pending)`, "Unplanned step (in progress)", "v2test#zz99: Fix X (pending)"] },
     });
   } finally { await app.event("session_shutdown"); }
 });
@@ -25,17 +25,6 @@ test("a ticket item shows its ticket's ref, and a plan with no parent is labelle
   try {
     await app.init([`${ticket}: Fix the bug`]);
     expect(app.present(reminder([`${ticket}: Fix the bug`, "pending"]))).toEqual({ compact: { label: "Kata", rows: [`${ticket} Fix the bug (pending)`] } });
-  } finally { await app.event("session_shutdown"); }
-});
-
-test("an open item with no Kata ref is drawn without one beside an item that has one", async () => {
-  const app = host(); await app.event("session_start");
-  try {
-    const parent = await app.init(["Patch parser"]);
-    const patch = await childRef(parent, "Patch parser");
-    expect(app.present(reminder(["Patch parser", "pending"], ["Unplanned step", "in_progress"]))).toEqual({
-      compact: { label: `Kata plan ${parent}`, rows: [`${patch} Patch parser (pending)`, "Unplanned step (in progress)"] },
-    });
   } finally { await app.event("session_shutdown"); }
 });
 
@@ -51,17 +40,6 @@ test("omp draws its own card when no open item maps to a Kata ref, for other blo
     await app.backend("native");
     expect(app.present(reminder(["Patch parser", "pending"]))).toBeUndefined();
   } finally { await app.backend("kata"); await app.event("session_shutdown"); }
-});
-
-test("a ticket item with no Kata ref is shown as written", async () => {
-  const app = host(); await app.event("session_start");
-  try {
-    const parent = await app.init(["Patch parser"]);
-    const patch = await childRef(parent, "Patch parser");
-    expect(app.present(reminder(["Patch parser", "pending"], ["v2test#zz99: Fix X", "pending"]))).toEqual({
-      compact: { label: `Kata plan ${parent}`, rows: [`${patch} Patch parser (pending)`, "v2test#zz99: Fix X (pending)"] },
-    });
-  } finally { await app.event("session_shutdown"); }
 });
 
 test("a block id keeps the answer it was first given, until the session changes", async () => {

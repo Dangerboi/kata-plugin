@@ -60,10 +60,12 @@ test("with the session inbox off the lead's teammate is the host name from the f
   expect(s.teammateFlags()).toContain("omp");
 });
 
-test("an explicit KATA_TEAMMATE wins and the plugin adds no flag of its own: Kata reads the variable", async () => {
+test("an explicit KATA_TEAMMATE wins, is left as set and is not implicit, and the plugin adds no flag of its own: Kata reads the variable", async () => {
   const s = session("omp", { KATA_TEAMMATE: "chosen" });
   await s.start();
   expect(s.core.session.teammate()).toBe("chosen");
+  expect(s.env.KATA_TEAMMATE).toBe("chosen");
+  expect(s.core.session.teammateImplicit()).toBe(false);
   expect(s.teammateFlags().every(flag => flag === undefined)).toBe(true);
 });
 
@@ -102,13 +104,6 @@ test("the teammate is kept by the plugin and not written into the process enviro
   await s.core.session.tree(s.ctx);
   expect(s.core.session.teammate()).toBe(NAME);
   expect(s.core.session.teammateImplicit()).toBe(true);
-});
-
-test("an explicit KATA_TEAMMATE is left as set and is not implicit", async () => {
-  const s = session("omp", { KATA_TEAMMATE: "chosen" });
-  await s.start();
-  expect(s.env.KATA_TEAMMATE).toBe("chosen");
-  expect(s.core.session.teammateImplicit()).toBe(false);
 });
 
 // Sessions on real Kata, which names the actor from the environment (KATA_AUTHOR).
@@ -191,7 +186,7 @@ test("a plan parent is claimed and checked without a teammate: a second session 
 });
 
 test("the plugin's own writes of the new session carry the teammate from its first call after a resume with delegates", async () => {
-  const a = lead(); await started(a); const parent = await a.plan(["Build the tau widget"]);
+  const a = lead(); await started(a); await a.plan(["Build the tau widget"]);
   await a.delegates.apply(a.started("tau", "Build the tau widget"));
   unsetTeammate();
   const seen: string[][] = [];
@@ -200,7 +195,6 @@ test("the plugin's own writes of the new session carry the teammate from its fir
   const calls = seen.filter(args => !["version", "whoami"].includes(args[0]!));
   expect(calls.length).toBeGreaterThan(0);
   for (const args of calls) expect(args).toContain("--teammate");
-  expect(parent).toBeString();
 });
 
 test("an item another session still holds stays refused under its default teammate; once that session ended, the next takes it and restamps its teammate", async () => {

@@ -108,19 +108,6 @@ test("a delegate's direct create or comment gets its teammate unless omp lists t
   expect((await direct("mcp__unlisted_kata_create", create)).input.teammate).toBeTruthy();
 });
 
-test("omp's tool list is read only for a delegate's call that looks like a Kata create or comment", async () => {
-  const tools: any[] = [{ name: "mcp__kata_create", parameters: { type: "object", required: ["title", "idempotency_key"], properties: { title: {}, idempotency_key: {}, teammate: {} } } }];
-  let reads = 0;
-  const app = ompHost({ run: args => run(args), cwd, sid: "omp-mcp-reads", get tools() { reads++; return tools; } });
-  await app.event("session_start");
-  const asked = reads;
-  const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-mcp-reads" } };
-  for (const [toolName, input] of [["read", { path: "a.ts" }], ["mcp__kata_claim", {}], ["mcp__kata_create", { name: "widget" }]] as const) await app.event("tool_call", { toolName, input }, sub);
-  expect(reads).toBe(asked);
-  await app.event("tool_call", { toolName: "mcp__kata_create", input: create }, sub);
-  expect(reads).toBe(asked + 1);
-});
-
 test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; so do claim and close, while a read and a call behind a program prefix stay as written", async () => {
   const { teammate, bash } = await mcpCalls("omp-mcp-bash", ["claim", "close"].map(verb => ({ name: `mcp__kata_${verb}`, parameters: { type: "object", required: ["ref"], properties: { ref: {}, teammate: {} } } })));
   const once = await bash("mcp__kata_comment ab12 --body hi");

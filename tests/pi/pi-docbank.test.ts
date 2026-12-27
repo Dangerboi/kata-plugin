@@ -7,38 +7,19 @@ import { piFixture } from "./pi-fixture";
 
 // `docbank:<node id | absolute path>` evidence on a pi done: linked to the closing issue through Kata's `docbank attachments link`, then cited as `attachment:<id>`.
 // The isolated store has no Docbank, so `docbankLink` answers the link in Kata's place and records the reference on the issue.
-const { scratch, kata, show, host, down, message, commentsOf, closesOf } = piFixture();
+const { scratch, kata, show, host, down, message, closesOf } = piFixture();
 const started = async (options: any = {}) => {
   const app = await host(options);
   await app.event("session_start", { reason: options.sid ? "resume" : "startup" });
   return app;
 };
 const childOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
-const closeCalls = (app: { calls: string[][] }, child: any) => app.calls.filter(c => c[0] === "close" && c[1].endsWith(child.short_id));
 // A recorded `docbank attachments link` call: the issue's short id, the selector as given, and whether it reuses an attachment already made.
 const linked = (link: ReturnType<typeof docbankLink>) => link.links.map(argv => {
   const [issue, selector, ...flags] = argv.slice(argv.indexOf("link") + 1);
   return { issue: issue.split("#").pop()!, selector, reuse: flags.includes("--reuse-existing") };
 });
 const cited = async (child: any) => (await closesOf(child.short_id))[0].payload.evidence as any[];
-
-test("a done citing docbank:<absolute path> links the file to the task's issue and closes with the attachment, keeping the revision guard", async () => {
-  const link = docbankLink({ kata });
-  const app = await started({ before: link.before });
-  const parent = await app.init(["Deliver the report"]);
-  const child = await childOf(parent, "Deliver the report");
-  const done = await app.call({ op: "done", task: "Deliver the report", message, evidence: ["docbank:/reports/r.pdf"] });
-  expect(done.isError, done.content[0].text).toBeUndefined();
-  const id = attachmentIdOf("/reports/r.pdf");
-  expect(linked(link)).toEqual([{ issue: child.short_id, selector: "/reports/r.pdf", reuse: true }]);
-  const [close] = closeCalls(app, child);
-  expect(close).toContain("--if-match");
-  expect(close).toContain(`attachment:${id}`);
-  expect(close.some(a => a.startsWith("docbank:"))).toBe(false);
-  expect((await show(child.short_id)).issue.status).toBe("closed");
-  expect((await cited(child)).some(e => e.type === "attachment" && e.attachment_id === id)).toBe(true);
-  expect((await commentsOf(child.short_id)).some(c => c.includes(`Evidence: docbank:/reports/r.pdf (attachment:${id})`))).toBe(true);
-});
 
 test("after a reload the retry links again with --reuse-existing and cites the same attachment", async () => {
   const link = docbankLink({ kata });

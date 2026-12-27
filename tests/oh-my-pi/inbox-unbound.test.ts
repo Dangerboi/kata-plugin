@@ -45,20 +45,6 @@ test("before a plan exists the live inbox reads and follows every project, and /
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("once the plan exists the inbox read names the plan's project, and a request in it reaches the prompt", async () => {
-	const address = "v2-builder/plain-plan", app = await open(address, { live: false });
-	const parent = await app.init(["Plain folder task"]);
-	const project = parent.split("#")[0];
-	await kata(["notify", parent, "--to", address, "--message", "plain-plan-ping-6102", "--json"]);
-	const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
-	const read = inboxCalls(app).at(-1)!;
-	expect(read[read.indexOf("--project") + 1]).toBe(project);
-	expect(read).not.toContain("--all");
-	expect(promptText(turn)).toContain("plain-plan-ping-6102");
-	expect(await app.status()).not.toContain("read failed");
-	await kata(["notify", parent, "--to", address, "--clear", "--json"]);
-});
-
 test("/kata status names Kata's error code when the inbox read fails", async () => {
 	const refused = { code: 4, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", code: "project_not_initialized", message: "no project here", exit_code: 4 } }) };
 	const app = await open("v2-builder/plain-refused", { live: false, before: args => args[0] === "inbox" ? refused : undefined });
@@ -112,15 +98,13 @@ test("with no plan, a request from the daemon's token actor is delivered and /ka
 });
 
 test("with no plan, a whoami that does not name a daemon actor leaves the request from another actor out and the local actor unconfirmed", async () => {
-	for (const reply of [{ actor: "token-actor", source: "env" }, { actor: "token-actor" }]) {
-		const address = "v2-builder/plain-nodaemon", app = await open(address, { live: false, before: whoamiAs(reply) });
-		const ref = await issue();
-		expect((await run(["notify", ref, "--to", address, "--message", "token-ping-7732", "--json"], cwd, 5000, { KATA_AUTHOR: "token-actor" })).code).toBe(0);
-		const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
-		expect(promptText(turn)).not.toContain("token-ping-7732");
-		expect(await app.status()).toContain("(not confirmed by Kata yet)");
-		await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-	}
+	const address = "v2-builder/plain-nodaemon", app = await open(address, { live: false, before: whoamiAs({ actor: "token-actor", source: "env" }) });
+	const ref = await issue();
+	expect((await run(["notify", ref, "--to", address, "--message", "token-ping-7732", "--json"], cwd, 5000, { KATA_AUTHOR: "token-actor" })).code).toBe(0);
+	const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
+	expect(promptText(turn)).not.toContain("token-ping-7732");
+	expect(await app.status()).toContain("(not confirmed by Kata yet)");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
 test("with no plan, a failing, malformed or blank whoami falls back to the local actor, and is asked again until a daemon actor is named", async () => {

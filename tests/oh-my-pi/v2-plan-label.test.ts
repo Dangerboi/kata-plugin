@@ -2,19 +2,10 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { callOf } from "../support/kata-calls";
 
-// Plan tasks carry the `kata-plan` label. The core test of the label rule is tests/core/todo-plan.test.ts; these are the omp pass-through and the labelling of tasks an earlier version made.
+// Plan tasks carry the `kata-plan` label. The core test of the label rule is tests/core/todo-plan.test.ts; these are the labelling of tasks an earlier version made.
 const { run, show, labelsOf, host } = v2Fixture();
 const PLAN = "kata-plan";
 const children = async (parent: string) => (await show(parent)).children as { short_id: string; title: string }[];
-const taskRef = async (parent: string, title: string) => `v2test#${(await children(parent)).find(c => c.title === title)!.short_id}`;
-
-test("every plan task carries the plan label and the parent does not", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Labelled one", "Labelled two", "Labelled three"]);
-  for (const title of ["Labelled one", "Labelled two", "Labelled three"]) expect(await labelsOf(await taskRef(parent, title))).toContain(PLAN);
-  expect(await labelsOf(parent)).not.toContain(PLAN);
-  expect(await labelsOf(parent)).toContain("omp-session");
-});
 
 // Runs the plugin's first create that `matches` as an earlier version did, without the plan label.
 function withoutLabel(matches: (args: string[]) => boolean) {
@@ -51,16 +42,6 @@ test("an earlier version's task is adopted and gets the label once", async () =>
   expect((await children(parent)).filter(c => c.title === "Legacy labelled")).toHaveLength(1);
 });
 
-test("a task replayed after a drop keeps its label and is not labelled again", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Replayed label task", "Replay sibling"]);
-  const ref = await taskRef(parent, "Replayed label task");
-  await replay(app, "Replayed label task", "Replay sibling");
-  expect((await show(ref)).issue.status).toBe("open");
-  expect(await labelsOf(ref)).toContain(PLAN);
-  expect(planAdds(app, ref)).toBe(0);
-});
-
 test("a task an earlier version made, closed and replayed has the label afterwards", async () => {
   const earlier = withoutLabel(args => args.includes("Legacy reopened"));
   const app = host({ before: earlier.before }); await app.event("session_start");
@@ -86,14 +67,4 @@ test("a failed label add leaves the adopted task in the plan and the next adopti
   failing = false;
   await replay(app, "Unlabelled outage", "Outage sibling");
   expect(await labelsOf(ref)).toContain(PLAN);
-});
-
-test("a task flagged for review keeps the plan label beside the review label", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Reviewed label task"]);
-  const ref = await taskRef(parent, "Reviewed label task");
-  const list = app.list();
-  list[0]!.tasks[0]!.status = "completed";
-  await app.edit(list);
-  expect(await labelsOf(ref)).toEqual(expect.arrayContaining([PLAN, "needs-review"]));
 });

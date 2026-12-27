@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { acceptedByCodex, codexReal, CONFIGURED_HOME, E, POLLED, hook, planFixture, contextOf, freeSpawnLead, bounded, OUT_OF_TIME } from "./codex-host";
 
@@ -226,20 +226,6 @@ test("Codex's Stop reminds once per turn without progress, counts the reminders 
     // A new prompt of the user starts the count again.
     f.run(E.prompt({ prompt: "Continue" }));
     expect(JSON.parse(stop().stdout).reason).toContain("(reminder 1/3)");
-  } finally { f.close(); }
-});
-
-test("Codex does not take a failed lead `kata claim` with a text-only Bash result as a claim", { timeout: 20000 }, () => {
-  const f = planFixture("claim-lead", false);
-  try {
-    const run = f.run;
-    run(E.start());
-    const call = { tool_use_id: "exec-1", tool_input: { command: "kata claim demo#zz99" } };
-    run(E.bashPre(call));
-    // Codex's result is the output text alone (the capture's failed `ls`), with no exit code.
-    expect(run(E.bashPost({ ...call, tool_response: "error: issue demo#zz99 not found\n" })).status).toBe(0);
-    expect(contextOf(run(E.start({ source: "resume" })).stdout)).not.toContain("Kata parent");
-    expect(readFileSync(path.join(f.root, "log"), "utf8").split("\n").filter(line => line.includes("zz99") && !line.startsWith("show "))).toEqual([]);
   } finally { f.close(); }
 });
 

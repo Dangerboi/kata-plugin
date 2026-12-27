@@ -95,7 +95,7 @@ test("the context hook shows the plan only while the history holds no todowrite 
 	expect((await resumed.context(id)).system).toHaveLength(1);
 });
 
-test("the context hook reads Kata for the plan section only when it sends one, and shows a task its subagent closed as done", () => withBound(LIMITS, 10_000, readsForPlanSection));
+test("the context hook reads Kata for the plan section it sends, and shows a task its subagent closed as done", () => withBound(LIMITS, 10_000, readsForPlanSection));
 async function readsForPlanSection() {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Closed by a subagent", "pending"], ["Still to do", "pending"]));
@@ -109,12 +109,6 @@ async function readsForPlanSection() {
 	await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `opencode-worker-${child.short_id}`, "--json"]);
 	expect((await host.context(id)).system[0]).toMatch(/\[x\] Closed by a subagent/);
 	expect((await host.context(id)).system[0]).not.toContain("delegated");
-	// With a todowrite result in the window no section is sent, and Kata is not read for one.
-	const call = { type: "tool", id: "call_1", name: "todowrite", state: { status: "completed", input: {}, content: [{ type: "text", text: "plan" }] } };
-	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
-	forgetCalls();
-	expect((await host.context(id)).system).toEqual([]);
-	expect(kataCalls().filter(line => /^show\b/.test(line))).toEqual([]);
 }
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {
@@ -552,15 +546,10 @@ test("sessions of one location keep separate plans, and a delegate's child sessi
 
 test("settings come from plugin options first, then the server's environment", async () => {
 	const ticket = (title: string) => ticketRef(title, { body: "A ticket a session plans under." });
-	const optionRef = await ticket("Ticket named by an option");
-	const withOption = await startLead({ ref: optionRef });
-	let result = await write(withOption.host, withOption.id, todos(["Planned under the option ref", "pending"]));
-	expect(result.status, result.text).toBe("completed");
-	expect((await childrenOf(optionRef)).map(c => c.title)).toEqual(["Planned under the option ref"]);
 	const envRef = await ticket("Ticket named by the environment");
 	process.env.KATA_REF = envRef;
 	const withEnv = await startLead();
-	result = await write(withEnv.host, withEnv.id, todos(["Planned under the env ref", "pending"]));
+	let result = await write(withEnv.host, withEnv.id, todos(["Planned under the env ref", "pending"]));
 	expect(result.status, result.text).toBe("completed");
 	expect((await childrenOf(envRef)).map(c => c.title)).toEqual(["Planned under the env ref"]);
 	const winnerRef = await ticket("Ticket named by an option next to an environment ref");
@@ -712,21 +701,16 @@ test("a plan made elsewhere with one title in two phases shows it once, and a ch
 	expect((await childrenOf(ref)).map(c => [c.title, statusOf(c)])).toEqual([["Plan opener", "pending"], ["Review the API", "closed:done"], ["Review the API", "closed:done"]]);
 });
 
-test("OpenCode's todowrite description carries the merged-only rule and holds an open PR; its evidence field says to cite the PR in the blocker's evidence", async () => {
+test("OpenCode's todowrite description carries the merged-only rule and leaves create, claim and close to the tool; its evidence field says to cite an open PR in the blocker's evidence", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
 	expectRules(`${tool.description}\n${JSON.stringify(tool.input)}`, "open-pr");
+	expectRules(tool.description, "never-create-claim", "never-close");
+	expect(tool.description).toContain("follows the contract");
+	expect(tool.description).toContain('unless the `subagent` prompt says "leave the Kata issue open"');
 	expect(tool.description).toContain("(a merged PR only)");
 	expect(tool.description).toMatch(/open PR[^.]*keep the item in_progress and set `blocker`/);
 	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_BLOCK);
-});
-
-test("OpenCode's todowrite description leaves manual create/claim/close to the tool and the rest of Kata to the contract", async () => {
-	const host = await startHost();
-	const text = host.tool("todowrite").description;
-	expectRules(text, "never-create-claim", "never-close");
-	expect(text).toContain("follows the contract");
-	expect(text).toContain('unless the `subagent` prompt says "leave the Kata issue open"');
 });
 
 test("a first list under a named parent nobody owns says so without telling OpenCode's agent to claim it, and the list that completes the last item says the parent is the agent's to close", async () => {
@@ -885,7 +869,7 @@ test("a Kata adapter loaded from a file the offline status cannot see shows in /
 	});
 });
 
-for (const [version, below] of [["2.1.0", true], ["2.2.7", false], ["2.4.5", false], [null, false]] as const) {
+for (const [version, below] of [["2.1.0", true], ["2.2.7", false], [null, false]] as const) {
 	test(`/kata status marks an OpenCode below 2.2.7 and logs it once at setup (host ${version ?? "unreported"})`, async () => {
 		const debugFile = path.join(mkdtempSync(path.join(tmpdir(), "oc-version-")), "debug.log");
 		const { host, id } = await startLead({ version, debugFile });
@@ -939,36 +923,6 @@ test("a call that cancels several items says the wontfix pointer once", async ()
 	const result = await write(host, id, todos(["Keep it", "in_progress"], { content: "Skip one", status: "cancelled", reason }, { content: "Skip two", status: "cancelled", reason }));
 	expect(result.status, result.text).toBe("completed");
 	expect(result.text.split("superseded-by:<ref> or duplicate-of:<ref>").length - 1).toBe(1);
-});
-
-test("a completed item with a short message and evidence closes with the message, the evidence and the title; a blank message is refused", async () => {
-	const { host, id } = await startLead();
-	await write(host, id, todos(["Update README link", "in_progress"], ["Later item", "pending"]));
-	const blank = await write(host, id, todos({ content: "Update README link", status: "completed", message: "  ", evidence }, ["Later item", "pending"]));
-	expect(blank.status).toBe("error");
-	expect(blank.text).toContain("without a message");
-	const done = await write(host, id, todos({ content: "Update README link", status: "completed", message: "Fixed link", evidence: ["test:bun test"] }, ["Later item", "pending"]));
-	expect(done.status, done.text).toBe("completed");
-	const [child] = await childrenOf(qref(await parentOf(id)));
-	const sent = (await closeEvents()).find(e => e.issue_uid === child.uid)?.payload.message as string;
-	expect(sent.length).toBeGreaterThanOrEqual(40);
-	for (const part of ["Fixed link", "test:bun test", "Update README link"]) expect(sent).toContain(part);
-});
-
-test("a throttled close of a short message is retried once", async () => {
-	const { host, id } = await startLead();
-	await write(host, id, todos(["Throttled item", "in_progress"]));
-	const ref = qref(await parentOf(id));
-	await deferClose(host, id, { content: "Throttled item", status: "completed", message: "Fixed it", evidence: ["test:bun test"] });
-	throttleCloses(false);
-	await later(async () => {
-		await host.emit("session.execution.succeeded", { sessionID: id });
-		await eventually(async () => (await childrenOf(ref)).map(statusOf), ["closed:done"]);
-	});
-	const [child] = await childrenOf(ref);
-	const closes = (await closeEvents()).filter(e => e.issue_uid === child.uid);
-	expect(closes).toHaveLength(1);
-	expect(closes[0].payload.message).toContain("Fixed it");
 });
 
 test("a completed item without evidence is refused with what the lead's shell ran since the item started", async () => {

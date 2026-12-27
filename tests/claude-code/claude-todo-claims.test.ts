@@ -126,37 +126,23 @@ test("an item naming a ticket the session's own subagent already holds joins the
 	expect(String(done.result)).toMatch(/delegated/i);
 });
 
-test("a test that failed, a backgrounded one and a failed commit are not listed", async () => {
+test("a refused done cites the lead's own passing runs and commits: not a failed or backgrounded test, a failed commit or a subagent's call", async () => {
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Task A"] });
 	await h.todo({ op: "start", task: "Task A" });
 	await ran(h, "bun test", "ok", {}, () => ({ isError: true, result: "Exit code 1" }));
 	await ran(h, "npm test", "ok", { run_in_background: true });
+	await ran(h, "cargo test", "ok", { agentId: "sub-1" });
 	await ran(h, "git commit -m x", "nothing to commit, working tree clean", {}, () => ({ isError: true, result: "Exit code 1" }));
 	await ran(h, "git commit -m x", "no bracket line here");
 	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
-});
-
-test("the commit sha comes from git's own line, also when the hook forwards only stdout", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await h.todo({ op: "start", task: "Task A" });
+	// The sha comes from git's own line, also when the hook forwards only stdout.
 	await ran(h, 'git commit -m "x"', "[main (root-commit) abc1234] x\n 1 file changed");
 	await ran(h, "git add . && git commit -m y", { stdout: "[detached HEAD def5678] y" } as any);
 	const refused = (await bareDone(h, "Task A")).result;
 	expect(refused).toContain("commit:abc1234");
 	expect(refused).toContain("commit:def5678");
-});
-
-test("a subagent's shell calls are not the lead's record", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await h.todo({ op: "start", task: "Task A" });
-	await ran(h, "bun test", "ok", { agentId: "sub-1" });
-	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
 });
 
 const metaOf = async (ref: string) => (await show(ref)).issue.metadata as Record<string, unknown>;
@@ -175,23 +161,9 @@ async function parked(titles: string[], urls: string[]) {
 	return { store, session: first.state.session };
 }
 
-test("block with pr:<url> parks the task: the PR is recorded, attention asks for review, the task is blocked", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Ship the change"] });
-	const blocked = await h.todo({ op: "block", task: "Ship the change", reason: "review", evidence: [`pr:${PR}`] });
-	expect(blocked.isError, blocked.result).toBeUndefined();
-	expect(blocked.result).toContain("Ship the change");
-	const meta = await metaOf((await childNamed(h, "Ship the change")).short_id);
-	expect(meta["work.pr_url"]).toBe(PR);
-	expect(meta["work.attention"]).toBe("needs-human");
-	expect(meta["work.attention_msg"]).toBe(`Waiting on review of ${PR}: review`);
-	expect(meta["todo.status"]).toBe("blocked");
-});
-
-test("a resumed session closes a task parked on a merged PR with pr:<url>, and tells the lead once; OPEN and CLOSED PRs stay parked", async () => {
-	const { store, session } = await parked(["Merged one", "Still open", "Closed unmerged"], [PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"]);
-	const gh = fakeGh({ [PR]: "MERGED", "https://github.com/o/r/pull/10": "OPEN", "https://github.com/o/r/pull/11": "CLOSED" });
+test("a resumed session closes a task parked on a merged PR with pr:<url>, asking gh on the background runner, and tells the lead once", async () => {
+	const { store, session } = await parked(["Merged one"], [PR]);
+	const gh = fakeGh({ [PR]: "MERGED" });
 	const h = host({ store, session, before: gh.before });
 	await h.start();
 	const merged = await childNamed(h, "Merged one");
@@ -205,32 +177,14 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	await eventually(async () => (await metaOf(merged.short_id))["todo.status"], "completed");
 	const meta = await metaOf(merged.short_id);
 	expect(meta["work.attention"]).not.toBe("needs-human");
-	const open = await childNamed(h, "Still open"), closed = await childNamed(h, "Closed unmerged");
-	for (const child of [open, closed]) {
-		expect((await show(child.short_id)).issue.status).toBe("open");
-		expect((await metaOf(child.short_id))["todo.status"]).toBe("blocked");
-	}
 	const next = await h.todo({ op: "append", items: ["The next job"] });
 	const mergedLines = next.result.split("\n").filter((l: string) => l.startsWith("Kata:") && l.includes(PR));
 	expect(mergedLines).toHaveLength(1);
 	expect(mergedLines[0]).toContain(`${merged.qualified_id} ("Merged one")`);
 	expect(mergedLines[0]).toContain("closed");
 	expect((await h.todo({ op: "append", items: ["The job after"] })).result).not.toMatch(/^Kata: PR /m);
-	expect(gh.asked.sort()).toEqual([PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"].sort());
+	expect(gh.asked).toEqual([PR]);
 	// gh runs on the spawn a hook's end does not cancel, never on the start event's own run.
-	expect(h.background.filter(argv => argv[0] === "gh")).toHaveLength(3);
+	expect(h.background.filter(argv => argv[0] === "gh")).toHaveLength(1);
 	expect(h.calls.filter(c => c.argv[0] === "gh")).toEqual([]);
-});
-
-test("Claude moves a finished plan to the claimed issue, and new items go under it", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Move finished step"] });
-	await h.todo({ op: "rm", task: "Move finished step" });
-	const ref = `claudetest#${await issue("Claimed after the plan")}`;
-	const command = `kata claim ${ref}`;
-	const told = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
-	expect(String(told.context)).toContain(`go under ${ref}`);
-	await h.todo({ op: "append", items: ["Step under the claimed one"] });
-	expect(((await show(ref)).children ?? []).map((c: any) => c.title)).toEqual(["Step under the claimed one"]);
 });

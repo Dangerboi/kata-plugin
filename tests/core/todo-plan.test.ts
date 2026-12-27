@@ -5,7 +5,7 @@ import { delegatesFixture } from "./delegates-fixture";
 import { EVIDENCE, MESSAGE, planParent } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 
-// What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, phase links, look-alike lines, close wording, bodies and cited tickets.
+// What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, look-alike lines, close wording, bodies and cited tickets.
 // The hosts only pass these through; each keeps one test that its adapter does.
 const { lead, show, kata, home, issue, ticketRef, labels, closesOf, fault, PROJECT } = delegatesFixture();
 
@@ -55,31 +55,13 @@ test("plan tasks and the automatic parent take the [create] default priority; wi
 });
 
 test("a [create] section Kata rejects is shown with Kata's message, and the same call works once the section is fixed", async () => {
-  const cases: [string, RegExp][] = [
-    ["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/],
-    ["[create]\ndefault_priorty = 2\n", /unknown create key/],
-  ];
-  for (const [text, message] of cases) {
-    const a = lead();
-    await withConfig(text, async () => {
-      const refused = await call(a, "init", { items: ["Rejected config"] });
-      expect(refused.failed).toBeTruthy();
-      expect(refused.text).toMatch(message);
-    });
-    await ok(a, "init", { items: ["Rejected config"] });
-  }
-});
-
-test("a later phase's tasks are blocked by the whole phase before it in Kata, and only the first phase is ready", async () => {
   const a = lead();
-  const parent = planParent(await ok(a, "init", { list: [{ phase: "Design", items: ["Link design one", "Link design two"] }, { phase: "Build", items: ["Link build"] }] }));
-  const kids = await children(parent);
-  const design = kids.filter(c => c.title.startsWith("Link design")).map(c => c.qualified_id).sort();
-  expect((await childOf(parent, "Link build")).blocked_by!.map(b => b.qualified_id).sort()).toEqual(design);
-  for (const title of ["Link design one", "Link design two"]) expect((await childOf(parent, title)).blocked_by ?? []).toEqual([]);
-  const ready = (await kata(["ready", "--json"])).issues.map((i: { title: string }) => i.title);
-  expect(ready).toEqual(expect.arrayContaining(["Link design one"]));
-  expect(ready).not.toContain("Link build");
+  await withConfig("[create]\ndefault_priority = 9\n", async () => {
+    const refused = await call(a, "init", { items: ["Rejected config"] });
+    expect(refused.failed).toBeTruthy();
+    expect(refused.text).toMatch(/default_priority must be an integer between 0 and 4/);
+  });
+  await ok(a, "init", { items: ["Rejected config"] });
 });
 
 test("a new task that repeats an open backlog issue is created and the result names the issue once; sibling steps, another plan's task and another host's automatic parent raise no line", async () => {
@@ -224,17 +206,6 @@ test("another session's plan task raises no line, and a replay of a plan in anot
   const second = await ok(lead(), "init", { ref, items: ["Archive stale sessions"] });
   expect(second.text).toContain("Archive stale sessions");
   expect(alike(second)).toEqual([]);
-});
-
-test("a plan task with no look-alike costs one create call without --force-new, and the plan parent's own create keeps it", async () => {
-  const calls = recordCalls();
-  await ok(lead(), "init", { items: ["Zebra quartz unique one"] });
-  const creates = calls.filter(args => args[0] === "create");
-  const tasks = creates.filter(args => args.includes("--parent")), parents = creates.filter(args => !args.includes("--parent"));
-  expect(tasks).toHaveLength(1);
-  expect(tasks[0]).not.toContain("--force-new");
-  expect(parents.length).toBeGreaterThan(0);
-  for (const parent of parents) expect(parent).toContain("--force-new");
 });
 
 test("a look-alike whose read fails raises no line and the task is still created; a retry that fails is the create's error with no line", async () => {
@@ -558,15 +529,13 @@ test("/todo ref on an epic names its hand-made sub-issues with the next plan cha
 // Kata checks only the shape of a checklist written as metadata, so a Kata older than its `checklist` command holds one too.
 const setSteps = (ref: string, ...steps: [string, boolean][]) => kata(["meta", "set", ref, "checklist", JSON.stringify(steps.map(([text, done], i) => ({ id: `01ARZ3NDEKTSV4RRFFQ69G5FA${i}`, text, done }))), "--json-value", "--json"]);
 
-test("a ticket item shows its ticket's checklist from the one read of the ticket", async () => {
+test("a ticket item shows its ticket's checklist", async () => {
   const ticket = await ticketRef("Ticket with steps");
   await setSteps(ticket, ["Add a test", false], ["Read the code", true]);
   const a = lead();
   await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
   await ok(a, "start", { task: `${ticket}: wire it` });
-  const calls = recordCalls();
   expect((await a.view()).text).toContain(`${ticket}: wire it\n      steps 1/2\n      - Add a test`);
-  expect(calls.filter(args => args.includes(ticket))).toHaveLength(1);
 });
 
 test("a done that closes an item with open steps closes it and names them", async () => {

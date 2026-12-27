@@ -376,7 +376,7 @@ export const spillDir = (f: ReturnType<typeof planFixture>, session: string) => 
 export const childPre = (agentId: string, transcript: string, turn?: string) => E.childBashPre({ agent_id: agentId, transcript_path: transcript, tool_input: { command: "kata list" }, ...turn ? { turn_id: turn } : {} });
 
 // A second claim made after the plan has its first step.
-export async function claimedTwice(real: Real, session: string, { wrapMs = 0, fixed = false, wrapped = false }: { wrapMs?: number; fixed?: boolean; wrapped?: boolean } = {}) {
+export async function claimedTwice(real: Real, session: string, { wrapMs = 0, wrapped = false }: { wrapMs?: number; wrapped?: boolean } = {}) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${session}` });
   if (wrapMs) slowed.slow(wrapMs);
@@ -398,7 +398,6 @@ export async function claimedTwice(real: Real, session: string, { wrapMs = 0, fi
     return contextOf(run(E.planPost(call)).stdout);
   };
   const children = async (ref: string) => (await real.run(["show", ref, "--agent"], root, undefined, env)).stdout;
-  if (fixed) env.KATA_REF = first;
   run(E.start());
   return { first, second, claim, plan, children, run, env, root, slowed };
 }

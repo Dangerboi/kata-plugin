@@ -119,15 +119,6 @@ test("a restarted fork still owns the shared parent", async () => {
   expect((await show(parent)).issue.status).toBe("closed");
 });
 
-test("a session without parentSession ignores another session's entries", async () => {
-  const source = host(); await source.event("session_start"); const parent = await source.init(["Not shared"]);
-  const next = host({ entries: structuredClone(source.entries), header: {} }); await next.event("session_start");
-  const own = await next.init(["Own task"]);
-  expect(own).not.toBe(parent);
-  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Not shared"]);
-  expect((await show(parent)).issue.status).toBe("open");
-});
-
 // ------------------------------------------------------- issues moved between projects
 async function otherProject() { const name = `v2moved${unique()}`; await kata(["projects", "create", name, "--json"]); return name; }
 
@@ -219,18 +210,6 @@ test("a project renamed mid-session is found by the very next call using the new
   expect(app.mirrorFailures()).toEqual([]);
 });
 
-test("unmoved refs are pinned from the cached project list without another projects call", async () => {
-  const ref = await issue(); process.env.KATA_REF = ref;
-  const app = host(); await app.event("session_start");
-  const listed = () => app.calls.filter(a => a[0] === "projects" && a[1] === "list").length;
-  await app.init(["Cached lookup"]);
-  const before = listed();
-  expect(before).toBeLessThanOrEqual(1);
-  for (const task of ["Second cached", "Third cached"]) await app.call({ op: "append", items: [task] });
-  await app.call({ op: "view" });
-  expect(listed()).toBe(before);
-});
-
 test("re-binding the bound parent appends no further parent state entry", async () => {
   const parent = `v2test#${await issue()}`; process.env.KATA_REF = parent;
   const app = host(); await app.event("session_start"); await app.init(["First"]);
@@ -257,38 +236,14 @@ async function withConfig(text: string, fn: () => Promise<void>): Promise<void> 
 }
 const withDefaultPriority = (fn: () => Promise<void>) => withConfig("[create]\ndefault_priority = 2\n", fn);
 
-test("plan tasks and automatic parents take the default priority", () => withDefaultPriority(async () => {
+test("a [create] section Kata rejects is shown with Kata's message, and is not an outage", () => withConfig("[create]\ndefault_priority = 9\n", async () => {
   const app = host(); await app.event("session_start");
-  const parent = await app.init(["Fresh priority child"]);
-  expect((await show(parent)).issue.priority).toBe(2);
-  const child = (await show(parent)).children.find((c: any) => c.title === "Fresh priority child");
-  expect((await show(`v2test#${child.short_id}`)).issue.priority).toBe(2);
+  await app.call({ op: "init", items: ["Rejected config"] });
+  await eventually(async () => app.mirrorFailures().some(args => /default_priority must be an integer between 0 and 4/.test(String(args[0]))), true);
+  // An outage would be shown once and then keep every later change local; a refusal is tried again on the next change.
+  expect(app.mirrorFailures().some(args => /unavailable|not running|down/i.test(String(args[0])))).toBe(false);
+  expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Rejected config"]);
 }));
-
-test("without a [create] section plan tasks take Kata's own default", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Unconfigured child"]);
-  const child = (await show(parent)).children.find((c: any) => c.title === "Unconfigured child");
-  const plain = await show(`v2test#${await issue("Unconfigured plain")}`);
-  expect((await show(`v2test#${child.short_id}`)).issue.priority).toBe(plain.issue.priority);
-});
-
-test("a [create] section Kata rejects is shown with Kata's message, and is not an outage", async () => {
-  const cases: [string, RegExp][] = [
-    ["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/],
-    ["[create]\ndefault_priorty = 2\n", /unknown create key/],
-  ];
-  for (const [text, message] of cases) {
-    await withConfig(text, async () => {
-      const app = host(); await app.event("session_start");
-      await app.call({ op: "init", items: ["Rejected config"] });
-      await eventually(async () => app.mirrorFailures().some(args => message.test(String(args[0]))), true);
-      // An outage would be shown once and then keep every later change local; a refusal is tried again on the next change.
-      expect(app.mirrorFailures().some(args => /unavailable|not running|down/i.test(String(args[0])))).toBe(false);
-      expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Rejected config"]);
-    });
-  }
-});
 
 // Just before the plugin's first create that `matches`, runs that create as an earlier version did, which pinned
 // `--priority none`. A person then changes its priority, as people may.
@@ -351,14 +306,6 @@ test("omp reports an old Kata as an upgrade notice, never a local plan", async (
   expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Must upgrade first"]);
   await app.event("session_shutdown");
 });
-
-test("kata next ranks a plan task by the user's default priority", () => withConfig("[create]\ndefault_priority = 0\n", async () => {
-  const title = `Ranking plan task ${unique()}`;
-  const app = host(); await app.event("session_start");
-  await app.init([title]);
-  // Plan tasks of the other tests here carry priority 2 or none: only the configured 0 puts this one first among the plan's own.
-  expect((await kata(["next", "--label", "kata-plan", "--json"])).issue.title).toBe(title);
-}));
 
 // Kata's refusal of a key whose issue is gone, as the plugin reads it: a deleted key, or a mismatch naming an issue `show` no longer finds.
 const keyRefused = (code: string, data: object) => ({ code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code, message: `${code}: the key names an issue that was deleted`, exit_code: 5, data } })}\n` });

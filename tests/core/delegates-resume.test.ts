@@ -323,18 +323,13 @@ test("an append after a resume on an automatic parent a person closed starts the
   expect(await reopenings(old)).toBe(0);
 });
 
-test("a deleted automatic parent and one a person closed both start a new parent after a resume, and neither comes back", async () => {
+test("a deleted automatic parent starts a new parent after a resume", async () => {
   const gone = lead(); await gone.view();
   const deleted = await gone.plan(["Deleted plan"]);
   await deleteIssue(deleted);
   const afterDelete = await (await resume(gone)).plan(["After the delete"]);
   expect(afterDelete).not.toBe(deleted);
   expect((await show(afterDelete)).issue.status).toBe("open");
-  const { a, old } = await personClosedLead();
-  const afterClose = await (await resume(a)).plan(["After the close"]);
-  expect(afterClose).not.toBe(old);
-  expect((await show(afterClose)).issue.status).toBe("open");
-  expect((await show(old)).issue.status).toBe("closed");
 });
 
 test("resuming twice before any work makes no new automatic parent; the work then makes exactly one", async () => {

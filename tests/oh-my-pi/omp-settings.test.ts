@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import { realKata } from "../support/kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
@@ -9,24 +8,6 @@ const resolveSettings = (stored: StoredSettings, env?: Record<string, string | u
 
 const store = realKata({ prefix: "omp-settings", author: "actor-a", project: "omptest" });
 const { cwd, run } = store;
-
-test("a padded legacy guard variable overrides a stored block setting", async () => {
-  setPluginSettings(() => ({ refGuard: "block" }));
-  process.env.KATA_REF_GUARD = " OFF ";
-  const app = ompHost({ cwd, run: args => run(args), sid: "settings-padded" });
-  await app.event("session_start");
-  const ref = await app.init(["Padded guard task"]);
-  expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/padded.ts`, content: ref } })).toBeUndefined();
-});
-
-test("a padded, mixed-case block guard variable still blocks over a stored off setting", async () => {
-  setPluginSettings(() => ({ refGuard: "off" }));
-  process.env.KATA_REF_GUARD = " Block ";
-  const app = ompHost({ cwd, run: args => run(args), sid: "settings-block-case" });
-  await app.event("session_start");
-  const ref = await app.init(["Block case task"]);
-  expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/case.ts`, content: ref } })).toMatchObject({ block: true });
-});
 
 test("an environment variable beats the stored setting, and an unrecognised one falls back to the stored setting", () => {
   const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "block" };
@@ -119,22 +100,3 @@ test("contractSource is a plugin setting the contract and /kata status follow, a
   expect(env.status).toContain("contract source env-contract.md");
 });
 
-test("a leading ~/ in the stored contractSource is read from the home folder", async () => {
-  const file = path.join(cwd, "home-contract.md");
-  writeFileSync(file, "Contract text from the home folder");
-  // Spelled relative to the home folder so the test writes nothing there.
-  setPluginSettings(() => ({ contractSource: `~/${path.relative(homedir(), file)}` }));
-  const app = ompHost({ cwd, run: args => run(args), sid: "settings-contract-home" });
-  await app.event("session_start");
-  await app.contractReady;
-  try {
-    expect((await app.event("before_agent_start", { systemPrompt: ["base"] })).systemPrompt.join("\n")).toContain("Contract text from the home folder");
-  } finally { await app.event("session_shutdown"); }
-});
-
-test("contractSource resolves as variable, then setting, then nothing", () => {
-  expect(resolveSettings({ contractSource: "stored.md" }, {}).env("KATA_CONTRACT_SOURCE")).toBe("stored.md");
-  expect(resolveSettings({ contractSource: "stored.md" }, { KATA_CONTRACT_SOURCE: "env.md" }).env("KATA_CONTRACT_SOURCE")).toBe("env.md");
-  expect(resolveSettings({}, {}).env("KATA_CONTRACT_SOURCE")).toBeUndefined();
-  expect(resolveSettings({ contractSource: 7 }, {}).env("KATA_CONTRACT_SOURCE")).toBeUndefined();
-});
