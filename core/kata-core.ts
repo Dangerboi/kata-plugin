@@ -2783,18 +2783,30 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return phasesOf(tasks).flatMap(p => p.tasks).filter(t => t.status === "pending" && !t.waiting && leads(t) && !t.ticket && !closing(t.ref));
 	}
 
-	// Why a candidate may not start on its own, in the words that follow its title.
-	function heldBack(task: Task): string | undefined {
+	// The plan task's row of the last read of the parent. A ticket item has none.
+	function rowOf(task: Task): KataIssue | undefined {
 		const parent = state.plan.parent;
-		const row = parent ? loaded.find(c => qualifiedRef(c, parent) === task.ref) : undefined;
-		if (row?.metadata?.someday === true) return "is marked someday";
-		const on = scheduledAhead(row, now());
-		if (on) return `is scheduled for ${on}`;
+		return parent ? loaded.find(c => qualifiedRef(c, parent) === task.ref) : undefined;
+	}
+
+	// The first blocker of a row that is still open, in the words that follow the task's title.
+	// `reminding`: a blocker whose close only waits for Kata to take it (the sibling throttle) is finished work here, and no reason to stop reminding. Auto-start still waits for the close.
+	function waitsOn(row: KataIssue | undefined, reminding = false): string | undefined {
 		for (const link of row?.blocked_by ?? []) {
+			if (reminding && settlement.hasTaskClose(link.qualified_id!)) continue;
 			// The plan is newer than the row for its own tasks: a done of this call closed one the row still shows open.
 			const blocker = state.plan.tasks.find(t => !t.ticket && t.ref === link.qualified_id);
 			if (blocker ? OPEN.has(blocker.status) : link.status !== "closed" && !closedSinceLoad.has(link.qualified_id!)) return `waits on ${blocker ? `"${blocker.content}" (${blocker.ref})${waitsOnPr(blocker) ? ", whose PR is not merged" : ""}` : link.qualified_id}`;
 		}
+	}
+
+	// Why a candidate may not start on its own, in the words that follow its title.
+	function heldBack(task: Task): string | undefined {
+		const row = rowOf(task);
+		if (row?.metadata?.someday === true) return "is marked someday";
+		const on = scheduledAhead(row, now());
+		if (on) return `is scheduled for ${on}`;
+		return waitsOn(row);
 	}
 
 	const nextTask = (tasks: Task[]) => startCandidates(tasks).find(t => !heldBack(t));
@@ -3102,7 +3114,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function sweepOnce(job: Job, closeParents: boolean | (() => boolean), ending: boolean, which?: "all" | StoredDelegate) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
-		await delegates.settle(job, ending ? "all" : which);
+		await delegates.settle(job, ending ? "all" : which, ending);
 		if (state.plan.local && currentCtx) await replayLocal(job, currentCtx).catch(debug);
 		await settlement.drain(job, { parents: closeParents, ending });
 		if (state.plan.local) settlement.schedule();
@@ -4594,7 +4606,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const waited = options.workflow?.waited() ?? new Set<string>();
 		// A host's list order shows here as it does in the plan.
 		const ordered = state.native.order.length ? phasesOf(state.plan.tasks, state.native.order).flatMap(p => p.tasks) : state.plan.tasks;
-		const open = ordered.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && (!waited.has(t.ref) && !closing(t.ref) || !!stalledMark(t)));
+		// A pending task that waits on an open one is no work to continue with; one in progress was started on purpose.
+		const open = ordered.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.waiting && !t.asks && leads(t) && (!waited.has(t.ref) && !closing(t.ref) && !(t.status === "pending" && waitsOn(rowOf(t), true)) || !!stalledMark(t)));
 		if (open.length === 0 || ledger.reminders >= LIMITS.maxReminders || !ledger.progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");
@@ -4975,7 +4988,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
 				const rows = todos.filter(todo => todo.status === "pending" || todo.status === "in_progress").flatMap(todo => {
 					const task = state.plan.tasks.find(t => t.content === todo.content && OPEN.has(t.status));
-					return task && !task.asks && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
+					return task && !task.asks && leads(task) && !closing(task.ref) && (todo.status === "in_progress" || !waitsOn(rowOf(task), true)) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref, !!task.ticket), ticket: !!task.ticket }] : [];
 				});
 				return rows.length ? reminderRefs(rows) : undefined;
 			},

@@ -1269,3 +1269,29 @@ test("an earlier run whose end is handled after its foreground follow-up returne
 	await turnEnd(host, id);
 	expect((await commentsOf(ref)).join("\n").match(/The first answer\./g)).toHaveLength(1);
 });
+
+// OpenCode wakes a child for the result of its own background command: a turn that no `subagent` call of the lead started.
+for (const held of ["comment", "notify"]) test(`a child's own turn while its hand-back is held at \`${held}\` leaves the hand-back whole`, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const first = await running(host, id, "Implement parser module in the background.");
+	holdCalls(held);
+	const ending = host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	expect(await until(() => kataCalls().some(call => call.startsWith(held) && call.includes(first.ref.split("#")[1]!)))).toBe(true);
+	host.addMessage(first.child.id, userMessage("The background command finished."));
+	await host.context(first.child.id);
+	releaseCalls();
+	await ending;
+	host.addAssistantText(first.child.id, "The build passed.");
+	await host.emit("session.execution.succeeded", { sessionID: first.child.id });
+	await turnEnd(host, id);
+	const view = await show(first.ref);
+	expect(view.issue.metadata["opencode.subagent_id"]).toBeUndefined();
+	expect(view.issue.metadata.teammate).not.toBe(assignmentOf(first.system).teammate);
+	expect(await labelsOf(first.ref)).toContain("needs-review");
+	const how = "completed without closing";
+	expect((await commentsOf(first.ref)).join("\n")).toContain(how);
+	expect(view.issue.metadata["work.attention_msg"]).toContain(how);
+	expect(notifiesAbout(first.ref).join("\n")).toContain(how);
+	expect(JSON.stringify(view) + notifiesAbout(first.ref).join()).not.toContain("undefined");
+});

@@ -180,8 +180,9 @@ export function install(seam: Seam): void {
 		// A background call has returned by now: nothing is left to wait for.
 		if (call?.background) drop(lead, call);
 		if (!role.tracked && !begins) return;
-		// A later prompt retries an assignment that failed; the first one already waited for the binding.
-		const after = call ? undefined : lead.core.delegates.retryAssignment(event.sessionID, { wake: false });
+		// A later prompt of a running child retries an assignment that failed; the first one already waited for the binding. A prompt no call made,
+		// with the child's run over or unknown (a restart), sends nothing: its end is ignored, so it must not take up what that run's end hands back.
+		const after = !call && runs.get(event.sessionID)?.over === false ? lead.core.delegates.retryAssignment(event.sessionID, { wake: false }) : undefined;
 		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { contract: false, inbox: false, after });
 		if (sections.assignment) event.system.push({ type: "text", text: sections.assignment });
 	});

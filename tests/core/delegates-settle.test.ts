@@ -1324,20 +1324,109 @@ test("an answer held through a wake is posted by itself when a teammate's next t
   expect(await reported(ref)).toEqual(["First turn.", "Second turn."]);
 });
 
-for (const lost of [false, true]) test(`a use that takes the exit back while its settle posts the report ${lost ? "keeps the report when the post fails" : "does not post it again"}`, async () => {
+for (const lost of [false, true]) test(`a use while an exit's settle posts the report ${lost ? "keeps the report when the post fails" : "does not post it again"}`, async () => {
   const name = `koppa-use-${lost ? "lost" : "landed"}`, text = `Build the ${name} widget`;
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
   const ref = await childRef(parent, text);
   await a.delegates.apply(a.started(name, text));
   await a.delegates.used(name);
-  let arrived = false;
-  fault.holding = async args => { if (args[0] === "comment" && !arrived) { arrived = true; await a.delegates.retryAssignment(name, { wake: false }); } };
+  // The use waits for the settle whose Kata call it arrives in, so that call cannot wait for the use.
+  let use: Promise<void> | undefined;
+  fault.holding = async args => { if (args[0] === "comment") use ??= a.delegates.retryAssignment(name, { wake: false }); };
   if (lost) fault.failing = args => args[0] === "comment";
   await a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  await use;
   fault.holding = fault.failing = undefined;
   if (lost) await a.delegates.exit(name, { outcome: "completed" });
   await a.view();
   expect(await reported(ref)).toEqual(["First words."]);
+});
+
+// Where a use can land in a hand back: the status it writes, the report, the flag and the lead's notice.
+const HAND_BACK_CALLS: [string, (args: string[]) => boolean][] = [
+  ["status write", args => args[0] === "meta" && args[3] === DELEGATE.status],
+  ["report post", args => args[0] === "comment"],
+  ["flag write", args => args[0] === "meta" && args[3] === META.attention],
+  ["notice", args => args[0] === "notify"],
+];
+for (const [point, applies] of HAND_BACK_CALLS) test(`a use during a settle's ${point} waits for the hand back, then takes the item up again`, async () => {
+  const name = `mem-${point.replace(" ", "-")}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  const held = holdKata(applies);
+  fault.holding = held.before;
+  const ending = a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  await held.entered;
+  const use = a.delegates.retryAssignment(name, { wake: false });
+  held.release();
+  await Promise.all([ending, use]);
+  fault.holding = undefined;
+  const view = await show(ref);
+  expect(view.issue.metadata).toMatchObject({ teammate: `mate-${name}`, [DELEGATE.subagent]: name });
+  expect(JSON.stringify(view)).not.toContain("undefined");
+  await a.delegates.used(name);
+  expect(labels(await show(ref))).not.toContain("needs-review");
+  expect(await reported(ref)).toEqual(["First words."]);
+});
+
+test("a report and an end that arrive while the earlier exit settles are the later run's", async () => {
+  const text = "Build the nun widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("nun", text));
+  await a.delegates.used("nun");
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const first = a.delegates.exit("nun", { outcome: "completed", report: "First words." });
+  await held.entered;
+  const events = [a.delegates.retryAssignment("nun", { wake: false }), a.delegates.used("nun"), a.delegates.exit("nun", { outcome: "completed", report: "Second words." })];
+  held.release();
+  await Promise.all([first, ...events]);
+  fault.holding = undefined;
+  await a.view();
+  expect(await reported(ref)).toEqual(["First words.", "Second words."]);
+  expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
+  expect(a.store.get("nun")).toMatchObject({ state: "handed-back" });
+});
+
+test("a tool use during a rollback takes the item up again, and counts for the new run", async () => {
+  const text = "Build the samek widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("samek", text));
+  const held = holdKata(args => args[0] === "meta" && args[1] === "unset" && args[3] === DELEGATE.subagent);
+  fault.holding = held.before;
+  const ending = a.delegates.exit("samek", { outcome: "completed" });
+  await held.entered;
+  const use = a.delegates.retryAssignment("samek");
+  held.release();
+  await Promise.all([ending, use]);
+  fault.holding = undefined;
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-samek", [DELEGATE.subagent]: "samek" });
+  await a.delegates.exit("samek", { outcome: "completed" });
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+});
+
+test("a use while an idle turn's settle has a later end queued takes the item up again after both", async () => {
+  const text = "Build the ayin widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("ayin", text));
+  await a.delegates.used("ayin");
+  await a.delegates.apply({ type: "reported", id: "ayin", text: "Waiting for the build." });
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const idling = a.delegates.apply({ type: "exited", id: "ayin", outcome: "completed", waiting: true });
+  await held.entered;
+  const events = [a.delegates.apply({ type: "exited", id: "ayin", outcome: "completed" }), a.delegates.retryAssignment("ayin", { wake: false })];
+  held.release();
+  await Promise.all([idling, ...events]);
+  fault.holding = undefined;
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-ayin", [DELEGATE.subagent]: "ayin" });
 });
 
 
@@ -1429,22 +1518,40 @@ test("the same failure reason twice, with an outage between, is posted twice", a
   expect(await reported(ref)).toEqual([FAILED, FAILED, "Third."]);
 });
 
-for (const landed of [true, false]) test(`an answer whose post a process died in is posted once by the next one when the comment ${landed ? "landed" : "did not land"}`, async () => {
+for (const landed of [true, false]) test(`an answer whose post a process died in, with a use waiting, is posted once by the next one when the comment ${landed ? "landed" : "did not land"}`, async () => {
   const name = `resh-${landed ? "landed" : "lost"}`, text = `Build the ${name} widget`;
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
   const ref = await childRef(parent, text);
   await a.delegates.apply(a.started(name, text));
   await a.delegates.used(name);
-  let saved: any[] | undefined;
-  // What the process had saved while the comment was out, after a use took the exit back.
+  let saved: any[] | undefined, use: Promise<void> | undefined;
+  // What the process had saved while the comment was out, a use already waiting for its settle.
   fault.holding = async args => {
     if (args[0] !== "comment" || saved) return;
-    await a.delegates.retryAssignment(name, { wake: false });
+    use = a.delegates.retryAssignment(name, { wake: false });
     saved = structuredClone(a.entries);
     if (!landed) fault.failing = first => first[0] === "comment";
   };
   await a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  await use;
   fault.holding = fault.failing = undefined;
+  const b = await resume(a, { entries: saved });
+  await b.view();
+  expect(await reported(ref)).toEqual(["First words."]);
+});
+
+for (const landed of [true, false]) test(`an answer whose failed post a use kept is posted once by the next process when the comment ${landed ? "landed" : "did not land"}`, async () => {
+  const name = `tsadi-${landed ? "landed" : "lost"}`, text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  if (landed) fault.rewrite = (args, out) => args[0] === "comment" ? { code: 1, stdout: "", stderr: "timed out" } : out;
+  else fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "First words." });
+  await a.delegates.retryAssignment(name, { wake: false });
+  const saved = structuredClone(a.entries);
+  fault.rewrite = fault.failing = undefined;
   const b = await resume(a, { entries: saved });
   await b.view();
   expect(await reported(ref)).toEqual(["First words."]);
@@ -1465,10 +1572,11 @@ test("an answer whose post timed out after it landed is not posted again under a
 
 test("a use that arrives before an untracked report is posted never posts an empty one, and the report lands once", async () => {
   const a = lead(); await a.view();
-  let used = false;
+  let use: Promise<void> | undefined;
   // The plan parent is made between the settle's start and the comment.
-  fault.holding = async args => { if (args[0] === "create" && !used) { used = true; await a.delegates.retryAssignment("tav", { wake: false }); } };
+  fault.holding = async args => { if (args[0] === "create") use ??= a.delegates.retryAssignment("tav", { wake: false }); };
   await a.scout("tav", "The scout's finding.");
+  await use;
   fault.holding = undefined;
   const [parent] = await sessionParents("omp", a.id, true);
   expect(await reported(parent.qualified_id)).toEqual(["The scout's finding."]);
@@ -1688,4 +1796,88 @@ test("an answer the lead recorded from an end file is told once when a notice br
   await a.delegates.exit("tau2", { outcome: "completed", report: "Next words." });
   const told = `${(await a.view()).text}\n${(await a.view()).text}`;
   expect(told.split("Replayed words.")).toHaveLength(2);
+});
+
+test("a use behind the settle of a failed assignment keeps its text, and the retry takes the item", async () => {
+  const text = "Build the lamedh widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  fault.unreachable = () => true;
+  await a.delegates.apply(a.started("lamedh", text));
+  fault.unreachable = undefined;
+  // A call of the lead's ahead in the queue: the exit's settle has not run when the use arrives.
+  const held = holdKata();
+  fault.holding = held.before;
+  const busy = a.view();
+  await held.entered;
+  const ending = a.delegates.apply({ type: "exited", id: "lamedh", outcome: "completed" });
+  const use = a.delegates.retryAssignment("lamedh", { wake: false });
+  held.release();
+  await Promise.all([busy, ending, use]);
+  fault.holding = undefined;
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-lamedh", [DELEGATE.subagent]: "lamedh" });
+});
+
+// A turn's stop settles every record as well, and the lead goes on after it.
+for (const via of ["retryAssignment", "woken"] as const) test(`a run reported by \`${via}\` while a turn's stop settles the earlier exit gets the item back`, async () => {
+  const text = `Build the ${via} widget`, name = `yod-${via}`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.used(name);
+  // The exit's own settle meets an outage, so the stop makes it.
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.exit(name, { outcome: "completed", report: "Words." });
+  fault.failing = undefined;
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const stop = a.core.session.settle(a.ctx);
+  await held.entered;
+  const use = via === "woken" ? a.delegates.woken(name) : a.delegates.retryAssignment(name, { wake: false });
+  held.release();
+  await Promise.all([stop, use]);
+  fault.holding = undefined;
+  // `woken` returns once its own work is done; the stop may still be reading the plan.
+  await a.view();
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: `mate-${name}`, [DELEGATE.subagent]: name });
+});
+
+test("a second use that waits for a wake the lead's end overtook takes nothing up either", async () => {
+  const text = "Build the kuf widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("kuf", text));
+  await a.delegates.used("kuf");
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const ending = a.delegates.exit("kuf", { outcome: "completed", report: "Words." });
+  await held.entered;
+  const closing = a.core.session.shutdown(a.ctx);
+  const uses = [a.delegates.woken("kuf"), a.delegates.woken("kuf")];
+  held.release();
+  await Promise.all([ending, closing, ...uses]);
+  fault.holding = undefined;
+  const { issue } = await show(ref);
+  expect(issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending" });
+  expect(issue.metadata[DELEGATE.subagent]).toBeUndefined();
+});
+
+test("a use that waits behind the lead's end takes nothing up again", async () => {
+  const text = "Build the tet widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("tet", text));
+  await a.delegates.used("tet");
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const ending = a.delegates.exit("tet", { outcome: "completed", report: "Words." });
+  await held.entered;
+  const closing = a.core.session.shutdown(a.ctx);
+  const use = a.delegates.retryAssignment("tet", { wake: false });
+  held.release();
+  await Promise.all([ending, closing, use]);
+  fault.holding = undefined;
+  const { issue } = await show(ref);
+  expect(issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending" });
+  expect(issue.metadata[DELEGATE.subagent]).toBeUndefined();
 });

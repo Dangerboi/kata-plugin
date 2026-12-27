@@ -23,7 +23,7 @@ Or `claude plugin marketplace add Dangerboi/kata-plugin` and `claude plugin inst
 ## What it does
 
 - Replaces `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate` and `TodoWrite` with one Kata-backed `todo` tool (`init`, `start`, `done`, `drop`, `block`, `append`, `view` and the rest). A plan item can name an existing ticket as `<project>#<id>: <action>`.
-- Adds the current plan to each prompt as hidden context, and keeps the model working at the end of a turn while a task is still open.
+- Adds the current plan to each prompt as hidden context, and keeps the model working at the end of a turn while a task is in progress or ready to work on. A pending task that waits on an open one does not count.
 - Gives each `Agent` subagent, Workflow agent or teammate the plan item or ticket its task names, and settles it when the agent exits.
 - Keeps a session's plan across `/resume`, `/clear` and `/branch`, and finishes what a session left open when it is resumed.
 - Draws a plan band above the prompt while the plan has open tasks, a checklist card under each `todo` call (each task's ref links to its Kata issue when Kata serves its web UI), `#` ticket completion in the prompt and a `/todo` command. When Claude Code stops providing `todo` mid-session, the band says so and the model is told to finish the plan with the `kata` CLI.
