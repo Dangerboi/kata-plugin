@@ -4,6 +4,56 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-27
+
+### Added
+
+#### Plans
+
+- `kata next --claim` (Kata 0.29.0) counts as a claim: with `--agent` or `--json`, the issue it took becomes the plan parent, as after `kata claim`. Plain output does not say whether the claim is held, so it binds nothing. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
+- The plan shows the Kata checklist of its items (`kata checklist`, Kata 0.29.0): `steps 1/3` below each open item, and the open steps below the item in progress that the session works itself. Thanks to @salmonumbrella ([#875](https://github.com/Dangerboi/kata-plugin/issues/875)).
+  - `todo done` that closes an issue with open steps still closes it, and names them.
+  - A subagent's `kata_checklist` call gets its teammate, as its other Kata writes do.
+- `todo` has two new ops for the checklist inside an item: `step` adds steps and `tick` marks them done (Kata 0.29.0). Without `task` they mean the item in progress. Thanks to @salmonumbrella ([#875](https://github.com/Dangerboi/kata-plugin/issues/875)).
+
+### Changed
+
+#### Plans
+
+- Plan tasks and the automatic parent have an owner from the moment they are made, not only once they start, so `kata next --claim` (Kata 0.29.0) and `kata ready --unowned` offer them to nobody else. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
+  - A plan task made by an earlier version gets its owner when it starts.
+  - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
+  - If you share a plan under different actors, run `kata claim <ref> --force` before you start a task another actor owns.
+  - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
+
+### Fixed
+
+#### Plans
+
+- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is open, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
+
+#### Delegates
+
+- A subagent's or teammate's report is no longer posted twice: when it takes up work again, or ends its next turn, while the report is being posted, or goes on after a post that failed although Kata had taken it (a timeout, say).
+- A subagent that takes up work again while its previous end is still being settled now waits for that and gets its item back. Before, the item could be handed back under the new run, and a comment could read `undefined`.
+- Another plugin's slow hook at the end of a subagent's turn no longer gets the subagent's task handed back while its next turn is running.
+- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+- A subagent's turn that fails or is stopped no longer costs a report:
+  - A turn that fails right after a turn the subagent went on from has its reason posted behind that turn's answer. Before, only the answer was posted.
+  - An answer is no longer lost when the next turn is stopped before it says anything. Before, the answer of a subagent that had used no tool was not posted, and a Workflow agent's item was dropped.
+  - A failed subagent that gave no answer has its reason posted also when it had commented on its issue itself.
+- A subagent's question on its issue follows what the subagent does also through Kata outages:
+  - An earlier question no longer stays up while the subagent works again after Kata was slow or failing.
+  - A question asked while it waited between turns stays up, and an earlier one goes once the subagent has really ended and starts again.
+- While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
+
+#### Inbox and attention
+
+- `kata meta set <ref> work.attention ok` on a ticket the lead was told to claim starts session attention also while Kata answers. Before, it did only after an outage.
+- Session attention that failed to start because Kata did not answer is tried again at the next prompt or todo call, for as long as the outage lasts. Tries are at least 30 seconds apart, and it is given up only after Kata has answered three times without taking the start.
+
 ## [3.13.0] - 2026-12-24
 
 ### Added
@@ -1179,7 +1229,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.13.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.14.0...HEAD
+[3.14.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.13.0...claude-code-v3.14.0
 [3.13.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.12.0...claude-code-v3.13.0
 [3.12.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.11.0...claude-code-v3.12.0
 [3.11.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.10.0...claude-code-v3.11.0

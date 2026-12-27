@@ -1,6 +1,7 @@
 // Generated from core/wording.ts; edit there.
 import type { Kept } from "./engine-state";
-import { clip, docbankClash, EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
+import type { StepsAdded, StepsTicked, TickRefusal } from "./checklist";
+import { clip, docbankClash, EVIDENCE, heldMessage, NEEDS_REVIEW, PROOF_MIN, waitedPrs, WONTFIX_MIN, type Change, type Plan, type Step, type Successor, type Task } from "./model";
 import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
@@ -112,7 +113,7 @@ export const OWN_LIST_WORDING: Pick<ToolWording, "ownItem" | "feedsClaims" | "pl
 	planUnder: ticket => `create each one with kata create --parent ${shellRef(ticket)}`,
 };
 
-// The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
+// The `todo` tool of pi, which takes ops. (omp's own tool takes ops too, but not all of these, and has no takeover or ref parameter: see NATIVE_WORDING.)
 export const TODO_WORDING: ToolWording = {
 	tool: "todo",
 	refresh: "Use todo op=view to refresh.",
@@ -206,7 +207,7 @@ const OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it do
 export const TODO_PARAMS = {
 	list: "phases for init",
 	task: "the task's whole title or its Kata ref",
-	items: "tasks for flat init or append",
+	items: "tasks for flat init or append, or step texts (tick: or IDs)",
 	reason: "blocker note for block",
 	ref: "existing Kata issue the plan serves (init)",
 	workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
@@ -221,6 +222,7 @@ export const DESCRIPTION = `${RULES.summary} Name a task by its text or ref, no 
 Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")}
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (ticket item: a comment only).
+- Small steps inside a task: step and tick. Work that needs its own owner or evidence is a task.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
@@ -332,11 +334,9 @@ export const fixedClaimLine = (claimed: string, parent: string, w: ToolWording) 
 
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;
+const shortened = (text: string) => text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text;
 // Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
-const quotedTitle = (title: string) => {
-	const text = title.replace(/\s+/g, " ").trim();
-	return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${clip(text, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
-};
+const quotedTitle = (title: string) => `"${escapeMarkup(shortened(title.replace(/\s+/g, " ").trim()))}"`;
 const namedIssues = (issues: { ref: string; title: string }[]) => issues.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quotedTitle(a.title)})`).join(", ");
 // An issue Kata found alike a new one.
 export type Lookalike = { ref: string; title: string; status: "open" | "closed" };
@@ -510,6 +510,8 @@ export function listRules(w: ListWords, lead: boolean): string {
 
 export const unresolvedRefLine = (ref: string) => `Kata: ${ref} in a subagent's task text is no Kata issue (a GitHub ref, say), so it was read as text and bound nothing. To have a subagent work a Kata ticket, write "task: <ref>".`;
 
+export const refusedReportLine = (name: string, ref: string | undefined, reason: string, report: string) => `Kata: the report of an earlier turn of subagent ${name}${ref ? ` could not be posted on ${ref}` : " could not be posted"}: Kata refused it (${reason}). It is not tried again, so post what you need of it yourself. It reads: ${report}`;
+
 /** Request text must not close `<kata_inbox>` or open a tag: `&`, `<`, `>` become entities. */
 export const escapeMarkup = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -531,6 +533,9 @@ const reasonSentence = (change: Change) => whyDropped(change).replace(/(?<![.!?\
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
 export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${reasonSentence(change)} The ticket stays open.`;
 export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording, name?: string) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it.${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
+// A spawn has reserved the item and no subagent has started on it yet, which may still fail to happen: unlike `delegatedMessage`, it says to try again.
+export const reservedLine = (subject: string) => `A subagent is being started on ${subject}. Try again once that call has ended.`;
+export const reservedStartLine = (content: string) => `"${content}" is left as it is: the subagent being started on it starts it.`;
 // A list change that would take out an item a subagent works.
 export const delegatedKeepLine = (content: string, ref: string, name?: string) => `"${content}" (${ref}) is worked by ${name ? `subagent ${name}` : "a subagent"}: keep it in the list, not cancelled, until that finishes.`;
 // The list already deleted or dropped it (a person's edit), which cannot be refused. `by`: a delegate (`delegate`, its name if known), or else the `owner`, or another session.
@@ -575,7 +580,62 @@ function prSuffix(t: Task): string {
 	return `${t.prState === "closed" ? "PR closed, not merged:" : t.prState === "merged" ? "PR merged, close it:" : "waiting on merge of"} ${urls[0]}`;
 }
 
+const STEPS_LISTED = 10;
+// A step's text is written by others: no control character or bidi override, capped, markup-escaped, and no leading task box (with the bullets
+// around it), as a host's own list would take a copy for an item. One goes only with text after it: a text that is all box is no task.
+export const shownStep = (text: string) => escapeMarkup(shortened(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim()
+	.replace(/^(?:(?:[-*+]|\d+[.)]) )*\[[ \/xX]\] (?:(?:[-*+]|\d+[.)]|\[[ \/xX]\]) )*/, "")));
+// Quoted in a line of the plugin's own, so a text with a comma or a full stop reads as no further step or notice.
+const inQuotes = (shown: string) => `"${shown.replace(/"/g, "'")}"`;
+const quotedStep = (text: string) => inQuotes(shownStep(text));
+// The open steps as they are listed: the first STEPS_LISTED, then `+N more`.
+function openSteps(steps: readonly Step[]): { count: number; listed: string[]; more: string[] } {
+	const open = steps.filter(step => !step.done), left = open.length - STEPS_LISTED;
+	return { count: open.length, listed: open.slice(0, STEPS_LISTED).map(step => shownStep(step.text)), more: left > 0 ? [`+${left} more`] : [] };
+}
+
+// What a `done` that closed an item's issue says about the steps still open on it: nothing when there are none.
+export function closedWithStepsLine(task: Task): string | undefined {
+	const { count, listed, more } = openSteps(task.steps ?? []);
+	const named = [...listed.map(inQuotes), ...more];
+	return count ? `Closed ${listedName(task)} with ${count} open ${count === 1 ? "step" : "steps"}: ${named.join(", ")}.` : undefined;
+}
+
+export const stepItemsLine = (op: string) => `${op} takes ${op === "tick" ? "the text or ID of each step done" : "the text of each new step"} in \`items\`, none of them blank, so nothing changed.`;
+export const stepsTakeoverLine = (op: string) => `${op} takes nothing over, so nothing changed. Run it again without takeover; to take the item over, start it with takeover: true first.`;
+// A refusal after the call already wrote a step, whose own ending would say that nothing was written.
+export const stepsStoppedLine = (why: string, advice: string) => `${why}; nothing more was written.${advice ? ` ${advice}` : ""}`;
+// How an item another session holds is taken over for `step` or `tick`, which refuse `takeover`.
+export const stepsRetryTakeover = (op: string) => `start the item with takeover: true, then send ${op} again`;
+export const STEPS_IN_SHELL = "`kata checklist` in the shell edits its checklist.";
+export const stepsLocalLine = (op: string) => `${op} writes to a task's Kata issue, and this plan has none until Kata is reachable, so nothing changed.`;
+export const stepsVersionLine = (op: string, minimum: string, found: string) => `${op} needs Kata ${minimum} or later (found ${found}), so nothing changed. Upgrade Kata, then restart this session: the plugin reads Kata's version once.`;
+// What `step` and `tick` did to the checklist of the item `name`, one line for each thing that happened.
+export function stepsLines(name: string, done: Partial<StepsAdded & StepsTicked>): string[] {
+	const line = (head: string, texts: string[] | undefined) => texts?.length ? [`Kata: ${head}: ${texts.map(quotedStep).join(", ")}.`] : [];
+	return [
+		...line(`added to ${name}`, done.added),
+		...line(`already a step of ${name}, not added again`, done.there),
+		...line(`ticked on ${name}`, done.ticked),
+		...line(`already done on ${name}`, done.already),
+		...line(`no longer on ${name}, not ticked`, done.gone),
+		...line(`failed on ${name}`, done.failed),
+		...done.untried?.length ? [notTriedLine(done.untried.map(text => shownStep(text).replace(/"/g, "'")))] : [],
+	];
+}
+// Why a `tick` wrote nothing: a text that two open steps have or that steps which only look alike share, or a text no step has.
+export function tickRefusedLine(name: string, { unknown, ambiguous, open }: TickRefusal): string {
+	const listed = open.slice(0, STEPS_LISTED).map(step => quotedStep(step.text));
+	if (open.length > STEPS_LISTED) listed.push(`+${open.length - STEPS_LISTED} more`);
+	return [
+		...ambiguous.map(a => `${a.steps.length} steps of ${name} read like ${quotedStep(a.text)}: send the ID of one instead (${a.steps.map(step => step.done ? `${step.id} done` : step.id).join(", ")}).`),
+		...unknown.length ? [`${name} has no step ${unknown.map(quotedStep).join(", ")}; ${listed.length ? `its open steps are: ${listed.join(", ")}` : "it has no open step"}.`] : [],
+		"Nothing changed.",
+	].join(" ");
+}
+
 // `delegation` returns the mark for a task its subagent holds (empty for any other); `isDelegated` says whether an open task is held by a subagent.
+// An open item with a checklist says below its row how many steps are done. The open ones are listed under an item in progress that this session works itself, a ticket's once.
 // Counts of delegated items show in the header, and per phase once the plan has two phases and a delegated item; a line names an active phase (the first with an open item) whose open items all are delegated.
 export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean, order: readonly string[] = []): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -591,9 +651,20 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	const open = (t: Task) => (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && !t.waiting;
 	const active = phases.find(p => p.tasks.some(open));
 	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
+	const listedTickets = new Set<string>();
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) {
+			const steps = !plan.local && open(t) ? t.steps : undefined;
+			lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — ${prSuffix(t)}` : ""}${t.blocker ? ` — blocked: ${t.blocker.replace(/\r?\n/g, "\n    ")}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${t.owner ? ` — owned by ${t.owner}` : ""}${delegation(t) || handedBackMark(t)}`);
+			// A line of its own, so an item's row copied from the plan is still its name. Six spaces keep these lines with their item (see `cutPlan`).
+			if (steps) lines.push(`      steps ${steps.filter(step => step.done).length}/${steps.length}`);
+			if (!steps || t.status !== "in_progress" || isDelegated(t) || t.holder || t.owner || (t.ticket && listedTickets.has(t.ticket))) continue;
+			if (t.ticket) listedTickets.add(t.ticket);
+			const { listed, more } = openSteps(steps);
+			// No checkbox, which keeps a copy of them out of a host's own list.
+			lines.push(...listed.map(text => `      - ${text}`), ...more.map(text => `      ${text}`));
+		}
 	}
 	return lines.join("\n");
 }

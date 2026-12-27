@@ -8,7 +8,7 @@ import { enter, runtime } from "./lead";
 export const onTurnStart: Hook<"turn.start"> = async ($, e, next) => {
 	const rt = runtime();
 	if (rt && e.agentId === undefined) rt.busy = true;
-	else if (e.agentId !== undefined) await delegateWoken($, e.agentId);
+	else if (e.agentId !== undefined) await delegateWoken($, e.agentId, e.turnId);
 	return next(e);
 };
 

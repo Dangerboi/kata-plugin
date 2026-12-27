@@ -6,7 +6,7 @@ import { decidePlanParent, isExplicitParent, namesPlanParent, type ParentSources
 import type { Call, Memory, SessionState } from "./engine-state";
 import { ClosePending } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
-import type { IssueGuard } from "./issue-guard";
+import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
 import { waitRecord, digest, SESSION_ENDED, endedParentAttention, hasLabel, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, oursToChange, SESSION_PARENT_LABEL, sessionParentKeys, standingQuestion, waitFlag, wroteMarks, TITLE_MAX, clip, type Binding, type Change, type KataIssue, type OwnedOptions, type Task, type Wait, type Who } from "./model";
@@ -121,7 +121,7 @@ export interface PlanOpsDeps {
 	sessionName(): string | undefined;
 	// The first line of the session's first request: the title of a parent no message, name or task titles.
 	firstRequest(): string | undefined;
-	issues: Pick<IssueGuard, "owned" | "work">;
+	issues: Pick<IssueGuard, "localActor" | "owned" | "work">;
 	tellLead(key: string, line: string): void;
 	wentDown(error: unknown): void;
 	workspaceProject(cwd: string): Promise<string | undefined>;
@@ -142,7 +142,7 @@ export interface PlanOpsDeps {
 }
 
 export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
-	const { namespace, state, kata, debug, path, memory, issues: { owned, work } } = d;
+	const { namespace, state, kata, debug, path, memory, issues: { localActor, owned, work } } = d;
 	const keys = sessionParentKeys(namespace);
 
 	const flagKey = (task: Task) => `${namespace}-done:${digest(task.ticket!, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
@@ -276,7 +276,9 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
 	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
 	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string, lookalikes?: LookalikeFilter): Promise<Created> {
-		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId),
+		// Owned from the start, so `kata next --claim` cannot take it before the plan does. With no name to give, it is made unowned and claimed next.
+		const owner = localActor();
+		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId), ...(owner ? ["--owner", owner] : []),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
@@ -284,10 +286,30 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			const created = await d.keyedCreate(job, key, args, workspace, lookalikes, true);
 			// A key that replays a closed parent, or a deleted one, hands over to the key derived from that parent, one hop at a time.
 			const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
-			if (past === undefined) return created as Created;
+			if (past === undefined) { const made = created as Created; return { ...made, issue: await toAuthor(job, made.ref, made.issue, workspace) }; }
 			if (spent.has(past)) { if ("deleted" in created) throw created.error; return created; }
 			spent.add(past);
 			key = `${namespace}-session:${sessionId}:after:${past}`;
+		}
+	}
+
+	// A daemon that names the actor itself (token identity) writes as another name than the one the parent was made with: the parent goes to the author it recorded.
+	// Only before the parent is marked, so nobody's later assignment is undone. A parent already right is returned as it is.
+	async function toAuthor(job: Job, ref: string, issue: KataIssue, workspace: string): Promise<KataIssue> {
+		if (!issue.owner || !issue.author || issue.author === issue.owner || issue.owner !== localActor() || issue.metadata?.[keys.auto] !== undefined) return issue;
+		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, issue.author], workspace, { bare: true }));
+		return { ...issue, owner: out.issue.owner, revision: out.issue.revision };
+	}
+
+	// The plan's automatic parent, checked and claimed. One whose create was cut off before `toAuthor` gets it now.
+	async function ownParent(job: Job, ref: string, workspace: string): Promise<KataIssue> {
+		const check = () => owned(job, ref, workspace, { mayClaim: true, allowClosed: true });
+		try { return await check(); }
+		catch (error) {
+			if (!(error instanceof OwnershipRefused)) throw error;
+			const { issue } = await kata.show(kata.fresh(job), ref, workspace);
+			if (await toAuthor(job, ref, issue, workspace) === issue) throw error;
+			return check();
 		}
 	}
 
@@ -347,7 +369,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		if (state.plan.parent) {
 			const ref = state.plan.parent;
 			let decision: KataIssue | undefined;
-			try { decision = state.plan.auto ? await owned(job, ref, state.plan.workspace, { mayClaim: true, allowClosed: true }) : undefined; }
+			try { decision = state.plan.auto ? await ownParent(job, ref, state.plan.workspace) : undefined; }
 			catch (error) { d.orForgotten(error, ref); }
 			if (state.plan.parent) {
 				if (decision && decision.status !== "closed") await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision, true, request);

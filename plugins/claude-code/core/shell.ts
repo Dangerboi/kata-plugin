@@ -3,7 +3,7 @@ import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
 import { asksTtl, mcpTakesTeammate, mcpVerb, schemaDeclaresTeammate, SINCE_VERBS, type McpVerb } from "./mcp";
 import { isRefValue, projectOf, SHORT_ID_ONLY } from "./refs";
-import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
+import { ASSIGNMENT, assignedName, commandContext, commandSegments, isReserved, loneCommand, oneOf, provenSegments, quote, type ShellWord } from "./shell-lex";
 
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
@@ -32,6 +32,7 @@ export function shellOptions(words: ShellWord[]) {
 // `--dry-run`, or its hidden alias `--dry`: the call changes nothing. Off for every value Go's `strconv.ParseBool` reads as false.
 export const DRY_FLAGS = new Set(["--dry-run", "--dry"]);
 const flagOn = ({ options, value }: ReturnType<typeof shellOptions>, flag: string) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag)!);
+const claimsNext = (parsed: ReturnType<typeof shellOptions>) => parsed.args[0] === "next" && flagOn(parsed, "--claim");
 export const isDryRun = (parsed: ReturnType<typeof shellOptions>) => [...DRY_FLAGS].some(flag => flagOn(parsed, flag));
 // A read across projects, or of a project named by id: Kata refuses `--project` or `--workspace` beside it.
 // `wait --all` means every ref and `cron export --all` every job of the project, not every project.
@@ -69,7 +70,7 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // `projects`: the call makes, renames or merges a project.
 // `flagged`: what a `meta set` of `work.attention` or its message writes; empty for a `meta unset`.
 // `word`: what a claim named before its output told the ref (`kata claim "$ref"`).
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -84,8 +85,8 @@ const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"
 const FOLDER_COMMANDS = new Set(["init", "doctor"]);
 const OWN_STORE = new Set<string>(KATA_STORE_ENV);
 // Prefixes that start a program: the builtin is no program, so behind one of these `mcp__kata_<verb>` is not found.
-const PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
-const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+const isProgramPrefix = oneOf("env", "/usr/bin/env", "nohup", "exec", "timeout");
+const isSetter = oneOf("export", "declare", "typeset", "readonly", "local");
 // The variables Kata takes its actor from, in its order.
 const ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
 
@@ -98,7 +99,7 @@ export function movesActor(command: string): boolean {
 		return context.assignments.some(actorAssignment)
 			|| head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true)
 			|| verb === "unset" || verb === "source" || verb === "."
-			|| (SETTERS.has(verb) && words.slice(context.index + 1).some(actorAssignment));
+			|| (isSetter(verb) && words.slice(context.index + 1).some(actorAssignment));
 	});
 }
 
@@ -256,15 +257,20 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 
 	function call(command: string, cwd: string): { calls: KataCall[]; lone: boolean } {
 		const calls = commands(command, cwd).map(invocation => {
-			const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
+			const parsed = shellOptions(invocation.words), [verb, first, second, third, fourth] = parsed.args;
+			const takesNext = claimsNext(parsed), kind = takesNext ? "claim" : verb;
+			// A project the shell expands (`"$P"`) names none yet: the issue Kata picked keeps its bare id, which is looked up in the call's folder.
+			const projectWord = takesNext ? parsed.options.get("--project")?.at(-1) : undefined;
+			const unknownProject = !!projectWord && expands(command.slice(projectWord.start, projectWord.end));
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
 			const key = kind === "meta" && (first === "set" || first === "unset") ? third === "work.attention" ? "attention" as const : third === "work.attention_msg" ? "message" as const : undefined : undefined;
 			const written = first === "unset" ? "" : fourth;
 			return {
 				...(key && second && written !== undefined ? { flagged: { ref: second, key, value: written } } : {}),
-				kind, refs: callRefs(invocation.words, names?.()), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
+				kind, refs: callRefs(invocation.words, names?.()), project: unknownProject ? undefined : parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
 				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
-				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
+				...(takesNext ? { takesNext } : {}),
+				target: verb === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
 				ttl: kind === "claim" && parsed.options.has("--ttl"),
 			};
@@ -284,13 +290,13 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			if (words.slice(0, context?.index ?? words.length).some(word => ASSIGNMENT.test(word.value) && EXEC_VARS.test(assignedName(word.value)))) return false;
 			if (!context) {
 				// `command -v` only looks a name up; `env -S` and `exec -c` leave no command to read.
-				const plain = words.filter(word => !RESERVED.has(word.value) && !ASSIGNMENT.test(word.value));
+				const plain = words.filter(word => !isReserved(word.value) && !ASSIGNMENT.test(word.value));
 				return (plain[0]?.value === "command" && /^-[vV]$/.test(plain[1]?.value ?? "")) || !plain.some(word => word.value.startsWith("-"));
 			}
 			const word = words[context.index].value, args = words.slice(context.index + 1);
 			if (!isKata(word)) return readerRuns(word, args, command);
-			const verb = shellOptions(args).args[0];
-			return verb === undefined || READ_VERBS.has(verb);
+			const parsed = shellOptions(args), verb = parsed.args[0];
+			return verb === undefined || (READ_VERBS.has(verb) && !claimsNext(parsed));
 		});
 	}
 
@@ -372,7 +378,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 		for (let at = 0; at < segments.length; at++) {
 			const { words, end } = segments[at];
 			const context = commandContext(words);
-			const setter = SETTERS.has(words[0]?.value);
+			const setter = isSetter(words[0]?.value);
 			if (context && !setter) {
 				const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
 				const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
@@ -388,7 +394,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 
 	function builtinVerb(words: ShellWord[], index: number): McpVerb | undefined {
 		const name = words[index].value;
-		return /^mcp__/.test(name) && !words.slice(0, index).some(word => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
+		return /^mcp__/.test(name) && !words.slice(0, index).some(word => isProgramPrefix(word.value)) ? mcpVerb(name) : undefined;
 	}
 
 	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`. omp runs the builtin wherever a command
@@ -456,10 +462,10 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 			for (const word of invocation.assignments) { const name = identity(word); if (name) return name; }
 		}
 		for (const segment of commandSegments(command)) {
-			const words = segment.words.filter(word => !RESERVED.has(word.value));
+			const words = segment.words.filter(word => !isReserved(word.value));
 			const first = words.findIndex(word => !ASSIGNMENT.test(word.value));
 			// Bare assignments persist; behind a setter builtin, its operands do. Anything else keeps them with that command.
-			const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+			const set = first < 0 ? words : isSetter(words[first].value) ? words.slice(first + 1) : [];
 			for (const word of set) { const name = identity(word); if (name) return name; }
 		}
 		return undefined;
