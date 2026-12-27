@@ -678,7 +678,7 @@ test("a pi child's create or comment is left as written when the tool pi lists f
   expect(unlisted).toEqual({ title: "Widget", idempotency_key: "k3", teammate });
 });
 
-test("a pi child with no delegate record yet is blocked from a Kata MCP create, as from a shell command", async () => {
+test("a pi child with no delegate record yet is blocked from a Kata MCP write, as from a shell command", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Unrecorded mcp work"]);
   const child = await childOf();
@@ -692,6 +692,11 @@ test("a pi child with no delegate record yet is blocked from a Kata MCP create, 
   expect(sent.block).toBe(true);
   expect(sent.reason).toContain("Kata child binding is unavailable");
   expect(notify).toEqual({ ref: "ab12", to: "boss", message: "m" });
+  const close = { ref: "ab12", reason: "done", message: "m" };
+  const closed = await child.event("tool_call", { toolName: "mcp__kata__kata_close", input: close });
+  expect(closed.block).toBe(true);
+  expect(closed.reason).toContain("Kata child binding is unavailable");
+  expect(close).toEqual({ ref: "ab12", reason: "done", message: "m" });
 });
 
 test("a child's own plan under its assigned issue is labelled and phase-linked like the lead's, raises no look-alike line, and its shell create is left as written", async () => {

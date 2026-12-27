@@ -98,8 +98,8 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 	return schemaDeclaresTeammate(schema) && required.every(field => requires.includes(field));
 }
 
-// Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, whose create, comment
-// and message-carrying notify are refused and whose other writes go as written); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
+// Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, every write of which is
+// refused; a later call retries the join); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
 // (undefined when it lists none), asked only for a call that would carry a teammate.
 type McpCaller = { delegate?: string | null; lead?: string; teammate?: string; schema?(): unknown };
 type McpRouted = { input: Record<string, unknown> } | { refused: string };
@@ -132,8 +132,7 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 				const schema = caller.schema();
 				if (!mcpCarriesTeammate(tool, input, { ...evidence, schema })) return undefined;
 			}
-			// An unbound child's writes that an older `kata mcp` takes no teammate on are not held back.
-			if (caller.delegate === null) return EXTENDED_VERBS.includes(mcpVerb(tool)!) ? undefined : { refused: CHILD_UNBOUND };
+			if (caller.delegate === null) return { refused: CHILD_UNBOUND };
 			const teammate = caller.delegate !== undefined
 				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead)
 				: input.teammate === undefined ? caller.teammate : undefined;

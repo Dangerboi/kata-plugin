@@ -2960,7 +2960,7 @@ function createMcpRoute(delegates, now = Date.now) {
           return;
       }
       if (caller.delegate === null)
-        return EXTENDED_VERBS.includes(mcpVerb(tool)) ? undefined : { refused: CHILD_UNBOUND };
+        return { refused: CHILD_UNBOUND };
       const teammate = caller.delegate !== undefined ? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead) : input.teammate === undefined ? caller.teammate : undefined;
       return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
     }

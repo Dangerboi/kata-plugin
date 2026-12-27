@@ -387,12 +387,11 @@ test("mcp.route attributes a delegate's call by its agent view, then its assignm
 	expect(input(make(undefined, "assigned").route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("assigned");
 	expect(input(make().route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("derived-L");
 	expect(make().route({}, "mcp__kata__kata_create", created, { delegate: null })).toEqual({ refused: expect.stringContaining("binding is unavailable") });
-	expect(make().route({}, "mcp__kata__kata_claim", { ref: "x" }, { delegate: null })).toBeUndefined();
+	expect(make().route({}, "mcp__kata__kata_show", { ref: "x" }, { delegate: null })).toBeUndefined();
 	const since = (delegate: string | null | undefined, teammate?: string) => createMcpRoute({ agent: () => undefined, assignment: () => undefined, teammateOf: () => "derived" } as any)
 		.route({}, "mcp__kata__kata_close", { ref: "x", reason: "done", message: "m" }, { ...delegate === undefined ? {} : { delegate }, ...teammate ? { teammate } : {} });
-	// An unbound child's claim, close and other writes an older server takes no teammate on go as written; what always carried one is refused.
-	expect(since(null)).toBeUndefined();
-	for (const [verb, call] of [["comment", { ref: "x", body: "b", idempotency_key: "k" }], ["notify", { ref: "x", to: "boss", message: "m" }]] as const) expect(make().route({}, `mcp__kata__kata_${verb}`, call, { delegate: null }), verb).toEqual({ refused: expect.stringContaining("binding is unavailable") });
+	expect(since(null)).toEqual({ refused: expect.stringContaining("binding is unavailable") });
+	for (const [verb, call] of [["claim", { ref: "x" }], ["comment", { ref: "x", body: "b", idempotency_key: "k" }], ["notify", { ref: "x", to: "boss", message: "m" }]] as const) expect(make().route({}, `mcp__kata__kata_${verb}`, call, { delegate: null }), verb).toEqual({ refused: expect.stringContaining("binding is unavailable") });
 	expect(since("a")).toEqual({ input: { ref: "x", reason: "done", message: "m", teammate: "derived" } });
 	expect(since(undefined, "boss")).toEqual({ input: { ref: "x", reason: "done", message: "m", teammate: "boss" } });
 	expect(input(make().route({}, "mcp__kata__kata_create", created, { teammate: "boss" }))).toBe("boss");

@@ -11,7 +11,14 @@
 
 #### Delegates
 
-- A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
+- A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is left alone for 10 minutes.
+
+### Fixed
+
+#### Delegates
+
+- A `kata mcp` server that refuses `teammate` on a subagent's claim, close or other issue write (one older than your `kata`) is left alone for 10 minutes after its first refusal: those writes then go as the subagent wrote them. Before, the plugin added the field again each time, so every one of them failed.
+- A failed Kata MCP create or comment no longer makes the plugin take the server for another's and leave the teammate off its calls until a later create or comment succeeds. Only a refusal of `teammate` does.
 
 ## [0.8.0] - 2026-12-27
 
