@@ -1053,7 +1053,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// An unregistered cwd is not an outage: Kata resolves it to the default or inferred project. Only an unusable Kata (missing executable, unreachable daemon) is down, and it is probed again next time.
 	let probing: { cwd: string; aliases: Set<string>; done: Promise<boolean> } | undefined;
 	async function askKata(job: Job, cwd: string): Promise<Asked> {
-		try { await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs }); return { kind: "ok" }; }
+		// Always asked: an answer kept from before an outage would say Kata is back.
+		try { await kata.run(kata.fresh(job), ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs }); return { kind: "ok" }; }
 		catch (error) {
 			if (isKataCode(error, "project_not_initialized")) return { kind: "unbound", refusal: (error as KataError).info.data ?? {} };
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };

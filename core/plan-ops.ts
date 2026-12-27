@@ -34,7 +34,8 @@ export type LookalikeFilter = (candidates: Candidate[]) => Promise<Lookalike[]>;
 // `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
 // `alike`: the look-alikes picked when the create was made (a replay answers by key before Kata looks for any).
 // `replayed`: Kata answered with the key's first create (`original_event`), so this call wrote nothing.
-export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; alike?: Lookalike[] };
+// `fresh`: the create made the issue and nothing has written to it since, so `issue` is the issue as it stands.
+export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; fresh?: true; alike?: Lookalike[] };
 
 export const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 // Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue, and a refused one gets none).
@@ -288,9 +289,11 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
 			if (past === undefined) {
 				const made = created as Created;
-				// A create that made the issue answers with all of `kata show`'s issue but the labels, which are the ones it was given.
-				const issue = made.replayed || made.adopted ? made.issue : { ...made.issue, labels: [...(where.label ? [where.label] : []), keys.label, SESSION_PARENT_LABEL] };
-				return { ...made, issue: await toAuthor(job, made.ref, issue, workspace) };
+				const issue = await toAuthor(job, made.ref, made.issue, workspace);
+				// A correction of the owner is a write with no revision guard, so what stands after it has to be read.
+				if (made.replayed || made.adopted || issue !== made.issue) return { ...made, issue };
+				// A create that made the issue answers with every field the plugin reads of `kata show`'s issue but the labels, which are the ones it was given.
+				return { ...made, fresh: true, issue: { ...issue, labels: [...(where.label ? [where.label] : []), keys.label, SESSION_PARENT_LABEL] } };
 			}
 			if (spent.has(past)) { if ("deleted" in created) throw created.error; return created; }
 			spent.add(past);
@@ -408,9 +411,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			d.goLocal(ctx, givenBody(request.body)); return;
 		}
 		const { ref } = created;
-		// Only an issue this call made is known as it stands: a replayed or adopted one is read again.
-		const known = created.replayed || created.adopted ? undefined : created.issue;
-		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true }, known }));
+		// Only a parent this call made and nothing wrote to since is checked as the create answered it; any other is read.
+		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true }, known: created.fresh ? created.issue : undefined }));
 		await beforeBind?.(ref);
 		d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		await d.tellOldProject(job, ctx, cwd, projectOf(ref));

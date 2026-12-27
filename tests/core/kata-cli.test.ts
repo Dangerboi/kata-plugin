@@ -33,6 +33,29 @@ test("an operation reads an issue once until something in the process writes; ou
   expect(shows).toEqual(["p#a", "p#a", "p#a", "p#a", "p#a"]);
 });
 
+test("an operation reads a list once until a write, a refused list is asked again, and a fresh read always reaches Kata", async () => {
+  const lists: string[] = [];
+  let refuse = true;
+  const exec: Exec = async (_file, args) => {
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
+    if (args[0] !== "list") return { code: 0, stdout: "{}" };
+    lists.push(args[args.indexOf("--label") + 1]!);
+    if (args.includes("refused") && refuse) { refuse = false; return { code: 4, stdout: "", stderr: JSON.stringify({ error: { code: "project_not_initialized", message: "no project" } }) }; }
+    return { code: 0, stdout: JSON.stringify({ issues: [], read: lists.length }) };
+  };
+  const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {} });
+  const list = async (job: Parameters<typeof kata.run>[0], label: string) => JSON.parse(await kata.run(job, ["list", "--label", label], "/w")).read as number;
+  await kata.operation(NO_JOB, async job => {
+    expect([await list(job, "plan"), await list(job, "plan"), await list(job, "other")]).toEqual([1, 1, 2]);
+    await kata.run(job, ["meta", "set", "p#a", "k", "v"], "/w");
+    expect(await list(job, "plan")).toBe(3);
+    expect(await list(kata.fresh(job), "plan")).toBe(4);
+    await expect(list(job, "refused")).rejects.toThrow();
+    expect(await list(job, "refused")).toBe(6);
+  });
+  expect(lists).toEqual(["plan", "other", "plan", "plan", "refused", "refused"]);
+});
+
 test("a call that names its own teammate is not given the session's, which Kata would take instead", () => {
   const kata = createKata({ path: nodePlatform.path, exec: async () => ({ code: 0, stdout: "" }), executable: "kata", teammate: () => "lead-1", ctx: () => "latest", session: () => "session", debug() {} });
   const teammates = (args: string[]) => kata.argv(args, "/w").filter((_, i, all) => all[i - 1] === "--teammate");

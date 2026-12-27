@@ -10756,8 +10756,10 @@ function createPlanOps(d) {
       const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
       if (past === undefined) {
         const made = created;
-        const issue = made.replayed || made.adopted ? made.issue : { ...made.issue, labels: [...where.label ? [where.label] : [], keys.label, SESSION_PARENT_LABEL] };
-        return { ...made, issue: await toAuthor(job, made.ref, issue, workspace) };
+        const issue = await toAuthor(job, made.ref, made.issue, workspace);
+        if (made.replayed || made.adopted || issue !== made.issue)
+          return { ...made, issue };
+        return { ...made, fresh: true, issue: { ...issue, labels: [...where.label ? [where.label] : [], keys.label, SESSION_PARENT_LABEL] } };
       }
       if (spent.has(past)) {
         if ("deleted" in created)
@@ -10887,8 +10889,7 @@ function createPlanOps(d) {
       return;
     }
     const { ref } = created;
-    const known = created.replayed || created.adopted ? undefined : created.issue;
-    await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true }, known }));
+    await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true }, known: created.fresh ? created.issue : undefined }));
     await beforeBind?.(ref);
     d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
     await d.tellOldProject(job, ctx, cwd, projectOf(ref));
@@ -14893,7 +14894,7 @@ ${task.content}` : task.ref || task.content;
   let probing;
   async function askKata(job, cwd) {
     try {
-      await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
+      await kata.run(kata.fresh(job), ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
       return { kind: "ok" };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized"))
