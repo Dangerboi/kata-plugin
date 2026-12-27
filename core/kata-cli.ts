@@ -95,7 +95,7 @@ export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "pr
 // current reads with `fresh`.
 const writes = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.plugin.writes")] ??= { count: 0 }) as { count: number };
 
-// The `kata show` results of one operation (see `Kata.operation`), by the exact arguments, with the write count they were
+// The `kata show` and `kata list` results of one operation (see `Kata.operation`), by the exact arguments, with the write count they were
 // read at. Callbacks and timers that hold the job of an operation may run long after it, so the store serves reads only
 // while its operation runs (`open`).
 type Reads = { open: boolean; seen: Map<string, { writes: number; out: Promise<string> }> };
@@ -230,7 +230,7 @@ export function createKata(env: {
 				throw error;
 			} finally { writes.count++; }
 		}
-		const store = args[0] === "show" ? job.reads : undefined;
+		const store = args[0] === "show" || args[0] === "list" ? job.reads : undefined;
 		if (!store?.open) return call(job, args, cwd, timeout, childEnv, stdin);
 		const key = args.join("\0");
 		const seen = store.seen.get(key);
