@@ -118,7 +118,7 @@ export function ownedBy(issue: { owner?: string; metadata?: Record<string, unkno
 export type Who = { parent?: boolean; teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean; implicit?: boolean };
 
 // What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
-// issue passes. `revision`: the issue must still be at it. `known`: the issue as the caller already read it (a row of the parent's children), checked in place of a `kata show`; the first guarded write after it catches a change since. `who`: see Who.
+// issue passes. `revision`: the issue must still be at it. `known`: the issue as the caller already read it (a row of the parent's children, or the answer of the create that made it), checked in place of a `kata show`; the first guarded write after it catches a change since. `who`: see Who.
 export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who; known?: KataIssue; silent?: boolean };
 
 // Every write bumps an issue's revision by one.

@@ -96,7 +96,7 @@ export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "pr
 // current reads with `fresh`.
 const writes = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.plugin.writes")] ??= { count: 0 }) as { count: number };
 
-// The `kata show` results of one operation (see `Kata.operation`), by the exact arguments, with the write count they were
+// The `kata show` and `kata list` results of one operation (see `Kata.operation`), by the exact arguments, with the write count they were
 // read at. Callbacks and timers that hold the job of an operation may run long after it, so the store serves reads only
 // while its operation runs (`open`).
 type Reads = { open: boolean; seen: Map<string, { writes: number; out: Promise<string> }> };
@@ -144,7 +144,7 @@ export interface Kata {
 	// The project name `kata init` would give a git workspace whose remote is `identity` (`github.com/work-co/api`): Kata's rule, walked against the projects it holds.
 	// Undefined when the list cannot be read or every candidate is held.
 	initName(job: Job, cwd: string, identity: string): Promise<string | undefined>;
-	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` through that job is read once until a
+	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` or `kata list` through that job is read once until a
 	// runner on this thread writes. An operation is one tool call; Kata changes made elsewhere meanwhile (an agent's own
 	// shell command, another process or thread) show in the next one. Inside an open operation `fn` gets `from` as it is.
 	operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T>;
@@ -180,7 +180,7 @@ export function createKata(env: {
 	configured?(): ConfiguredValues;
 	// Asked before every call starts; true refuses it with KataAbandoned. A call already running is not interrupted.
 	abandoned?(): boolean;
-	// The client serves one short process, so a `kata show` is read once until a write, whatever operation asks (`fresh` still reads again).
+	// The client serves one short process, so a `kata show` or `kata list` is read once until a write, whatever operation asks (`fresh` still reads again).
 	lasting?: boolean;
 	// The release an earlier process's probe proved for this executable, and where this one keeps it; none for a changed file.
 	versions?: VersionCache;
@@ -231,7 +231,7 @@ export function createKata(env: {
 				throw error;
 			} finally { writes.count++; }
 		}
-		const store = args[0] === "show" ? job.reads : undefined;
+		const store = args[0] === "show" || args[0] === "list" ? job.reads : undefined;
 		if (!store?.open) return call(job, args, cwd, timeout, childEnv, stdin);
 		const key = args.join("\0");
 		const seen = store.seen.get(key);

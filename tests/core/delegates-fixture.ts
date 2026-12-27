@@ -26,6 +26,12 @@ export function delegatesFixture(options: { launch?: KataLaunch } = {}) {
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, `rewrite` changes the answer of a call that went through, and `skew` moves the core's clock ahead (Kata keeps the real one).
   const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[], opts: any) => { code: number, stdout: string, stderr: string } | undefined | Promise<{ code: number, stdout: string, stderr: string } | undefined>, rewrite?: (args: string[], out: any) => any, skew?: number, sessionName?: string } = {};
 
+  // The file's cores share one answer to the version check, as a host that keeps it across sessions does: only the first core asks Kata.
+  // While a test has a fault set, every core asks for itself and nothing is kept: the fault may be about that very answer.
+  const releases = new Map<string, string>();
+  const faulted = () => Object.values(fault).some(set => set !== undefined);
+  const versions = { read: async (executable: string) => faulted() ? undefined : releases.get(executable), write: async (executable: string, version: string) => { if (!faulted()) releases.set(executable, version); } };
+
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
   function lead(from?: { entries: any[]; id: string; fork?: boolean; leftBehind?: LeftBehind }, wording?: ToolWording, trackItems?: () => boolean, delegateStore?: ReturnType<typeof memoryDelegateStore>, variables?: Record<string, string>, host: { resumed?: boolean } = { resumed: !!from }) {
@@ -42,6 +48,7 @@ export function delegatesFixture(options: { launch?: KataLaunch } = {}) {
       isMain: ctx => ctx.agent?.kind === "main",
       getSessionName: () => fault.sessionName,
       delegateStore: store,
+      versions,
       ...(from?.leftBehind ? { leftBehind: () => from.leftBehind } : {}),
     }, {
       settings: testSettings(binary, variables), wording, delegateHost: { observes: true }, workflow: made, resumed: host.resumed, clock: () => Date.now() + (fault.skew ?? 0) }); };

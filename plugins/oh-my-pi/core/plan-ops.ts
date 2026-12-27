@@ -35,7 +35,8 @@ export type LookalikeFilter = (candidates: Candidate[]) => Promise<Lookalike[]>;
 // `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
 // `alike`: the look-alikes picked when the create was made (a replay answers by key before Kata looks for any).
 // `replayed`: Kata answered with the key's first create (`original_event`), so this call wrote nothing.
-export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; alike?: Lookalike[] };
+// `fresh`: the create made the issue and nothing has written to it since, so `issue` is the issue as it stands.
+export type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; fresh?: true; alike?: Lookalike[] };
 
 export const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 // Whether any of these items is a plain task, which an issue of the plan's own must hold (a ticket item names its issue, and a refused one gets none).
@@ -275,18 +276,26 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
 	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
-	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string, lookalikes?: LookalikeFilter): Promise<Created> {
+	// `attention`: the parent is the lead's own, so it is made with the `work.attention` a mark would otherwise write next.
+	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string, lookalikes?: LookalikeFilter, attention = false): Promise<Created> {
 		// Owned from the start, so `kata next --claim` cannot take it before the plan does. With no name to give, it is made unowned and claimed next.
 		const owner = localActor();
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId), ...(owner ? ["--owner", owner] : []),
-			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
+			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(attention ? ["--meta", `${META.attention}=ok`] : []), ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
 			// A plan parent is made without a teammate: the plan's own items carry the session's.
 			const created = await d.keyedCreate(job, key, args, workspace, lookalikes, true);
 			// A key that replays a closed parent, or a deleted one, hands over to the key derived from that parent, one hop at a time.
 			const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
-			if (past === undefined) { const made = created as Created; return { ...made, issue: await toAuthor(job, made.ref, made.issue, workspace) }; }
+			if (past === undefined) {
+				const made = created as Created;
+				const issue = await toAuthor(job, made.ref, made.issue, workspace);
+				// A correction of the owner is a write with no revision guard, so what stands after it has to be read.
+				if (made.replayed || made.adopted || issue !== made.issue) return { ...made, issue };
+				// A create that made the issue answers with every field the plugin reads of `kata show`'s issue but the labels, which are the ones it was given.
+				return { ...made, fresh: true, issue: { ...issue, labels: [...(where.label ? [where.label] : []), keys.label, SESSION_PARENT_LABEL] } };
+			}
 			if (spent.has(past)) { if ("deleted" in created) throw created.error; return created; }
 			spent.add(past);
 			key = `${namespace}-session:${sessionId}:after:${past}`;
@@ -395,7 +404,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			where = moved ? {} : await d.destination(job, cwd);
 			// Only a title the lead wrote can repeat an issue worth naming; a session's name or a generated one is made whatever it is like.
 			const lookalikes: LookalikeFilter | undefined = !request.delegated && request.message?.trim() ? candidates => d.outsideLookalikes(job, title, candidates, cwd, []) : undefined;
-			created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`, lookalikes);
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`, lookalikes, true);
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (moved || !isUnusable(error)) throw error;
@@ -403,7 +412,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			d.goLocal(ctx, givenBody(request.body)); return;
 		}
 		const { ref } = created;
-		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true } }));
+		// Only a parent this call made and nothing wrote to since is checked as the create answered it; any other is read.
+		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true }, known: created.fresh ? created.issue : undefined }));
 		await beforeBind?.(ref);
 		d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		await d.tellOldProject(job, ctx, cwd, projectOf(ref));

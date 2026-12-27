@@ -4789,7 +4789,7 @@ function createKata(env) {
         writes.count++;
       }
     }
-    const store = args[0] === "show" ? job.reads : undefined;
+    const store = args[0] === "show" || args[0] === "list" ? job.reads : undefined;
     if (!store?.open)
       return call(job, args, cwd, timeout, childEnv, stdin);
     const key = args.join("\x00");
@@ -10863,7 +10863,7 @@ function createPlanOps(d) {
     const first = firstTaskTitle(request, (content) => d.readingOf(job, content));
     return clip(request.message?.trim() || sessionName?.trim() || first && `Todo plan: ${first}` || d.firstRequest() || sessionTitle(namespace, sessionId), TITLE_MAX);
   };
-  async function createAutomaticParent(job, sessionId, title, where, workspace, body, delegated = false, scope, lookalikes) {
+  async function createAutomaticParent(job, sessionId, title, where, workspace, body, delegated = false, scope, lookalikes, attention = false) {
     const owner = localActor();
     const args = [
       ...where.project ? ["--project", where.project] : [],
@@ -10875,6 +10875,7 @@ function createPlanOps(d) {
       `${keys.session}=${sessionId}`,
       "--meta",
       `${keys.workspace}=${workspace}`,
+      ...attention ? ["--meta", `${META.attention}=ok`] : [],
       ...delegated ? ["--meta", `${keys.title}=${title}`, ...title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : []] : [],
       "--label",
       keys.label,
@@ -10889,7 +10890,10 @@ function createPlanOps(d) {
       const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
       if (past === undefined) {
         const made = created;
-        return { ...made, issue: await toAuthor(job, made.ref, made.issue, workspace) };
+        const issue = await toAuthor(job, made.ref, made.issue, workspace);
+        if (made.replayed || made.adopted || issue !== made.issue)
+          return { ...made, issue };
+        return { ...made, fresh: true, issue: { ...issue, labels: [...where.label ? [where.label] : [], keys.label, SESSION_PARENT_LABEL] } };
       }
       if (spent.has(past)) {
         if ("deleted" in created)
@@ -11010,7 +11014,7 @@ function createPlanOps(d) {
     try {
       where = moved ? {} : await d.destination(job, cwd);
       const lookalikes = !request.delegated && request.message?.trim() ? (candidates) => d.outsideLookalikes(job, title, candidates, cwd, []) : undefined;
-      created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`, lookalikes);
+      created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`, lookalikes, true);
     } catch (error) {
       if (moved || !isUnusable(error))
         throw error;
@@ -11019,7 +11023,7 @@ function createPlanOps(d) {
       return;
     }
     const { ref } = created;
-    await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true } }));
+    await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true }, known: created.fresh ? created.issue : undefined }));
     await beforeBind?.(ref);
     d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
     await d.tellOldProject(job, ctx, cwd, projectOf(ref));
@@ -15024,7 +15028,7 @@ ${task.content}` : task.ref || task.content;
   let probing;
   async function askKata(job, cwd) {
     try {
-      await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
+      await kata.run(kata.fresh(job), ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
       return { kind: "ok" };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized"))

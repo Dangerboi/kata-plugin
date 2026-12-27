@@ -62,6 +62,19 @@ for (const fails of [false, true]) test(`a daemon that names the actor itself ow
   expect((await stepOf(parent, "Only step")).owner).toBe("token-actor");
 });
 
+test("a parent someone closed while the daemon's actor was being put on it is not taken as the plan's", async () => {
+  const a = lead();
+  tokenIdentity();
+  fault.holding = async args => {
+    if (!args.includes("assign")) return;
+    fault.holding = undefined;
+    await kata(["close", args[args.indexOf("assign") + 1]!, "--wontfix", "--message", "Closed by someone else between the create and the correction of its owner.", "--json"]);
+  };
+  const refused = await a.core.todo.apply(a.ctx, "init", { items: ["Only step"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("is closed");
+});
+
 test("with no name to make it under, the automatic parent is made unowned and claimed, also when the first claim failed", async () => {
   const { KATA_AUTHOR, USER } = process.env, owners = createdOwners();
   delete process.env.KATA_AUTHOR; delete process.env.USER;
