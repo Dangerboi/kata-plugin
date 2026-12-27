@@ -29,7 +29,7 @@
 #### Plans
 
 - The stop reminder no longer lists a pending task that waits on an open one, such as one linked with `kata edit --blocked-by`, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
-- A step closed since is no longer made again after an `update_plan` whose hook was cut off before it saved what it had made. This happened on a session's first plan, and on a step a new plan repeats from a finished one.
+- After an `update_plan` whose hook was cut off before it saved what it had made, a finished step stays finished. Before, a step of a session's first plan that was closed since got a second issue, and a new plan that repeats a finished step reopened the finished issue instead of making its own.
 - A step whose issue was never created because an `update_plan` hook was cut off now gets one, also when the list has it completed by then. Before, it could be stored as done with no issue and no word of it.
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 - A resume, clear or compaction, or a subagent's thread restart, whose hook never gets the session's lock, or is cut off before it saves, is no longer lost: the lead is sent what it was told again with its next prompt, and a subagent its assignment and inbox with its next start or prompt. Before, they still counted as sent.
