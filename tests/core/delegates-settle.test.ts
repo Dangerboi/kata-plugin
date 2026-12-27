@@ -1842,6 +1842,26 @@ for (const via of ["retryAssignment", "woken"] as const) test(`a run reported by
   expect((await show(ref)).issue.metadata).toMatchObject({ teammate: `mate-${name}`, [DELEGATE.subagent]: name });
 });
 
+test("a second use that waits for a wake the lead's end overtook takes nothing up either", async () => {
+  const text = "Build the kuf widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await childRef(parent, text);
+  await a.delegates.apply(a.started("kuf", text));
+  await a.delegates.used("kuf");
+  const held = holdKata(args => args[0] === "comment");
+  fault.holding = held.before;
+  const ending = a.delegates.exit("kuf", { outcome: "completed", report: "Words." });
+  await held.entered;
+  const closing = a.core.session.shutdown(a.ctx);
+  const uses = [a.delegates.woken("kuf"), a.delegates.woken("kuf")];
+  held.release();
+  await Promise.all([ending, closing, ...uses]);
+  fault.holding = undefined;
+  const { issue } = await show(ref);
+  expect(issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending" });
+  expect(issue.metadata[DELEGATE.subagent]).toBeUndefined();
+});
+
 test("a use that waits behind the lead's end takes nothing up again", async () => {
   const text = "Build the tet widget";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);

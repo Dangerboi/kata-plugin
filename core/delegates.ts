@@ -2001,20 +2001,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A run of the delegate, already numbered, goes on with its record. It waits for an earlier wake as every event does, in the order they came.
 	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
 	// as a resume does. A closed issue is not taken again and nothing more is posted on it: that run's report is not recorded (an untracked delegate's goes on the parent it went on before).
-	function goOn(delegate: string | StoredDelegate, run: number, within: Job): Promise<void> {
-		const r = resolve(delegate), pending = r && ahead(r);
-		if (pending) return pending.then(() => goOn(delegate, run, within));
-		if (!r || exitIsOf(r, run)) return Promise.resolve();
+	// `asked`: the lead's ends counted when the use came in, kept while it waits.
+	function goOn(delegate: string | StoredDelegate, run: number, within: Job, asked?: number): Promise<void> {
+		const r = resolve(delegate);
+		if (!r) return Promise.resolve();
+		const since = asked ?? endsOf(r.leadSessionId), pending = ahead(r);
+		if (pending) return pending.then(() => goOn(delegate, run, within, since));
+		// The end of the delegate's lead session has handed the item back or left it: nothing takes it up again after that.
+		if (since !== endsOf(r.leadSessionId) || exitIsOf(r, run)) return Promise.resolve();
 		if (FINAL.has(r.state)) return open(within, { ...startedOf(r, ""), runNo: run }, r);
 		if (!r.exited) return Promise.resolve();
 		// In the queue, behind the settle of the exit it takes back. The settle of an idle turn's exit leaves the delegate its issue, and an end that comes after this is queued on it (`queuedExit`); any other settle
 		// can finish the record, so the run that goes on starts it again, and its end waits for that as for every wake.
 		const idle = onlyIdled(r);
 		endedSince.delete(r);
-		const asked = endsOf(r.leadSessionId);
 		const work = env.serial(async queued => {
-			// Queued behind the end of the delegate's lead session, which has handed the item back or left it: nothing takes it up again after that.
-			if (asked !== endsOf(r.leadSessionId)) return;
+			if (since !== endsOf(r.leadSessionId)) return;
 			// An id is looked up again in the queue, as the settle it waited for may have moved the live session on.
 			const now = typeof delegate === "string" ? env.store.get(delegate) : r;
 			if (!now) return;

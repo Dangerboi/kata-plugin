@@ -71,8 +71,6 @@ export interface PlanLead<P extends object = {}> extends Planner {
 	// A run of a child session began: its first, for the call `call` of the lead (none when the host cannot say which), makes its record and takes what the call reserved; a later one goes on with the
 	// record (see DelegateEvent `started`). `untracked`: it is never matched to an issue.
 	began(sessionID: string, spawn: { text: string; name?: string; description?: string; call?: string; untracked?: boolean }): Promise<void>;
-	// A child that has a record began a turn no call of the lead started (see `Delegates.woken`).
-	woken(sessionID: string): Promise<void>;
 	// The lead's turn ended: frees every reservation, drains pending closes and hands back exited delegates.
 	settle(): Promise<void>;
 }
@@ -160,13 +158,6 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 	const ctx = contextOf(id);
 	const planner = plannerOf(core, id);
 	const bound = (init.start?.(ctx, planner, core) ?? planner.todo("view", {}, NO_JOB, true)).then(() => undefined, debug);
-	// A run that began may hand its item back again, which is then for the lead to review again: an earlier release of that item ends.
-	function reviewAgain(sessionID: string) {
-		const ref = core.delegates.agent(sessionID)?.ref;
-		let ended = false;
-		if (ref) for (const items of holds.values()) ended = items.delete(ref) || ended;
-		if (ended) saveHolds();
-	}
 	return {
 		...planner,
 		core,
@@ -181,11 +172,11 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		release: call => core.delegates.release(call),
 		async began(sessionID, spawn) {
 			await core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false });
-			reviewAgain(sessionID);
-		},
-		async woken(sessionID) {
-			await core.delegates.woken(sessionID);
-			reviewAgain(sessionID);
+			// The run may hand its item back again, which is then for the lead to review again: an earlier release of that item ends.
+			const ref = core.delegates.agent(sessionID)?.ref;
+			let ended = false;
+			if (ref) for (const items of holds.values()) ended = items.delete(ref) || ended;
+			if (ended) saveHolds();
 		},
 		async settle() {
 			core.delegates.releaseAll();

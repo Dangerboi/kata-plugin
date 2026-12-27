@@ -8987,11 +8987,14 @@ ${text}`;
     }, job, event.type === "exited" ? behind : !!r.itemDue).catch(env.debug);
     return event.type === "exited" ? work : track(assigning, r, work);
   }
-  function goOn(delegate, run, within) {
-    const r = resolve(delegate), pending = r && ahead(r);
+  function goOn(delegate, run, within, asked) {
+    const r = resolve(delegate);
+    if (!r)
+      return Promise.resolve();
+    const since = asked ?? endsOf(r.leadSessionId), pending = ahead(r);
     if (pending)
-      return pending.then(() => goOn(delegate, run, within));
-    if (!r || exitIsOf(r, run))
+      return pending.then(() => goOn(delegate, run, within, since));
+    if (since !== endsOf(r.leadSessionId) || exitIsOf(r, run))
       return Promise.resolve();
     if (FINAL.has(r.state))
       return open(within, { ...startedOf(r, ""), runNo: run }, r);
@@ -8999,9 +9002,8 @@ ${text}`;
       return Promise.resolve();
     const idle = onlyIdled(r);
     endedSince.delete(r);
-    const asked = endsOf(r.leadSessionId);
     const work = env.serial(async (queued) => {
-      if (asked !== endsOf(r.leadSessionId))
+      if (since !== endsOf(r.leadSessionId))
         return;
       const now = typeof delegate === "string" ? env.store.get(delegate) : r;
       if (!now)

@@ -16,8 +16,6 @@ interface Run {
 	request?: string;
 	// The run a follow-up replaced before its end was handled.
 	earlier?: Run;
-	// The latest model request made while this run was not over, and the message that asked for it. One made after the run's end was made is a later turn's.
-	step?: { at: number; request?: string };
 	over: boolean;
 }
 // A `subagent` call a lead made: read against the plan before it runs (the lead keeps what it reserved under the call's id),
@@ -79,12 +77,6 @@ export function install(seam: Seam): void {
 	const runs = new Map<string, Run>();
 	// The spawn call each child began with, none for a child nothing told apart between calls; kept after its run ended.
 	const took = new Map<string, string | undefined>();
-	function startRun(childID: string, request: string | undefined, startedAt = Date.now()): Run {
-		const last = runs.get(childID), before = last?.over ? last.earlier : last;
-		const run: Run = { childID, startedAt, request, over: false, ...(before && !before.over ? { earlier: before } : {}) };
-		runs.set(childID, run);
-		return run;
-	}
 	// A run ends once, with its report: by its foreground call's result or by the child's own end, whichever comes first.
 	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string, synthetic = false) {
 		if (run.over) return;
@@ -174,9 +166,10 @@ export function install(seam: Seam): void {
 		// A follow-up goes on with its delegate's record and matches nothing again (`untracked`); a follow-up to a session the
 		// lead holds no record of is not tracked.
 		const begins = unsure || (!!call && (role.tracked || !call.followUp));
-		const request: string | undefined = [...event.messages ?? []].reverse().find((message: { role?: string }) => message.role === "user")?.id;
 		if (begins) {
-			const run = startRun(event.sessionID, request);
+			const last = runs.get(event.sessionID), before = last?.over ? last.earlier : last;
+			const run: Run = { childID: event.sessionID, startedAt: Date.now(), request: [...event.messages ?? []].reverse().find((message: { role?: string }) => message.role === "user")?.id, over: false, ...(before && !before.over ? { earlier: before } : {}) };
+			runs.set(event.sessionID, run);
 			if (call) call.run = run;
 			if (spawned) took.set(event.sessionID, call?.id);
 			await lead.began(event.sessionID, call
@@ -187,20 +180,9 @@ export function install(seam: Seam): void {
 		// A background call has returned by now: nothing is left to wait for.
 		if (call?.background) drop(lead, call);
 		if (!role.tracked && !begins) return;
-		// A turn no `subagent` call of the lead started: OpenCode wakes a child for the result of its own background command or subagent, and takes a
-		// prompt for a child from its API. It gets a run, so its end reaches the core. A compaction or title request runs no context hook.
-		let woken: Promise<void> | undefined;
-		if (!call && role.tracked) {
-			const run = runs.get(event.sessionID);
-			if (run && !run.over) run.step = { at: Date.now(), request };
-			else {
-				startRun(event.sessionID, request);
-				woken = lead.woken(event.sessionID);
-			}
-		}
-		// A later prompt retries an assignment that failed; the first one already waited for the binding.
-		const retried = call ? undefined : lead.core.delegates.retryAssignment(event.sessionID, { wake: false });
-		const after = woken ? Promise.all([woken, retried]) : retried;
+		// A later prompt of a running child retries an assignment that failed; the first one already waited for the binding. A prompt no call made,
+		// with the child's run over or unknown (a restart), sends nothing: its end is ignored, so it must not take up what that run's end hands back.
+		const after = !call && runs.get(event.sessionID)?.over === false ? lead.core.delegates.retryAssignment(event.sessionID, { wake: false }) : undefined;
 		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { contract: false, inbox: false, after });
 		if (sections.assignment) event.system.push({ type: "text", text: sections.assignment });
 	});
@@ -255,8 +237,6 @@ export function install(seam: Seam): void {
 		let report: string | undefined;
 		try {
 			const messages = await seam.ctx.session.context({ sessionID });
-			// A turn no call started can begin before this end is handled: it gets its run here, and this end ends the earlier one only.
-			if (run.step && typeof event.created === "number" && run.step.at > event.created && runs.get(sessionID) === run) startRun(sessionID, run.step.request, run.step.at);
 			const at = (id: string | undefined) => id ? messages.findIndex(message => message.id === id) : -1;
 			// The follow-up that replaced this run, not a later one: its request ends what this run said.
 			let next = runs.get(sessionID);

@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T00:07:47Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-24T18:45:15Z" }
 ---
 
 # OpenCode reference
@@ -116,8 +116,6 @@ A line `Kata task: <title>` (at the start of its own line) in a `subagent` call'
 | The delegate's own `session.deleted` or `session.archived` | A delegate still running exits `aborted`. |
 
 An exit ends the run it belongs to, once. On the tested OpenCode a follow-up sent to a delegate that is still running joins its run: the plugin tracks it as the same run on the same issue, and the delegate's one end event ends it. A follow-up to a delegate that has ended starts a new run, and an end event OpenCode made before that run began (the earlier run's, handled late) does not end it: the earlier run's answer is still posted, once.
-
-OpenCode also starts turns in a delegate with no `subagent` call: when a background command or subagent of the delegate's own ends, when a restart goes on with a turn it cut off, and for a prompt sent to the child session through OpenCode's API. The first context hook of such a turn starts a new run: a delegate whose item was handed back takes it up again, and the turn's end ends the run. A compaction or title request runs no context hook and starts none.
 
 Two calls of one lead that name the same plan item or ticket, in the same turn or in parallel, are checked one after the other: the second is refused as already delegated, with the advice to wait for the holder, name another open item, or give the work its own item with a `Kata task:` line. Two calls that match nothing are both untracked, and each run that ends with a report becomes its own comment on the plan parent (on the item's issue for a call that named a blocked plan item or ticket item). A call that never gets a child (another plugin's hook refused it after the check, or its child never reached its first prompt) gives up what it reserved at the end of the lead's turn, so the item can be delegated again. On the tested OpenCode every call returns before its child's first prompt, so the lead's turn can end first. A call that returned running stays matchable until the lead's session ends: a child that reaches its first context hook later binds from its call, and the core resolves its text again, so it still works its plan item unless another call took the item meanwhile (then it runs untracked). Once it is bound, a second call naming the item is refused. A call that never returned running is dropped at the turn end.
 
