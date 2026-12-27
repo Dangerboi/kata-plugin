@@ -21,22 +21,26 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - Plan tasks and the automatic parent have an owner from the moment they are made, not only once they start, so `kata next --claim` (Kata 0.29.0) and `kata ready --unowned` offer them to nobody else. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
   - A plan task made by an earlier version gets its owner when it starts.
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
+  - If you share a plan under different actors, run `kata claim <ref> --force` before you start a task another actor owns.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
 ### Fixed
 
 #### Plans
 
-- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is blocked, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
-- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is open, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
 
-- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
-- A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
-- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
 - A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
+- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+- With pi-subagents 0.91.0, the children of a `subagent_workflow` are tracked as on 0.90.0.
+  - One that runs in the lead's own process (`async: false`) gets its item and teammate. Before, it ran as a second lead. In a lead run with `--no-session` it still does.
+  - A subagent's own workflow children stay under its issue. Before, their items stayed open and they reported on the lead's plan parent.
+- With pi-subagents 0.91.0, a `subagent` call with several `tasks` is refused as a whole when two name one item or one names an item another run holds, and the report a child left is recorded at `subagent_wait` and `subagent_status` too. Before, both children started, and the report waited for a later prompt or launch.
+- A pi-subagents subagent now keeps the model and thinking level it is started with: the model is the call's or its agent's own before the lead's. Before, the plugin switched it to the lead's model and thinking level.
 - While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
 
 #### Inbox and attention

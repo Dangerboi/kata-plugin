@@ -16,6 +16,7 @@
 - Plan tasks and the automatic parent have an owner from the moment they are made, not only once they start, so `kata next --claim` (Kata 0.29.0) and `kata ready --unowned` offer them to nobody else. Thanks to @salmonumbrella ([#876](https://github.com/Dangerboi/kata-plugin/issues/876)).
   - A plan task made by an earlier version gets its owner when it starts.
   - A session of another actor cannot start a pending task, just as it cannot take a started one. Sessions and subagents of the same actor still can, once no other session holds it.
+  - If you share a plan under different actors, run `kata claim <ref> --force` before you start a task another actor owns.
   - `kata ready --owner <actor>` also lists the pending tasks of the actor's other sessions.
 
 ### Fixed
@@ -23,15 +24,15 @@
 #### Plans
 
 - The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is open, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
-- A step closed since is no longer reopened, or made a second time, after a `task.md` write whose hook was cut off or killed: the hook records the list and saves before each step is created, and the next write asks Kata whether the create landed. Ticking such a step `[x]` is no longer refused as a new finished item.
+- A step closed since is no longer reopened, or made a second time, after a `task.md` write whose hook was cut off or killed. Ticking such a step `[x]` is no longer refused as a new finished item.
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
 
 - An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
 - A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
-- A subagent's earlier question no longer stays up while it works again after Kata failed and was then slow.
+- A subagent's earlier question no longer stays up while it works again after Kata was slow or failing.
 - While a subagent is being started on an item, a `task.md` edit that completes it or leaves it out is refused and told to try again; before, the refusal asked for a close, and a ticket item's completion went through. An edit that starts it is let through and writes nothing to it until a later edit finds that no subagent took the item. The reservation lasts at most a minute.
 
 ## [0.9.0] - 2026-12-24
