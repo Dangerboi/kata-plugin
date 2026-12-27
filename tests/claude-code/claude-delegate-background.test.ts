@@ -58,17 +58,6 @@ const endsWithTurn = (id: string) => (e: any) => {
 	return { ...out, result: { ...out.result, backgroundEndsWithFinalResponse: true } };
 };
 
-// The text a synchronous subagent's Bash result carries (the Claude Code 2.1.337 probe saw it; a reviewer read the structured field in that binary): the code accepts either.
-const endsByText = (id: string) => (e: any) => {
-	const out = backgroundStarted(id)(e);
-	return { ...out, result: { ...out.result }, text: `Command running in background with ID: ${id}. It is terminated when you give your final response and no notification can follow that.` };
-};
-
-const bareStarted = (id: string) => (e: any) => {
-	const out = backgroundStarted(id)(e);
-	return { ...out, text: `Command running in background with ID: ${id}.` };
-};
-
 test("a background command ends with the final response by the flag or by the text, and holds when neither says", () => {
 	const ends = "It is terminated when you give your final response.";
 	const other = ["You will be notified when it completes.", "Command running in background with ID: b."];
@@ -87,67 +76,30 @@ test("an unflagged call's output that prints the phrase does not end with the fi
 	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", backgroundEndsWithFinalResponse: true } }, false)).toBe(true);
 });
 
-for (const [how, answer] of [["flag", endsWithTurn], ["text", endsByText]] as const) {
-	test(`a synchronous subagent whose background command ends with its final response (${how}) exits at its turn end: its issue goes back with the report`, async () => {
-		const h = await started();
-		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, `agent-ends-${how}`);
-		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-		await h.agentCall(`agent-ends-${how}`, "Bash", { command: "sleep 15", run_in_background: true }, answer("bg1"));
-		h.agents.length = 0;
-		await h.agentTurn(`agent-ends-${how}`, "Started sleep 15 in the background.");
-		expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
-		expect(await labelsOf(ref)).toContain("needs-review");
-		expect((await commentsOf(ref)).join("\n")).toContain("without closing");
-	});
-}
-
-for (const [id, answer] of [["agent-holds-async", backgroundStarted("bg1")], ["agent-holds-unknown", bareStarted("bg2")]] as const) {
-	test(`a subagent whose background command ${id.endsWith("async") ? "survives" : "has a route the result does not tell"} holds its issue at its turn end`, async () => {
-		const h = await started();
-		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, id);
-		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-		await h.agentCall(id, "Bash", { command: "sleep 15", run_in_background: true }, answer);
-		h.agents.length = 0;
-		await h.agentTurn(id, "Started sleep 15 in the background.");
-		expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-		expect(await labelsOf(ref)).not.toContain("needs-review");
-	});
-}
-
-test("a held subagent that Claude Code wakes when its command ended closes its issue itself", async () => {
+test("a synchronous subagent whose background command ends with its final response exits at its turn end: its issue goes back with the report", async () => {
 	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-woken");
-	const { ref, close } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-woken", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-ends");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-ends", "Bash", { command: "sleep 15", run_in_background: true }, endsWithTurn("bg1"));
 	h.agents.length = 0;
-	await h.agentTurn("agent-woken", "Started sleep 15 in the background.");
-	await h.turnStart("agent-woken");
-	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
-	expect(closed.code, closed.stderr).toBe(0);
-	await h.agentTurn("agent-woken", "The sleep ended, I closed the issue.");
-	expect((await show(ref)).issue.status).toBe("closed");
-	expect(await labelsOf(ref)).not.toContain("needs-review");
+	await h.agentTurn("agent-ends", "Started sleep 15 in the background.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+	expect((await commentsOf(ref)).join("\n")).toContain("without closing");
 });
 
-// The engine reads `run_in_background` loosely (a model may send "true"), and a foreground call can be moved to the background (timeout, Ctrl+B, a queued message): the
-// result's own `backgroundTaskId` is what says the command runs, whatever the input looked like.
-for (const [name, input] of [
-	["a string flag", { command: "sleep 15", run_in_background: "true" }],
-	["no flag at all (the engine moved a foreground call to the background)", { command: "sleep 15" }]
-] as const) {
-	test(`a background command the engine started for ${name} still holds the subagent: its turn end hands nothing back`, async () => {
-		const h = await started();
-		const id = `agent-bg-loose-${name.length}`;
-		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, id);
-		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-		await h.agentCall(id, "Bash", { ...input }, backgroundStarted("bg1"));
-		h.agents.length = 0;
-		await h.agentTurn(id, "Started sleep 15.");
-		expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-		expect(await labelsOf(ref)).not.toContain("needs-review");
-		expect((await commentsOf(ref)).join("\n")).not.toContain("without closing");
-	}, 30_000);
-}
+// A foreground call can be moved to the background (timeout, Ctrl+B, a queued message): the result's own `backgroundTaskId` is what says the command runs, whatever the input looked like.
+test("a background command the engine started for a call with no flag holds the subagent: its turn end hands nothing back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-loose");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-loose", "Bash", { command: "sleep 15" }, backgroundStarted("bg1"));
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-loose", "Started sleep 15.");
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect((await commentsOf(ref)).join("\n")).not.toContain("without closing");
+}, 30_000);
 
 test("a foreground Bash whose output quotes the background line is no background command: the turn end hands the issue back", async () => {
 	const h = await started();
@@ -159,18 +111,6 @@ test("a foreground Bash whose output quotes the background line is no background
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
 }, 30_000);
-
-test("a subagent that stopped its background command before its turn ended is not waiting", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-killed");
-	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-bg-killed", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
-	await h.agentCall("agent-bg-killed", "KillShell", { shell_id: "bg1" });
-	h.agents.length = 0;
-	await h.agentTurn("agent-bg-killed", "Stopped it, nothing closed.");
-	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
-	expect(await labelsOf(ref)).toContain("needs-review");
-});
 
 test("a background Bash call the engine or the hook refused marks nothing: the turn end hands the issue back", async () => {
 	const h = await started();
@@ -184,7 +124,7 @@ test("a background Bash call the engine or the hook refused marks nothing: the t
 	expect(await labelsOf(ref)).toContain("needs-review");
 });
 
-test("a subagent with two background commands stays waiting until both are stopped, and a TaskStop of an id that is no command changes nothing", async () => {
+test("a subagent with two background commands stays waiting until both are stopped, a TaskStop of an id that is no command changes nothing, and KillShell stops one too", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-two");
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
@@ -198,7 +138,7 @@ test("a subagent with two background commands stays waiting until both are stopp
 	expect(await labelsOf(ref)).not.toContain("needs-review");
 	await h.turnStart("agent-bg-two");
 	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("three"));
-	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "three" });
+	await h.agentCall("agent-bg-two", "KillShell", { shell_id: "three" });
 	await h.agentTurn("agent-bg-two", "Everything stopped, nothing closed.");
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");

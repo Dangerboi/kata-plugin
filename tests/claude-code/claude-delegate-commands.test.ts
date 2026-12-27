@@ -169,13 +169,15 @@ test("a rewritten Bash call is allowed where the model's own command is; a hook'
 	expect((await h.check("env KATA_TRANSCRIPT_AGENT=claude kata close ab12 --done")).decision).toBe("ask");
 });
 
-test("an agent the lead does not track still gets a teammate of its own on its kata commands", async () => {
+test("an agent the lead does not track still gets a teammate of its own on its kata commands and MCP create", async () => {
 	const h = await started();
 	const out = await h.agentCall("engine-fork-1", "Bash", { command: "kata list" });
 	const other = await h.agentCall("engine-fork-2", "Bash", { command: "kata list" });
 	const teammateOf = (command: string) => /--teammate '([^']+)'/.exec(command)?.[1];
 	expect(teammateOf(out.command)).toBeTruthy();
 	expect(teammateOf(out.command)).not.toBe(teammateOf(other.command));
+	const made = await h.agentCall("agent-stranger", "mcp__kata__kata_create", { title: "Untracked find", idempotency_key: `mcp-untracked-${Date.now()}` });
+	expect(made.teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
 test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and the lead's calls are untouched; its claim and close and other writes carry it on Kata 0.27 or later", async () => {
@@ -279,12 +281,6 @@ test("under auto mode a subagent's Kata MCP create is refused with the exact cal
 	expect(JSON.parse(denied.deny.split("exactly like this: ")[1]).teammate).toBe(assignmentOf(tagged(open.prompt)).teammate);
 });
 
-test("a subagent the lead does not track gets the teammate derived for it on its Kata MCP create", async () => {
-	const h = await started();
-	const out = await h.agentCall("agent-stranger", "mcp__kata__kata_create", { title: "Untracked find", idempotency_key: `mcp-untracked-${Date.now()}` });
-	expect(out.teammate).toMatch(/^[a-z0-9._-]+$/);
-});
-
 test("an Agent call with isolation remote gets no plan task: its agent is untracked and its item stays the lead's", async () => {
 	const h = await started();
 	const call = `toolu_${crypto.randomUUID()}`;
@@ -325,6 +321,8 @@ test("a worktree agent's own folder, as the engine lists it, is where its kata c
 		await h.spawn({ prompt: "Implement parser module", description: "Tree" }, "agent-tree");
 		const away = await h.agentCall("agent-tree", "Bash", { command: "kata list --agent" });
 		expect(away.command).not.toContain("--project");
+		// The folder that arrives with the second start tells the lead too.
+		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(1);
 	} finally { rmSync(other, { recursive: true, force: true }); }
 });
 
@@ -354,16 +352,6 @@ test("a tracked delegate whose folder is in another project tells the lead once 
 		expect(lines[0]).toContain("elsewhere#<id>: <action>");
 		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
 	} finally { rmSync(other, { recursive: true, force: true }); }
-});
-
-test("a worktree folder that arrives with the second started event tells the lead too", async () => {
-	const tree = repoOf("elsewhere");
-	try {
-		const h = await started();
-		h.agents.push({ id: "agent-tree-away", status: "running", cwd: tree });
-		await h.spawn({ prompt: "Implement parser module", description: "Tree" }, "agent-tree-away");
-		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(1);
-	} finally { rmSync(tree, { recursive: true, force: true }); }
 });
 
 test("a delegate's relative folder is read from the lead's folder, not from the process's", async () => {

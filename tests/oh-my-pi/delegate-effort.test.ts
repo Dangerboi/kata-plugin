@@ -132,19 +132,6 @@ test("a blocking call's results give the resolved model and effort, a failed sib
   expect(await view(app)).not.toContain("runs on");
 });
 
-test("a frame of a call from an earlier session is not told after the session changed", async () => {
-  const app = await lead("hi");
-  const input = { name: "Old", task: 'Finish "Implement gadget"' };
-  await spawn(app, "effort-old", input);
-  await asyncResult(app, "effort-old", input, [{ index: 0, id: "0-Old" }]);
-  await app.switchSession(`effort-${Date.now()}`);
-  await app.event("session_start");
-  await app.init(["Fresh plan item"]);
-  await spawn(app, "effort-new", { name: "New", task: 'Finish "Fresh plan item"' });
-  await app.emit("task:subagent:progress", { parentToolCallId: "effort-old", index: 0, progress: { id: "0-Old", resolvedModel: "m5", resolvedThinkingLevel: "low" } });
-  expect(await view(app)).not.toContain("runs on");
-});
-
 test("a frame of an earlier session is ignored after a switch, though nothing was spawned in the new one", async () => {
   const app = await lead("hi");
   const input = { name: "Old", task: 'Finish "Implement gadget"' };

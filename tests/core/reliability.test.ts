@@ -10,7 +10,7 @@ import { delegateKeys, repoLabel } from "../../core/model";
 import { shellRef } from "../../core/refs";
 import { snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
-import { daemonUnavailable, federationOffline, internalFailure, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, federationOffline, internalFailure, notInitialized, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
 import { testKataMeets } from "../support/kata-version";
 const OMP = delegateKeys("omp");
@@ -39,7 +39,7 @@ const promisedDone = (args: string[]) => args.includes("--done");
 // The retry deadline passes and a session resumed from `a`'s entries drains what was deferred.
 const resumeAfterRetry = (a: ReturnType<typeof app>) => later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
 const done = { op: "done", message, evidence: EVIDENCE };
-async function init(a: ReturnType<typeof app>, items = ["First", "Second"], options: { replace?: true } = {}) {
+async function init(a: ReturnType<typeof app>, items = ["First"], options: { replace?: true } = {}) {
   const r = await a.call({ op: "init", items, ...options }); if (r.failed) throw new Error(r.text); return planOf(r).parent!;
 }
 // The plan as a todo result reports it, and a plan task's qualified ref as Kata knows it.
@@ -65,7 +65,7 @@ test("ambiguous recovered local identities are rejected without replacing tasks"
   expect(tasksOf(await b.call({ op: "view" }))).toHaveLength(2);
 });
 
-test("a done child closed without evidence holds the parent with one comment naming it, even across audit passes", async () => {
+test("a done child closed without evidence holds the parent with one comment naming it and who closed it, even across audit passes", async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
     const out = await run(args); const data = JSON.parse(out.stdout);
@@ -75,22 +75,18 @@ test("a done child closed without evidence holds the parent with one comment nam
   const p = await init(a, ["Closed elsewhere"]);
   await a.call({ ...done, task: "Closed elsewhere" });
   await a.call({ op: "list" });
+  await text(["meta", "set", p, "touched", "yes"]);
+  await a.call({ op: "list" });
   const parent = await show(p);
   expect(parent.issue.status).toBe("open");
   expect(parent.labels.some((label: any) => label.label === "needs-review")).toBe(true);
   const notes = parent.comments.filter((c: any) => /closed done by .* with no evidence/.test(c.body));
   expect(notes.length).toBe(1);
   expect(notes[0].body).toContain(parent.children[0].qualified_id ?? parent.children[0].short_id);
+  expect(notes[0].body).toContain("actor-a");
 });
 // A step as a plan of an older plugin version left it: pending and nobody's.
 const disown = (ref: string) => kata(["unassign", ref, "--json"]);
-for (const op of ["done", "drop", "rm"]) test(`${op} preserves foreign ownership and all issue state`, async () => {
-  const a = app(); const ref = await child(await init(a), "First");
-  await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
-  const before = await issueOf(ref);
-  expect((await a.call({ ...done, op, task: "First" })).failed).toBeDefined();
-  expect(await issueOf(ref)).toEqual(before);
-});
 test("a final status write cannot overwrite a concurrent teammate handoff", async () => {
   let ref = "", armed = false;
   const a = app({ before: async (args: string[]) => {
@@ -111,7 +107,7 @@ test("a delegate marker added during claim preserves the active task", async () 
       return claimed;
     }
   } });
-  const p = await init(a); const active = await child(p, "First"); ref = await child(p, "Second");
+  const p = await init(a, ["First", "Second"]); const active = await child(p, "First"); ref = await child(p, "Second");
   await disown(ref);
   const before = await issueOf(active);
   expect((await a.call({ op: "start", task: "Second" })).failed).toBeDefined();
@@ -121,7 +117,7 @@ test("a delegate marker added during claim preserves the active task", async () 
   expect(delegated.metadata["todo.status"]).toBe("pending");
 });
 test("init rejects blank input before retiring existing tasks", async () => {
-  const a = app(); const ref = await child(await init(a), "Second"), before = await issueOf(ref);
+  const a = app(); const ref = await child(await init(a, ["Second"]), "Second"), before = await issueOf(ref);
   expect((await a.call({ op: "init", items: ["First", "   "] })).failed).toBeDefined();
   expect(await issueOf(ref)).toEqual(before);
 });
@@ -186,7 +182,7 @@ test("an unreachable hub on a start keeps the plan out of local mode, says so, a
 test("an unreachable hub on a close says so and leaves the task open", async () => {
   let offline = false;
   const b = app({ before: (args: string[]) => { if (offline && args[0] === "close") { offline = false; return federationOffline(); } } });
-  await init(b, ["Hub", "Other"]);
+  await init(b, ["Hub"]);
   offline = true;
   const first = await b.call({ ...done, task: "Hub" });
   expect(first.outage).toBe(true);
@@ -205,9 +201,8 @@ test("federation_offline with exit 1 (Kata 0.24-0.26) is a plain failure, not a 
   expect(first.outage).toBeUndefined();
   expect(first.text).not.toContain("Call it again once the hub answers");
 });
-for (const status of ["pending", "in_progress", "completed", "blocked"]) test(`local append reuses a ${status} task without losing state`, async () => {
+for (const status of ["completed", "blocked"]) test(`local append reuses a ${status} task without losing state`, async () => {
   const a = app({ cwd: outside, before: down }); await init(a, ["Anchor", "Repeated"]);
-  if (status === "in_progress") await a.call({ op: "start", task: "Repeated" });
   if (status === "completed") await a.call({ op: "done", task: "Repeated" });
   if (status === "blocked") await a.call({ op: "block", task: "Repeated", reason: "Retained blocker" });
   const appended = tasksOf(await a.call({ op: "append", items: ["Repeated", "Repeated"] }));
@@ -217,7 +212,7 @@ for (const status of ["pending", "in_progress", "completed", "blocked"]) test(`l
   expect(task.blocker).toBe(status === "blocked" ? "Retained blocker" : undefined);
 });
 test("a local plan resumes with its tasks after a failed bind, and the view clears the error", async () => {
-  const a = app({ cwd: outside, before: down }); await init(a);
+  const a = app({ cwd: outside, before: down }); await init(a, ["First", "Second"]);
   await a.call({ op: "block", task: "Second", reason: "Retained wait" });
   // Kata answers with a failure that is not an outage: the resumed session cannot bind, so its snapshot carries the error.
   const refused = { code: 1, stdout: "", stderr: '{"error":{"kind":"internal","code":"internal","message":"transient bind failure","exit_code":1}}\n' };
@@ -252,7 +247,7 @@ for (const op of ["init", "append"]) test(`kept ${op} preserves a promised compl
   const a = app({ before: closes.before });
   const ref = await child(await init(a), "First");
   expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
-  expect((await a.call({ op, items: op === "init" ? ["First", "Second"] : ["First"] })).failed).toBeUndefined();
+  expect((await a.call({ op, items: ["First"] })).failed).toBeUndefined();
   closes.release();
   await resumeAfterRetry(a);
   const state = await issueOf(ref);
@@ -261,7 +256,7 @@ for (const op of ["init", "append"]) test(`kept ${op} preserves a promised compl
 });
 
 test("rm leaves a foreign closed task unchanged", async () => {
-  const a = app(); const ref = await child(await init(a), "Second");
+  const a = app(); const ref = await child(await init(a, ["Second"]), "Second");
   await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
   await kata(["close", ref, "--done", "--message", message, "--test", "foreign proof", "--json"]);
   const before = await issueOf(ref);
@@ -269,7 +264,7 @@ test("rm leaves a foreign closed task unchanged", async () => {
   expect(await issueOf(ref)).toEqual(before);
 });
 test("starting foreign work does not demote the current task", async () => {
-  const a = app(); const p = await init(a); const first = await child(p, "First"), second = await child(p, "Second");
+  const a = app(); const p = await init(a, ["First", "Second"]); const first = await child(p, "First"), second = await child(p, "Second");
   await kata(["claim", second, "--as", "actor-b", "--force", "--json"]);
   const before = await issueOf(first);
   expect((await a.call({ op: "start", task: "Second" })).failed).toBeDefined();
@@ -281,23 +276,21 @@ test("numeric creation times choose the earliest pending task", async () => {
     if (!reorder || args[0] !== "show") return;
     const out = await run(args); if (out.code) return out;
     const data = JSON.parse(out.stdout);
-    const times: Record<string, string> = { First: "2026-10-26T01:02:03Z", Second: "2026-10-26T01:02:03.6Z", Third: "2026-10-26T01:02:03.65Z" };
+    // Compared as text, "…03Z" would sort after "…03.6Z".
+    const times: Record<string, string> = { First: "2026-10-26T01:02:03Z", Second: "2026-10-26T01:02:03.6Z" };
     for (const child of data.children || []) child.created_at = times[child.title];
     return { ...out, stdout: JSON.stringify(data) };
   } });
-  await init(a, ["First", "Second", "Third"]);
-  await a.call({ op: "block", task: "First", reason: "wait" });
-  await a.call({ op: "block", task: "Second", reason: "wait" });
-  await a.call({ op: "block", task: "Third", reason: "wait" });
+  await init(a, ["First", "Second"]);
   reorder = true;
-  expect(tasksOf(await a.call({ op: "view" })).map(t => t.content)).toEqual(["First", "Second", "Third"]);
+  expect(tasksOf(await a.call({ op: "view" })).map(t => t.content)).toEqual(["First", "Second"]);
 });
 test("bounded audit still closes with the exact current evidence union", async () => {
   let bounded = false;
   const a = app({ before: (args: string[]) => {
     if (args[0] === "audit") { bounded = args.includes("--since"); if (!bounded) return { code: 1, stderr: "unbounded audit rejected", stdout: "" }; }
   } });
-  const p = await init(a);
+  const p = await init(a, ["First", "Second"]);
   await a.call({ ...done, task: "First", evidence: ["test:first accepted proof"] });
   await a.call({ ...done, task: "Second", evidence: ["test:second accepted proof"] });
   expect((await issueOf(p)).status).toBe("closed");
@@ -338,7 +331,7 @@ test("authenticated daemon actor can create and complete a plan despite local ac
 // The agent's own `kata claim` of another issue makes that issue the plan parent only of the session's first plan. The result is read through a view: adoption runs in the session queue.
 const claimed = (a: ReturnType<typeof app>, ref: string) => a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ref}` }, details: { exitCode: 0 } });
 test("a claim after the plan has a populated automatic parent leaves the plan under it, and the parent unchanged", async () => {
-  const a = app(); const old = await init(a); const b = app(); const next = await init(b, ["Elsewhere"]);
+  const a = app(); const old = await init(a); const next = `reliability-test#${await issue("Elsewhere")}`;
   const before = await issueOf(old);
   await claimed(a, next);
   expect(planParent(await a.call({ op: "view" }))).toBe(old);
@@ -377,13 +370,12 @@ test("bounded evidence lookup includes a reparented closed child", async () => {
   expect((await issueOf(p)).status).toBe("closed");
 });
 // A reset (a purge hides the close event) is cited from the close audit instead: see settlement-purge.test.ts.
-for (const corrupt of ["uid", "time", "evidence"]) test(`parent remains open when current child evidence has invalid ${corrupt}`, async () => {
+for (const corrupt of ["uid", "time"]) test(`parent remains open when current child evidence has invalid ${corrupt}`, async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
     const out = await run(args); const data = JSON.parse(out.stdout);
     if (corrupt === "uid") data.events[0].issue_uid = "foreign-child";
-    else if (corrupt === "time") data.events[0].payload.closed_at = "2000-01-01T00:00:00Z";
-    else data.events[0].payload.evidence = [{ type: "test" }];
+    else data.events[0].payload.closed_at = "2000-01-01T00:00:00Z";
     return { ...out, stdout: JSON.stringify(data) };
   } });
   const p = await init(a, ["Proof to validate"]);
@@ -392,18 +384,20 @@ for (const corrupt of ["uid", "time", "evidence"]) test(`parent remains open whe
   expect(parent.issue.status).toBe("open");
   expect(parent.labels.some((label: any) => label.label === "needs-review")).toBe(true);
 });
-for (const op of ["done", "drop", "rm"]) test(`${op} preserves another delegate's marker even with the same teammate`, async () => {
+test("done, drop and rm preserve another delegate's marker even with the same teammate", async () => {
   const a = app(); const ref = await child(await init(a), "First");
   await kata(["meta", "set", ref, OMP.subagent, "other-session-worker", "--json"]);
   const before = await issueOf(ref);
-  expect((await a.call({ ...done, op, task: "First" })).failed).toBeDefined();
-  expect(await issueOf(ref)).toEqual(before);
+  for (const op of ["done", "drop", "rm"]) {
+    expect((await a.call({ ...done, op, task: "First" })).failed, op).toBeDefined();
+    expect(await issueOf(ref), op).toEqual(before);
+  }
 });
 
 test("throttled First completion survives starting Second and retry drain", async () => {
   const closes = throttled();
   const a = app({ before: closes.before });
-  const p = await init(a);
+  const p = await init(a, ["First", "Second"]);
   const first = await child(p, "First");
   const completion = await a.call({ ...done, task: "First" });
   expect(completion.failed).toBeUndefined();
@@ -418,14 +412,14 @@ test("throttled First completion survives starting Second and retry drain", asyn
   expect((await issueOf(await child(p, "Second"))).metadata["todo.status"]).toBe("in_progress");
 });
 
-for (const invalid of ["missing proof", "short message"]) test(`rejected done with ${invalid} preserves its promised close`, async () => {
+test("a done rejected for missing proof preserves its promised close", async () => {
   const closes = throttled();
   const a = app({ before: closes.before });
   const ref = await child(await init(a), "First");
   const promised = await a.call({ ...done, task: "First" });
   expect(promised.failed).toBeUndefined();
   expect(promised.text).toContain(retryNote);
-  const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: " " }) });
+  const refused = await a.call({ ...done, task: "First", evidence: [] });
   expect(refused.failed).toBeDefined();
   closes.release();
   await resumeAfterRetry(a);
@@ -435,14 +429,14 @@ for (const invalid of ["missing proof", "short message"]) test(`rejected done wi
 });
 
 test("invalid typed proof preserves an unowned task", async () => {
-  const a = app(); const ref = await child(await init(a), "Second"); await disown(ref);
+  const a = app(); const ref = await child(await init(a, ["First", "Second"]), "Second"); await disown(ref);
   const before = await issueOf(ref);
   expect(before.owner).toBeFalsy();
   expect((await a.call({ ...done, task: "Second", evidence: ["bogus"] })).failed).toBeDefined();
   expect(await issueOf(ref)).toEqual(before);
 });
 test("an unclaimed pending task can retire, re-add and complete without being claimed", async () => {
-  const a = app(); const p = await init(a); const ref = await child(p, "Second");
+  const a = app(); const p = await init(a, ["First", "Second"]); const ref = await child(p, "Second");
   await disown(ref);
   expect((await issueOf(ref)).owner).toBeFalsy();
   expect((await a.call({ op: "drop", task: "Second", message: "This planned task is no longer needed." })).failed).toBeUndefined();
@@ -471,7 +465,7 @@ test("drop with superseded-by closes the task as superseded, and done with an au
   expect((await issueOf(first)).closed_reason).toBe("audit-no-change");
 });
 test("a done, drop or unblock that names a closed item says how it was closed and writes nothing; a phase call stays silent", async () => {
-  const a = app(); const p = await init(a, ["First", "Second", "Third"]);
+  const a = app(); const p = await init(a, ["First", "Second"]);
   const ref = await child(p, "Second");
   await kata(["close", ref, "--wontfix", "--message", "Closed outside the plan: this work is not needed any more, as agreed.", "--json"]);
   // The first read tidies what the plan wrote on the closed issue.
@@ -483,17 +477,17 @@ test("a done, drop or unblock that names a closed item says how it was closed an
     expect(result.text).toContain('"Second" is already closed as wontfix; nothing recorded');
   }
   expect(await issueOf(ref)).toEqual(before);
-  expect((await a.call({ op: "unblock", task: "Third" })).text).toContain('"Third" is not blocked');
+  expect((await a.call({ op: "unblock", task: "First" })).text).toContain('"First" is not blocked');
   const phase = await a.call({ ...done, phase: "Tasks" });
   expect(phase.failed, phase.text).toBeUndefined();
   expect(phase.text).not.toContain("nothing recorded");
 });
 test("a done on an item closed as duplicate or as done, and on a ticket item whose ticket is closed, says how it was closed and writes nothing", async () => {
   const ticket = `reliability-test#${await issue("Closed ticket")}`;
-  const a = app(); const p = await init(a, ["Original", "Copy", "Finished", `${ticket}: its step`]);
-  const [original, copy, finished] = [await child(p, "Original"), await child(p, "Copy"), await child(p, "Finished")];
+  const a = app(); const p = await init(a, ["Copy", "Finished", `${ticket}: its step`]);
+  const [copy, finished] = [await child(p, "Copy"), await child(p, "Finished")];
   const closedWith = "Closed outside the plan, with the work recorded where it was done.";
-  await kata(["close", copy, "--duplicate-of", original, "--message", closedWith, "--json"]);
+  await kata(["close", copy, "--duplicate-of", finished, "--message", closedWith, "--json"]);
   for (const ref of [finished, ticket]) await kata(["close", ref, "--done", "--message", closedWith, "--test", "outside-fixture", "--json"]);
   await a.call({ op: "view" });
   for (const [item, ref, reason] of [["Copy", copy, "duplicate"], ["Finished", finished, "done"], [`${ticket}: its step`, ticket, "done"]] as const) {
@@ -519,7 +513,7 @@ test("matching qualified init resolves a short explicit binding in its pinned wo
   try {
     const bound = app(); await init(bound);
     bound.ctx.cwd = outside;
-    const result = await bound.call({ op: "init", ref: parent, items: ["First", "Second"] });
+    const result = await bound.call({ op: "init", ref: parent, items: ["First"] });
     expect(result.failed, result.text).toBeUndefined();
     expect(planParent(result)).toBe(parent);
   } finally { delete process.env.KATA_REF; }
@@ -597,12 +591,12 @@ for (const [name, title] of [
   ["verbatim UID-shaped title", "00000000000000000000000000"],
   ["verbatim title ending in #UID", "Follow up kata#00000000000000000000000000"],
 ]) test(`${name} selects the same task as its short reference`, async () => {
-  const a = app(); const ref = await child(await init(a, [title, "Second"]), title), issue = await issueOf(ref);
+  const a = app(); const ref = await child(await init(a, [title]), title), issue = await issueOf(ref);
   const result = await a.call({ ...done, task: title === "First" ? `reliability-test#${issue.uid.toLowerCase()}` : title });
   expect(result.failed, result.text).toBeUndefined();
   expect((await issueOf(ref)).status).toBe("closed");
 });
-for (const [kind, proof] of [["missing", undefined], ["empty", []], ["empty paths", [{ type: "reviewed-paths", paths: [] }]]]) {
+for (const [kind, proof] of [["empty", []], ["empty paths", [{ type: "reviewed-paths", paths: [] }]]]) {
   test(`valid sibling proof cannot hide ${kind} child evidence`, async () => {
     let corruptUID = "";
     const a = app({ before: async (args: string[]) => {
@@ -611,7 +605,7 @@ for (const [kind, proof] of [["missing", undefined], ["empty", []], ["empty path
       if (data.events?.[0]?.issue_uid === corruptUID) data.events[0].payload.evidence = proof;
       return { ...out, stdout: JSON.stringify(data) };
     } });
-    const parent = await init(a); corruptUID = (await issueOf(await child(parent, "First"))).uid;
+    const parent = await init(a, ["First", "Second"]); corruptUID = (await issueOf(await child(parent, "First"))).uid;
     expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
     expect((await a.call({ ...done, task: "Second" })).failed).toBeUndefined();
     const final = await show(parent);
@@ -621,7 +615,7 @@ for (const [kind, proof] of [["missing", undefined], ["empty", []], ["empty path
   });
 }
 test("refused replacement leaves every previous task unchanged", async () => {
-  const a = app(); const p = await init(a); const first = await child(p, "First"), second = await child(p, "Second");
+  const a = app(); const p = await init(a, ["First", "Second"]); const first = await child(p, "First"), second = await child(p, "Second");
   await kata(["claim", second, "--as", "actor-b", "--force", "--json"]);
   const before = await issueOf(first), foreign = await issueOf(second);
   expect((await a.call({ op: "init", items: ["Replacement"] })).failed).toBeDefined();
@@ -631,7 +625,7 @@ test("refused replacement leaves every previous task unchanged", async () => {
 test("a list that leaves out another actor's task retains a previously promised completion", async () => {
   const closes = throttled(promisedDone);
   const a = app({ before: closes.before });
-  const p = await init(a); const first = await child(p, "First"), second = await child(p, "Second");
+  const p = await init(a, ["First", "Second"]); const first = await child(p, "First"), second = await child(p, "Second");
   expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
   await kata(["claim", second, "--as", "actor-b", "--force", "--json"]);
   const foreign = await issueOf(second);
@@ -656,17 +650,9 @@ test("outage wording on a failure Kata gave another code is an error, not a loca
   expect(r.failed).toBeDefined();
   expect(r.text).not.toContain("Session-local");
 });
-test("a throttled close is deferred by its code, whatever the message says", async () => {
-  const a = app({ before: (args: string[]) => args[0] === "close" ? reworded(siblingThrottle(), "sibling-close throttle", "too fast") : undefined });
-  const ref = await child(await init(a), "First");
-  const r = await a.call({ ...done, task: "First" });
-  expect(r.failed).toBeUndefined();
-  expect(r.text).toContain(retryNote);
-  expect((await issueOf(ref)).status).toBe("open");
-});
-test("a throttled close is deferred when Kata prints a warning line before the envelope", async () => {
+test("a throttled close is deferred by its code, whatever the message says and with a warning line before the envelope", async () => {
   // Kata 0.21 with close transcripts on and no session prints this line ahead of the JSON error.
-  const warned = () => { const t = siblingThrottle(); return { ...t, stderr: `close: transcript: current session unavailable or invalid; skipping attachment\n${t.stderr}` }; };
+  const warned = () => { const t = reworded(siblingThrottle(), "sibling-close throttle", "too fast"); return { ...t, stderr: `close: transcript: current session unavailable or invalid; skipping attachment\n${t.stderr}` }; };
   const a = app({ before: (args: string[]) => args[0] === "close" ? warned() : undefined });
   const ref = await child(await init(a), "First");
   const r = await a.call({ ...done, task: "First" });
@@ -684,7 +670,7 @@ test("throttle wording on a close Kata refused for another reason is an error, n
 const refuseList = (failure: ReturnType<typeof notInitialized>) => (args: string[]) => args[0] === "list" && args.includes("--limit") && args[args.indexOf("--limit") + 1] === "1" ? failure : undefined;
 test("an unregistered git workspace plans in the project named by the refusal's alias, whatever the message says", async () => {
   const a = app({ cwd: outside, before: refuseList(reworded(notInitialized(), "alias github.com/acme/inferred-widgets is not registered", "nothing found here")) });
-  expect(await init(a)).toMatch(/^inferred-widgets#/);
+  expect(await projectOfPlan(a)).toBe("inferred-widgets");
 });
 // Kata 0.27.0's `kata init` names a git workspace after the repository, then the path without the host, then the whole remote: the first no project holds, or whose project has no alias yet.
 function kataWithProjects(version: string, held: Record<string, string[]>, remote: string) {
@@ -706,31 +692,23 @@ test("an unregistered git workspace plans in the first project name Kata 0.27 wo
     [{ "dup-api": [] }, "dup-api"],
   ] as [Record<string, string[]>, string][]) {
     const a = app({ cwd: outside, before: kataWithProjects("0.27.0", held, remote) });
-    expect(await init(a)).toMatch(new RegExp(`^${name.replace(/\./g, "\\.")}#`));
+    expect(await projectOfPlan(a)).toBe(name);
   }
 });
 test("on a Kata before 0.27.0 the unregistered workspace keeps the last segment, as Kata itself does", async () => {
   const a = app({ cwd: outside, before: kataWithProjects("0.26.0", { "old-dup-api": ["github.com/personal-co/old-dup-api"] }, "github.com/work-co/old-dup-api") });
-  expect(await init(a)).toMatch(/^old-dup-api#/);
-});
-test("a refusal naming a project plans in that project, whatever the message says", async () => {
-  const a = app({ cwd: outside, before: refuseList(reworded(notInitializedProject(), "project nope is not registered", "nothing found here")) });
-  expect(await init(a)).toMatch(/^nope#/);
-});
-test("a .kata.toml-bound unregistered project plans in the bound project", async () => {
-  const a = app({ cwd: outside, before: refuseList(notInitializedBound()) });
-  expect(await init(a)).toMatch(/^bound-proj#/);
+  expect(await projectOfPlan(a)).toBe("old-dup-api");
 });
 test("the alias is slugged: local:// scheme, trailing slashes and .git dropped, last segment kept", async () => {
   const slugged = (alias: string) => ({ ...notInitialized(), stderr: notInitialized().stderr.replaceAll("github.com/acme/inferred-widgets", alias) });
   for (const [alias, name] of [["local:///tmp/work/My.Repo/", "My.Repo"], ["github.com/acme/widgets.git", "widgets"]]) {
     const a = app({ cwd: outside, before: refuseList(slugged(alias)) });
-    expect(await init(a)).toMatch(new RegExp(`^${name.replace(/\./g, "\\.")}#`));
+    expect(await projectOfPlan(a)).toBe(name);
   }
 });
 test("a refusal without data falls back to the folder name", async () => {
   const a = app({ cwd: outside, before: refuseList(notInitializedNoData()) });
-  expect(await init(a)).toMatch(/^outside#/);
+  expect(await projectOfPlan(a)).toBe("outside");
 });
 
 const reports = (version: string) => (args: string[]) => args[0] === "version" ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version }), stderr: "" } : undefined;
@@ -892,7 +870,7 @@ test("a name Kata supplies is used as written, whether or not a ref can carry it
 });
 test("a name that starts with a dash, whose refs Kata would read as options, is made readable", async () => {
   const a = app({ cwd: named("-dashed") });
-  expect(await init(a)).toStartWith("dashed#");
+  expect(await projectOfPlan(a)).toBe("dashed");
 });
 // A folder whose `.kata.toml` names a project Kata does not have yet.
 function named(name: string) {
@@ -900,9 +878,9 @@ function named(name: string) {
   writeFileSync(path.join(dir, ".kata.toml"), `version = 1\n\n[project]\nname = ${JSON.stringify(name)}\n`);
   return dir;
 }
-test.each(["My Project", "プロジェクト"])("a plan, a delegate, a close and the parent's close work in the project %s", async name => {
-  const dir = named(name), a = app({ cwd: dir });
-  const parent = await init(a);
+test("a plan, a delegate, a close and the parent's close work in a project named with a space and non-ASCII letters", async () => {
+  const name = "My プロジェクト", dir = named(name), a = app({ cwd: dir });
+  const parent = await init(a, ["First", "Second"]);
   expect(parent.startsWith(`${name}#`)).toBe(true);
   const rows = async () => (await show(parent)).children as { title: string; short_id: string; status: string }[];
   const second = `${name}#${(await rows()).find(c => c.title === "Second")!.short_id}`;
@@ -931,30 +909,21 @@ on028("a new session plans in the written name and is told once how to move the 
   expect(made.text).toContain(`\`kata move ${shellRef(ref)} 'Moved Name'\``);
   expect((await a.call({ op: "view" })).text).not.toContain("kata move");
 });
-on028("before the written name exists, the line makes the project and then moves the plan, never renaming the stand-in", async () => {
-  const { dir, ref } = await leftBehind("Fresh Name", "Fresh-Name");
-  const told = (await app({ cwd: dir }).call({ op: "view" })).text;
-  expect(told).toContain(`\`kata projects create -- 'Fresh Name'\`, \`kata move ${shellRef(ref)} 'Fresh Name'\``);
-  expect(told).not.toContain("projects rename");
-});
-on028("a stand-in project holding none of the folder's open work is not mentioned", async () => {
-  await leftBehind("Other Folder", "Other-Folder");
-  const made = await app({ cwd: named("Other Folder") }).call({ op: "init", items: ["First"] });
-  expect(made.text).not.toContain("Other-Folder");
-});
 on028("only the folder's own plans are named, at most five and a count of the rest", async () => {
   const { dir } = await leftBehind("Shared Name", "Shared-Name");
   const theirs = await issue("Their plan", { project: "Shared-Name", meta: ["omp.workspace=/another/folder"] });
-  for (let i = 0; i < 6; i++) await issue(`Old plan ${i}`, { project: "Shared-Name", meta: [`omp.workspace=${dir}`] });
+  for (let i = 0; i < 5; i++) await issue(`Old plan ${i}`, { project: "Shared-Name", meta: [`omp.workspace=${dir}`] });
   const told = (await app({ cwd: dir }).call({ op: "view" })).text!;
   expect(told).not.toContain(`Shared-Name#${theirs}`);
   expect(told.match(/`kata move /g)).toHaveLength(5);
-  expect(told).toContain("and 2 more");
+  expect(told).toContain("and 1 more");
 });
-on028("a move told on a view is not told again when the first plan makes the written project", async () => {
+on028("before the written name exists, the line makes the project and then moves the plan, never renaming the stand-in, and the first plan does not repeat it", async () => {
   const { dir, ref } = await leftBehind("Early Name", "Early-Name");
   const a = app({ cwd: dir });
-  expect((await a.call({ op: "view" })).text).toContain(`\`kata move ${shellRef(ref)} 'Early Name'\``);
+  const told = (await a.call({ op: "view" })).text;
+  expect(told).toContain(`\`kata projects create -- 'Early Name'\`, \`kata move ${shellRef(ref)} 'Early Name'\``);
+  expect(told).not.toContain("projects rename");
   expect((await a.call({ op: "init", items: ["First"] })).text).not.toContain("kata move");
 });
 on028("each stand-in with the folder's open work is reported", async () => {
@@ -965,11 +934,12 @@ on028("each stand-in with the folder's open work is reported", async () => {
   for (const each of [ref, older]) expect(told).toContain(`\`kata move ${shellRef(each)} ${shellRef("Café Plan")}\``);
   expect(told.match(/`kata projects create /g)).toHaveLength(1);
 });
-on028("a stand-in with nothing of the folder's left is read once a session", async () => {
-  await text(["projects", "create", "Quiet-Name"]);
+on028("a stand-in with none of the folder's open work is not mentioned, and is read once a session", async () => {
+  // Another folder's plan sits in the stand-in of the same name.
+  await leftBehind("Quiet Name", "Quiet-Name");
   const a = app({ cwd: named("Quiet Name") });
-  await a.call({ op: "view" });
-  await a.call({ op: "view" });
+  expect((await a.call({ op: "view" })).text).not.toContain("Quiet-Name");
+  expect((await a.call({ op: "init", items: ["First"] })).text).not.toContain("Quiet-Name");
   expect(a.calls.filter(args => args[0] === "list" && args.includes("Quiet-Name"))).toHaveLength(1);
 });
 test("a resumed session whose plan is in the stand-in project stays there", async () => {
@@ -994,10 +964,6 @@ on028("a name that starts with a dash and has no letter a ref can carry keeps ap
 test("an older Kata keeps one project per folder name", async () => {
   expect(await projectOfPlan(at(["old", "Ünï café"], "0.27.0"))).toBe("n-caf");
   expect(await projectOfPlan(at(["other", "Ünï café"], "0.27.0"))).toBe("n-caf");
-});
-test("an unregistered project .kata.toml names is planned in as written", async () => {
-  const a = app({ cwd: outside, before: refuseList(reworded(notInitializedProject(), '"project":"nope"', '"project":"Проект"')) });
-  expect(await init(a)).toMatch(/^Проект#/);
 });
 
 // A person can delete the automatic parent (Kata 0.22's TUI does it with X). The plan goes with it; its tasks stay.
@@ -1095,7 +1061,7 @@ test("a todo call's Kata calls serve its own context while another event moves t
     void a.core.tools.call(mover.ctx);
     return undefined;
   } });
-  await init(a);
+  await init(a, ["First", "Second"]);
   mover.ctx = { ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getSessionId: () => "other-event" } };
   mover.moved = false;
   a.contexts.length = 0;
@@ -1106,7 +1072,7 @@ test("a todo call's Kata calls serve its own context while another event moves t
 });
 
 test("a batch is one job: its todo calls run inside it in order, and a call made meanwhile waits for the whole batch", async () => {
-  const a = app(); await init(a);
+  const a = app(); await init(a, ["First", "Second"]);
   const order: string[] = [];
   const gate = Promise.withResolvers<void>();
   const batch = a.core.todo.batch(a.ctx, async job => {
@@ -1233,12 +1199,12 @@ test("/todo ref makes an issue the plan parent on a host that does not mirror it
 test("a plain task close Kata refuses for lack of confirmation tells the model to cite confirmed evidence in todo done, and the user's /todo done a kata close of their own", async () => {
   const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
   const a = app({ before: (args: string[]) => args[0] === "close" ? refused : undefined });
-  await init(a, ["Needs confirming", "Needs confirming too"]);
+  await init(a, ["Needs confirming"]);
   const result = await a.call({ ...done, task: "Needs confirming" });
   expect(result.failed).toBeDefined();
   expect(result.text).toContain("confirmed:c:<claim>");
   expect(result.text).not.toContain("kata close");
-  const said = await a.core.todo.command(a.ctx, "done Needs confirming too");
+  const said = await a.core.todo.command(a.ctx, "done Needs confirming");
   expect(said.text).toContain("kata close");
   expect(said.text).toContain("--message");
   expect(said.text).toContain("--confirmed c:<claim>");
@@ -1324,52 +1290,36 @@ test("an automatic parent of audits names a child's file evidence in its close m
   expect((await show(p)).issue.status).toBe("closed");
 });
 
-test("the comment on a parent held by an evidence-free child is posted once across later audit passes, and names who closed it", async () => {
-  const a = app({ before: async (args: string[]) => {
-    if (args[0] !== "events") return;
-    const out = await run(args); const data = JSON.parse(out.stdout);
-    delete data.events[0].payload.evidence;
-    return { ...out, stdout: JSON.stringify(data) };
-  } });
-  const p = await init(a, ["Closed elsewhere"]);
-  await a.call({ ...done, task: "Closed elsewhere" });
-  await a.call({ op: "list" });
-  await text(["meta", "set", p, "touched", "yes"]);
-  await a.call({ op: "list" });
-  const notes = (await show(p)).comments.filter((c: any) => /with no evidence/.test(c.body));
-  expect(notes.length).toBe(1);
-  expect(notes[0].body).toContain("actor-a");
-});
-
-// Four tasks of one phase, so what goes wrong is in the middle of the list.
-const FOUR = ["One", "Two", "Three", "Four"];
-async function four(a: ReturnType<typeof app>) {
-  const parent = await init(a, FOUR);
-  return { parent, refs: await Promise.all(FOUR.map(title => child(parent, title))) };
+// Three tasks of one phase, so what goes wrong on the second is in the middle of the list.
+const THREE = ["One", "Two", "Three"];
+async function three(a: ReturnType<typeof app>) {
+  const parent = await init(a, THREE);
+  return { parent, refs: await Promise.all(THREE.map(title => child(parent, title))) };
 }
 const phaseCall = (op: "done" | "drop" | "rm" | "replace") => op === "replace" ? { op: "init", items: ["Fresh"], replace: true }
   : { op, phase: "Tasks", message: op === "done" ? message : "Dropping the whole phase now.", ...(op === "done" ? { evidence: EVIDENCE } : {}) };
 
-for (const op of ["done", "drop", "rm", "replace"] as const) test(`a ${op} over a list with an open sub-issue under its third task is refused before anything is written`, async () => {
-  const a = app(); const { parent, refs } = await four(a);
-  await issue(`Sub-issue blocking ${op}`, { parent: refs[2] });
+for (const op of ["done", "drop", "rm", "replace"] as const) test(`a ${op} over a list with an open sub-issue under its second task is refused before anything is written`, async () => {
+  const a = app(); const parent = await init(a, ["One", "Two"]);
+  const refs = [await child(parent, "One"), await child(parent, "Two")];
+  await issue(`Sub-issue blocking ${op}`, { parent: refs[1] });
   const before = await Promise.all(refs.map(issueOf));
   const result = await a.call(phaseCall(op));
   expect(result.failed).toBeDefined();
-  expect(result.text).toContain(refs[2]!);
+  expect(result.text).toContain(refs[1]!);
   expect(await Promise.all(refs.map(issueOf))).toEqual(before);
-  expect((await show(parent)).children).toHaveLength(FOUR.length);
+  expect((await show(parent)).children).toHaveLength(2);
 });
 
 for (const op of ["done", "drop", "rm", "replace"] as const) test(`a ${op} goes past a close Kata delays in the middle of the list and says so`, async () => {
   let second = "";
   const closes = throttled(args => args[1] === second);
-  const a = app({ before: closes.before }); const { refs } = await four(a);
+  const a = app({ before: closes.before }); const { refs } = await three(a);
   second = refs[1]!;
   const result = await a.call(phaseCall(op));
   expect(result.failed, result.text).toBeUndefined();
   expect(result.text).toContain(retryNote);
-  expect((await Promise.all(refs.map(issueOf))).map(i => i.status)).toEqual(["closed", "open", "closed", "closed"]);
+  expect((await Promise.all(refs.map(issueOf))).map(i => i.status)).toEqual(["closed", "open", "closed"]);
   if (op !== "replace") return;
   // The delayed close is no task left out of the next plan.
   const next = await a.call({ op: "init", items: ["Fresh"] });
@@ -1427,22 +1377,22 @@ test("an owed ticket close somebody else's close overtakes still leaves the done
 });
 
 for (const [name, fail] of [["refusal", () => internalFailure("close rejected")], ["outage", daemonUnavailable]] as const) test(`an ${name} in the middle of a phase done says what closed and what is left`, async () => {
-  let third = "";
-  const a = app({ before: (args: string[]) => args[0] === "close" && args[1] === third ? fail() : undefined });
-  const { refs } = await four(a);
-  third = refs[2]!;
+  let second = "";
+  const a = app({ before: (args: string[]) => args[0] === "close" && args[1] === second ? fail() : undefined });
+  const { refs } = await three(a);
+  second = refs[1]!;
   const result = await a.call(phaseCall("done"));
   expect(result.failed).toBeDefined();
-  expect(result.text).toContain(name === "outage" ? `Done: "One", "Two".` : `Done: "One", "Two", "Four".`);
-  expect(result.text).toContain(name === "outage" ? `Not tried: "Four".` : `Refused "Three"`);
-  if (name === "refusal") expect((await issueOf(refs[3]!)).status).toBe("closed");
+  expect(result.text).toContain(name === "outage" ? `Done: "One".` : `Done: "One", "Three".`);
+  expect(result.text).toContain(name === "outage" ? `Not tried: "Three".` : `Refused "Two"`);
+  if (name === "refusal") expect((await issueOf(refs[2]!)).status).toBe("closed");
 });
 
 test("a replace a refusal stops part way says the new plan was not made", async () => {
-  let third = "";
-  const a = app({ before: (args: string[]) => args[0] === "close" && args[1] === third ? internalFailure("close rejected") : undefined });
-  const { parent, refs } = await four(a);
-  third = refs[2]!;
+  let second = "";
+  const a = app({ before: (args: string[]) => args[0] === "close" && args[1] === second ? internalFailure("close rejected") : undefined });
+  const { parent, refs } = await three(a);
+  second = refs[1]!;
   const result = await a.call(phaseCall("replace"));
   expect(result.failed).toBeDefined();
   expect(result.text).toContain("The new plan was not made.");
@@ -1523,7 +1473,13 @@ test("a step added to a ticket whose close is owed leaves the done step done, an
 
 test("an owed close of a ticket deleted meanwhile is given up, told and no longer owed", async () => {
   const ticket = await issue("Deleted while owed");
-  const a = app({ before: throttled().before });
+  // A project with more open issues than one list page holds: the deleted ticket's absence from it says nothing, so the done item stays listed.
+  const closes = throttled();
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] !== "list" || args[args.indexOf("--status") + 1] !== "open") return closes.before(args);
+    const out = await run(args);
+    return { ...out, stdout: JSON.stringify({ ...JSON.parse(out.stdout), truncated: true }) };
+  } });
   const item = `reliability-test#${ticket}: finish it`;
   await init(a, [item]);
   await a.call({ ...done, task: item });

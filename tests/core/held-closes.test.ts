@@ -33,7 +33,7 @@ async function shared(a: Lead, run: string, first = "w1", second = "w2") {
 const lead_done = (a: Lead, task = ITEM) => a.core.todo.apply(a.ctx, "done", { task, message: MESSAGE, evidence: EVIDENCE });
 const settle = async (a: Lead) => { await a.view(); await a.view(); };
 
-test("the lead's done on an item whose child issues are open is held and made once they close", async () => {
+test("the lead's done on an item whose child issues are open is held, and once they close it is made as done with the lead's message", async () => {
   const a = lead();
   await a.plan([ITEM, "Lead step"]);
   const { item, child } = await shared(a, "wf_d");
@@ -44,7 +44,10 @@ test("the lead's done on an item whose child issues are open is held and made on
   await closeByDelegate(child, "mate-w2");
   await settle(a);
   await a.core.tools.idle(IDLE_MS);
-  expect((await show(item)).issue.status).toBe("closed");
+  const shown = await show(item);
+  expect(shown.issue).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect((shown.comments ?? []).some((c: { body: string }) => c.body.includes(MESSAGE.slice(0, 40)))).toBe(true);
+  expect(labels(shown)).not.toContain("needs-review");
 });
 
 // One test per case, each with its own 15 s budget: a plan, a shared item, a held done and a settle against a real Kata take
@@ -95,21 +98,6 @@ test("a held done survives the session's restart: the children are still the age
   await settle(b);
   await b.core.tools.idle(IDLE_MS);
   expect((await show(item)).issue.status).toBe("closed");
-});
-
-test("a held done keeps its comment and the done close carries the lead's message", async () => {
-  const a = lead();
-  await a.plan([ITEM, "Lead step"]);
-  const { item, child } = await shared(a, "wf_c");
-  await a.core.todo.apply(a.ctx, "done", { task: ITEM, message: MESSAGE, evidence: EVIDENCE });
-  await closeByDelegate(child, "mate-w2");
-  await settle(a);
-  await a.core.tools.idle(IDLE_MS);
-  expect((await show(item)).issue.status).toBe("closed");
-  const shown = await show(item);
-  expect(shown.issue.closed_reason).toBe("done");
-  expect((shown.comments ?? []).some((c: { body: string }) => c.body.includes(MESSAGE.slice(0, 40)))).toBe(true);
-  expect(labels(shown)).not.toContain("needs-review");
 });
 
 // What the item held at the moment each of its closes was sent (the tidy after a close resets the attention).

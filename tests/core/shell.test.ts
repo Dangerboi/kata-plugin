@@ -147,11 +147,9 @@ test("a heredoc comment and close with another teammate's prefix are not routed,
   expect(rewritten).not.toContain("someone-else");
   expect(shell.delegate(rewritten, "tm-1", BINDING)).toBe(rewritten);
 });
-test("the configured executable variable is recognized without evaluating shell code", () => {
+test("each adapter recognizes only its own executable variables, without evaluating shell code", () => {
   expect(omp.commands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);
   expect(omp.commands('"${KATA_OMP_EXECUTABLE}" list')).toHaveLength(1);
-});
-test("each adapter recognizes only its own executable variables", () => {
   expect(omp.commands('"$KATA_PI_EXECUTABLE" list')).toHaveLength(0);
   expect(omp.commands('"${KATA_PI_EXECUTABLE}" list')).toHaveLength(0);
   expect(piShell.commands('"$KATA_PI_EXECUTABLE" list')).toHaveLength(1);

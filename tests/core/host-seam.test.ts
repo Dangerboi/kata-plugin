@@ -32,20 +32,14 @@ test("an entry log writes the entries one core save appends at once in one save,
   expect(saves.slice(1)).toEqual([["finished.a", "state", "finished.b"], ["finished.a", "finished.b", "state"]]);
 });
 
-test("the pure SHA-256 matches the published vectors", () => {
-  expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-  expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-  expect(sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")).toBe("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
-  expect(sha256Hex("a".repeat(1_000_000))).toBe("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
-});
-
 test("digest keeps the idempotency keys it produced, and the pure SHA-256 agrees with Node's over the padding boundaries", () => {
   expect(digest("abc")).toBe("ba7816bf8f01cfea414140de");
   expect(digest("plan", "phase", "content")).toBe("5883c3ce1dcaeef4892daea7");
   expect(digest("a", "b")).toBe("59b271ae1bbcb1d31d419298");
-  for (const text of ["é日本語😀", "x".repeat(55), "x".repeat(56), "x".repeat(64), "x".repeat(119) + "\u0000y"]) {
+  for (const text of ["", "é日本語😀", "x".repeat(55), "x".repeat(56), "x".repeat(64), "x".repeat(119) + "\u0000y"]) {
     expect(sha256Hex(text)).toBe(createHash("sha256").update(text).digest("hex"));
   }
+  expect(sha256Hex("a".repeat(1_000_000))).toBe("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 });
 
 test("posix-path agrees with node:path on the inputs the core uses", () => {

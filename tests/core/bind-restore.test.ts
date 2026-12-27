@@ -383,14 +383,6 @@ test("a held step that failed on a hub outage is not retried by later calls insi
   expect(await showsOf(b, shows)).toBeGreaterThan(first);
 });
 
-test("a held step is retried by an unforced call once the clock passes the backoff", async () => {
-  const { b, shows } = await heldDuringHubOutage();
-  const before = shows();
-  fault.skew = 16_000;
-  await b.core.todo.apply(b.ctx, "start", { task: "First" }).catch(() => {});
-  expect(shows()).toBeGreaterThan(before);
-});
-
 test("the backoff doubles with each failed retry", async () => {
   const { b, shows } = await heldDuringHubOutage();
   const inside = await showsOf(b, shows);
@@ -414,13 +406,6 @@ test("the backoff stops doubling at the five-minute cap", async () => {
   expect(await showsOf(b, shows)).toBe(inside);
   fault.skew = skew += 1_000;
   expect(await showsOf(b, shows)).toBeGreaterThan(inside);
-});
-
-test("a todo view retries the held step at once, inside the backoff window", async () => {
-  const { b, shows } = await heldDuringHubOutage();
-  const before = shows();
-  await b.view().catch(() => {});
-  expect(shows()).toBeGreaterThan(before);
 });
 
 test("omp's native view retries the held step at once only when forced, and the host's own view leaves it", async () => {

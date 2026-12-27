@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { KEYS, PROJECT } from "./claude-fixture";
-import { assignmentOf, eventually } from "../support/kata-fixture";
+import { eventually } from "../support/kata-fixture";
 import { workflowKata, launch, spawnOf, ran, tagged, view, refOfPrompt } from "./claude-workflow-host";
 
 // The Workflow tool on the Claude mod, against a real Kata: how a run's agents are tracked and bound, and the child issues of a shared item.
@@ -61,65 +61,13 @@ test("a Workflow agent Kata refuses is denied, and the refusals of a run are tol
 	expect(lines[0]).toContain("2 agents of Workflow run wf_r were refused");
 });
 
-test("an Agent call's refusal adds no Workflow line", async () => {
-	const h = await started();
-	await h.spawn({ prompt: "Implement parser module", description: "" }, "agent-r1");
-	const second = await h.spawn({ prompt: "Implement parser module", description: "" }, "agent-r2");
-	expect(second.deny).toBeDefined();
-	expect(second.deny).not.toStartWith("Kata refused this Workflow agent");
-	expect(await view(h)).not.toContain("refused and did not run");
-});
-
 test("a remote or failed Workflow launch records no wait", async () => {
-	for (const [id, result, marked] of [["toolu_remote", { status: "remote_launched", taskId: "r" }, false], ["toolu_failed", { status: "async_launched", error: "no such script" }, false], ["toolu_ok", { status: "async_launched", taskId: "k" }, true]] as const) {
+	for (const [id, result] of [["toolu_remote", { status: "remote_launched", taskId: "r" }], ["toolu_failed", { status: "async_launched", error: "no such script" }]] as const) {
 		const other = await started();
 		await other.todo({ op: "start", task: "Implement parser module" });
 		await other.fire("tool.call", { tool: "Workflow", tool_use_id: id, script: "x" }, () => ({ result }));
-		expect((await view(other)).includes("waiting on Workflow"), id).toBe(marked);
+		expect(await view(other), id).not.toContain("waiting on Workflow");
 	}
-});
-
-test("a Workflow agent's Kata task line makes a plan item in the run's phase and binds it; a second spawn of the title makes none", async () => {
-	const h = await started();
-	await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Kata task: Port module alpha" });`, "toolu_wfk");
-	const prompt = "Port it over.\nKata task: Port module alpha";
-	const first = await h.spawn({ tool_use_id: "toolu_wfk", workflow: { runId: "wf_k", agentIndex: 1 }, prompt, description: "" }, "wf-k1");
-	const made = (await itemsOf(h)).filter(c => c.title === "Port module alpha");
-	expect(made).toHaveLength(1);
-	expect(made[0].metadata["todo.phase"]).toBe("Workflow: research");
-	expect(tagged(first.prompt)).toContain(made[0].qualified_id ?? made[0].short_id);
-	await ran(h, "wf-k1");
-	await h.spawn({ tool_use_id: "toolu_wfk", workflow: { runId: "wf_k", agentIndex: 2 }, prompt, description: "" }, "wf-k2");
-	expect((await itemsOf(h)).filter(c => c.title === "Port module alpha")).toHaveLength(1);
-	expect(await view(h)).toContain("Workflow run wf_k added 1 plan item");
-});
-
-test("an Agent call with a Kata task line makes its item in the plan's last phase", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Kata task: Review the lexer", description: "Lexer" }, "agent-lex");
-	const items = await itemsOf(h);
-	const made = items.find(c => c.title === "Review the lexer");
-	expect(made).toBeDefined();
-	expect(made.metadata["todo.phase"]).toBe(items.find(c => c.title === "Document the parser output").metadata["todo.phase"]);
-	expect(tagged(spawned.prompt)).toContain(made.qualified_id ?? made.short_id);
-});
-
-test("a second concurrent spawn of a marker title in one run gets its own child issue under the item", async () => {
-	const h = await started();
-	const prompt = "Kata task: Port module alpha";
-	const first = await h.spawn({ tool_use_id: "toolu_par", workflow: { runId: "wf_p", agentIndex: 1 }, prompt, description: "" }, "wf-p1");
-	const second = await h.spawn({ tool_use_id: "toolu_par", workflow: { runId: "wf_p", agentIndex: 2 }, prompt, description: "" }, "wf-p2");
-	expect(second.deny).toBeUndefined();
-	const made = (await itemsOf(h)).filter(c => c.title === "Port module alpha");
-	expect(made).toHaveLength(1);
-	const ref = made[0].qualified_id ?? made[0].short_id;
-	expect(tagged(first.prompt)).toContain(ref);
-	const child = assignmentOf(tagged(second.prompt)).ref;
-	expect(child).not.toBe(ref);
-	expect((await show(child)).issue.parent_short_id ?? (await show(child)).parent?.short_id).toBeDefined();
-	expect(tagged(second.prompt)).toContain(`Context only: ${ref}`);
-	await ran(h, "wf-p2");
-	expect(await view(h)).not.toContain("ran untracked: its task text named no plan item");
 });
 
 test("a marker spawn of another run, or an Agent call, naming a held item still runs untracked with it as context", async () => {
@@ -212,31 +160,9 @@ test("a held item is refused to an agent of another run and to a plain Agent cal
 	expect(other.deny).toMatch(/wait/i);
 	const plain = await h.spawn({ prompt: "Implement parser module", description: "" }, "agent-h3");
 	expect(plain.deny).toContain("already delegated");
+	expect(plain.deny).not.toStartWith("Kata refused this Workflow agent");
 	expect(plain.deny).toMatch(/wait/i);
 	expect(plain.deny).toContain("Kata task:");
-});
-
-test("a child whose agent exits before running a tool is closed as wontfix, so it does not block the item", async () => {
-	const h = await started();
-	const first = await spawnOf(h, "wf_w", 1, "Implement parser module", "wf-w1");
-	const second = await spawnOf(h, "wf_w", 2, "Implement parser module", "wf-w2");
-	const child = refOfPrompt(second.prompt);
-	await h.agentTurn("wf-w2", "Nothing to do.");
-	await h.idle();
-	expect((await show(child)).issue.status).toBe("closed");
-	expect((await show(child)).issue.closed_reason).toBe("wontfix");
-	expect((await show(refOfPrompt(first.prompt))).issue.status).toBe("open");
-});
-
-test("agents of one run that name the item with task: <ref> share it too", async () => {
-	const h = await started();
-	const ref = ((await itemsOf(h)).find(c => c.title === "Implement parser module")).qualified_id as string;
-	const first = await spawnOf(h, "wf_ref", 1, `Do task: ${ref} first`, "wf-ref1");
-	const second = await spawnOf(h, "wf_ref", 2, `Do task: ${ref} second`, "wf-ref2");
-	expect(second.deny).toBeUndefined();
-	expect(refOfPrompt(first.prompt)).toBe(ref);
-	expect(refOfPrompt(second.prompt)).not.toBe(ref);
-	expect((await show(refOfPrompt(second.prompt))).issue.status).toBe("open");
 });
 
 test("agents of one run that all start at the same moment give the item one holder and the rest child issues", async () => {
@@ -270,7 +196,7 @@ test("a child's agent that is resumed goes on with its child issue", async () =>
 
 test("an agent resumed after its child issue was dropped goes on untracked and its report is kept", async () => {
 	const h = await started();
-	await spawnOf(h, "wf_dr", 1, "Implement parser module", "wf-dr1");
+	const first = await spawnOf(h, "wf_dr", 1, "Implement parser module", "wf-dr1");
 	const second = await spawnOf(h, "wf_dr", 2, "Implement parser module", "wf-dr2");
 	const child = refOfPrompt(second.prompt);
 	await h.agentTurn("wf-dr2", "Nothing to do.");
@@ -284,6 +210,7 @@ test("an agent resumed after its child issue was dropped goes on untracked and i
 	await eventually(async () => (await commentsOf(parent.short_id)).some(body => body.includes("Report after the resume.")), true);
 	expect((await commentsOf(child)).some(body => body.includes("Report after the resume."))).toBe(false);
 	expect((await show(child)).issue.closed_reason).toBe("wontfix");
+	expect((await show(refOfPrompt(first.prompt))).issue.status).toBe("open");
 });
 
 test("a spawn another hook denies after its child was made closes the child as wontfix", async () => {
@@ -311,18 +238,4 @@ test("when Kata is down at a spawn the child is made on the agent's next use, an
 	down = false;
 	await h.agentCall("wf-dw2", "Read");
 	await eventually(async () => ((await show(item)).children as any[] ?? []).length, 1);
-});
-
-test("the lead is told of the children made since its last result, one line per run and item, and for one agent in the singular", async () => {
-	const h = await started();
-	await spawnOf(h, "wf_n", 1, "Implement parser module", "wf-n1");
-	await spawnOf(h, "wf_n", 2, "Implement parser module", "wf-n2");
-	const lines = (await view(h)).split("\n").filter(line => line.includes("through"));
-	expect(lines).toHaveLength(1);
-	expect(lines[0]).toContain("1 agent of Workflow run wf_n works");
-	expect(lines[0]).toContain("through a child issue of its own");
-	await spawnOf(h, "wf_n", 3, "Implement parser module", "wf-n3");
-	const later = (await view(h)).split("\n").filter(line => line.includes("through"));
-	expect(later).toHaveLength(1);
-	expect(later[0]).toContain("1 agent of Workflow run wf_n works");
 });

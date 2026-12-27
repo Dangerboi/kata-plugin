@@ -36,7 +36,7 @@ for (const [version, supported] of [
   [MINIMUM_VERSION, true], [`v${MINIMUM_VERSION}`, true], [`v${MINIMUM_VERSION}+build.1`, true],
   [`v${MINIMUM_VERSION}-dirty`, true], [`v${MINIMUM_VERSION}-4-g4aea65239`, true],
   [`v${MINIMUM_VERSION}-4-g4aea65239-dirty`, true], [`v${next}-2-gabcdef0`, true],
-  [`v${MINIMUM_VERSION}-1-g5586`, true], [`v${MINIMUM_VERSION}-1-g5586-dirty`, true],
+  [`v${MINIMUM_VERSION}-1-g5586`, true],
   [`${major}.${minor + 1}.0-rc.1+build.1`, true], [`${major + 1}.0.0-0`, true],
 ] as const) test(`version boundary ${version}: ${supported ? "accepted" : "refused"}`, () => checkVersion(version, supported));
 

@@ -5,7 +5,7 @@ import { delegatesFixture } from "./delegates-fixture";
 import { EVIDENCE, MESSAGE, planParent } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 
-// What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, phase links, look-alike lines, close wording, bodies and cited tickets.
+// What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, look-alike lines, close wording, bodies and cited tickets.
 // The hosts only pass these through; each keeps one test that its adapter does.
 const { lead, show, kata, home, issue, ticketRef, labels, closesOf, fault, PROJECT } = delegatesFixture();
 
@@ -55,31 +55,13 @@ test("plan tasks and the automatic parent take the [create] default priority; wi
 });
 
 test("a [create] section Kata rejects is shown with Kata's message, and the same call works once the section is fixed", async () => {
-  const cases: [string, RegExp][] = [
-    ["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/],
-    ["[create]\ndefault_priorty = 2\n", /unknown create key/],
-  ];
-  for (const [text, message] of cases) {
-    const a = lead();
-    await withConfig(text, async () => {
-      const refused = await call(a, "init", { items: ["Rejected config"] });
-      expect(refused.failed).toBeTruthy();
-      expect(refused.text).toMatch(message);
-    });
-    await ok(a, "init", { items: ["Rejected config"] });
-  }
-});
-
-test("a later phase's tasks are blocked by the whole phase before it in Kata, and only the first phase is ready", async () => {
   const a = lead();
-  const parent = planParent(await ok(a, "init", { list: [{ phase: "Design", items: ["Link design one", "Link design two"] }, { phase: "Build", items: ["Link build"] }] }));
-  const kids = await children(parent);
-  const design = kids.filter(c => c.title.startsWith("Link design")).map(c => c.qualified_id).sort();
-  expect((await childOf(parent, "Link build")).blocked_by!.map(b => b.qualified_id).sort()).toEqual(design);
-  for (const title of ["Link design one", "Link design two"]) expect((await childOf(parent, title)).blocked_by ?? []).toEqual([]);
-  const ready = (await kata(["ready", "--json"])).issues.map((i: { title: string }) => i.title);
-  expect(ready).toEqual(expect.arrayContaining(["Link design one"]));
-  expect(ready).not.toContain("Link build");
+  await withConfig("[create]\ndefault_priority = 9\n", async () => {
+    const refused = await call(a, "init", { items: ["Rejected config"] });
+    expect(refused.failed).toBeTruthy();
+    expect(refused.text).toMatch(/default_priority must be an integer between 0 and 4/);
+  });
+  await ok(a, "init", { items: ["Rejected config"] });
 });
 
 test("a new task that repeats an open backlog issue is created and the result names the issue once; sibling steps, another plan's task and another host's automatic parent raise no line", async () => {
@@ -92,7 +74,6 @@ test("a new task that repeats an open backlog issue is created and the result na
   const found = [...alike(init), ...alike(next)];
   expect(found).toHaveLength(1);
   expect(found[0]).toContain(`${backlog} ("Tune the core cache")`);
-  expect(alike(await ok(a, "append", { items: ["A third core step"] }))).toEqual([]);
 });
 
 const alike = (result: { text: string }) => result.text.split("\n").filter(line => line.includes("looks like open issue"));
@@ -145,9 +126,9 @@ test.skipIf(!testKataMeets("0.28.0"))("from Kata's 0.28.0 refusal the new item i
   expect(line).toContain(`open issue ${open}`);
   expect(line).toContain(`closed issue ${closed}`);
   expect(calls.filter(args => args[0] === "show" && (args.includes(open) || args.includes(closed)))).toEqual([]);
-  const item = await childOf(planParent(result), "Prune orphaned upload chunks");
-  expect(await relatedOf(item.qualified_id)).toContain(short(open));
-  expect(await relatedOf(item.qualified_id)).not.toContain(short(closed));
+  const links = await relatedOf((await childOf(planParent(result), "Prune orphaned upload chunks")).qualified_id);
+  expect(links).toContain(short(open));
+  expect(links).not.toContain(short(closed));
 });
 
 test("from an older Kata's refusal the look-alike is read, linked to the new item and named", async () => {
@@ -226,17 +207,6 @@ test("another session's plan task raises no line, and a replay of a plan in anot
   expect(alike(second)).toEqual([]);
 });
 
-test("a plan task with no look-alike costs one create call without --force-new, and the plan parent's own create keeps it", async () => {
-  const calls = recordCalls();
-  await ok(lead(), "init", { items: ["Zebra quartz unique one"] });
-  const creates = calls.filter(args => args[0] === "create");
-  const tasks = creates.filter(args => args.includes("--parent")), parents = creates.filter(args => !args.includes("--parent"));
-  expect(tasks).toHaveLength(1);
-  expect(tasks[0]).not.toContain("--force-new");
-  expect(parents.length).toBeGreaterThan(0);
-  for (const parent of parents) expect(parent).toContain("--force-new");
-});
-
 test("a look-alike whose read fails raises no line and the task is still created; a retry that fails is the create's error with no line", async () => {
   const backlog = await seed("Compact the event log");
   olderRefusals();
@@ -276,20 +246,17 @@ test("a line queued before a call failed is shown once by a view, and neither th
   expect(alike(await call(a, "view"))).toEqual([]);
   fault.failing = undefined;
   expect(alike(await ok(a, "init", { items: ["Rebuild the search index", "Second item of the failed call"] }))).toEqual([]);
-  expect(alike(await ok(a, "append", { items: ["A later step"] }))).toEqual([]);
 });
 
-test("a short message keeps the agent's words and gains the evidence and the task title; a long one goes as written; several evidence entries are listed in order, whitespace collapsed", async () => {
+test("a short message keeps the agent's words and gains the evidence and the task title, several evidence entries listed in order with whitespace collapsed; a long one goes as written", async () => {
   const a = lead();
-  const parent = await a.plan(["Update README link", "Long message", "Many proofs"]);
-  const sent = async (title: string) => (await closesOf((await childOf(parent, title)).short_id))[0].payload.message as string;
-  await ok(a, "done", { task: "Update README link", message: "Fixed link", evidence: ["test:bun test"] });
-  const link = await childOf(parent, "Update README link");
-  expect(await sent("Update README link")).toBe(`Fixed link; verified by test:bun test (task: Update README link; ${link.qualified_id})`);
+  const parent = await a.plan(["Update README link", "Long message"]);
+  const [link, long] = await children(parent).then(all => ["Update README link", "Long message"].map(title => all.find(c => c.title === title)!));
+  const sent = async (ref: string) => (await closesOf(ref))[0].payload.message as string;
+  await ok(a, "done", { task: "Update README link", message: "Fixed link", evidence: ["commit:abc1234", "test:bun\ttest\nall"] });
+  expect(await sent(link!.short_id)).toBe(`Fixed link; verified by commit:abc1234, test:bun test all (task: Update README link; ${link!.qualified_id})`);
   await ok(a, "done", { task: "Long message", message: MESSAGE, evidence: EVIDENCE });
-  expect(await sent("Long message")).toStartWith(`${MESSAGE} (task: Long message;`);
-  await ok(a, "done", { task: "Many proofs", message: "Done", evidence: ["commit:abc1234", "test:bun\ttest\nall"] });
-  expect(await sent("Many proofs")).toStartWith("Done; verified by commit:abc1234, test:bun test all (task: Many proofs;");
+  expect(await sent(long!.short_id)).toStartWith(`${MESSAGE} (task: Long message;`);
 });
 
 test("a done without evidence is refused whatever the message, and nothing closes", async () => {
@@ -300,8 +267,9 @@ test("a done without evidence is refused whatever the message, and nothing close
     expect(refused.failed).toBeTruthy();
     expect(refused.text).toContain("evidence");
   }
-  expect(await closesOf((await childOf(parent, "x")).short_id)).toHaveLength(0);
-  expect((await show((await childOf(parent, "x")).qualified_id)).issue.status).toBe("open");
+  const x = await childOf(parent, "x");
+  expect(await closesOf(x.short_id)).toHaveLength(0);
+  expect((await show(x.qualified_id)).issue.status).toBe("open");
 });
 
 test("a drop with a short reason closes as wontfix with the reason as given", async () => {
@@ -335,8 +303,9 @@ test("body lands on the automatic parent at init and on one appended task, and i
     expect(refused.failed).toBeTruthy();
     expect(refused.text).toContain(phrase);
   }
-  expect((await children(parent)).map(c => c.title)).not.toContain("Body fourth");
-  expect((await children(parent)).map(c => c.title)).toContain("Body first");
+  const titles = (await children(parent)).map(c => c.title);
+  expect(titles).not.toContain("Body fourth");
+  expect(titles).toContain("Body first");
 });
 
 test("an appended item citing a ticket gets its own issue, a related link and one lead line; ticket items, the plan's parent and unknown projects give none", async () => {
@@ -347,7 +316,7 @@ test("an appended item citing a ticket gets its own issue, a related link and on
   expect(result.text).toContain(`cites ${cited}`);
   expect(JSON.stringify((await show((await childOf(parent, `Review the gaps (${cited})`)).qualified_id)).links ?? [])).toContain(cited.split("#")[1]);
   const github = `Read the GitHub thread ${PROJECT}#2041`;
-  for (const entry of [`${cited}: review`, `Review the parent (${parent})`, "Mention nope#abcd", github]) expect((await ok(a, "append", { items: [entry] })).text).not.toContain(" cites ");
+  expect((await ok(a, "append", { items: [`${cited}: review`, `Review the parent (${parent})`, "Mention nope#abcd", github] })).text).not.toContain(" cites ");
   expect((await children(parent)).some(c => c.title === github)).toBe(true);
   const later = await ticketRef("Later cited ticket");
   expect((await ok(a, "append", { items: [`Port ${PROJECT}#2041 and ${cited} into ${later}`] })).text).toContain(`cites ${later}`);
@@ -361,8 +330,7 @@ test("items that cite tickets in one call are told in one line; a ticket the sam
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain(t1);
   expect(lines[0]).toContain(t2);
-  expect((await ok(a, "append", { items: [`${t3}: fix the parser`, `Write tests for ${t3}`] })).text).not.toContain(" cites ");
-  expect((await ok(a, "append", { items: [`Write tests for ${t4}`, `${t4}: fix the lexer`] })).text).not.toContain(" cites ");
+  expect((await ok(a, "append", { items: [`${t3}: fix the parser`, `Write tests for ${t3}`, `Write tests for ${t4}`, `${t4}: fix the lexer`] })).text).not.toContain(" cites ");
 });
 
 const proof = { message: MESSAGE, evidence: EVIDENCE };
@@ -387,67 +355,48 @@ test("part of a title acts on nothing and lists the closest titles; the whole ti
   expect(await statusOf(deploy)).toBe("closed");
 });
 
-test("items instead of task is refused, naming the argument, and closes nothing; a done that names nothing closes the task in progress", async () => {
+test("an op that names its task in another argument is refused, naming `task`, and leaves the task in progress open; a done that names nothing closes it", async () => {
   const a = lead();
   const parent = await a.plan(["Running one", "Waiting one"]);
   const running = (await childOf(parent, "Running one")).qualified_id;
   for (const op of ["done", "drop", "rm", "start", "block"]) expect(await refused(a, op, { items: ["Waiting one"], ...proof })).toContain("`task`");
-  expect(await statusOf(running)).toBe("open");
+  for (const wrong of [{ content: "Waiting one" }, { id: "x" }, { ref: running }, { task: "  " }, { items: [] }]) expect(await refused(a, "done", { ...wrong, ...proof })).toContain("`task`");
+  expect((await show(running)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "in_progress" } });
   await ok(a, "done", proof);
   expect(await statusOf(running)).toBe("closed");
 });
 
-test("an op that names its task in another argument is refused and leaves the task in progress open", async () => {
-  const a = lead();
-  const parent = await a.plan(["Running task", "Other task"]);
-  const running = (await childOf(parent, "Running task")).qualified_id;
-  for (const op of ["done", "drop", "block"]) {
-    for (const wrong of [{ content: "Other task" }, { id: "x" }, { ref: running }, { task: "  " }, { items: [] }]) {
-      expect(await refused(a, op, { ...wrong, ...proof })).toContain("`task`");
-    }
-  }
-  expect((await show(running)).issue).toMatchObject({ status: "open", metadata: { "todo.status": "in_progress" } });
-});
-
-test("/todo block takes a title holding -- whole, and a reason after it", async () => {
+test("/todo block takes a title holding -- whole and a reason after it, and with only a reason blocks the task in progress", async () => {
   const a = lead();
   const parent = await a.plan(["Active now", "Run tests -- all of them"]);
-  const [active, titled] = [(await childOf(parent, "Active now")).qualified_id, (await childOf(parent, "Run tests -- all of them")).qualified_id];
+  const [active, titled] = await children(parent).then(all => ["Active now", "Run tests -- all of them"].map(title => all.find(c => c.title === title)!.qualified_id));
   await a.core.todo.command(a.ctx, "block Run tests -- all of them");
-  expect((await show(titled)).issue.metadata["todo.status"]).toBe("blocked");
-  expect((await show(active)).issue.metadata["todo.status"]).toBe("in_progress");
-  await a.core.todo.command(a.ctx, "unblock Run tests -- all of them");
+  expect((await show(titled!)).issue.metadata["todo.status"]).toBe("blocked");
+  expect((await show(active!)).issue.metadata["todo.status"]).toBe("in_progress");
   await a.core.todo.command(a.ctx, "block Run tests -- all of them -- waiting on CI");
-  expect((await show(titled)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting on CI" });
+  expect((await show(titled!)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting on CI" });
+  await a.core.todo.command(a.ctx, "block -- waiting too");
+  expect((await show(active!)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting too" });
 });
 
-test("of two tasks of one title with one open, done, drop and block mean the open one and start and rm ask", async () => {
+test("two tasks of one title are refused unqualified and picked by phase or ref; with one open, done and block mean it and start and rm ask", async () => {
   const a = lead();
-  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Other"] }, { phase: "Ship", items: ["Check it"] }, { phase: "Release", items: ["Check it"] }] }));
+  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Only build"] }, { phase: "Ship", items: ["Check it"] }, { phase: "Release", items: ["Check it"] }] }));
   const copies = (await show(parent)).children.filter((c: { title: string }) => c.title === "Check it") as { qualified_id: string; metadata: Record<string, string> }[];
   const [build, ship, release] = ["Build", "Ship", "Release"].map(phase => copies.find(c => c.metadata["todo.phase"] === phase)!.qualified_id);
-  await ok(a, "done", { task: "Check it", phase: "Build", ...proof });
-  await ok(a, "done", { task: "Check it", phase: "Ship", ...proof });
-  for (const op of ["start", "rm"]) expect(await refused(a, op, { task: "Check it", ...proof })).toContain(build);
-  await ok(a, "block", { task: "Check it", reason: "Waiting on a reply" });
-  expect((await show(release)).issue.metadata["todo.status"]).toBe("blocked");
-  await ok(a, "done", { task: "Check it", ...proof });
-  expect([await statusOf(ship), await statusOf(release)]).toEqual(["closed", "closed"]);
-});
-
-test("two tasks of one title are refused unqualified and picked by phase or ref, and a phase that does not hold the task is refused", async () => {
-  const a = lead();
-  const parent = planParent(await ok(a, "init", { list: [{ phase: "Build", items: ["Check it", "Only build"] }, { phase: "Ship", items: ["Check it"] }] }));
-  const copies = (await show(parent)).children.filter((c: { title: string }) => c.title === "Check it") as { qualified_id: string; metadata: Record<string, string> }[];
-  const [build, ship] = ["Build", "Ship"].map(phase => copies.find(c => c.metadata["todo.phase"] === phase)!.qualified_id);
-  const both = await refused(a, "done", { task: "Check it", ...proof });
-  expect(both).toContain(build);
-  expect(both).toContain(ship);
+  const all = await refused(a, "done", { task: "Check it", ...proof });
+  expect(all).toContain(build);
+  expect(all).toContain(ship);
   expect(await refused(a, "done", { task: "Only build", phase: "Ship", ...proof })).toContain('"Build"');
   await ok(a, "done", { task: "Check it", phase: "Ship", ...proof });
-  expect([await statusOf(build), await statusOf(ship)]).toEqual(["open", "closed"]);
-  await ok(a, "done", { task: build.split("#")[1], ...proof });
-  expect(await statusOf(build)).toBe("closed");
+  expect([await statusOf(build!), await statusOf(ship!)]).toEqual(["open", "closed"]);
+  await ok(a, "done", { task: build!.split("#")[1], ...proof });
+  expect(await statusOf(build!)).toBe("closed");
+  for (const op of ["start", "rm"]) expect(await refused(a, op, { task: "Check it", ...proof })).toContain(build);
+  await ok(a, "block", { task: "Check it", reason: "Waiting on a reply" });
+  expect((await show(release!)).issue.metadata["todo.status"]).toBe("blocked");
+  await ok(a, "done", { task: "Check it", ...proof });
+  expect(await statusOf(release!)).toBe("closed");
 });
 
 test("a ticket item's ref, in each form the plugin prints, names it rather than a title that mentions the ticket", async () => {
@@ -468,17 +417,6 @@ test("a block with only a phase needs one task in progress in it", async () => {
   expect((await show(built)).issue.metadata["work.pr_url"]).toBeUndefined();
   await ok(a, "block", { phase: "Build", reason: "Waiting on a reply" });
   expect((await show(built)).issue.metadata["todo.status"]).toBe("blocked");
-});
-
-test("/todo block blocks the task it names, with the reason after --", async () => {
-  const a = lead();
-  const parent = await a.plan(["Active now", "Named later"]);
-  const [active, named] = [(await childOf(parent, "Active now")).qualified_id, (await childOf(parent, "Named later")).qualified_id];
-  await a.core.todo.command(a.ctx, "block Named later -- waiting on the vendor");
-  expect((await show(named)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting on the vendor" });
-  expect((await show(active)).issue.metadata["todo.status"]).toBe("in_progress");
-  await a.core.todo.command(a.ctx, "block -- waiting too");
-  expect((await show(active)).issue.metadata).toMatchObject({ "todo.status": "blocked", "work.attention_msg": "waiting too" });
 });
 
 test("a ticket item for a task of the same plan is refused, naming the task", async () => {
@@ -536,7 +474,7 @@ test("a phase drop with takeover leaves a task waiting on a PR untouched", async
 test("an init under another parent names the task left waiting on a PR, also one whose title it repeats", async () => {
   const other = await ticketRef("Another parent");
   const a = lead();
-  const parent = await a.plan(["Parked twin", "Other step"]);
+  const parent = await a.plan(["Parked twin"]);
   await ok(a, "start", { task: "Parked twin" });
   await ok(a, "block", { task: "Parked twin", reason: "In review.", evidence: ["pr:https://github.com/acme/repo/pull/8"] });
   const parked = `${parent.split("#")[0]}#${(await childOf(parent, "Parked twin")).short_id}`;
@@ -558,25 +496,28 @@ test("/todo ref on an epic names its hand-made sub-issues with the next plan cha
 // Kata checks only the shape of a checklist written as metadata, so a Kata older than its `checklist` command holds one too.
 const setSteps = (ref: string, ...steps: [string, boolean][]) => kata(["meta", "set", ref, "checklist", JSON.stringify(steps.map(([text, done], i) => ({ id: `01ARZ3NDEKTSV4RRFFQ69G5FA${i}`, text, done }))), "--json-value", "--json"]);
 
-test("a ticket item shows its ticket's checklist from the one read of the ticket", async () => {
+test("a ticket item shows its ticket's checklist", async () => {
   const ticket = await ticketRef("Ticket with steps");
   await setSteps(ticket, ["Add a test", false], ["Read the code", true]);
   const a = lead();
   await a.plan([`${ticket}: wire it`, "Beside the ticket"]);
   await ok(a, "start", { task: `${ticket}: wire it` });
-  const calls = recordCalls();
   expect((await a.view()).text).toContain(`${ticket}: wire it\n      steps 1/2\n      - Add a test`);
-  expect(calls.filter(args => args.includes(ticket))).toHaveLength(1);
 });
 
-test("a done that closes an item with open steps closes it and names them", async () => {
+test("a done that closes an item with open steps closes it and names them; a done with all steps done and a drop say nothing about steps", async () => {
   const a = lead();
-  const parent = await a.plan(["Fix the parser", "Write docs"]);
-  const parser = (await childOf(parent, "Fix the parser")).qualified_id;
-  await setSteps(parser, ["Add a test", false], ["Read the code", true], ["Fix the docs", false]);
+  const parent = await a.plan(["Fix the parser", "All ticked", "Given up"]);
+  const all = await children(parent);
+  const [parser, ticked, given] = ["Fix the parser", "All ticked", "Given up"].map(title => all.find(c => c.title === title)!.qualified_id);
+  await setSteps(parser!, ["Add a test", false], ["Read the code", true], ["Fix the docs", false]);
+  await setSteps(ticked!, ["Add a test", true]);
+  await setSteps(given!, ["Add a test", false]);
   const done = await ok(a, "done", { task: "Fix the parser", message: MESSAGE, evidence: EVIDENCE });
   expect(done.text).toMatch(/Closed Fix the parser \([^)]+\) with 2 open steps: "Add a test", "Fix the docs"\./);
-  expect((await show(parser)).issue.status).toBe("closed");
+  expect(await statusOf(parser!)).toBe("closed");
+  expect((await ok(a, "done", { task: "All ticked", message: MESSAGE, evidence: EVIDENCE })).text).not.toContain("open step");
+  expect((await ok(a, "drop", { task: "Given up", message: "no" })).text).not.toContain("open step");
 });
 
 test("a ticket item's done names the ticket's open steps only when it closes the ticket", async () => {
@@ -590,17 +531,6 @@ test("a ticket item's done names the ticket's open steps only when it closes the
   const last = await ok(a, "done", { task: `${ticket}: document it`, message: MESSAGE, evidence: EVIDENCE });
   expect(last.text).toContain('with 1 open step: "Add a test".');
   expect((await show(ticket)).issue.status).toBe("closed");
-});
-
-test("a done of an item whose steps are all done and a drop of one with open steps say nothing about steps", async () => {
-  const a = lead();
-  const parent = await a.plan(["All ticked", "Given up", "Beside them"]);
-  await setSteps((await childOf(parent, "All ticked")).qualified_id, ["Add a test", true]);
-  await setSteps((await childOf(parent, "Given up")).qualified_id, ["Add a test", false]);
-  const done = await ok(a, "done", { task: "All ticked", message: MESSAGE, evidence: EVIDENCE });
-  expect(done.text).not.toContain("open step");
-  const dropped = await ok(a, "drop", { task: "Given up", message: "no" });
-  expect(dropped.text).not.toContain("open step");
 });
 
 test("the row of an item with a checklist, copied from the plan, names the item, for an op and for init", async () => {

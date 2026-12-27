@@ -1,7 +1,6 @@
 import { testKataMeets } from "../support/kata-version";
 import { expect, test } from "bun:test";
 import type { TodoResult } from "../../core/core-api";
-import { LIMITS } from "../../core/limits";
 import { sessionParentKeys } from "../../core/model";
 import { TAKEOVER_NEEDS_TASK } from "../../core/wording";
 import { parentEntry } from "../../core/saved-state";
@@ -30,7 +29,7 @@ const heldBy = (result: TodoResult, session: string) => {
   expect(result.text).toContain(`another session (${session})`);
   expect(result.text).toContain("takeover");
 };
-const takeoverComments = async (ref: string) => ((await show(ref)).comments ?? []).map((c: { body: string }) => c.body).filter((body: string) => body.startsWith("Taken over by session"));
+const takeoverComments = (shown: { comments?: { body: string }[] }) => (shown.comments ?? []).map(c => c.body).filter(body => body.startsWith("Taken over by session"));
 
 // A lead that started `title`, and a second lead of the same actor on the same plan parent.
 async function twoLeads(title: string, ...others: string[]) {
@@ -56,25 +55,22 @@ test("start, done, drop, rm and block of a task another lead started are refused
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("a takeover moves the task to the new session and comments both sessions; the old holder is refused from then on, and the taker closes it", async () => {
+test("a takeover moves the task to the new session and comments both sessions, each time, also back and forth; the old holder is refused from then on, and the taker closes it", async () => {
   const { a, b, ref } = await twoLeads("Taken task");
   await ok(b, "start", { task: "Taken task", takeover: true });
   const taken = await show(ref);
   expect(taken.issue.metadata[SESSION]).toBe(b.id);
   expect(taken.issue.metadata["todo.status"]).toBe("in_progress");
-  expect(await takeoverComments(ref)).toEqual([`Taken over by session ${b.id} from session ${a.id}, which started it.`]);
+  expect(takeoverComments(taken)).toEqual([`Taken over by session ${b.id} from session ${a.id}, which started it.`]);
+  await ok(a, "start", { task: "Taken task", takeover: true });
+  expect((await meta(ref))[SESSION]).toBe(a.id);
+  await ok(b, "start", { task: "Taken task", takeover: true });
+  const again = await show(ref);
+  expect(again.issue.metadata[SESSION]).toBe(b.id);
+  expect(takeoverComments(again)).toHaveLength(3);
   heldBy(await call(a, "done", { task: "Taken task", message: MESSAGE, evidence: EVIDENCE }), b.id);
   await ok(b, "done", { task: "Taken task", message: MESSAGE, evidence: EVIDENCE });
   expect((await show(ref)).issue.status).toBe("closed");
-});
-
-test("every takeover leaves its own comment, also back and forth between two sessions", async () => {
-  const { a, b, ref } = await twoLeads("Passed task");
-  for (const [who, session] of [[b, b.id], [a, a.id], [b, b.id]] as const) {
-    await ok(who, "start", { task: "Passed task", takeover: true });
-    expect((await meta(ref))[SESSION]).toBe(session);
-  }
-  expect(await takeoverComments(ref)).toHaveLength(3);
 });
 
 test("a takeover of a blocked task takes it as it is", async () => {
@@ -84,7 +80,7 @@ test("a takeover of a blocked task takes it as it is", async () => {
   const taken = await show(ref);
   expect(taken.issue.metadata[SESSION]).toBe(b.id);
   expect(taken.issue.metadata["todo.status"]).toBe("blocked");
-  expect(await takeoverComments(ref)).toHaveLength(1);
+  expect(takeoverComments(taken)).toHaveLength(1);
 });
 
 test("a takeover with no task, or a phase with no task, takes nothing", async () => {
@@ -94,8 +90,9 @@ test("a takeover with no task, or a phase with no task, takes nothing", async ()
     expect(refused.failed).toBeTruthy();
     expect(refused.text).toContain(TAKEOVER_NEEDS_TASK);
   }
-  expect((await meta(ref))[SESSION]).toBe(a.id);
-  expect(await takeoverComments(ref)).toEqual([]);
+  const after = await show(ref);
+  expect(after.issue.metadata[SESSION]).toBe(a.id);
+  expect(takeoverComments(after)).toEqual([]);
 });
 
 test("init that leaves out a task another lead started is refused naming the holder and the takeover, and changes nothing; init never takes tasks over", async () => {
@@ -373,9 +370,7 @@ test("the one hinted command, read through the shell hook as one result, leaves 
   const a = lead();
   await a.plan(["Own step"]);
   const { ref, task } = await pageAssigned(a, "Hooked claim");
-  // The page's claim carries an expiry; the session's own claim must lose it.
-  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--force", "--json"]);
-  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
+  // The claim carries an expiry; the session's own claim must lose it.
   await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
   await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
@@ -517,19 +512,6 @@ test("a hint the lead never saw (a swallowed refusal of an unread claim) does no
   expect(await reportsOn(ref)).toHaveLength(1);
 });
 
-test("a failed MCP claim of a hinted ticket that another name still holds takes it out of the hinted set", async () => {
-  if (!needsClaim) return;
-  const a = lead(); await a.view();
-  const ref = await hintedTicket(a, "Hinted MCP refused");
-  await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_claim", input: { ref }, isError: true, content: "ERR claim conflict: issue is already claimed (already_claimed)" });
-  await a.core.tools.idle?.(5000);
-  await takeAsLead(ref);
-  await shellClaim(a, `kata claim ${ref} --force`);
-  await a.core.tools.idle?.(5000);
-  await a.scout("mcp-scout", "Binds.");
-  expect(await reportsOn(ref)).toHaveLength(1);
-});
-
 test("omp and pi report a failed MCP claim with its input, so a refused claim of a hinted ticket takes it out of the hinted set", async () => {
   if (!needsClaim) return;
   const a = lead(); await a.view();
@@ -609,8 +591,8 @@ test("step verdict keep: a hinted bare-id claim of a ticket outside the plan is 
   if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted step keep");
-  await takeAsLead(ref);
   await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   await shellClaim(a, `kata claim ${ref.split("#")[1]} --force`);
   await a.core.tools.idle(5000);
   expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
@@ -650,13 +632,12 @@ test("a saved claim is not spent by hooks with no time to ask Kata: only a pin t
   const a = lead();
   await a.plan(["Own step"]);
   const ref = await ticketRef("Bare claim tries");
-  const short = await strandedBareClaim(a, ref, false);
+  await strandedBareClaim(a, ref, false);
   // The claim hook waited for its pin, saved the claim and ended.
   expect(await a.core.tools.keptClaim(a.ctx, Date.now() + 3000)).toBeUndefined();
   const b = await resume(a);
   for (let hook = 0; hook < 4; hook++) expect(await b.core.tools.keptClaim(b.ctx, Date.now() + 100)).toBeUndefined();
   expect(await b.core.tools.keptClaim(b.ctx)).toContain(ref);
-  void short;
 });
 
 test("a hinted bare-id claim of a ticket that is also a plan item finishes its saved record with its step: the next process starts no attention", async () => {
@@ -711,8 +692,9 @@ test("a hinted bare-id claim of a plan item whose step dies with the process: th
   expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
   const b = await resume(a);
   await b.core.tools.keptClaim(b.ctx);
-  expect((await meta(ref))["work.attention"]).toBeUndefined();
-  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+  const kept = (await show(ref)).issue;
+  expect(kept.metadata["work.attention"]).toBeUndefined();
+  expect(kept.assignment_expires_on ?? null).toBeNull();
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
 });
 
@@ -729,7 +711,7 @@ test("a saved hinted claim held by this actor's other session is finished, not r
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
 });
 
-// A hinted bare-id claim whose pin hangs for a while in its own step; `hook` runs keptClaim meanwhile. Counts the reads of the qualified ref (the keep's, not the pin's).
+// A hinted bare-id claim whose pin hangs in its own step; `hook` runs keptClaim meanwhile. Counts the reads of the qualified ref (the keep's, not the pin's).
 async function hangingStepReads(title: string, hook: boolean) {
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, title);
@@ -737,13 +719,15 @@ async function hangingStepReads(title: string, hook: boolean) {
   await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   const short = ref.split("#")[1]!;
   let reads = 0, hung = false;
+  const gate = Promise.withResolvers<void>();
   fault.holding = async args => {
     if (args[0] !== "show") return;
     if (args.includes(ref)) reads++;
-    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.boundMs + LIMITS.pinWaitMs + 1500)); }
+    if (args.includes(short) && !hung) { hung = true; await gate.promise; }
   };
   await shellClaim(a, `kata claim ${short} --force`);
   if (hook) await a.core.tools.keptClaim(a.ctx);
+  gate.resolve();
   await a.core.tools.idle?.(8000);
   fault.holding = undefined;
   expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
@@ -773,7 +757,7 @@ test("a saved hinted claim whose keep always fails is dropped after a few tries"
 
 test("the end-of-session marks' read of an automatic parent page-assigned to another owner records no hint the lead never sees", async () => {
   if (!needsClaim) return;
-  const a = lead(); const parent = await a.plan(["Open alpha", "Open beta"]);
+  const a = lead(); const parent = await a.plan(["Open alpha"]);
   await a.core.session.shutdown(a.ctx);
   await kata(["claim", parent, "--as", "someone-else", "--force", "--json"]);
   a.core.session.input("carry on");

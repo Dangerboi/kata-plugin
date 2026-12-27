@@ -26,19 +26,7 @@ async function resumeIn(a: ReturnType<typeof lead>, folder: string) {
 }
 const titles = async (ref: string) => ((await show(ref)).children ?? []).map((c: { title: string }) => c.title).sort();
 
-test("a resume in another workspace keeps the parent the short KATA_REF named, though no such issue exists there", async () => {
-  const parent = await ticketRef("Epic kept across folders");
-  process.env.KATA_REF = shortIdOf(parent);
-  const a = lead(); await a.plan(["One", "Two"]);
-  const other = await otherRepo();
-  const b = await resumeIn(a, other.folder);
-  const added = await b.core.todo.apply(b.ctx, "append", { items: ["Three"] });
-  expect(added.failed, added.text).toBeFalsy();
-  expect(await titles(parent)).toEqual(["One", "Three", "Two"]);
-  expect(added.text).toContain(`Set KATA_REF=${parent}`);
-});
-
-test("a resume in another workspace never looks the short KATA_REF up there, so a same-looking issue in that project cannot take the plan", async () => {
+test("a resume in another workspace keeps the parent the short KATA_REF named and never looks it up there, so a same-looking issue in that project cannot take the plan", async () => {
   const parent = await ticketRef("Epic with a twin");
   const short = shortIdOf(parent);
   process.env.KATA_REF = short;
@@ -51,6 +39,7 @@ test("a resume in another workspace never looks the short KATA_REF up there, so 
   expect(added.failed, added.text).toBeFalsy();
   expect(asked.filter(args => args.includes(short))).toEqual([]);
   expect(await titles(parent)).toEqual(["One", "Two"]);
+  expect(added.text).toContain(`Set KATA_REF=${parent}`);
 });
 
 test("a resume in another workspace with a qualified KATA_REF for an issue there moves the plan to that issue", async () => {

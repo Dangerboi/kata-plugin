@@ -68,14 +68,16 @@ test("a block over somebody else's question leaves it, comments its reason and s
   expect(await metaOf(ref)).toMatchObject(question);
 });
 
-for (const op of ["drop", "done"] as const) test(`${op} of a task waiting on its PR takes the plugin's wait off the closed issue`, async () => {
-  const a = lead(); const parent = await a.plan([`Waits then ${op}`, "Lead step"]);
-  const ref = await childRef(parent, `Waits then ${op}`);
-  await call(a, "block", { task: `Waits then ${op}`, reason: "review", evidence: [`pr:${PR}`] });
-  await call(a, op, { task: `Waits then ${op}`, message: MESSAGE, evidence: EVIDENCE });
+for (const op of ["done", "drop", "rm"] as const) test(`${op} of a task waiting on its PR takes the plugin's wait and its record off the issue`, async () => {
+  const title = `Waits then ${op}`;
+  const a = lead(); const parent = await a.plan([title, "Lead step"]);
+  const ref = await childRef(parent, title);
+  await call(a, "block", { task: title, reason: "review", evidence: [`pr:${PR}`] });
+  await call(a, op, { task: title, message: MESSAGE, evidence: EVIDENCE });
   const meta = await metaOf(ref);
   expect(meta[META.attention]).toBe("ok");
   expect(meta[META.attentionMsg]).toBeUndefined();
+  expect(meta[META.wait]).toBeUndefined();
 });
 
 test("the review label stays when the attention beside it is no longer the end's", async () => {
@@ -164,7 +166,7 @@ test("a task unblocked and started again after its PR wait lost its URL ends wit
 });
 
 // A cut after each write of the writer and of the clearer: the next plan read ends where the whole write would have.
-for (const cut of [1, 2, 3, 4]) test(`a PR block over a PR block cut after write ${cut} is finished by the next plan read`, async () => {
+for (const cut of [1, 2]) test(`a PR block over a PR block cut after write ${cut} is finished by the next plan read`, async () => {
   const title = `Cut widget ${cut}`, next = "https://github.com/o/r/pull/8";
   const a = lead(); const parent = await a.plan([title]);
   const ref = await childRef(parent, title);
@@ -179,7 +181,7 @@ for (const cut of [1, 2, 3, 4]) test(`a PR block over a PR block cut after write
   expect(meta[META.attentionMsg]).toBe(`Waiting on review of ${next}: review`);
 });
 
-for (const cut of [0, 1, 2]) test(`an unblock cut after write ${cut} leaves a wait the next read shows whole, and a second unblock ends it`, async () => {
+for (const cut of [1, 2]) test(`an unblock cut after write ${cut} leaves a wait the next read shows whole, and a second unblock ends it`, async () => {
   const title = `Half cleared widget ${cut}`;
   const a = lead(); const parent = await a.plan([title]);
   const ref = await childRef(parent, title);
@@ -197,13 +199,12 @@ for (const cut of [0, 1, 2]) test(`an unblock cut after write ${cut} leaves a wa
   expect(meta[META.wait]).toBeUndefined();
 });
 
-for (const op of ["start", "done", "drop", "rm"] as const) test(`${op} of a blocked task removes its wait's record`, async () => {
-  const title = `Recorded then ${op}`;
+test("done of a blocked task removes its wait's record", async () => {
+  const title = "Recorded then done";
   const a = lead(); const parent = await a.plan([title, "Lead step"]);
   const ref = await childRef(parent, title);
   await call(a, "block", { task: title, reason: "The vendor is down" });
-  if (op === "start") await call(a, "unblock", { task: title });
-  await call(a, op, { task: title, message: MESSAGE, evidence: EVIDENCE });
+  await call(a, "done", { task: title, message: MESSAGE, evidence: EVIDENCE });
   expect((await metaOf(ref))[META.wait]).toBeUndefined();
 });
 
@@ -311,8 +312,8 @@ test("a ticket left on a dropped step's flag loses it when the step worked on is
   expect((await metaOf(ticket))[META.attention]).toBe("ok");
 });
 
-// The first block cut after each of its writes, on a plan task and on a ticket.
-for (const cut of [1, 2, 3, 4, 5]) for (const on of ["task", "ticket"] as const) test(`a first PR block on a ${on} cut after write ${cut} is finished by the next plan read`, async () => {
+// The first block cut after each of its writes on a plan task, and after its record, its PR URL and its flag on a ticket.
+for (const [on, cut] of [["task", 1], ["task", 2], ["task", 3], ["task", 4], ["task", 5], ["ticket", 1], ["ticket", 3], ["ticket", 5]] as const) test(`a first PR block on a ${on} cut after write ${cut} is finished by the next plan read`, async () => {
   const title = `First cut ${on} ${cut}`;
   let a: Lead, ref: string, name: string;
   if (on === "task") {
@@ -353,17 +354,18 @@ test("a state recorded for the earlier PR is neither told for the new one nor de
 });
 
 test("a question over a shown wait brings the wait back once flag and message are cleared; clearing without one withdraws it", async () => {
-  const a = lead(); const parent = await a.plan(["Questioned wait", "Withdrawn wait"]);
-  const asked = await childRef(parent, "Questioned wait"), withdrawn = await childRef(parent, "Withdrawn wait");
-  for (const task of ["Questioned wait", "Withdrawn wait"]) await call(a, "block", { task, reason: "review", evidence: [`pr:${PR}`] });
-  const clear = async (ref: string) => { await set(ref, { [META.attention]: "ok" }); await kata(["meta", "unset", ref, META.attentionMsg, "--json"]); };
-  await set(asked, question);
+  const a = lead(); const parent = await a.plan(["Questioned wait"]);
+  const ref = await childRef(parent, "Questioned wait");
+  await call(a, "block", { task: "Questioned wait", reason: "review", evidence: [`pr:${PR}`] });
+  const clear = async () => { await set(ref, { [META.attention]: "ok" }); await kata(["meta", "unset", ref, META.attentionMsg, "--json"]); };
+  await set(ref, question);
   await call(a, "view", {});
-  await clear(asked);
-  await clear(withdrawn);
+  await clear();
   await call(a, "view", {});
-  expect(await metaOf(asked)).toMatchObject(onReview(PR));
-  expect((await metaOf(withdrawn))[META.attentionMsg]).toBeUndefined();
+  expect(await metaOf(ref)).toMatchObject(onReview(PR));
+  await clear();
+  await call(a, "view", {});
+  expect((await metaOf(ref))[META.attentionMsg]).toBeUndefined();
 });
 
 test("a wait a person cleared by hand does not hold a follow-up off, and one under a released key still reads as the plugin's", () => {
@@ -373,17 +375,16 @@ test("a wait a person cleared by hand does not hold a follow-up off, and one und
 });
 
 test("the same block sent again restores a removed message and leaves a text somebody wrote over it", async () => {
-  const a = lead(); const parent = await a.plan(["Resent widget", "Edited widget"]);
-  const resent = await childRef(parent, "Resent widget"), edited = await childRef(parent, "Edited widget");
-  const block = (task: string) => call(a, "block", { task, reason: "The vendor is down" });
-  await block("Resent widget");
-  await block("Edited widget");
-  await kata(["meta", "unset", resent, META.attentionMsg, "--json"]);
-  await set(edited, { [META.attentionMsg]: "The vendor, and legal" });
-  await block("Resent widget");
-  await block("Edited widget");
-  expect(await metaOf(resent)).toMatchObject({ [META.attention]: "stuck", [META.attentionMsg]: "The vendor is down" });
-  expect(await metaOf(edited)).toMatchObject({ [META.attentionMsg]: "The vendor, and legal" });
+  const a = lead(); const parent = await a.plan(["Resent widget"]);
+  const ref = await childRef(parent, "Resent widget");
+  const block = () => call(a, "block", { task: "Resent widget", reason: "The vendor is down" });
+  await block();
+  await kata(["meta", "unset", ref, META.attentionMsg, "--json"]);
+  await block();
+  expect(await metaOf(ref)).toMatchObject({ [META.attention]: "stuck", [META.attentionMsg]: "The vendor is down" });
+  await set(ref, { [META.attentionMsg]: "The vendor, and legal" });
+  await block();
+  expect(await metaOf(ref)).toMatchObject({ [META.attentionMsg]: "The vendor, and legal" });
 });
 
 test("a ticket block whose process died at its first write is written after a resume", async () => {

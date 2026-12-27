@@ -8,29 +8,6 @@ import { antigravityHost } from "./antigravity-host";
 
 const { cwd, withKata, hung, lockOf, stoppedDown } = antigravityHost();
 
-test("a detached drain whose bind hangs lets go of the session lock well before a lead event gives up waiting for it", async () => {
-  const { lead } = await stoppedDown();
-  const hold = hung("drain-hung", "show");
-  const began = Date.now();
-  let freed: number | undefined;
-  try {
-    const run = withKata(hold.path, () => drain(lead.id, cwd));
-    // The lock appears with the drain's attempt and goes again between its attempts.
-    let seen = false;
-    await until(() => {
-      const held = existsSync(lockOf(lead));
-      if (held) seen = true;
-      else if (seen) freed = Date.now() - began;
-      return freed !== undefined;
-    }, 20_000);
-    hold.releaseCalls();
-    await run;
-  } finally { hold.releaseCalls(); }
-  expect(freed).toBeDefined();
-  // A lead event waits 16 s for the lock; the drain's first hold ends in about 10.
-  expect(freed!).toBeLessThan(12_000);
-}, 60_000);
-
 test("the session lock is free for a lead event's poll between one drain's last attempt and the next drain's first", async () => {
   const { lead } = await stoppedDown();
   // Kata is slow: every attempt of both drains holds the lock for its whole hold.
@@ -58,14 +35,18 @@ test("the session lock is free for a lead event's poll between one drain's last 
   for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(300);
 }, 120_000);
 
-test("a drain attempt whose bind outruns its wait starts no Kata call once it let go of the session lock, and one already running finishes alone", async () => {
+test("a drain attempt whose bind hangs lets go of the session lock well before a lead event gives up, then starts no Kata call once it let go of the session lock, and one already running finishes alone", async () => {
   const { lead } = await stoppedDown();
   const hold = hung("drain-outrun", "show");
   let run: Promise<void> | undefined;
+  const began = Date.now();
   try {
     run = withKata(hold.path, () => drain(lead.id, cwd));
+    // The lock appears with the drain's attempt and goes again between its attempts.
     let seen = false;
-    await until(() => { const held = existsSync(lockOf(lead)); if (held) seen = true; return seen && !held; }, 20_000);
+    expect(await until(() => { const held = existsSync(lockOf(lead)); if (held) seen = true; return seen && !held; }, 20_000)).toBe(true);
+    // A lead event waits 16 s for the lock; the drain's first hold ends in about 10.
+    expect(Date.now() - began).toBeLessThan(12_000);
     const calls = hold.kataCalls().length;
     hold.releaseCalls();
     // The held call finishes while the lock is free; the next attempt takes the lock again after a 500 ms pause. What the old attempt did after its call finished, it did before that: the log is read in between.

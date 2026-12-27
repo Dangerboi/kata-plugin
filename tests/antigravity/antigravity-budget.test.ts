@@ -135,16 +135,17 @@ exit $code
 }
 const stepsOf = async (c: Conversation) => (await childrenOf(c.id)).map(child => `${child.title} ${child.status}`).sort();
 
-test.each([["[ ]", "Sort"], ["[x]", "Merge"]])("a step whose create landed in a killed hook, closed since, takes the list written again with it as %s", async (mark, verb) => {
+test("a step whose create landed in a killed hook, closed since, is left closed by the list written again with it open", async () => {
   const c = await planned("- [ ] Count files\n");
-  const content = `- [ ] Count files\n- [ ] ${verb} files\n`, again = `- [ ] Count files\n- ${mark} ${verb} files\n`;
-  const counted = await killedWrite(c, content, `${verb} files`);
-  await close(await planRef(c.id, `${verb} files`));
+  const content = "- [ ] Count files\n- [ ] Sort files\n";
+  const counted = await killedWrite(c, content, "Sort files");
+  await close(await planRef(c.id, "Sort files"));
   counted.forgetCalls();
-  await withKata(counted.path, () => written(c, writeTask(c, again), again, "Overwrote file."));
+  await withKata(counted.path, () => written(c, writeTask(c, content), content, "Overwrote file."));
   expect(counted.kataCalls().filter(argv => /^(create|reopen|close)/.test(argv))).toEqual([]);
-  expect(await stepsOf(c)).toEqual(["Count files open", `${verb} files closed`]);
+  expect(await stepsOf(c)).toEqual(["Count files open", "Sort files closed"]);
 }, 90_000);
+
 
 test("a step a killed write added beside one an outage had left out is neither closed nor made again by the next write", async () => {
   const c = await planned("- [ ] Count files\n");

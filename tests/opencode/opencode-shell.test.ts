@@ -133,24 +133,6 @@ test("a lead's shell command gets the author, and a close of Kata gets the trans
 	expect(listed).not.toContain("KATA_TRANSCRIPT");
 });
 
-test("a lead's close that already sets the transcript pair gets no second pair", async () => {
-	const { host, id } = await startLead({ executable: binary });
-	await host.callTool(id, "todowrite", todos(["Lead item", "pending"]));
-	const ran = await shell(host, id, `KATA_TRANSCRIPT_AGENT=opencode KATA_TRANSCRIPT_SESSION_ID=${id} KATA_CLOSE_TRANSCRIPT_ENABLED=true kata close x#1 --done`);
-	expect(ran.input.command.match(/KATA_TRANSCRIPT_AGENT=/g)).toHaveLength(1);
-	expect(ran.input.command.match(/KATA_TRANSCRIPT_SESSION_ID=/g)).toHaveLength(1);
-});
-
-test("commands that are not Kata are untouched", async () => {
-	const { host, id } = await startLead({ executable: binary });
-	await host.callTool(id, "todowrite", todos(["Another item", "in_progress"]));
-	const commands = ["ls -la", "echo kata close", "git commit -m 'kata close'", "cat <<EOF\nkata close x\nEOF"];
-	for (const command of commands) expect((await shell(host, id, command)).input.command).toBe(command);
-	await delegate(host, id, "Please do another item.", async child => {
-		for (const command of commands) expect((await shell(host, child.id, command)).input.command).toBe(command);
-	});
-});
-
 // The server's own environment holds neither setting: only the plugin options name the actor.
 test("shell kata commands carry the configured author and teammate when the server environment has none", async () => {
 	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";

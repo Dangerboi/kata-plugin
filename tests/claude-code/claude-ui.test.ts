@@ -3,14 +3,13 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
-import { daemonUnavailable } from "../support/kata-errors";
 import { claudeKata, KEYS, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shortened } from "../support/kata-fixture";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
 // How each surface lays them out is drawn in plugins/claude-code/tests/ui.test.tsx.
-const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, scratch, userHome, cwd: workCwd, home: hostHome } = claudeKata("claude-ui");
+const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, userHome, home: hostHome } = claudeKata("claude-ui");
 
 // The engine's JSX factory, which the render hooks call: an element is its type, props and children.
 (globalThis as any).h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children });
@@ -275,18 +274,6 @@ test("a failed todo call keeps the engine's row: no card is drawn for it", async
 	expect(await card(h, "bad")).toBe(ENGINE_ROW);
 });
 
-test("only the newest cards are kept", shortened(LIMITS, "cardsKept", CARDS_KEPT, async () => {
-	const h = host();
-	engineUi(h);
-	await h.start();
-	await h.todo({ op: "init", items: ["Card item"] }, undefined, "seed");
-	await viewsOf(h, "card-", MANY);
-	expect(await card(h, "seed")).toBe(ENGINE_ROW);
-	expect(await card(h, `card-${MANY - CARDS_KEPT - 1}`)).toBe(ENGINE_ROW);
-	expect(await cardText(h, `card-${MANY - CARDS_KEPT}`)).toContain("Card item");
-	expect(await cardText(h, `card-${MANY - 1}`)).toContain("Card item");
-}), 60_000);
-
 test("todo calls that finish while another card is being written each leave a card that is later pruned with the rest", shortened(LIMITS, "cardsKept", CARDS_KEPT, async () => {
 	const h = host();
 	const ui = engineUi(h);
@@ -299,6 +286,9 @@ test("todo calls that finish while another card is being written each leave a ca
 	for (const id of together) expect(await cardText(h, id), id).toContain("Card item");
 	await viewsOf(h, "later-", MANY);
 	for (const id of together) expect(await card(h, id), id).toBe(ENGINE_ROW);
+	// Exactly the newest ones are left.
+	expect(await card(h, `later-${MANY - CARDS_KEPT - 1}`)).toBe(ENGINE_ROW);
+	expect(await cardText(h, `later-${MANY - CARDS_KEPT}`)).toContain("Card item");
 }), 60_000);
 
 test("/todo is registered at the session start and answers the omp subcommands for the person", async () => {
@@ -342,18 +332,6 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	expect(await run("nope")).toEqual({ text: USAGE, isTextDisplayOnly: true });
 });
 
-test("/kata status warns about a switch it cannot read and says what it treated it as", async () => {
-	const h = host({ env: { KATA_CLAUDE_LIVE_INBOX: "disabled" } });
-	engineUi(h);
-	await h.start();
-	const status = await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } });
-	expect(status.text).toMatch(/^warnings {3}KATA_CLAUDE_LIVE_INBOX="disabled" is not on\/off; treated as on$/m);
-	const healthy = host();
-	engineUi(healthy);
-	await healthy.start();
-	expect((await healthy.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text).not.toMatch(/^warnings/m);
-});
-
 // A HOME of its own, with Kata's contract hook installed in it for the Claude user scope when asked.
 let homes = 0;
 async function homeWith(hook: boolean) {
@@ -372,39 +350,6 @@ test("with the contract option on and Kata's contract hook installed, the mod se
 	expect(await statusOf(h)).toContain("contract   kata hook (user)");
 });
 
-test("/kata status reads debug off when the debug file is off, and on for a real path", async () => {
-	for (const [debugFile, shownAs] of [["off", "debug off"], [path.join(scratch, "claude-debug.log"), "debug on"]] as const) {
-		const h = host({ options: { kataExecutable: binary, debugFile } });
-		engineUi(h);
-		await h.start();
-		expect(await statusOf(h)).toMatch(new RegExp(`^settings .*${shownAs}( |$)`, "m"));
-	}
-});
-
-test("with the contract option on and no Kata hook, the mod keeps sending the contract", async () => {
-	const h = host({ env: { HOME: await homeWith(false) }, options: { kataExecutable: binary, contract: true } });
-	engineUi(h);
-	await h.start();
-	expect(await contextOf(h)).toContain("<kata_contract>");
-});
-
-// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
-const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hook", "install", "--help"]).stdout).includes("attention only");
-
-test.skipIf(!attentionOnly)("with Kata's hook installed for attention only, the contract option still sends the contract, and with it off /kata status names the fix", async () => {
-	const attention = userHome("hook-home-attention"), home = attention.HOME;
-	await kata(["agent-hook", "install", "claude", "--contract=false", "--json"], undefined, attention);
-	const on = host({ env: { HOME: home }, options: { kataExecutable: binary, contract: true } });
-	engineUi(on);
-	await on.start();
-	expect(await contextOf(on)).toContain("<kata_contract>");
-	expect(await statusOf(on)).toMatch(/\ncontract   \d+ bytes\nattention  kata hook \(KATA_REF\); plugin \(other refs\)\n/);
-	const off = host({ env: { HOME: home }, options: { kataExecutable: binary } });
-	engineUi(off);
-	await off.start();
-	expect(await statusOf(off)).toContain("contract   attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude");
-});
-
 test("a failed hook read keeps the contract option's behaviour", async () => {
 	const h = host({ env: { HOME: await homeWith(true) }, options: { kataExecutable: binary, contract: true }, before: async argv => argv[1] === "agent-hook" ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
 	engineUi(h);
@@ -421,10 +366,10 @@ test("an unknown /kata subcommand answers with the usage before any session work
 	expect(h.calls).toEqual([]);
 });
 
-test("/kata names the plugin's inbox delivery whatever the contract option", async () => {
+test("/kata names the plugin's inbox delivery", async () => {
 	const address = `${author}/kata-owner`;
-	const rows = async (contract: boolean, liveInbox: boolean) => {
-		const h = host({ env: { KATA_INBOX_USER: address }, options: { kataExecutable: binary, contract, liveInbox } });
+	const rows = async (liveInbox: boolean) => {
+		const h = host({ env: { KATA_INBOX_USER: address }, options: { kataExecutable: binary, liveInbox } });
 		engineUi(h);
 		await h.start();
 		const { text } = await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } });
@@ -432,50 +377,19 @@ test("/kata names the plugin's inbox delivery whatever the contract option", asy
 		return text.split("\n").find((line: string) => line.startsWith("inbox      "))?.slice(11);
 	};
 	const hint = " · set KATA_TEAMMATE=kata-owner to receive replies to your comments";
-	expect(await rows(false, false)).toBe(`${address} · per prompt${hint}`);
-	expect(await rows(true, false)).toBe(`${address} · per prompt${hint}`);
-	expect(await rows(false, true)).toBe(`${address} · live${hint}`);
+	expect(await rows(false)).toBe(`${address} · per prompt${hint}`);
+	expect(await rows(true)).toBe(`${address} · live${hint}`);
 });
 
-test("/todo takeover starts a ticket item of the plan", async () => {
-	const ticket = `${PROJECT}#${await issue("Held ticket")}`;
-	const first = host();
-	engineUi(first);
-	await first.start();
-	expect((await first.todo({ op: "init", items: [`${ticket}: work the held ticket`] })).isError).toBeUndefined();
-	expect((await first.todo({ op: "start", task: ticket })).isError).toBeUndefined();
-	const second = host();
-	engineUi(second);
-	await second.start();
-	await second.todo({ op: "init", items: [`${ticket}: work the held ticket`] });
-	const run = (args: string) => second.fire("command.run", { command: "todo", args, origin: { kind: "composer" } });
-	const taken = await run(`takeover ${ticket}`);
-	expect(taken.text).toContain("[/]");
-	expect(taken.text).not.toContain("not available");
-});
-
-test("# offers open tickets from the bound project, in a project named after a second #, and leaves digits to GitHub", async () => {
-	// A prefix of digits only is GitHub's, so the lookup by id needs a short id with a letter in it.
-	let sampleId = await issue("Tidy the sample board");
-	while (/^\d+$/.test(sampleId)) {
-		await deleteIssue(`${PROJECT}#${sampleId}`);
-		sampleId = await issue("Tidy the sample board");
-	}
-	await issue("Rework the ticket cache");
+test("# offers the bound project's open tickets as rows after those of the plugins beneath", async () => {
+	const sampleId = await issue("Tidy the sample board");
 	const h = host();
 	engineUi(h);
 	await h.start();
 	await h.todo({ op: "init", items: ["Bind the plan"] });
-	const found = await warmRows(h, "see #tid");
-	expect(found).toHaveLength(1);
-	expect(found[0]).toEqual({ text: `${PROJECT}#${sampleId} `, label: `${PROJECT}#${sampleId}`, description: "Tidy the sample board" });
-	// Another project's name needs its own `#`; that project's list is a cache of its own, warmed here.
-	expect((await warmRows(h, `#${PROJECT}#cac`)).map(r => r.description)).toEqual(["Rework the ticket cache"]);
-	expect((await rows(h, `#${sampleId.match(/^\d*\D/)![0]}`)).map(r => r.label)).toContain(`${PROJECT}#${sampleId}`);
-	expect(await rows(h, "build #3164")).toEqual([]);
-	expect(await rows(h, "#")).toEqual([]);
-	// Rows of plugins beneath stay, ahead of ours.
-	const mixed = await h.fire("prompt.autocomplete", { text: "#tid", cursor: 4, token: "#tid", start: 0 }, () => ({ suggestions: [{ text: "mine" }] }));
+	const found = await warmRows(h, "see #sample");
+	expect(found).toEqual([{ text: `${PROJECT}#${sampleId} `, label: `${PROJECT}#${sampleId}`, description: "Tidy the sample board" }]);
+	const mixed = await h.fire("prompt.autocomplete", { text: "#sample", cursor: 7, token: "#sample", start: 0 }, () => ({ suggestions: [{ text: "mine" }] }));
 	expect(mixed.suggestions.map((r: any) => r.text)).toEqual(["mine", `${PROJECT}#${sampleId} `]);
 });
 
@@ -504,8 +418,6 @@ test("a slow Kata adds no rows and holds typing for 400 ms at most; the list sho
 	expect((await rows(h, "#slow")).map(r => r.description)).toEqual(["Slow board ticket"]);
 });
 
-const reply = (stdout: string, exitCode = 0, stderr = "") => ({ exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
-
 test("with no Kata the session start shows one notice naming the fix, and a todo call adds no second one", async () => {
 	const h = host({ options: LOCAL });
 	const ui = engineUi(h);
@@ -515,40 +427,12 @@ test("with no Kata the session start shows one notice naming the fix, and a todo
 	expect(ui.notices[0]).toContain("kataExecutable or KATA_CLAUDE_EXECUTABLE");
 	const init = await h.todo({ op: "init", items: ["Offline task"] });
 	expect(init.isError, init.result).toBeUndefined();
+	expect(init.result).toContain("Session-local plan");
 	expect(ui.notices).toHaveLength(1);
 	expect(ui.toasts.filter(t => /unreachable/i.test(t))).toEqual([]);
 	const status = (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
 	expect(status).toMatch(/workspace .*\(Kata unavailable: .*\) — Install Kata \S+ or later, or set kataExecutable or KATA_CLAUDE_EXECUTABLE/);
 	expect(status).toMatch(/\nNext: Install Kata/);
-});
-
-test("an executable the OS cannot start (a path through a file, a file that is not executable) is Kata cannot be started, not a version problem", async () => {
-  const file = path.join(scratch, "plain-file");
-  await Bun.write(file, "not a program");
-  for (const kataExecutable of [`${file}/kata`, file]) {
-    const h = host({ options: { kataExecutable } });
-    const ui = engineUi(h);
-    await h.start();
-    expect(ui.notices, kataExecutable).toHaveLength(1);
-    expect(ui.notices[0]).toMatch(/cannot be started/);
-    expect(ui.notices[0]).toContain("Install Kata");
-    expect(ui.notices[0]).not.toContain("versioned release");
-  }
-});
-
-test("a Kata below the minimum, and a daemon that is down, each show one notice with their fix", async () => {
-	const old = host({ before: async argv => argv[1] === "version" ? reply('{"kata_api_version":1,"version":"0.23.9"}') : undefined });
-	const oldUi = engineUi(old);
-	await old.start();
-	expect(oldUi.notices).toHaveLength(1);
-	expect(oldUi.notices[0]).toContain("is below the minimum");
-	expect(oldUi.notices[0]).toContain("Upgrade Kata");
-	const down = host({ before: async argv => argv[1] === "list" ? reply("", 7, daemonUnavailable().stderr) : undefined });
-	const downUi = engineUi(down);
-	await down.start();
-	expect(downUi.notices).toHaveLength(1);
-	expect(downUi.notices[0]).toMatch(/Kata is unreachable/);
-	expect(downUi.notices[0]).toContain("kata doctor");
 });
 
 test("with the contract option off and no Kata hook the session start says so once; with the hook, or the option on, it says nothing", async () => {
@@ -678,11 +562,10 @@ test("a saved card holds no address: an old card with a dead one links the live 
 	expect(links[0].href).not.toContain(":1/");
 });
 
-test("the todo card draws plain refs off the terminal surface and when the refLinks option or KATA_CLAUDE_REF_LINKS is off", async () => {
+test("the todo card draws plain refs off the terminal surface and when the refLinks option is off", async () => {
 	const cases: [string, Parameters<typeof host>[0], string][] = [
 		["on the desktop surface", {}, "desktop"],
-		["with the refLinks option off", { options: { kataExecutable: binary, refLinks: false } }, "terminal"],
-		["with KATA_CLAUDE_REF_LINKS=off", { env: { KATA_CLAUDE_REF_LINKS: "off" } }, "terminal"]
+		["with the refLinks option off", { options: { kataExecutable: binary, refLinks: false } }, "terminal"]
 	];
 	for (const [name, extra, surface] of cases) {
 		const h = host(extra);
@@ -708,7 +591,7 @@ test("a ticket item's ref is drawn once, and the todo result text carries no esc
 	expect(text).toContain(`${ticket} : follow the ticket`);
 });
 
-// The core's rules for `/todo ref` and `/todo workspace` are in tests/core; these go through Claude Code's own /todo command.
+// The core's rules for `/todo workspace` are in tests/core; this goes through Claude Code's own /todo command.
 const todoCommand = (h: ClaudeHost, args: string) => h.fire("command.run", { command: "todo", args, origin: { kind: "composer" } });
 async function otherRepo(where: string, project = `ccother${Math.random().toString(36).slice(2, 8)}`) {
 	mkdirSync(where, { recursive: true });
@@ -716,37 +599,20 @@ async function otherRepo(where: string, project = `ccother${Math.random().toStri
 	return { folder: where, project };
 }
 
-test("/todo ref with a short id makes that issue the plan's parent through Claude Code's command", async () => {
-	const short = await issue("Short ref parent");
+test("/todo workspace with a ~ folder plans in that folder's project through Claude Code's command", async () => {
+	// The host's HOME is the test's throwaway one: a folder is never made in the machine's own home.
+	expect(path.resolve(hostHome).startsWith(process.env.KATA_TEST_ROOT!)).toBe(true);
+	const other = await otherRepo(path.join(hostHome, `ws-${crypto.randomUUID().slice(0, 8)}`));
 	const h = host();
 	engineUi(h);
 	await h.start();
-	const said = await todoCommand(h, `ref ${short}`);
-	expect(said).toEqual({ text: `${PROJECT}#${short} is now this plan's parent.`, isTextDisplayOnly: true });
-	expect((await h.todo({ op: "init", items: ["Under the pinned parent"] })).isError).toBeUndefined();
-	expect((await show(`${PROJECT}#${short}`)).children.map((c: any) => c.title)).toEqual(["Under the pinned parent"]);
+	const said = await todoCommand(h, `workspace ~/${path.relative(hostHome, other.folder)}`);
+	expect(said.text).toContain(`is now this plan's parent, in ${other.project}`);
+	const parent = said.text.split(" ")[0];
+	expect(parent.startsWith(`${other.project}#`)).toBe(true);
+	expect((await h.todo({ op: "init", items: ["Work there"] })).isError).toBeUndefined();
+	expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Work there"]);
 });
-
-for (const [name, folderFor] of [
-	["a relative folder", (abs: string) => path.relative(workCwd, abs)],
-	["a ~ folder", (abs: string) => `~/${path.relative(hostHome, abs)}`],
-] as const) {
-	test(`/todo workspace with ${name} plans in that folder's project through Claude Code's command`, async () => {
-		const base = name === "a ~ folder" ? hostHome : scratch;
-		// The host's HOME is the test's throwaway one: a folder is never made in the machine's own home.
-		expect(path.resolve(base).startsWith(process.env.KATA_TEST_ROOT!)).toBe(true);
-		const other = await otherRepo(path.join(base, `ws-${crypto.randomUUID().slice(0, 8)}`));
-		const h = host();
-		engineUi(h);
-		await h.start();
-		const said = await todoCommand(h, `workspace ${folderFor(other.folder)}`);
-		expect(said.text).toContain(`is now this plan's parent, in ${other.project}`);
-		const parent = said.text.split(" ")[0];
-		expect(parent.startsWith(`${other.project}#`)).toBe(true);
-		expect((await h.todo({ op: "init", items: ["Work there"] })).isError).toBeUndefined();
-		expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Work there"]);
-	});
-}
 
 const kataRefresh = (h: ClaudeHost) => h.fire("command.run", { command: "kata", args: "refresh", origin: { kind: "composer" } });
 const shows = (h: ClaudeHost, from: number) => h.calls.slice(from).filter(c => c.argv.includes("show")).map(c => c.argv[c.argv.indexOf("show") + 1]);

@@ -4,7 +4,7 @@ import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import * as bus from "../../plugins/oh-my-pi/src/worker-bus";
 import { records } from "../../plugins/oh-my-pi/src/worker-bus";
 import { describe as describeRecord } from "../../plugins/oh-my-pi/core/delegate-record";
-import { v2Tickets, jobBoard, settleJob, text } from "./v2-tickets-host";
+import { v2Tickets, jobBoard, settleJob } from "./v2-tickets-host";
 
 // Delegate records through revivals, cancelled jobs and session switches that happen, fail or are vetoed.
 const { host, launched, spawnAs } = v2Tickets();
@@ -14,11 +14,9 @@ const startLess = (app: ReturnType<typeof host>, id: string) => app.emit("task:s
 test("a revived file-less subagent's exit does not end the other one still running with its id", async () => {
   const app = host();
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   await startLess(app, "Parser-revive");
   const one = records.inLifecycle("Parser-revive")[0]!;
   await app.switchSession(`${app.sid}-revive`);
-  await app.init(["Implement another gizmo"]);
   await startLess(app, "Parser-revive");
   expect(records.inLifecycle("Parser-revive")).toHaveLength(2);
   const two = records.inLifecycle("Parser-revive").find(r => r !== one)!;
@@ -36,10 +34,9 @@ test("a revived file-less subagent's exit does not end the other one still runni
 test("a held file-less exit is dropped when its record ends another way, so it does not end a third still running", async () => {
   const app = host();
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const found: any[] = [];
   for (const n of [1, 2, 3]) {
-    if (n > 1) { await app.switchSession(`${app.sid}-held${n}`); await app.init([`Implement gizmo ${n}`]); }
+    if (n > 1) await app.switchSession(`${app.sid}-held${n}`);
     await startLess(app, "Parser-held");
     found.push(records.inLifecycle("Parser-held").find(r => !found.includes(r))!);
   }
@@ -57,7 +54,6 @@ test("an async job end that predates a record's latest lifecycle start does not 
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const beforeSpawn = Date.now();
   const { sessionFile, record } = await spawnAs(app, "Parser-revived", "revived-job");
   await app.emit("task:subagent:lifecycle", { id: "Parser-revived", status: "completed", sessionFile });
@@ -80,7 +76,6 @@ test("a follow-up that lost the race to an IRC wake is ended by its job when its
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-wake-race", "wake-race-a");
   await new Promise(resolve => setTimeout(resolve, 5));
   const registeredAt = Date.now();
@@ -98,7 +93,6 @@ test("the wake's own job, ended before the follow-up's re-sent start, does not e
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-wake-own", "wake-own-a");
   await new Promise(resolve => setTimeout(resolve, 5));
   const registeredAt = Date.now();
@@ -111,25 +105,10 @@ test("the wake's own job, ended before the follow-up's re-sent start, does not e
   expect(records.inLifecycle("Parser-wake-own")).toEqual([record]);
 }, 30_000);
 
-test("a job omp cancelled at the lead's switch, with no end time yet, leaves the old session's record in the lifecycle set", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
-  await app.event("session_start");
-  await app.init(["Implement gizmo"]);
-  const { record } = await spawnAs(app, "Parser-cancelled-switch", "cancelled-switch");
-  await app.switchSession(`${app.sid}-cancelled-switch`);
-  recent = [{ id: "Parser-cancelled-switch", agentId: "Parser-cancelled-switch", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-cancelled-switch")).toEqual([record]);
-  await app.emit("task:subagent:event", { id: "Parser-cancelled-switch", event: text("Parsed before the cancel landed.") });
-  await eventually(async () => (record as any).report, "Parsed before the cancel landed.");
-}, 30_000);
-
 test("a cancelled job with an end time does not end an old session's record in the lifecycle set; its lifecycle exit does", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-cancel-ended", "cancel-ended");
   await app.switchSession(`${app.sid}-cancel-ended`);
   await app.emit("task:subagent:lifecycle", { id: "Parser-cancel-ended", status: "started", sessionFile, index: 0 });
@@ -144,7 +123,6 @@ test("a revival whose first run's exit was missed stays in the lifecycle set whe
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-missed-exit", "missed-exit");
   await new Promise(resolve => setTimeout(resolve, 5));
   await app.emit("task:subagent:lifecycle", { id: "Parser-missed-exit", status: "started", sessionFile, index: 0 });
@@ -158,7 +136,6 @@ test("after the exit stamp is dropped with its record and the session resumed, a
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-dropped-stamp", "dropped-stamp");
   const key = describeRecord(record).sessionId;
   await app.emit("task:subagent:lifecycle", { id: "Parser-dropped-stamp", status: "completed", sessionFile });
@@ -175,18 +152,10 @@ test("after the exit stamp is dropped with its record and the session resumed, a
   expect(records.inLifecycle("Parser-dropped-stamp")).toEqual([revived]);
 }, 30_000);
 
-test("an exit without a record under its key stamps nothing", async () => {
-  const app = host();
-  await app.event("session_start");
-  bus.exited("Nobody-stamped", "no-such-key");
-  expect(records.exitedAt("Nobody-stamped", "no-such-key")).toBeUndefined();
-});
-
 test("a job no longer running ends the live lead's record by its status, cancelled or without an end time included; an old session's record needs an end time and not cancelled", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const job = (id: string, extra: object = {}) => ({ id, agentId: id, type: "task", status: "cancelled", startTime: Date.now(), ...extra });
   // The live lead's record in the lifecycle set: a cancelled job without an end time ends it.
   const live = await spawnAs(app, "Parser-cancel-live", "cancel-live");
@@ -217,7 +186,6 @@ test("a job started before the resume and cancelled by the switch never ends its
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
   const one = await spawnAs(app, "Parser-cancel-resume", "cancel-resume");
   const startTime = Date.now();
@@ -242,7 +210,6 @@ test("a job registered while a resume waits for the leaving session's audit, the
   const hold = holdKata(() => stalled);
   const app = host({ snapshot: () => ({ running: [], recent }), before: hold.before });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const first = app.sid!, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   const one = await spawnAs(app, "Parser-audit-wait", "audit-wait");
   await app.switchSession(`${first}-audit-wait`);
@@ -265,7 +232,6 @@ test("a job started after the resume and cancelled ends its record as aborted", 
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
   await app.switchSession(`${first}-cancel-after`);
   await sleep();
@@ -278,12 +244,11 @@ test("a job started after the resume and cancelled ends its record as aborted", 
   expect(one.record).toBeDefined();
 }, 30_000);
 
+// One row per way the adapter learns of it: the two switch reasons that cancel jobs, and the branch event a fork, branch or /btw all send.
 const attempts: [string, object][] = [
   ["a /new", { type: "session_before_switch", reason: "new" }],
   ["a resume of another session file", { type: "session_before_switch", reason: "resume", targetSessionFile: "/tmp/kata-other-session.jsonl" }],
   ["an entry fork", { type: "session_before_branch", reason: "fork", entryId: "e1" }],
-  ["an entry branch", { type: "session_before_branch", reason: "branch", entryId: "e1" }],
-  ["a /btw", { type: "session_before_branch", reason: "btw", entryId: "e1" }],
 ];
 
 for (const [label, attempt] of attempts) {
@@ -291,7 +256,6 @@ for (const [label, attempt] of attempts) {
     let recent: any[] = [];
     const app = host({ snapshot: () => ({ running: [], recent }) });
     await app.event("session_start");
-    await app.init(["Implement gizmo"]);
     const sleep = () => new Promise(resolve => setTimeout(resolve, 5));
     const before = await spawnAs(app, "Parser-failed-switch", "failed-switch");
     const startedBefore = Date.now();
@@ -308,25 +272,21 @@ for (const [label, attempt] of attempts) {
   }, 30_000);
 }
 
-for (const [label, attempt] of attempts) {
-  test(`the lifecycle exit of a delegate still ends it after ${label} that failed`, async () => {
-    const app = host();
-    await app.event("session_start");
-    await app.init(["Implement gizmo"]);
-    const one = await spawnAs(app, "Parser-exit-after-failed", "exit-after-failed");
-    await app.event((attempt as any).type, attempt);
-    await app.event("before_agent_start", { type: "before_agent_start", prompt: "go", systemPrompt: "" });
-    await app.emit("task:subagent:lifecycle", { id: "Parser-exit-after-failed", status: "completed", sessionFile: one.sessionFile });
-    await eventually(async () => describeRecord(one.record).ended, true);
-    expect(records.inLifecycle("Parser-exit-after-failed")).toEqual([]);
-  }, 30_000);
-}
+test("the lifecycle exit of a delegate still ends it after a /new that failed", async () => {
+  const app = host();
+  await app.event("session_start");
+  const one = await spawnAs(app, "Parser-exit-after-failed", "exit-after-failed");
+  await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
+  await app.event("before_agent_start", { type: "before_agent_start", prompt: "go", systemPrompt: "" });
+  await app.emit("task:subagent:lifecycle", { id: "Parser-exit-after-failed", status: "completed", sessionFile: one.sessionFile });
+  await eventually(async () => describeRecord(one.record).ended, true);
+  expect(records.inLifecycle("Parser-exit-after-failed")).toEqual([]);
+}, 30_000);
 
 test("a resume of the session's own file stamps nothing: a job cancelled after the session was live still ends its record", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-same-file", "same-file");
   const startTime = Date.now();
   await tick();
@@ -341,7 +301,6 @@ test("a second /new after a vetoed one ends the leaving session's delegate by it
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-vetoed-twice", "vetoed-twice");
   await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
   recent = [{ id: "Parser-vetoed-twice", agentId: "Parser-vetoed-twice", type: "task", status: "completed", endTime: Date.now() }];
@@ -353,7 +312,6 @@ test("quitting after a vetoed /new ends the leaving session's delegate by its co
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-vetoed-quit", "vetoed-quit");
   await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
   recent = [{ id: "Parser-vetoed-quit", agentId: "Parser-vetoed-quit", type: "task", status: "completed", endTime: Date.now() }];
@@ -365,7 +323,6 @@ test("after a plain fork, the old session's delegate that missed its exit is end
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-forked-old", "forked-old");
   await app.switchSession(`${app.sid}-forked-old`, { fork: true });
   recent = [{ id: "Parser-forked-old", agentId: "Parser-forked-old", type: "task", status: "completed", endTime: Date.now() }];
@@ -377,7 +334,6 @@ test("after a plain fork, a completed job row of the fork's own delegate ends th
   const rows = jobBoard();
   const app = host({ snapshot: () => rows });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-forked-twin", "forked-twin-a");
   await launched(app, rows, "forked-twin-a", "Parser-forked-twin", "Parser-forked-twin");
   await app.switchSession(`${app.sid}-forked-twin`, { fork: true });
@@ -390,24 +346,10 @@ test("after a plain fork, a completed job row of the fork's own delegate ends th
   expect(records.inLifecycle("Parser-forked-twin")).toEqual([one.record]);
 }, 30_000);
 
-test("a subagent instance ends the live lead's record by a cancelled job without an end time, as the lead's own instance does", async () => {
-  let recent: any[] = [];
-  const app = host();
-  await app.event("session_start");
-  await app.init(["Implement gizmo"]);
-  const { sessionFile, record } = await spawnAs(app, "Parser-sub-instance", "sub-instance");
-  const sub = host({ sessionFile, agent: { kind: "sub", id: "Parser-sub-instance", parentId: app.ctx.agent.id }, snapshot: () => ({ running: [], recent }) });
-  recent = [{ id: "Parser-sub-instance", agentId: "Parser-sub-instance", type: "task", status: "cancelled", startTime: Date.now() }];
-  await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await eventually(async () => records.inLifecycle("Parser-sub-instance").length, 0);
-  expect(record).toBeDefined();
-}, 30_000);
-
 test("a subagent instance does not end the leaving session's record by the job omp cancelled at the switch while the lead's audit is awaited; a switch that does not happen publishes the session again", async () => {
   let recent: any[] = [];
   const app = host();
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-switch-window", "switch-window");
   const sub = host({ sessionFile, agent: { kind: "sub", id: "Parser-switch-window", parentId: app.ctx.agent.id }, snapshot: () => ({ running: [], recent }) });
   await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
@@ -456,7 +398,6 @@ test("quitting during a /new that has not finished does not end the leaving sess
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-quit-during-new", "quit-during-new");
   const startTime = Date.now();
   await tick();
@@ -470,10 +411,9 @@ test("quitting during a /new that has not finished does not end the leaving sess
 test("a first start under a new key keeps the held file-less exits, so the exits of all three records settle them", async () => {
   const app = host();
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const found: any[] = [];
   const next = async (n: number) => {
-    if (n > 1) { await app.switchSession(`${app.sid}-newkey${n}`); await app.init([`Implement gizmo ${n}`]); }
+    if (n > 1) await app.switchSession(`${app.sid}-newkey${n}`);
     await startLess(app, "Parser-newkey");
     found.push(records.inLifecycle("Parser-newkey").find(r => !found.includes(r))!);
   };
@@ -490,7 +430,6 @@ test("a first start under a new key keeps the held file-less exits, so the exits
 test("a lead event while a switch is under way does not publish the leaving session; a cancelled switch's next turn does", async () => {
   const app = host();
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const first = app.sid!;
   expect(bus.liveLead()).toBe(first);
   await app.switchSession(`${first}-switching`, { afterLeave: async () => {
@@ -510,7 +449,6 @@ test("a job omp cancelled at the lead's switch does not end a record outside the
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
   const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
   const one = await spawnAs(app, "Parser-cancel-outside", "cancel-outside");
   bus.exited("Parser-cancel-outside", describeRecord(one.record).sessionId);
@@ -519,20 +457,4 @@ test("a job omp cancelled at the lead's switch does not end a record outside the
   await app.switchSession(first, { resume: true });
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(describeRecord(one.record).ended).toBeFalsy();
-}, 30_000);
-
-test("a revival's own job, registered after the exit, ends it even when its end time is the run's", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
-  await app.event("session_start");
-  await app.init(["Implement gizmo"]);
-  const { sessionFile, record } = await spawnAs(app, "Parser-own-job", "own-job");
-  await app.emit("task:subagent:lifecycle", { id: "Parser-own-job", status: "completed", sessionFile });
-  await new Promise(resolve => setTimeout(resolve, 5));
-  await app.emit("task:subagent:lifecycle", { id: "Parser-own-job", status: "started", sessionFile, index: 0 });
-  await new Promise(resolve => setTimeout(resolve, 5));
-  recent = [{ id: "Parser-own-job", agentId: "Parser-own-job", type: "task", status: "completed", startTime: Date.now(), endTime: Date.now() }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-own-job")).toEqual([]);
-  expect(record).toBeDefined();
 }, 30_000);

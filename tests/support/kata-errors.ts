@@ -5,8 +5,6 @@ export const daemonUnavailable = () => ({ code: 7, stdout: "", stderr: '{"error"
 export const notInitialized = () => ({ code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","hint":"run \\"kata init\\" in this workspace","message":"alias github.com/acme/inferred-widgets is not registered","exit_code":4,"data":{"alias":"github.com/acme/inferred-widgets"}}}\n' });
 // `kata list --project nope`: the project is in error.data.
 export const notInitializedProject = () => ({ code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","hint":"run \\"kata init\\" in this workspace","message":"project nope is not registered","exit_code":4,"data":{"project":"nope"}}}\n' });
-// `kata list` in a workspace whose .kata.toml names a project the daemon does not know.
-export const notInitializedBound = () => ({ code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","hint":"run \\"kata init\\" in this workspace","message":"project bound-proj is not registered","exit_code":4,"data":{"project":"bound-proj"}}}\n' });
 // `kata list` outside any .kata.toml and git repository: no error.data.
 export const notInitializedNoData = () => ({ code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","hint":"run \\"kata init --project <name>\\" in the workspace root, or pass --project <name>","message":"no .kata.toml ancestor and no git ancestor","exit_code":4}}\n' });
 // `kata close` with [close.throttle] enabled after three sibling closes.

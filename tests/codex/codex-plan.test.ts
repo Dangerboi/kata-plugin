@@ -145,23 +145,16 @@ test("status keeps the newest readable session of the folder when other session 
   } finally { f.close(); }
 });
 
-test("Codex sends the rules and plan once, then only what changed", { timeout: 30000 }, () => {
-  const f = planFixture("told-lead");
+test("Codex sends the rules and plan once, again after a context reset, and not after a fresh start", { timeout: 30000 }, () => {
+  const f = planFixture("reset-lead");
   try {
     const first = contextOf(f.run(E.start()).stdout);
     expect(first).toContain("Your update_plan list is mirrored into Kata");
     expect(first).toContain("Count the files (demo#ab12)");
-    // The first prompt of the same session holds nothing new.
+    // The first prompts of the same session hold nothing new.
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
     expect(f.run(E.prompt({ prompt: "Again" })).stdout).toBe("");
     expect(f.run(E.start()).stdout).toBe("");
-  } finally { f.close(); }
-});
-
-test("Codex sends the rules and plan again after a context reset, and not after a fresh start", { timeout: 30000 }, () => {
-  const f = planFixture("reset-lead");
-  try {
-    f.run(E.start());
     for (const source of ["resume", "clear", "compact"]) {
       const again = contextOf(f.run(E.start({ source })).stdout);
       expect(again, source).toContain("Your update_plan list is mirrored into Kata");

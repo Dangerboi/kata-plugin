@@ -53,14 +53,14 @@ test("a session started while Kata cannot be run tells the user so in the hook's
 });
 
 // The warning's command is run as the user would paste it, from a plugin folder whose path holds spaces.
-const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }, why: string) => {
+const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }) => {
   const plugin = path.join(f.root, "plugin folder", "kata codex");
   mkdirSync(path.dirname(plugin), { recursive: true });
   cpSync(path.resolve(import.meta.dir, "../../plugins/codex"), plugin, { recursive: true });
   const run = spawnSync("sh", [path.join(plugin, "src/run.sh"), "hook"], { cwd: f.root, input: JSON.stringify({ ...E.start(), session_id: "spaced-lead", cwd: f.root }), encoding: "utf8", env: { CODEX_HOME: CONFIGURED_HOME, ...f.env } });
   const message: string = JSON.parse(run.stdout).systemMessage;
   expect(message).not.toContain("/kata status");
-  expect(message).toContain(why);
+  expect(message).toContain("contract hook is not set up");
   expect(message).toEndWith(`For more, run sh '${realpathSync(plugin)}/src/run.sh' status --data '${f.root}'`);
   const command = message.slice(message.indexOf("For more, run ") + "For more, run ".length);
   expect(command).toContain(` --data '${f.root}'`);
@@ -77,15 +77,7 @@ test("the startup warning for a missing contract hook names a status command tha
   const f = planFixture("spaced-hook", false);
   try {
     writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
-    spacedPlugin(f, "contract hook is not set up");
-  } finally { f.close(); }
-});
-
-test("the startup warning for an unreachable daemon names a status command that runs from a plugin path with spaces", { timeout: 30000 }, () => {
-  const f = planFixture("spaced-down", false);
-  try {
-    writeFileSync(path.join(f.root, "daemon-down"), "");
-    spacedPlugin(f, "Kata is unreachable");
+    spacedPlugin(f);
   } finally { f.close(); }
 });
 

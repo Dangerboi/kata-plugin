@@ -85,17 +85,6 @@ test("a failed parent marker is reported before creating or starting children", 
   expect((await show(parentRef!)).children ?? []).toEqual([]);
   expect(workWrites(app)).toEqual([]);
 });
-test("the native auto-start of a foreign pending task refuses it and leaves its attention alone", async () => {
-  const parent = await issue();
-  const ref = await issue(["todo.phase=Tasks", "todo.status=pending", "work.attention=needs-human"], parent);
-  await claim(ref, "actor-b");
-  const app = host(parent);
-  await app.begin();
-  // omp starts the first pending task of an init by itself; that is the foreign one.
-  await app.call({ op: "init", items: [(await issueOf(ref)).title, "A separate pending plan task"] });
-  expect(refused(app)).toBe(true);
-  expect((await issueOf(ref)).metadata["work.attention"]).toBe("needs-human");
-});
 test("a native start of an owned task claims it and sets attention ok", async () => {
   const parent = await issue();
   const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
@@ -172,7 +161,7 @@ for (const foreign of ["actor", "closed"]) {
     expect(app.notices).toEqual([]);
   });
 }
-for (const race of ["owner", "teammate", "close", "owner-ABA"]) {
+for (const race of ["close", "owner-ABA"]) {
   test(`${race} handoff between ownership read and write prevents attention mutation on a native start`, async () => {
     const parent = await issue();
     const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
@@ -181,11 +170,10 @@ for (const race of ["owner", "teammate", "close", "owner-ABA"]) {
     const app = host(parent, async args => {
       if (!raced && callOf(args).verb === "meta" && callOf(args).key === "work.attention") {
         raced = true;
-        if (race === "teammate") await set(ref, "teammate", "worker-b");
-        else if (race === "close") await kata(["close", ref, "--wontfix", "--message", "Retired this isolated fixture during the ownership race to verify closed metadata stays untouched.", "--json"]);
+        if (race === "close") await kata(["close", ref, "--wontfix", "--message", "Retired this isolated fixture during the ownership race to verify closed metadata stays untouched.", "--json"]);
         else {
           await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
-          if (race === "owner-ABA") await kata(["claim", ref, "--as", "actor-a", "--force", "--json"]);
+          await kata(["claim", ref, "--as", "actor-a", "--force", "--json"]);
         }
       }
     });

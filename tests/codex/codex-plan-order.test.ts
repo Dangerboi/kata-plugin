@@ -8,12 +8,15 @@ import { codexReal, E, POLLED, hook, planFixture, contextOf, orderedLead } from 
 
 const real = codexReal();
 
-test("Codex shows a reordered update_plan in its new order, at once and after a resume, without touching an issue", { timeout: 90000 }, async () => {
+test("Codex shows a reordered update_plan in its new order, at once, after a resume and in the Stop reminder, without touching an issue", { timeout: 90000 }, async () => {
   const s = orderedLead(real, "order-reverse");
   expect(s.shown(s.send("Backup", "Deploy"))).toEqual(["Backup", "Deploy"]);
   s.kw.forgetCalls();
   expect(s.shown(s.send("Deploy", "Backup"))).toEqual(["Deploy", "Backup"]);
   expect(s.shown(contextOf(s.run(E.resume()).stdout))).toEqual(["Deploy", "Backup"]);
+  const reason = JSON.parse(s.run(E.stop({ last_assistant_message: "Done for now." })).stdout).reason as string;
+  expect(reason.indexOf("Deploy order-reverse")).toBeGreaterThan(-1);
+  expect(reason.indexOf("Deploy order-reverse")).toBeLessThan(reason.indexOf("Backup order-reverse"));
   for (const verb of ["create", "reopen", "close", "edit"]) expect(s.calls(verb)).toEqual([]);
 });
 
@@ -67,49 +70,39 @@ test("Codex's rules say that a regular step waiting only on review or merge gets
   const f = planFixture("pr-rules");
   try {
     const rules = contextOf(f.run(E.start()).stdout);
-    expect(rules).toContain("is open in Kata, except a regular step with work.pr_url set, below");
-    expect(rules).toContain("leave the step and its issue open; run `kata meta set <ref> work.pr_url <url>` yourself. Only a regular step where just review or merge remains is the exception: after work.pr_url is set, send it completed; its issue stays open until the PR merges");
+    expect(rules).toContain("except a regular step with work.pr_url set, below");
+    expect(rules).toContain("kata meta set <ref> work.pr_url <url>");
+    expect(rules).toContain("after work.pr_url is set, send it completed");
   } finally { f.close(); }
 });
 
-test("a regular Codex step with its PR URL saved and sent completed is waiting: neither Stop, before or after a new prompt, blocks on it, and its issue stays open", { timeout: 90000 }, async () => {
-  const f = await prLead("pr-wait-real", ["Open the pull request"]);
+test("a regular Codex step with its PR URL saved is named by Stop with the hint until sent completed; then it is waiting, no Stop blocks on it and its issue stays open", { timeout: 90000 }, async () => {
+  const f = await prLead("pr-wait-real", ["Ship the first part", "Ship the draft part"]);
   f.start();
-  const ref = f.refOf("Open the pull request");
-  await f.setUrl(ref, "https://github.com/acme/demo/pull/7");
-  f.run(POLLED);
-  // Before it is completed, the step with a URL is still named, with the hint.
-  const before = JSON.parse(f.stop().stdout);
-  expect(before.reason).toContain(`Open the pull request (${ref})`);
-  expect(before.reason).toContain("PR URL saved; if only review or merge remains, send the step completed");
-  const done = f.send(["completed"]);
+  const [one, two] = [f.refOf("Ship the first part"), f.refOf("Ship the draft part")];
+  await f.setUrl(one, "https://github.com/acme/demo/pull/8");
+  await f.setUrl(two, "https://github.com/acme/demo/pull/9");
+  const done = f.send(["completed", "in_progress"]);
   expect(done.pre.stdout).not.toContain("deny");
-  expect(contextOf(done.post!.stdout)).toContain("waiting on merge of https://github.com/acme/demo/pull/7");
+  expect(contextOf(done.post!.stdout)).toContain("waiting on merge of https://github.com/acme/demo/pull/8");
+  f.run(POLLED);
+  // The draft step is still named, with the hint; the waiting one beside it is not, also after a new prompt.
+  const reason = JSON.parse(f.stop().stdout).reason as string;
+  expect(reason).toContain(`Ship the draft part (${two})`);
+  expect(reason).toContain("PR URL saved; if only review or merge remains, send the step completed");
+  expect(reason).not.toContain(`Ship the first part (${one})`);
+  f.run(E.prompt({ prompt: "Continue" }));
+  f.run(POLLED);
+  expect(JSON.parse(f.stop().stdout).reason).not.toContain(`Ship the first part (${one})`);
+  f.send(["completed", "completed"]);
   f.run(POLLED);
   expect(f.stop().stdout).toBe("");
   f.run(E.prompt({ prompt: "What did the hook do?" }));
   f.run(POLLED);
   expect(f.stop().stdout).toBe("");
-  const issue = await f.show(ref);
+  const issue = await f.show(one);
   expect(issue.status).toBe("open");
-  expect(issue.metadata["work.pr_url"]).toBe("https://github.com/acme/demo/pull/7");
-});
-
-test("a Codex step with a draft PR URL beside a waiting step is still named by Stop with the hint, and the waiting step is not", { timeout: 90000 }, async () => {
-  const f = await prLead("pr-draft-real", ["Ship the first part", "Ship the draft part"]);
-  f.start();
-  const [one, two] = [f.refOf("Ship the first part"), f.refOf("Ship the draft part")];
-  await f.setUrl(one, "https://github.com/acme/demo/pull/8");
-  await f.setUrl(two, "https://github.com/acme/demo/pull/9");
-  f.send(["completed", "in_progress"]);
-  f.run(POLLED);
-  const reason = JSON.parse(f.stop().stdout).reason as string;
-  expect(reason).toContain(`Ship the draft part (${two})`);
-  expect(reason).toContain("PR URL saved; if only review or merge remains");
-  expect(reason).not.toContain(`Ship the first part (${one})`);
-  f.run(E.prompt({ prompt: "Continue" }));
-  f.run(POLLED);
-  expect(JSON.parse(f.stop().stdout).reason).not.toContain(`Ship the first part (${one})`);
+  expect(issue.metadata["work.pr_url"]).toBe("https://github.com/acme/demo/pull/8");
 });
 
 test("a regular Codex step without a PR URL is refused completed until its issue is closed, and the refusal names the PR exception", { timeout: 90000 }, async () => {
@@ -120,15 +113,6 @@ test("a regular Codex step without a PR URL is refused completed until its issue
   expect(refused.pre.stdout).toContain(`Close it first`);
   expect(refused.pre.stdout).toContain(`only review or merge remains, first run \`kata meta set ${ref} work.pr_url <url>\``);
   expect((await f.show(ref)).status).toBe("open");
-});
-
-test("the Stop reminder lists the open steps in the order of the last update_plan", { timeout: 90000 }, () => {
-  const s = orderedLead(real, "order-stop");
-  s.send("Backup", "Deploy");
-  s.send("Deploy", "Backup");
-  const reason = JSON.parse(s.run(E.stop({ last_assistant_message: "Done for now." })).stdout).reason as string;
-  expect(reason.indexOf("Deploy order-stop")).toBeGreaterThan(-1);
-  expect(reason.indexOf("Deploy order-stop")).toBeLessThan(reason.indexOf("Backup order-stop"));
 });
 
 // An accepted list whose PostToolUse never got the lock, as that hook leaves it.

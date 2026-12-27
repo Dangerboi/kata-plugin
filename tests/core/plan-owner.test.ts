@@ -15,9 +15,10 @@ const createdOwners = () => {
   return owners;
 };
 
-test("a pending step of init and of append has the lead's actor as owner from its create, with no expiry", async () => {
+test("a pending step of init and of append, and the automatic parent, have the lead's actor as owner from their create, the steps with no expiry", async () => {
   const a = lead(), owners = createdOwners();
   const parent = await a.plan(["Write the parser", "Write the export test"]);
+  expect(owners[(await show(parent)).issue.title]).toBe("lead-actor");
   expect((await a.core.todo.apply(a.ctx, "append", { items: ["Update the docs"] })).failed).toBeFalsy();
   expect(owners).toMatchObject({ "Write the parser": "lead-actor", "Write the export test": "lead-actor", "Update the docs": "lead-actor" });
   for (const title of ["Write the export test", "Update the docs"]) {
@@ -35,13 +36,6 @@ test("a step replayed from a plan made while Kata was down has an owner too", as
   const owners = createdOwners();
   await a.view();
   expect(owners).toMatchObject({ "Local first": "lead-actor", "Local second": "lead-actor" });
-});
-
-test("the automatic parent has an owner from its create", async () => {
-  const a = lead(), owners = createdOwners();
-  const parent = await a.plan(["Only step"]);
-  const { title } = (await show(parent)).issue;
-  expect(owners[title]).toBe("lead-actor");
 });
 
 // A daemon with token identity records its own actor as the author and names it in `kata status`, whatever the client says.

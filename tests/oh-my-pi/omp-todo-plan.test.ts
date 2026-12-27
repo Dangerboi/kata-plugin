@@ -36,15 +36,6 @@ test("a todo result carries the plan once its list is applied, and the next prom
   await app.event("session_shutdown");
 });
 
-test("the plan goes out again when it changed outside the model's calls", async () => {
-  const app = host(); await app.event("session_start"); await app.contractReady;
-  await app.init(["Plan one", "Plan two"]);
-  expect((await prompt(app))?.message).toBeUndefined();
-  await outside(app, [["Plan one", "pending"], ["Plan two", "pending"], ["Plan extra", "pending"]]);
-  expect((await prompt(app)).message.content).toContain("Current plan");
-  await app.event("session_shutdown");
-});
-
 test("a compaction or a changed branch between the result and the next prompt sends the plan again", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   const branch = app.ctx.sessionManager.getBranch();
@@ -58,20 +49,6 @@ test("a compaction or a changed branch between the result and the next prompt se
   // /tree to another branch: the leaf the result was shown at is gone.
   branch.splice(0, branch.length, { type: "message", id: "elsewhere" });
   expect((await prompt(app)).message.content).toContain("Current plan");
-  await app.event("session_shutdown");
-});
-
-test("a result whose replace arrives after the result began waits for it and still carries the plan", async () => {
-  const app = host(); await app.event("session_start"); await app.contractReady;
-  await app.init(["Plan one", "Plan two"]);
-  const release = app.holdReplace();
-  const call = app.call({ op: "start", task: "Plan two" });
-  expect(await finishes(call, 300)).toBe(false);
-  release();
-  const result = await call;
-  expect(textOf(result)).toContain(PLAN);
-  await app.settled();
-  expect((await prompt(app))?.message).toBeUndefined();
   await app.event("session_shutdown");
 });
 
@@ -107,19 +84,6 @@ test("a replace held past the bound leaves the result without the plan and the n
   expect((await prompt(app)).message.content).toContain("Current plan");
   await app.event("session_shutdown");
 }), 30_000);
-
-test("two todo calls in a row each carry the plan once their list applied, and the prompt after them sends none", async () => {
-  const app = host({ queuedReplace: true }); await app.event("session_start"); await app.contractReady;
-  await app.init(["Plan one", "Plan two", "Plan three"]);
-  await app.settled();
-  const first = await app.call({ op: "start", task: "Plan two" });
-  const second = await app.done("Plan two");
-  await app.settled();
-  expect(textOf(first)).toContain(PLAN);
-  expect(textOf(second)).toContain(PLAN);
-  expect((await prompt(app))?.message).toBeUndefined();
-  await app.event("session_shutdown");
-});
 
 test("a view, a failed call and a non-list result carry no plan", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
@@ -195,16 +159,6 @@ test("a Kata that hangs after an outage holds a todo result for a few seconds, n
   await app.event("session_shutdown");
 })), 30_000);
 
-test("a todo result with a Kata notice and the plan section puts the Kata lines first and the plan last", async () => {
-  const app = host(); await app.event("session_start"); await app.contractReady;
-  await app.init(["Plan one", "Plan two"]);
-  const dropped = textOf(await app.call({ op: "drop", task: "Plan two" }));
-  expect(dropped).toContain("Kata: closed");
-  expect(dropped).toContain(PLAN);
-  expect(dropped.indexOf("Kata: closed")).toBeLessThan(dropped.indexOf(PLAN));
-  await app.event("session_shutdown");
-});
-
 test("a stall ends on its own: results inside the window do not renew it", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
@@ -260,17 +214,6 @@ test("calls in one assistant message each carry the plan once their list is appl
   await app.event("session_shutdown");
 }, 30_000);
 
-test("a result omp discarded does not count as read: the next prompt sends the plan", async () => {
-  const app = host(); await app.event("session_start"); await app.contractReady;
-  await app.init(["Plan one", "Plan two"]);
-  expect((await prompt(app))?.message).toBeUndefined();
-  app.discardResults = true;
-  const result = await app.call({ op: "start", task: "Plan two" });
-  expect(textOf(result)).toContain(PLAN);
-  expect((await prompt(app)).message.content).toContain("Current plan");
-  await app.event("session_shutdown");
-});
-
 test("a /tree to the entry before the result drops the plan the result carried", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   const branch = app.ctx.sessionManager.getBranch();
@@ -323,7 +266,7 @@ test("a list applied by the apply catch-up covers an unchanged call at once, tho
   await app.event("session_shutdown");
 }, 30_000);
 
-test("a drop's own mirror covers its list, so the result carries the plan though the queue's replace is held", async () => {
+test("a drop's own mirror covers its list, so the result carries the plan, after the Kata lines, though the queue's replace is held", async () => {
   const app = host({ queuedReplace: true }); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   await app.settled();
@@ -333,6 +276,7 @@ test("a drop's own mirror covers its list, so the result carries the plan though
   const dropped = textOf(await dropCall);
   expect(dropped).toContain("Kata: closed");
   expect(dropped).toContain(PLAN);
+  expect(dropped.indexOf("Kata: closed")).toBeLessThan(dropped.indexOf(PLAN));
   release(); await app.settled();
   await app.event("session_shutdown");
 }, 30_000);

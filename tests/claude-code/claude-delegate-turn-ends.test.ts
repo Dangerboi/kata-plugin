@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { KEYS, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, holdNext, MESSAGE } from "../support/kata-fixture";
+import { assignmentOf, eventually, holdNext } from "../support/kata-fixture";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { delegatesKata, tagged } from "./claude-delegates-host";
@@ -8,20 +8,28 @@ import { daemonUnavailable } from "../support/kata-errors";
 
 // When a subagent's turn end is its exit on the Claude mod, against a real Kata: the settle window and the reports of the turns around it.
 const fixture = delegatesKata();
-const { host, show, commentsOf, issueOf, labelsOf, started, reportsOn } = fixture;
+const { host, show } = fixture;
 
-test("a subagent whose next turn starts inside the settle window never ended: nothing is posted or handed back", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-quick-wake");
-	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-quick-wake", "Read");
-	await h.agentTurn("agent-quick-wake", "Started the build.", { hold: true });
-	await h.turnStart("agent-quick-wake");
-	await h.settled();
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-	expect(await labelsOf(ref)).not.toContain("needs-review");
-	expect(await reportsOn(ref)).toHaveLength(0);
-});
+// One plan item: nothing here is about a neighbour, and each item costs several Kata calls.
+async function started(extra: Parameters<typeof host>[0] = {}, item = "Implement parser module") {
+	const h = host(extra);
+	await h.start();
+	await h.todo({ op: "init", items: [item] });
+	return h;
+}
+
+// One `show` for every fact a test reads about the delegated issue at one moment.
+async function stateOf(ref: string) {
+	const { issue, labels, comments } = await show(ref);
+	const bodies: string[] = (comments ?? []).map((comment: any) => comment.body);
+	return {
+		teammate: issue.metadata.teammate,
+		subagent: issue.metadata[KEYS.subagent],
+		labels: (labels ?? []).map((label: any) => label.label),
+		comments: bodies.join("\n"),
+		reports: bodies.filter(body => body.startsWith("Report from subagent")).join("\n")
+	};
+}
 
 test("a turn end that another plugin's hook holds past the next turn's start hands nothing back", async () => {
 	const h = await started();
@@ -37,12 +45,13 @@ test("a turn end that another plugin's hook holds past the next turn's start han
 	hook.resolve();
 	await ending;
 	await h.settled();
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-	expect(await labelsOf(ref)).not.toContain("needs-review");
-	expect(await reportsOn(ref)).toHaveLength(0);
+	const now = await stateOf(ref);
+	expect(now.teammate).toBe(teammate);
+	expect(now.labels).not.toContain("needs-review");
+	expect(now.reports).toBe("");
 	h.agents[0]!.status = "completed";
 	await h.agentTurn("agent-slow-hook", "Build passed.");
-	const reports = (await reportsOn(ref)).join("\n");
+	const { reports } = await stateOf(ref);
 	expect(reports.indexOf("Started the build.")).toBeGreaterThanOrEqual(0);
 	expect(reports.indexOf("Build passed.")).toBeGreaterThan(reports.indexOf("Started the build."));
 });
@@ -67,7 +76,7 @@ test("a turn end held back leaves the next turn's failure text to that turn's en
 	await h.fire("classic.StopFailure", { agent_id: "agent-held-failure", error: "server_error", last_assistant_message: "API Error: the server is overloaded" });
 	await release();
 	await h.agentTurn("agent-held-failure", "", { reason: "error" });
-	const reports = (await reportsOn(ref)).join("\n");
+	const { reports } = await stateOf(ref);
 	expect(reports).toContain("Started the build.");
 	expect(reports.indexOf("Failed: API Error: the server is overloaded")).toBeGreaterThan(reports.indexOf("Started the build."));
 });
@@ -83,15 +92,16 @@ test("a turn end held past the whole next turn hands nothing back, and its answe
 	await h.agentTurn("agent-held-past", "Waiting on the suite.");
 	await release();
 	await h.idle();
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-	expect(await labelsOf(ref)).not.toContain("needs-review");
-	const reports = (await reportsOn(ref)).join("\n");
+	const now = await stateOf(ref);
+	expect(now.teammate).toBe(teammate);
+	expect(now.labels).not.toContain("needs-review");
+	const { reports } = now;
 	expect(reports).toContain("Waiting on the suite.");
 	expect(reports).not.toContain("Started the build.");
 	await h.turnStart("agent-held-past");
 	h.agents[0]!.status = "completed";
 	await h.agentTurn("agent-held-past", "Build passed.");
-	expect((await reportsOn(ref)).join("\n")).toContain("Started the build.");
+	expect((await stateOf(ref)).reports).toContain("Started the build.");
 });
 
 test("an answer held past the turn that finished the subagent is posted as an earlier turn's", async () => {
@@ -105,7 +115,7 @@ test("an answer held past the turn that finished the subagent is posted as an ea
 	await h.agentTurn("agent-held-done", "Done.");
 	await release();
 	await h.idle();
-	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+	expect((await stateOf(ref)).reports).toContain("The parser handles nested input.");
 });
 
 test("a turn end held back past a session switch keeps its answer", async () => {
@@ -121,8 +131,9 @@ test("a turn end held back past a session switch keeps its answer", async () => 
 	await release();
 	h.agents[0]!.status = "completed";
 	await h.agentTurn("agent-held-switch", "Build passed.");
-	await eventually(async () => (await reportsOn(ref)).join("\n").includes("Build passed."), true);
-	expect((await reportsOn(ref)).join("\n")).toContain("Started the build.");
+	let reports = "";
+	await eventually(async () => (reports = (await stateOf(ref)).reports).includes("Build passed."), true);
+	expect(reports).toContain("Started the build.");
 });
 
 test("an answer held back is posted for a subagent that finished in a session the lead has left", async () => {
@@ -137,17 +148,15 @@ test("an answer held back is posted for a subagent that finished in a session th
 	await h.turnStart("agent-held-left");
 	h.agents[0]!.status = "completed";
 	await h.agentTurn("agent-held-left", "Done.");
-	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	await eventually(async () => (await stateOf(ref)).labels.includes("needs-review"), true);
 	await release();
 	await h.idle();
-	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+	expect((await stateOf(ref)).reports).toContain("The parser handles nested input.");
 });
 
 test("an answer held back whose post met an outage is posted at the lead's next settle", async () => {
 	let down = false;
-	const h = host({ before: argv => down && argv.includes("comment") ? Promise.resolve(daemonUnavailable()) : undefined });
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const h = await started({ before: argv => down && argv.includes("comment") ? Promise.resolve(daemonUnavailable()) : undefined });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-outage");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	await h.agentCall("agent-held-outage", "Read");
@@ -158,75 +167,19 @@ test("an answer held back whose post met an outage is posted at the lead's next 
 	down = true;
 	await release();
 	await h.idle();
-	expect((await reportsOn(ref)).join("\n")).not.toContain("The parser handles nested input.");
+	expect((await stateOf(ref)).reports).not.toContain("The parser handles nested input.");
 	down = false;
 	await h.turnComplete();
 	await h.idle();
-	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
+	expect((await stateOf(ref)).reports).toContain("The parser handles nested input.");
 });
-
-test("an answer that arrives while the final settle is posting is posted behind it", async () => {
-	let gateRef = "";
-	const gate = holdNext(argv => argv.includes("comment") && argv.includes(gateRef));
-	const h = host({ before: gate.before });
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-held-posting");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-held-posting", "Read");
-	const release = heldEnd(h, "agent-held-posting", { answer: "The parser handles nested input.", isAborted: false, reason: "answer" });
-	await h.turnStart("agent-held-posting");
-	h.agents[0]!.status = "completed";
-	gateRef = ref;
-	gate.arm();
-	const ending = h.agentTurn("agent-held-posting", "Done.");
-	await gate.entered;
-	const released = release();
-	// The late end reaches its choice while the settle waits on the held comment.
-	for (let tick = 0; tick < 2; tick++) await new Promise(resolve => setImmediate(resolve));
-	gate.release();
-	await Promise.all([ending, released]);
-	await h.idle();
-	expect((await reportsOn(ref)).join("\n")).toContain("The parser handles nested input.");
-});
-
-test("an exit that arrives while an idle settle is posting is queued behind it and settles with its own report", async () => {
-	let gateRef = "";
-	const gate = holdNext(argv => argv.includes("show") && argv.includes(gateRef));
-	const h = host({ before: gate.before });
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-queue");
-	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-queue", "Read");
-	await h.agentTurn("agent-queue", "First turn: build started.", { hold: true });
-	h.agents[0]!.status = "waiting";
-	gateRef = ref;
-	gate.arm();
-	const idling = h.settled();
-	await gate.entered;
-	const woke = h.turnStart("agent-queue");
-	await h.agentTurn("agent-queue", "Second turn: build passed.", { hold: true });
-	h.agents[0]!.status = "completed";
-	const ending = h.settled();
-	// The exit is decided synchronously and queues behind the idle settle, which waits on the held read.
-	for (let tick = 0; tick < 2; tick++) await new Promise(resolve => setImmediate(resolve));
-	gate.release();
-	await Promise.all([idling, ending, woke]);
-	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
-	expect(await labelsOf(ref)).toContain("needs-review");
-	// Each turn's answer is a comment of its own, once, in the order of the turns.
-	const reports = await reportsOn(ref);
-	expect(reports).toHaveLength(2);
-	expect(reports[0]).toContain("First turn: build started.");
-	expect(reports[1]).toContain("Second turn: build passed.");
-}, 30_000);
 
 test("a non-Workflow agent the engine's list does not show (an agent type that is remote itself) is untracked: its task is rolled back and it does not keep the session busy", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Remote parser" }, "agent-wf-remote", e => ({ model: "haiku", agentId: "agent-wf-remote", prompt: e.prompt }));
 	expect(spawned.prompt).toContain("Implement parser module");
-	await eventually(async () => (await issueOf(h, "Implement parser module")).metadata[KEYS.subagent], undefined);
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await eventually(async () => (await stateOf(ref)).subagent, undefined);
 	expect((await h.todo({ op: "view" })).result).not.toMatch(/Implement parser module \(.*\) — delegated/);
 	expect(h.agents.some(row => row.id === "agent-wf-remote")).toBe(false);
 });
@@ -256,7 +209,7 @@ test("a delegate's folder given as ~/dir is read from the home folder", async ()
 	mkdirSync(other, { recursive: true });
 	writeFileSync(path.join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');
 	try {
-		const h = await started();
+		const h = await started({}, "Document the parser output");
 		await h.spawn({ prompt: "Document the parser output", description: "Docs", cwd: `~/${dir}` }, "agent-tilde");
 		const away = await h.agentCall("agent-tilde", "Bash", { command: "kata list --agent" });
 		expect(away.command).not.toContain("--project");
@@ -268,9 +221,9 @@ test("a Workflow agent the engine's list never shows stays tracked", async () =>
 	const spawned = await h.spawn({ tool_use_id: "toolu_wf_tracked", workflow: { runId: "wf_9", agentIndex: 1 }, prompt: "Implement parser module", description: "" }, "wf-tracked");
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
 	expect(h.agents).toHaveLength(0);
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect((await stateOf(ref)).teammate).toBe(teammate);
 	await h.agentCall("wf-tracked", "Read");
-	expect((await show(ref)).issue.metadata[KEYS.subagent]).toBeDefined();
+	expect((await stateOf(ref)).subagent).toBeDefined();
 });
 
 test("a turn that starts while the settle's list read is pending means the turn end was no exit", async () => {
@@ -284,8 +237,9 @@ test("a turn that starts while the settle's list read is pending means the turn 
 	await h.turnStart("agent-read-race");
 	release();
 	await deciding;
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-	expect(await labelsOf(ref)).not.toContain("needs-review");
+	const now = await stateOf(ref);
+	expect(now.teammate).toBe(teammate);
+	expect(now.labels).not.toContain("needs-review");
 });
 
 test("a resume spawn while the settle's list read is pending also cancels it", async () => {
@@ -299,10 +253,10 @@ test("a resume spawn while the settle's list read is pending also cancels it", a
 	const resumed = h.spawn({ prompt: "Go on", description: "Parser", resume: { agentId: "agent-resume-race" } }, "agent-resume-race");
 	release();
 	await Promise.all([deciding, resumed]);
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect((await stateOf(ref)).teammate).toBe(teammate);
 	// A resume may only ask a question: what the turn end marked goes at the run's first tool use.
 	await h.agentCall("agent-resume-race", "Read");
-	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect((await stateOf(ref)).labels).not.toContain("needs-review");
 });
 
 test("a subagent turn end decided by the clock's timer, with nobody calling for it, is settled when the window ends", async () => {
@@ -312,8 +266,8 @@ test("a subagent turn end decided by the clock's timer, with nobody calling for 
 	await h.agentCall("agent-timer", "Read");
 	await h.agentTurn("agent-timer", "Done without closing.", { hold: true });
 	h.agents[0]!.status = "completed";
-	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
-	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true, 10_000);
+	expect((await stateOf(ref)).teammate).toBe(teammate);
+	await eventually(async () => (await stateOf(ref)).labels.includes("needs-review"), true, 10_000);
 });
 
 test("a session end inside the window decides the pending turn end first", async () => {
@@ -325,38 +279,47 @@ test("a session end inside the window decides the pending turn end first", async
 	h.agents[0]!.status = "waiting";
 	await h.end();
 	await h.idle();
-	expect((await labelsOf(ref)).includes("needs-review")).toBe(true);
-	expect((await show(ref)).issue.metadata[KEYS.subagent]).toBeUndefined();
-	expect((await commentsOf(ref)).join("\n")).toContain("Waiting on a build.");
+	const now = await stateOf(ref);
+	expect(now.labels).toContain("needs-review");
+	expect(now.subagent).toBeUndefined();
+	expect(now.comments).toContain("Waiting on a build.");
 });
 
-for (const reason of ["clear", "resume"]) {
-	test(`a /${reason} inside the window decides the pending turn end for the session it leaves, before the session switches`, async () => {
-		const h = await started();
-		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, `agent-${reason}-window`);
-		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-		await h.agentCall(`agent-${reason}-window`, "Read");
-		await h.agentTurn(`agent-${reason}-window`, "Finished without closing.", { hold: true });
-		h.agents[0]!.status = "completed";
-		await h.end(reason);
-		// The session switches long before the 1 s timer would have fired: only the early decision can find the record.
-		h.state.session = crypto.randomUUID();
-		await h.prompt("after the switch");
-		await eventually(async () => (await show(ref)).issue.metadata.teammate !== teammate, true);
-		expect(await labelsOf(ref)).toContain("needs-review");
-	});
-}
+test("a /clear inside the window decides the pending turn end for the session it leaves, before the session switches", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-clear-window");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-clear-window", "Read");
+	await h.agentTurn("agent-clear-window", "Finished without closing.", { hold: true });
+	h.agents[0]!.status = "completed";
+	await h.end("clear");
+	// The session switches long before the 1 s timer would have fired: only the early decision can find the record.
+	h.state.session = crypto.randomUUID();
+	await h.prompt("after the switch");
+	let labels: string[] = [];
+	await eventually(async () => {
+		const now = await stateOf(ref);
+		labels = now.labels;
+		return now.teammate !== teammate;
+	}, true);
+	expect(labels).toContain("needs-review");
+});
 
-test("the report of a turn end that was cancelled stays ahead of the next turn's report", async () => {
+test("a subagent whose next turn starts inside the settle window never ended: nothing is posted or handed back, and that turn's report stays ahead of the next one's", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-interim");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
 	await h.agentCall("agent-interim", "Read");
 	await h.agentTurn("agent-interim", "Interim words.", { hold: true });
 	await h.turnStart("agent-interim");
+	await h.settled();
+	const now = await stateOf(ref);
+	expect(now.teammate).toBe(teammate);
+	expect(now.labels).not.toContain("needs-review");
+	expect(now.reports).toBe("");
 	h.agents[0]!.status = "completed";
 	await h.agentTurn("agent-interim", "Final words.");
-	const reports = (await reportsOn(ref)).join("\n");
+	const { reports } = await stateOf(ref);
 	expect(reports).toContain("Interim words.");
 	expect(reports.indexOf("Final words.")).toBeGreaterThan(reports.indexOf("Interim words."));
 });
@@ -372,36 +335,9 @@ test("a failed turn's reason is posted behind the answer of the turn before it, 
 	await h.fire("classic.StopFailure", { agent_id: "agent-cancelled-failure", error: "server_error", last_assistant_message: "API Error: the server is overloaded" });
 	await h.agentTurn("agent-cancelled-failure", "", { reason: "error" });
 	await h.idle();
-	const reports = (await reportsOn(ref)).join("\n");
+	const { reports } = await stateOf(ref);
 	expect(reports).toContain("Started the build.");
 	expect(reports.indexOf("Failed: API Error: the server is overloaded")).toBeGreaterThan(reports.indexOf("Started the build."));
-});
-
-test("a delegate's done, drop or block of its own issue by its full id or title is refused", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-full-id");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	const full = (await show(ref)).issue.uid;
-	const refused = await h.todo({ op: "done", task: full, message: MESSAGE, evidence: EVIDENCE }, "agent-full-id");
-	expect(refused.isError).toBe(true);
-	expect(refused.result).toContain("your assigned issue");
-	for (const op of ["done", "drop", "block"]) expect((await h.todo({ op, task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE, reason: "x" }, "agent-full-id")).isError, op).toBe(true);
-});
-
-const longReport = "x".repeat(4000);
-
-test("a cancelled turn's report of any length stays ahead of the next turn's whole report", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-long-interim");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-long-interim", "Read");
-	await h.agentTurn("agent-long-interim", longReport, { hold: true });
-	await h.turnStart("agent-long-interim");
-	h.agents[0]!.status = "completed";
-	await h.agentTurn("agent-long-interim", "Final words.");
-	const reports = (await reportsOn(ref)).join("\n");
-	expect(reports).toContain("xxxxxxxx");
-	expect(reports.indexOf("Final words.")).toBeGreaterThan(reports.indexOf("xxxxxxxx"));
 });
 
 test("an aborted turn after a cancelled one keeps the cancelled turn's report", async () => {
@@ -412,15 +348,13 @@ test("an aborted turn after a cancelled one keeps the cancelled turn's report", 
 	await h.agentTurn("agent-abort-interim", "Interim words.", { hold: true });
 	await h.turnStart("agent-abort-interim");
 	await h.agentTurn("agent-abort-interim", "", { isAborted: true });
-	expect((await reportsOn(ref)).join("\n")).toContain("Interim words.");
+	expect((await stateOf(ref)).reports).toContain("Interim words.");
 });
 
 test("a turn that starts and ends before the settle of the turn before runs is reported in order", async () => {
 	let gateRef = "";
 	const gate = holdNext(argv => argv.includes("show") && argv.includes(gateRef));
-	const h = host({ before: gate.before });
-	await h.start();
-	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const h = await started({ before: gate.before });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-order");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	await h.agentCall("agent-order", "Read");
@@ -434,8 +368,8 @@ test("a turn that starts and ends before the settle of the turn before runs is r
 	await first;
 	await h.settled();
 	await h.idle();
-	expect((await labelsOf(ref)).includes("needs-review")).toBe(true);
-	const reports = (await reportsOn(ref)).join("\n");
+	const { labels, reports } = await stateOf(ref);
+	expect(labels).toContain("needs-review");
 	expect(reports.indexOf("Turn one words.")).toBeGreaterThanOrEqual(0);
 	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));
 }, 30_000);

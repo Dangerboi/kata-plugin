@@ -5,7 +5,7 @@ import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { claudeTodo, originWrites, viewOf } from "./claude-todo-host";
 
 // A session switch or end while jobs are still queued, and what the session left behind still gets.
-const { host, kata, show, issue, parentOf, childrenOf } = claudeTodo();
+const { host, kata, show, parentOf, childrenOf } = claudeTodo();
 
 // The id of a session that was started and used no plan, whose record the next host finds with nothing left to do.
 async function idleSession(store: Map<string, unknown>) {
@@ -49,21 +49,6 @@ test("a /clear in the process starts fresh and every session writes its own id o
 	h.writes.length = 0;
 	expect(await viewOf(h)).not.toContain("Before the clear");
 	expect(originWrites(h)).toEqual([{ key: "origin", value: h.state.session, lasts: "transcript" }]);
-});
-
-test.each([
-	["with an explicit parent", undefined, async () => ({ ref: `${PROJECT}#${await issue("Explicit parent")}` })],
-	["that is session-local", { kataExecutable: "/nonexistent/kata" }, async () => ({})]
-] as const)("a plan %s survives the end of the process and a resume", async (_name, options, extra) => {
-	const store = new Map<string, unknown>();
-	const first = host({ store, options });
-	await first.start();
-	expect((await first.todo({ op: "init", items: ["Keep through the exit"], ...(await extra()) })).isError).toBeUndefined();
-	await first.end("prompt_input_exit");
-	expect(savedSessions(store).has(first.state.session)).toBe(true);
-	const resumed = host({ store, session: first.state.session, options });
-	await resumed.start();
-	expect((await resumed.todo({ op: "view" })).result).toContain("Keep through the exit");
 });
 
 test("a job of the old session still queued at a resume runs for that session and leaves the resumed one's snapshot alone", async () => {

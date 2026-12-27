@@ -3,7 +3,7 @@ import { until } from "../support/kata-fixture";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, record, underLock, spillDir, childPre, holdLock, mcpCall } from "./codex-host";
+import { E, inboxRequest, writeInbox, POLLED, CONFIGURED_HOME, startHook, planFixture, contextOf, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, spawnCall, record, underLock, spillDir, childPre, holdLock, mcpCall, lockHolder } from "./codex-host";
 
 const LOCK_DENIED = /another Kata hook held this session's lock/;
 const reasonOf = (stdout: string): string => stdout ? JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason ?? "" : "";
@@ -19,21 +19,16 @@ test("a spawn whose input cannot be read is refused like the other guarded tools
   } finally { f.close(); }
 });
 
-test.concurrent("with untracked spawns off, a spawn whose name cannot be an item is not refused when the lock is held", { timeout: 60000 }, async () => {
+test.concurrent("with untracked spawns off, a held lock refuses a spawn whose name ends in a short id and not one whose name cannot be an item", { timeout: 60000 }, async () => {
   const f = planFixture("free-spawn-lead"), kata = stuckKata(f);
   try {
     f.env.KATA_CODEX_DELEGATES = "off";
-    const free = await underLock(f, kata, "free-spawn-lead", spawnCall("call-a", "scratchwork"));
-    expect(free.stdout).toBe("");
-  } finally { kata.releaseCalls(); f.close(); }
-});
-
-test.concurrent("with untracked spawns off, a spawn whose name ends in a short id is still refused when the lock is held", { timeout: 60000 }, async () => {
-  const f = planFixture("named-spawn-lead"), kata = stuckKata(f);
-  try {
-    f.env.KATA_CODEX_DELEGATES = "off";
-    const named = await underLock(f, kata, "named-spawn-lead", spawnCall("call-b", "demo_ab12"));
-    expect(JSON.parse(named.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    const holder = await lockHolder(f, kata, "free-spawn-lead");
+    try {
+      const [free, named] = await Promise.all([spawnCall("call-a", "scratchwork"), spawnCall("call-b", "demo_ab12")].map(event => startHook(bounded(f.env), { ...event, session_id: "free-spawn-lead", cwd: f.root }).done));
+      expect(free!.stdout).toBe("");
+      expect(JSON.parse(named!.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    } finally { holder.child.kill("SIGKILL"); await holder.done; }
   } finally { kata.releaseCalls(); f.close(); }
 });
 

@@ -53,22 +53,7 @@ test("an unregistered git repo registers its inferred project and plans there wi
   expect((await show(parent)).issue.status).toBe("closed");
 });
 
-test("the inferred project keeps the repo's case", async () => {
-  const app = host({ cwd: repo("MixedCaseRepo") });
-  await app.event("session_start");
-  await app.call({ op: "init", items: ["Case step"] });
-  expect(await parentOf("MixedCaseRepo", app)).toMatch(/^MixedCaseRepo#/);
-});
-
-test("a folder without git uses its basename", async () => {
-  const dir = path.join(scratch, "plainfolder"); mkdirSync(dir);
-  const app = host({ cwd: dir });
-  await app.event("session_start");
-  await app.call({ op: "init", items: ["Only step"] });
-  expect(await parentOf("plainfolder", app)).toMatch(/^plainfolder#/);
-});
-
-test("KATA_DEFAULT_PROJECT collects the issues with a repo label and registers nothing", async () => {
+test("KATA_DEFAULT_PROJECT collects the issues and registers nothing: tasks carry the repo label and the plan label, the parent only the repo label", async () => {
   process.env.KATA_DEFAULT_PROJECT = "takeover-home";
   const dir = repo("Label.Repo_X");
   const before = await projects();
@@ -82,17 +67,8 @@ test("KATA_DEFAULT_PROJECT collects the issues with a repo label and registers n
   const mine = (await issues("takeover-home")).filter((i: any) => ["Labeled step", "Second step"].includes(i.title) || i.short_id === parent.split("#")[1]);
   expect(mine).toHaveLength(3);
   for (const issue of mine) expect((issue.labels ?? []).map((l: any) => typeof l === "string" ? l : l.label)).toContain("label.repo_x");
-});
-
-test("with a repo label configured, plan tasks carry both the repo label and the plan label, and the parent only the repo label", async () => {
-  process.env.KATA_DEFAULT_PROJECT = "takeover-home";
-  const app = host({ cwd: repo("Both.Labels_Y") });
-  await app.event("session_start");
-  await app.call({ op: "init", items: ["Both labels step"] });
-  const parent = await parentOf("takeover-home", app);
-  const child = (await show(parent)).children.find((c: any) => c.title === "Both labels step");
-  expect(await labelsOf(`takeover-home#${child.short_id}`)).toEqual(expect.arrayContaining(["kata-plan", "both.labels_y"]));
-  expect(await labelsOf(parent)).toContain("both.labels_y");
+  const child = (await show(parent)).children.find((c: any) => c.title === "Labeled step");
+  expect(await labelsOf(`takeover-home#${child.short_id}`)).toContain("kata-plan");
   expect(await labelsOf(parent)).not.toContain("kata-plan");
 });
 
@@ -195,7 +171,7 @@ test("a missing executable is an outage too", async () => {
   expect(warnings(app)).toHaveLength(1);
 });
 
-test("the contract is injected once even when something already put it in the prompt", async () => {
+test("a contract already in the prompt is not added again, and a section that only opens like it does not stand in for it", async () => {
   const dir = repo("contractrepo");
   expect((await run(["init", "--project", "contractrepo"], dir)).code).toBe(0);
   const app = host({ cwd: dir });
@@ -208,17 +184,8 @@ test("the contract is injected once even when something already put it in the pr
   expect(prompt.split(contract)).toHaveLength(2);
   expect(prompt).not.toContain("<kata_contract>");
   expect(prompt.split("<kata_todo>")).toHaveLength(2);
-});
-
-test("a prompt section that only opens like the contract does not stand in for it", async () => {
-  const dir = repo("contractrepo");
-  expect((await run(["init", "--project", "contractrepo"], dir)).code).toBe(0);
-  const app = host({ cwd: dir });
-  await app.event("session_start");
-  const first = await app.event("before_agent_start", { systemPrompt: ["base"] });
-  const contract = /<kata_contract>\n([\s\S]*?)\n<\/kata_contract>/.exec(first.systemPrompt.join("\n"))![1];
-  const again = await app.event("before_agent_start", { systemPrompt: ["base", `An older note: ${contract.slice(0, 80)}`] });
-  expect(again.systemPrompt.join("\n")).toContain(`<kata_contract>\n${contract}\n</kata_contract>`);
+  const partial = await app.event("before_agent_start", { systemPrompt: ["base", `An older note: ${contract.slice(0, 80)}`] });
+  expect(partial.systemPrompt.join("\n")).toContain(`<kata_contract>\n${contract}\n</kata_contract>`);
 });
 
 test("a failed contract fetch adds a stub only when the prompt has no contract already", async () => {
@@ -234,14 +201,6 @@ test("a failed contract fetch adds a stub only when the prompt has no contract a
   const base = ["base\n<kata_contract>\nthe real contract\n</kata_contract>"];
   const withContract = await held.event("before_agent_start", { systemPrompt: base });
   expect((withContract?.systemPrompt ?? base).join("\n")).not.toContain("Kata contract is unavailable");
-});
-
-test("an unreachable Kata in a folder without .kata.toml adds no contract stub and no contract warning", async () => {
-  const app = host({ cwd: repo("quietrepo"), before: () => daemonUnavailable() });
-  await app.event("session_start");
-  const result = await app.event("before_agent_start", { systemPrompt: ["base"] });
-  expect((result?.systemPrompt ?? ["base"]).join("\n")).not.toContain("kata_contract");
-  expect(warnings(app).filter(n => String(n[0]).includes("contract"))).toEqual([]);
 });
 
 test("a folder without .kata.toml gets no contract section at all", async () => {

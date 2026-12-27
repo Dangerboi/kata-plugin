@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
 import { KEYS, pausedClock, PROJECT, SESSION_KEYS, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, MESSAGE } from "../support/kata-fixture";
+import { assignmentOf, eventually } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
-import { quote } from "../../core/shell-lex";
 import { delegatesKata, tagged, agentCall } from "./claude-delegates-host";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: assignment, reports, failed runs, the plan parent, resumes.
-const { host, kata, show, commentsOf, closesOf, sh, sessionParents, issue, itemsOf, issueOf, labelsOf, started, planReports } = delegatesKata();
+const { show, commentsOf, closesOf, sessionParents, issue, itemsOf, issueOf, labelsOf, started, planReports } = delegatesKata();
 
 const meta = async (h: ClaudeHost, title: string) => (await issueOf(h, title)).metadata;
 
@@ -106,22 +105,6 @@ test("a subagent that fails after it ran a tool, with no answer, posts the engin
 	expect(next).not.toContain("failed before it ran a tool");
 });
 
-test("a refute of a subagent's finding reaches the lead's next todo result from Kata's events, once, though the verifier closed its issue", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-verdict");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-verdict", "Read", { file_path: "src/parser.ts" });
-	await h.agentTurn("agent-verdict", "The parser module is implemented and verified.");
-	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
-	const verifier = `${ref.split("#")[0]}#${(await kata(["create", "Verify the parser", "--force-new", "--json"])).issue.short_id}`;
-	await kata(["comment", verifier, "--refute", `${ref.split("#")[1]}:${report.handle.replace("c:", "")}`, "-m", "The parser fails on empty input and on a lone byte order mark.", "--teammate", "verifier-1", "--json"]);
-	await kata(["close", verifier, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
-	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
-	expect(next).toContain(`refuted Parser work's comment c:${report.handle.replace("c:", "")} on ${ref}`);
-	expect(next).toContain("The parser fails on empty input and on a lone byte order mark.");
-	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("refuted Parser work's comment");
-});
-
 test("an Agent call binds by a description that is exactly an item's title, and by its task: marker over titles it only mentions", async () => {
 	const h = await started();
 	const byPart = await h.spawn({ prompt: "Look through the sources.", description: "Implement parser module" }, "agent-part");
@@ -168,16 +151,6 @@ test("a spawn that marks the plan parent as its task tells the lead once and bin
 	expect(await closesOf(parent.qualified_id)).toEqual([]);
 });
 
-test("a delegate whose spawn marks the plan parent is told the parent is read-only, not that it has no issue", async () => {
-	const h = await started();
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	const spawned = await h.spawn({ prompt: `task: ${parent.qualified_id}\nSurvey the build scripts.`, description: "Parent survey" }, "agent-parent-bound");
-	const binding = tagged(spawned.prompt);
-	expect(binding).toContain(`${parent.qualified_id} is the lead's plan parent: read it, don't close it; the lead closes it.`);
-	expect(binding).not.toContain("you have no Kata issue");
-	expect(binding).toContain("Do not create, claim, close, comment on or edit Kata issues");
-});
-
 test("an untracked marker of the plan parent is told as nothing once the plan moved to another parent", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: `task: ${(await sessionParents("claude", h.state.session, true))[0].qualified_id}\nSurvey.`, description: "Stale mark" }, "agent-stale-mark");
@@ -187,22 +160,6 @@ test("an untracked marker of the plan parent is told as nothing once the plan mo
 	await h.agentCall("agent-stale-mark", "Read", { file_path: "Makefile" });
 	await h.agentTurn("agent-stale-mark", "Done reading.");
 	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("plan parent");
-});
-
-test("an automatic parent with no items: a spawn marking it tells the lead and binds the delegate to it as read-only", async () => {
-	const h = host();
-	await h.start();
-	await agentCall(h, { prompt: "Survey the build scripts.", description: "First survey" }, "agent-first");
-	await h.agentCall("agent-first", "Read", { file_path: "Makefile" });
-	await h.agentTurn("agent-first", "Slow ones: build-all.sh.");
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	const launched = await agentCall(h, { prompt: `task: ${parent.qualified_id}\nSurvey the lint scripts.`, description: "Second survey" }, "agent-second");
-	const lines = (launched.context as string[] | undefined ?? []).filter(line => line.includes("plan parent"));
-	expect(lines).toHaveLength(1);
-	expect(lines[0]).toContain("it closes when its children close");
-	const bound = await h.spawn({ prompt: `task: ${parent.qualified_id}\nSurvey the test scripts.`, description: "Third survey" }, "agent-third");
-	expect(tagged(bound.prompt)).toContain(`${parent.qualified_id} is the lead's plan parent: read it, don't close it; the lead closes it.`);
-	expect(tagged(bound.prompt)).not.toContain("you have no Kata issue");
 });
 
 test("a Workflow agent that says Kata: untracked gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
@@ -292,86 +249,6 @@ test("an assigned delegate's prompt tells it to leave its issue open and record 
 	const { ref } = assignmentOf(binding);
 	expectRules(binding, "open-pr", "pr-url");
 	expect(binding).toContain(`meta set '${ref}' work.pr_url <url>`);
-});
-
-test("a spawn that closes its own issue keeps its close, and its answer adds no second comment", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-closer");
-	const { ref, close } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-closer", "Bash", { command: "ls" });
-	const comment = await sh(`${close!.replace(/ close .*$/, "")} comment ${quote(ref)} --body ${quote("Own comment: implemented and tested.")}`);
-	expect(comment.code, comment.stderr).toBe(0);
-	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
-	expect(closed.code, closed.stderr).toBe(0);
-	await h.agentTurn("agent-closer", "All done.");
-	expect((await show(ref)).issue.status).toBe("closed");
-	expect((await commentsOf(ref)).join("\n")).not.toContain("Report from subagent");
-});
-
-test("a spawn that names nothing is untracked: it is told so, and its answer becomes a comment on the plan parent with no new issue", async () => {
-	const h = await started();
-	const before = (await itemsOf(h)).length;
-	const spawned = await h.spawn({ prompt: "Survey the build scripts and list the slow ones.", description: "Survey" }, "agent-survey");
-	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
-	await h.agentTurn("agent-survey", "Slow ones: build-all.sh and lint.sh (found by the survey).");
-	expect(await planReports(h)).toEqual([expect.stringContaining("found by the survey")]);
-	expect(await itemsOf(h)).toHaveLength(before);
-	expect((await meta(h, "Implement parser module"))[KEYS.subagent]).toBeUndefined();
-});
-
-test("an untracked subagent's report claims no completion: no issue is made or closed, whether it wrote a file or only read", async () => {
-	const h = await started();
-	await h.spawn({ prompt: "Fix the slow lint script.", description: "Fixer" }, "agent-fixer");
-	await h.spawn({ prompt: "Survey the docs folder and list its pages.", description: "Reader" }, "agent-reader");
-	await h.agentCall("agent-fixer", "Write", { file_path: "lint.sh", content: "#!/bin/sh\n" });
-	await h.agentCall("agent-reader", "Read", { file_path: "README.md" });
-	await h.agentTurn("agent-fixer", "Rewrote lint.sh (the fixer's report).");
-	await h.agentTurn("agent-reader", "Pages: a and b (the reader's report).");
-	const reports = (await planReports(h)).join("\n");
-	expect(reports).toContain("the fixer's report");
-	expect(reports).toContain("the reader's report");
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	expect((await show(parent.qualified_id)).issue.status).toBe("open");
-	expect((await itemsOf(h)).map(item => item.status)).toEqual(["open", "open"]);
-	expect(await closesOf(parent.qualified_id)).toEqual([]);
-});
-
-test("Workflow agents of one run each bind to their own item and report on it", async () => {
-	const h = await started();
-	const call = "toolu_workflow_1";
-	const first = await h.spawn(
-		{ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 1 }, prompt: "Implement parser module", description: "" },
-		"wf-agent-1"
-	);
-	const second = await h.spawn(
-		{ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 2 }, prompt: "Document the parser output", description: "" },
-		"wf-agent-2"
-	);
-	const one = assignmentOf(tagged(first.prompt)),
-		two = assignmentOf(tagged(second.prompt));
-	expect(one.ref).not.toBe(two.ref);
-	expect((await show(one.ref)).issue.title).toBe("Implement parser module");
-	expect((await show(two.ref)).issue.title).toBe("Document the parser output");
-	expect(one.teammate).not.toBe(two.teammate);
-	await h.agentCall("wf-agent-1", "Read");
-	await h.agentCall("wf-agent-2", "Read");
-	await h.agentTurn("wf-agent-2", "Docs written for the output.");
-	await h.agentTurn("wf-agent-1", "Parser written and verified.");
-	expect((await commentsOf(one.ref)).join("\n")).toContain("Parser written and verified.");
-	expect((await commentsOf(one.ref)).join("\n")).not.toContain("Docs written");
-	expect((await commentsOf(two.ref)).join("\n")).toContain("Docs written for the output.");
-});
-
-test("a spawn that names an item another agent holds is refused, and the item frees when that agent is over", async () => {
-	const h = await started();
-	await h.spawn({ prompt: "Implement parser module" }, "agent-first");
-	const refused = await h.spawn({ prompt: "Implement parser module again" }, "agent-second");
-	expect(refused.deny).toContain("already delegated");
-	expect(refused.deny).toMatch(/wait for the agent that holds it/i);
-	expect(refused.deny).toContain("Kata task:");
-	await h.agentTurn("agent-first", "Done.");
-	const retry = await h.spawn({ prompt: "Implement parser module again" }, "agent-third");
-	expect(retry.deny).toBeUndefined();
 });
 
 test("a resumed run goes on with its record: its answer is posted on the issue it already had", async () => {

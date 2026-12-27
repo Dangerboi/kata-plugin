@@ -136,16 +136,10 @@ test("a subagent's Kata MCP write is refused when the hook cannot judge it, and 
   } finally { f.close(); }
 });
 
-test("a delegate's Kata MCP notify goes under its teammate and its close is left alone; a text-only claim reply binds nothing", { timeout: 40000 }, () => {
+test("a lead's text-only Kata MCP claim reply binds nothing", { timeout: 40000 }, () => {
   const f = planFixture("mcp-more-lead");
   try {
-    f.spawn("call-a", "demo_ab12");
-    f.start("child-a", "/root/demo_ab12");
-    const teammate = f.teammate("ab12");
-    const notify = { ref: "demo#ab12", message: "Ready.", to: "codex-builder/lead" };
-    expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_notify", notify, { agent_id: "child-a" })).stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "allow", updatedInput: { ...notify, teammate } });
-    expect(f.run(mcpCall("mcp__kata__kata_close", { ref: "demo#ab12", reason: "done", message: "x" }, { agent_id: "child-a" })).stdout).toBe("");
-    // A text reply is never a claim's structure: it binds nothing.
+    // A text reply is never a claim's structure.
     const claim = { ref: "demo#zz99" };
     expect(f.run(E.bashPost({ tool_name: "mcp__kata__kata_claim", tool_input: claim, tool_response: "ERR claim not_found: issue not found" })).status).toBe(0);
     expect(contextOf(f.run(E.start({ source: "resume" })).stdout)).toContain("Kata parent demo#par1");

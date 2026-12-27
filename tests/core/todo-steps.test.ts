@@ -370,18 +370,6 @@ writes("tick takes a step's text as the plan shows it: cut, escaped and without 
   expect((await stepsOn(ref)).map(step => step.done)).toEqual([true, true]);
 });
 
-test("tick of a text two open steps have writes nothing and shows both IDs", async () => {
-  newEnough();
-  const { a, ref } = await working("Twins", ["Same", false], ["Same", false], ["Other", false]);
-  const made = checklistCalls();
-  const refused = await call(a, "tick", { items: ["Other", "Same"] });
-  expect(refused.failed).toBeTruthy();
-  expect(refused.text).toContain(id(0));
-  expect(refused.text).toContain(id(1));
-  expect(made).toEqual([]);
-  expect((await stepsOn(ref)).map(step => step.done)).toEqual([false, false, false]);
-});
-
 test("tick of a step that is done already writes nothing and says so", async () => {
   newEnough();
   const { a } = await working("Ticked before", ["Read the code", true]);

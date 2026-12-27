@@ -160,16 +160,17 @@ const prEvidence = expect.arrayContaining([expect.objectContaining({ type: "pr",
 
 test("block with pr: writes the PR and a review wait on the task, a malformed pr: is refused whole, and a block without one is the stuck block it was", async () => {
   const a = lead();
-  const parent = await a.plan(["Park it", "Plain wait", "Refused"]);
+  const parent = await a.plan(["Park it", "Refused"]);
   const block = (task: string, params: Record<string, unknown>) => a.core.todo.apply(a.ctx, "block", { task, reason: "review", ...params });
   expect((await block("Park it", { evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
-  expect((await block("Plain wait", { reason: "waiting" })).failed).toBeFalsy();
-  for (const bad of [["pr:not-a-url"], [`pr:${PR(9)}`, "pr:x"]]) expect((await block("Refused", { evidence: bad })).failed).toBeTruthy();
+  expect((await block("Refused", { evidence: [`pr:${PR(9)}`, "pr:x"] })).failed).toBeTruthy();
   const meta = async (title: string) => (await show(await childRef(parent, title))).issue.metadata;
   expect(await meta("Park it")).toMatchObject({ "work.pr_url": PR(9), "work.attention": "needs-human", "work.attention_msg": `Waiting on review of ${PR(9)}: review`, "todo.status": "blocked" });
-  expect(await meta("Plain wait")).toMatchObject({ "work.attention": "stuck", "todo.status": "blocked" });
-  expect((await meta("Plain wait"))["work.pr_url"]).toBeUndefined();
   expect((await meta("Refused"))["todo.status"]).not.toBe("blocked");
+  expect((await block("Refused", { reason: "waiting" })).failed).toBeFalsy();
+  const plain = await meta("Refused");
+  expect(plain).toMatchObject({ "work.attention": "stuck", "todo.status": "blocked" });
+  expect(plain["work.pr_url"]).toBeUndefined();
 });
 
 test("a block with several pr: entries closes only once every one is merged, citing each, and a closed one is told once", async () => {
@@ -186,11 +187,11 @@ test("a block with several pr: entries closes only once every one is merged, cit
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("open");
-  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After one"] })).text as string;
+  const told = (await b.view()).text as string;
   expect(told).toContain(`PR ${PR(2)} was closed without merging`);
   const c = await resume(b);
   await c.core.tools.idle(IDLE_MS);
-  expect((await c.core.todo.apply(c.ctx, "append", { items: ["After two"] })).text as string).not.toContain("was closed without merging");
+  expect((await c.view()).text as string).not.toContain("was closed without merging");
   states[PR(2)] = states[PR(3)] = "MERGED";
   const d = await resume(c);
   await d.core.tools.idle(IDLE_MS);
@@ -199,19 +200,16 @@ test("a block with several pr: entries closes only once every one is merged, cit
   for (const url of urls) expect(JSON.stringify(close)).toContain(url);
 });
 
-test("a changed work.pr_url rewrites the plugin's wait, a removed one ends it, and a recorded pr_state is only told", async () => {
+test("a changed work.pr_url rewrites the plugin's wait, and a removed one ends it", async () => {
   const a = lead();
-  const parent = await a.plan(["Replaced review", "Dropped review", "Recorded"]);
-  for (const task of ["Replaced review", "Dropped review", "Recorded"]) await a.core.todo.apply(a.ctx, "block", { task, reason: "review", evidence: [`pr:${PR(9)}`] });
-  const replaced = await childRef(parent, "Replaced review"), dropped = await childRef(parent, "Dropped review"), recorded = await childRef(parent, "Recorded");
+  const parent = await a.plan(["Replaced review", "Dropped review"]);
+  for (const task of ["Replaced review", "Dropped review"]) await a.core.todo.apply(a.ctx, "block", { task, reason: "review", evidence: [`pr:${PR(9)}`] });
+  const replaced = await childRef(parent, "Replaced review"), dropped = await childRef(parent, "Dropped review");
   await run(["meta", "set", replaced, "work.pr_url", PR(10)], cwd);
   await run(["meta", "unset", dropped, "work.pr_url"], cwd);
-  await run(["meta", "set", recorded, "work.pr_state", "closed"], cwd);
-  const told = (await a.core.todo.apply(a.ctx, "append", { items: ["Read again"] })).text as string;
+  await a.view();
   expect((await show(replaced)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": `Waiting on review of ${PR(10)}: review` });
   expect((await show(dropped)).issue.metadata).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "review" });
-  expect(told).toContain(`work.pr_state records PR ${PR(9)} as closed`);
-  expect((await show(recorded)).issue.status).toBe("open");
 });
 
 test("replacing a closed PR tells nothing of the new one, and its own closing is told again each time it follows a reopening", async () => {
@@ -221,22 +219,24 @@ test("replacing a closed PR tells nothing of the new one, and its own closing is
   await block(PR(9));
   const ref = await childRef(parent, "Replaced after closing");
   await run(["meta", "set", ref, "work.pr_state", "closed"], cwd);
-  expect((await a.core.todo.apply(a.ctx, "append", { items: ["Seen closed"] })).text as string).toContain(`records PR ${PR(9)} as closed`);
+  expect((await a.view()).text as string).toContain(`records PR ${PR(9)} as closed`);
+  // A recorded pr_state is only told.
+  expect((await show(ref)).issue.status).toBe("open");
   const replaced = (await block(PR(10))).text as string;
   expect((await show(ref)).issue.metadata["work.pr_state"]).toBeUndefined();
   expect(replaced).not.toContain("as closed");
   const { states } = gh({ [PR(10)]: "CLOSED" });
   let session = a;
-  const sweep = async (title: string) => {
+  const sweep = async () => {
     session = await resume(session);
     await session.core.tools.idle(IDLE_MS);
-    return (await session.core.todo.apply(session.ctx, "append", { items: [title] })).text as string;
+    return (await session.view()).text as string;
   };
-  expect(await sweep("Closed once")).toContain(`PR ${PR(10)} was closed without merging`);
+  expect(await sweep()).toContain(`PR ${PR(10)} was closed without merging`);
   states[PR(10)] = "OPEN";
-  expect(await sweep("Reopened")).not.toContain("was closed without merging");
+  expect(await sweep()).not.toContain("was closed without merging");
   states[PR(10)] = "CLOSED";
-  expect(await sweep("Closed again")).toContain(`PR ${PR(10)} was closed without merging`);
+  expect(await sweep()).toContain(`PR ${PR(10)} was closed without merging`);
 });
 
 test("two tasks waiting on one closed PR are both named", async () => {
@@ -246,7 +246,7 @@ test("two tasks waiting on one closed PR are both named", async () => {
   gh({ [PR(9)]: "CLOSED" });
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
-  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After"] })).text as string;
+  const told = (await b.view()).text as string;
   for (const task of ["First on it", "Second on it"]) expect(told).toContain(`${await childRef(parent, task)} ("${task}")`);
 });
 
@@ -255,7 +255,7 @@ test("a recorded merge of one of several PRs says which and does not advise clos
   const parent = await a.plan(["Two reviews, one merged"]);
   await a.core.todo.apply(a.ctx, "block", { task: "Two reviews, one merged", reason: "review", evidence: [`pr:${PR(1)}`, `pr:${PR(2)}`] });
   await run(["meta", "set", await childRef(parent, "Two reviews, one merged"), "work.pr_state", "merged"], cwd);
-  const told = (await a.core.todo.apply(a.ctx, "append", { items: ["Read again"] })).text as string;
+  const told = (await a.view()).text as string;
   expect(told).toContain(`PR ${PR(1)}, one of the 2`);
   expect(told).not.toContain("close it with pr: evidence");
 });
@@ -263,36 +263,38 @@ test("a recorded merge of one of several PRs says which and does not advise clos
 test("a work.pr_url changed to no https URL keeps the old wait and tells the lead what it needs", async () => {
   const { a, ref } = await parked("Mistyped URL");
   await run(["meta", "set", ref, "work.pr_url", "github.com/o/r/pull/10"], cwd);
-  const told = (await a.core.todo.apply(a.ctx, "append", { items: ["Read again"] })).text as string;
+  const told = (await a.view()).text as string;
   expect((await show(ref)).issue.metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": `Waiting on review of ${PR(9)}: review` });
   expect(told).toContain("which is no https URL");
 });
 
-// A task marked done and waiting on PR 9, as a mirrored list leaves it.
-const mergeWait = async (title: string) => {
+// Tasks marked done and waiting on PR 9, as a mirrored list leaves them.
+const mergeWaits = async (titles: string[]) => {
   const a = lead();
-  const parent = await a.plan([title]);
-  const ref = await childRef(parent, title);
-  for (const [key, value] of [["work.pr_url", PR(9)], ["work.attention", "needs-human"], ["work.attention_msg", `Waiting on merge of ${PR(9)}`], ["todo.status", "completed"]]) await run(["meta", "set", ref, key, value], cwd);
-  return { a, ref };
+  const parent = await a.plan(titles);
+  const refs: string[] = [];
+  for (const title of titles) {
+    const ref = await childRef(parent, title);
+    for (const [key, value] of [["work.pr_url", PR(9)], ["work.attention", "needs-human"], ["work.attention_msg", `Waiting on merge of ${PR(9)}`], ["todo.status", "completed"]]) await run(["meta", "set", ref, key, value], cwd);
+    refs.push(ref);
+  }
+  return { a, refs };
 };
 
 test("a done-and-waiting task's merge wait follows a replaced work.pr_url and ends with a removed one", async () => {
-  const replaced = await mergeWait("Merge wait replaced");
-  await run(["meta", "set", replaced.ref, "work.pr_url", PR(10)], cwd);
-  await replaced.a.view();
-  expect((await show(replaced.ref)).issue.metadata["work.attention_msg"]).toBe(`Waiting on merge of ${PR(10)}`);
-  const removed = await mergeWait("Merge wait removed");
-  await run(["meta", "unset", removed.ref, "work.pr_url"], cwd);
-  await removed.a.view();
-  const issue = (await show(removed.ref)).issue;
+  const { a, refs: [replaced, removed] } = await mergeWaits(["Merge wait replaced", "Merge wait removed"]);
+  await run(["meta", "set", replaced, "work.pr_url", PR(10)], cwd);
+  await run(["meta", "unset", removed, "work.pr_url"], cwd);
+  await a.view();
+  expect((await show(replaced)).issue.metadata["work.attention_msg"]).toBe(`Waiting on merge of ${PR(10)}`);
+  const issue = (await show(removed)).issue;
   expect(issue.metadata).toMatchObject({ "work.attention": "ok" });
   expect(issue.metadata["work.attention_msg"]).toBeUndefined();
   expect(JSON.stringify(issue.labels)).toContain("needs-review");
 });
 
 test("a done-and-waiting task's list line says what work.pr_state records", async () => {
-  const { a, ref } = await mergeWait("Recorded on a merge wait");
+  const { a, refs: [ref] } = await mergeWaits(["Recorded on a merge wait"]);
   await run(["meta", "set", ref, "work.pr_state", "closed"], cwd);
   expect((await a.view()).text).toContain(`PR closed, not merged: ${PR(9)}`);
   await run(["meta", "set", ref, "work.pr_state", "merged"], cwd);
@@ -349,10 +351,14 @@ test("an unblocked PR task keeps its PR, and a later plain block is the stuck bl
   await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "review", evidence: [`pr:${PR(9)}`] });
   await a.core.todo.apply(a.ctx, "unblock", { task: "Park it" });
   expect(await meta()).toMatchObject({ "work.attention": "ok", "work.pr_url": PR(9) });
-  await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "waiting on a person" });
-  expect(await meta()).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "waiting on a person" });
   const { asked } = gh({ [PR(9)]: "MERGED" });
-  const b = await resume(a);
+  const unblocked = await resume(a);
+  await unblocked.core.tools.idle(IDLE_MS);
+  expect(asked).toEqual([]);
+  expect((await show(await childRef(parent, "Park it"))).issue.status).toBe("open");
+  await unblocked.core.todo.apply(unblocked.ctx, "block", { task: "Park it", reason: "waiting on a person" });
+  expect(await meta()).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "waiting on a person" });
+  const b = await resume(unblocked);
   await b.core.tools.idle(IDLE_MS);
   expect(asked).toEqual([]);
   expect((await show(await childRef(parent, "Park it"))).issue.status).toBe("open");
@@ -380,7 +386,7 @@ test("the sweep closes a ticket item's ticket without labelling the lead with it
   await b.core.tools.idle(IDLE_MS);
   expect((await show(whole)).issue.status).toBe("closed");
   expect((await show(shared)).issue.status).toBe("open");
-  const lines = ((await b.core.todo.apply(b.ctx, "append", { items: ["Something after"] })).text as string).split("\n").filter(l => l.startsWith("Kata: PR "));
+  const lines = ((await b.view()).text as string).split("\n").filter(l => l.startsWith("Kata: PR "));
   expect(lines.some(l => l.includes(`${whole} ("ship the whole")`) && l.includes("closed"))).toBe(true);
   expect(lines.some(l => l.includes(`${shared} ("ship part one")`) && l.includes("still open"))).toBe(true);
   await b.core.tools.idle(IDLE_MS);
@@ -388,7 +394,7 @@ test("the sweep closes a ticket item's ticket without labelling the lead with it
 });
 
 test("a resumed session closes the parked task once gh says the PR merged, citing it, and tells the lead; /tree asks gh nothing", async () => {
-  const { a, ref } = await parked();
+  const { a, parent, ref } = await parked();
   const { asked, states } = gh();
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
@@ -405,16 +411,10 @@ test("a resumed session closes the parked task once gh says the PR merged, citin
   expect(close.payload.evidence).toEqual(prEvidence);
   expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("completed");
-  expect((await again.core.todo.apply(again.ctx, "append", { items: ["Next"] })).text).toContain(`PR ${PR(9)} is merged`);
-});
-
-test("the sweep that closes the automatic parent's last parked task lets the audit close the parent with the PR as evidence", async () => {
-  const { a, parent } = await parked("Only task");
-  gh({ [PR(9)]: "MERGED" });
-  const b = await resume(a);
-  await b.core.tools.idle(IDLE_MS);
+  // It was the automatic parent's only task, so the audit closes the parent on the same evidence.
   expect((await show(parent)).issue.status).toBe("closed");
   expect((await closesOf(parent.split("#")[1]))[0].payload.evidence).toEqual(prEvidence);
+  expect((await again.view()).text).toContain(`PR ${PR(9)} is merged`);
 });
 
 test("a task another session holds is not asked about; once released, a fork of the session closes it; a plan Kata cannot serve asks no one", async () => {
@@ -448,25 +448,6 @@ test("a parked task a delegate holds is not asked about; once the delegate lets 
   await freed.core.tools.idle(IDLE_MS);
   expect(asked).toEqual([PR(9)]);
   expect((await show(ref)).issue.status).toBe("closed");
-});
-
-test("a close the sweep makes that hits Kata's close limit is deferred like a done, and the lead is told it is delayed", async () => {
-  const { a, ref } = await parked("Throttled close");
-  fault.throttled = args => args[0] === "close";
-  gh({ [PR(9)]: "MERGED" });
-  const b = await resume(a);
-  await b.core.tools.idle(5000);
-  expect((await show(ref)).issue.status).toBe("open");
-  const told = (await b.view()).text as string;
-  expect(told).toContain(`PR ${PR(9)} is merged`);
-  expect(told).toContain("delayed by Kata's close limit");
-  // The deferred close lands once the limit lifts: the refused attempt did not move the revision it waits on.
-  fault.throttled = undefined;
-  fault.skew = 10 * 60_000;
-  await b.core.todo.apply(b.ctx, "view", {});
-  await b.core.tools.idle(IDLE_MS);
-  expect((await show(ref)).issue.status).toBe("closed");
-  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
 });
 
 test("the sweep's gh call runs outside the job queue: a view is answered while gh is still thinking", async () => {
@@ -510,14 +491,20 @@ test("a sweep close Kata refuses for lack of confirmation tells the lead once, h
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("open");
   expect(await attentionOf(ref)).toEqual(parkedAttention);
-  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  // A line queued but not yet shown keeps the next start from retrying.
+  const queued = await resume(b);
+  await queued.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  const told = (await queued.view()).text as string;
   expect(told).toContain(`PR ${PR(9)} is merged. Kata will not close ${ref} without confirmation`);
   expect(told).toContain(`keeping pr:${PR(9)} and adding confirmed:c:<claim>`);
-  expect(calls).toMatchObject({ gh: 1, close: 1 });
-  const c = await resume(b);
+  expect(told.split("Kata will not close").length).toBe(2);
+  // A fork keeps the told keys it restores.
+  const c = await resume(queued, { fork: true });
   await c.core.tools.idle(IDLE_MS);
   expect(calls).toMatchObject({ gh: 1, close: 1 });
-  expect((await c.core.todo.apply(c.ctx, "append", { items: ["After the second sweep"] })).text as string).not.toContain("is merged. Kata will not close");
+  expect((await c.view()).text as string).not.toContain("is merged. Kata will not close");
   // The plugin's own writes (the session mark a graceful end moves) do not re-arm it.
   await run(["meta", "set", ref, "todo.session", JSON.stringify("another"), "--json-value"], cwd);
   await run(["meta", "unset", ref, "todo.session"], cwd);
@@ -533,22 +520,6 @@ test("a sweep close Kata refuses for lack of confirmation tells the lead once, h
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("a line queued but not yet shown keeps the next start from retrying; a fork keeps the told keys it restores", async () => {
-  const { a, ref } = await parked("Queued then restarted");
-  const calls = mergedButUnconfirmed();
-  const b = await resume(a);
-  await b.core.tools.idle(IDLE_MS);
-  expect(calls).toMatchObject({ gh: 1, close: 1 });
-  const c = await resume(b);
-  await c.core.tools.idle(IDLE_MS);
-  expect(calls).toMatchObject({ gh: 1, close: 1 });
-  expect(((await c.core.todo.apply(c.ctx, "append", { items: ["Shown once"] })).text as string).split("Kata will not close").length).toBe(2);
-  const fork = await resume(c, { fork: true });
-  await fork.core.tools.idle(IDLE_MS);
-  expect(calls).toMatchObject({ gh: 1, close: 1 });
-  expect((await show(ref)).issue.status).toBe("open");
-});
-
 test("a ticket item whose last-item close is refused for lack of confirmation is told once, is not asked about again, and keeps its attention", async () => {
   const a = lead();
   const ticket = await ticketRef("Unconfirmed ticket");
@@ -561,7 +532,7 @@ test("a ticket item whose last-item close is refused for lack of confirmation is
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ticket)).issue.status).toBe("open");
   expect(await attentionOf(ticket)).toEqual(parkedAttention);
-  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  const told = (await b.view()).text as string;
   expect(told).toContain(`PR ${PR(9)} is merged. Kata will not close ${ticket} without confirmation`);
   // A ticket item is named by its content (`<ticket>: <text>`): its bare ref is not a name `todo` resolves.
   expect(told).toContain(`done on "${ticket}: ship it"`);
@@ -591,18 +562,15 @@ test("turning verify.required off brings the sweep back to a task it was refused
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
   expect(calls).toMatchObject({ gh: 1, close: 1 });
-  const c = await resume(b);
-  await c.core.tools.idle(IDLE_MS);
-  expect(calls).toMatchObject({ gh: 1, close: 1 });
   calls.refusing = false;
   await run(["meta", "set", ref, "verify.required", "false"], cwd);
-  const d = await resume(c);
+  const d = await resume(b);
   await d.core.tools.idle(IDLE_MS);
   expect(calls.gh).toBe(2);
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("a deferred close keeps the park visible while it waits, and lands with attention ok once the limit lifts", async () => {
+test("a close the sweep makes that hits Kata's close limit is deferred: the lead is told, the park stays visible, and the close lands with attention ok once the limit lifts", async () => {
   const { a, ref } = await parked("Throttled park");
   const parkedAttention = await attentionOf(ref);
   gh({ [PR(9)]: "MERGED" });
@@ -611,6 +579,10 @@ test("a deferred close keeps the park visible while it waits, and lands with att
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("open");
   expect(await attentionOf(ref)).toEqual(parkedAttention);
+  const told = (await b.view()).text as string;
+  expect(told).toContain(`PR ${PR(9)} is merged`);
+  expect(told).toContain("delayed by Kata's close limit");
+  // The deferred close lands once the limit lifts: the refused attempt did not move the revision it waits on.
   fault.throttled = undefined;
   fault.skew = 10 * 60_000;
   await b.core.todo.apply(b.ctx, "view", {});
@@ -676,23 +648,10 @@ test("a throttled ticket close is not attempted again inside its backoff: the pa
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ticket)).issue.status).toBe("open");
   const revision = (await show(ticket)).issue.revision;
-  for (let i = 0; i < 3; i++) await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.todo.apply(b.ctx, "view", {});
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ticket)).issue.revision).toBe(revision);
   expect(await attentionOf(ticket)).toEqual(parkedAttention);
-});
-
-test("a ticket's later close clears only the park: another writer's stuck stays and the close still lands", async () => {
-  const { b, ticket } = await pendedTicket();
-  await run(["meta", "set", ticket, "work.attention", "stuck"], cwd);
-  await run(["meta", "set", ticket, "work.attention_msg", "someone else"], cwd);
-  // The close's tidy resets a closed ticket's attention, so what matters is what the issue held when the close was sent.
-  let atClose: unknown;
-  fault.refuse = async args => { if (args[0] === "close" && atClose === undefined) atClose = await attentionOf(ticket); return undefined; };
-  await b.core.todo.apply(b.ctx, "view", {});
-  await b.core.tools.idle(IDLE_MS);
-  expect((await show(ticket)).issue.status).toBe("closed");
-  expect(atClose).toEqual({ attention: "stuck", message: "someone else" });
 });
 
 test("a clear that fails after writing the attention puts the park back and makes no close attempt", async () => {
@@ -741,8 +700,7 @@ test("a pended ticket close clears the plugin's own stuck block just before the 
 });
 
 test("a retry clears a park whose clear was half done (ok, the waiting message still set) and leaves another writer's attention alone", async () => {
-  const { b, ticket } = await pendedTicket();
-  const parkedAttention = await attentionOf(ticket);
+  const { b, ticket, parkedAttention } = await pendedTicket();
   await run(["meta", "set", ticket, "work.attention", "ok"], cwd);
   const atClose = watchCloses(ticket);
   await b.core.todo.apply(b.ctx, "view", {});
@@ -779,22 +737,20 @@ const mergedResume = async (a: ReturnType<typeof lead>) => {
   gh({ [PR(9)]: "MERGED" });
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
-  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  const told = (await b.view()).text as string;
   return { b, lines: told.split("\n").filter(line => line.startsWith(`Kata: PR ${PR(9)}`)) };
 };
 const heldOnce = async (a: ReturnType<typeof lead>, ref: string) => {
   const before = (await show(ref)).issue.metadata;
   const first = await mergedResume(a);
   expect(first.lines).toHaveLength(1);
-  const again = await resume(first.b);
-  await again.core.tools.idle(IDLE_MS);
-  expect((await again.core.todo.apply(again.ctx, "append", { items: ["After another"] })).text as string).not.toContain(`Kata: PR ${PR(9)}`);
-  expect((await show(ref)).issue.status).toBe("open");
+  const issue = (await show(ref)).issue;
+  expect(issue.status).toBe("open");
   // A question over a shown wait marks its record, so the wait comes back after the answer; nothing else is written.
-  const { "todo.wait": record, ...after } = (await show(ref)).issue.metadata, { "todo.wait": shownRecord, ...shown } = before;
+  const { "todo.wait": record, ...after } = issue.metadata, { "todo.wait": shownRecord, ...shown } = before;
   expect(after).toEqual(shown);
   expect(JSON.parse(record)).toMatchObject(JSON.parse(shownRecord));
-  return first.lines[0]!;
+  return { b: first.b, line: first.lines[0]! };
 };
 
 test("a merged PR does not close a task with an open blocker or an open child: the lead is told which, once, and it closes after they do", async () => {
@@ -802,10 +758,13 @@ test("a merged PR does not close a task with an open blocker or an open child: t
   const blocker = await ticketRef("Approval still open");
   const child = await ticketRef("Follow-up still open", { parent: ref });
   await run(["edit", ref, "--blocked-by", blocker], cwd);
-  const line = await heldOnce(a, ref);
+  const { b: told, line } = await heldOnce(a, ref);
   expect(line).toContain(blocker.split("#")[1]!);
   expect(line).toContain(child.split("#")[1]!);
   expect(line).toContain("checks it again");
+  const again = await resume(told);
+  await again.core.tools.idle(IDLE_MS);
+  expect((await again.view()).text as string).not.toContain(`Kata: PR ${PR(9)}`);
   for (const done of [blocker, child]) await run(["close", done, "--done", "--message", "Finished this one and checked it end to end.", "--evidence", "test:bun test"], cwd);
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
@@ -815,8 +774,11 @@ test("a merged PR does not close a task with an open blocker or an open child: t
 test("a person's note written over the review wait keeps the task open and the note as written", async () => {
   const { a, ref } = await parked("Another condition");
   await run(["meta", "set", ref, "work.attention_msg", "Ship only after the security sign-off."], cwd);
-  const line = await heldOnce(a, ref);
+  const { b: told, line } = await heldOnce(a, ref);
   expect(line).toContain("security sign-off");
+  const again = await resume(told);
+  await again.core.tools.idle(IDLE_MS);
+  expect((await again.view()).text as string).not.toContain(`Kata: PR ${PR(9)}`);
   // A note over the wait is a question: the wait returns once it is answered, and the next start asks again.
   expect(line).toContain("the next session start checks it again");
 });
@@ -829,7 +791,7 @@ test("a ticket item does not close on a PR that Kata no longer names for its tic
   expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
   await run(["meta", "set", ticket, "work.pr_url", PR(10)], cwd);
   await run(["meta", "set", ticket, "work.attention_msg", `Waiting on review of ${PR(10)}`], cwd);
-  expect(await heldOnce(a, ticket)).toContain(PR(10));
+  expect((await heldOnce(a, ticket)).line).toContain(PR(10));
 });
 
 test("a block without a pr: ends the earlier PR wait, so that PR's merge closes nothing even once attention asks for a person again", async () => {
@@ -877,7 +839,7 @@ test("a deferred close of a merged PR checks again: a blocker reopened meanwhile
   const viewed = (await b.core.todo.apply(b.ctx, "view", {})).text as string;
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("open");
-  const later = (await b.core.todo.apply(b.ctx, "append", { items: ["Told by now"] })).text as string;
+  const later = (await b.view()).text as string;
   expect([viewed, later].join("\n").split("\n").filter(line => line.startsWith(`Kata: PR ${PR(9)}`) && line.includes(blocker.split("#")[1]!))).toHaveLength(1);
 });
 
@@ -966,7 +928,7 @@ test("two items of a ticket waiting on different PRs are each done on their own 
 test("words added to the plugin's own review wait are a person's condition: the task stays open", async () => {
   const { a, ref } = await parked("Condition appended");
   await run(["meta", "set", ref, "work.attention_msg", `Waiting on review of ${PR(9)}: review, and only after the security sign-off`], cwd);
-  expect(await heldOnce(a, ref)).toContain("security sign-off");
+  expect((await heldOnce(a, ref)).line).toContain("security sign-off");
 });
 
 test("a task a person reopened and flagged with their own words is open work, not waiting on a merge", async () => {

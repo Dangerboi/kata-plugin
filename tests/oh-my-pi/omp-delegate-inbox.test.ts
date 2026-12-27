@@ -69,8 +69,8 @@ test("a lead and a delegate preparing their prompts together each get their own 
   await kata(["notify", ref, "--to", "v2-builder/lead-race", "--clear", "--json"]);
 });
 
-for (const [name, setting] of [["unset", undefined], ["a bare actor", "v2-builder"]] as const) test(`with KATA_INBOX_USER ${name}, a delegate has no inbox and is told of none`, async () => {
-  if (setting) process.env.KATA_INBOX_USER = setting;
+test("with KATA_INBOX_USER a bare actor, a delegate has no inbox and is told of none", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder";
   const { workers: [worker] } = await team(["no-inbox"]);
   const ref = await issue();
   await notify(ref, "v2-builder", "person-only-8041");

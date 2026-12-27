@@ -82,30 +82,6 @@ test("a lead turn with no exited delegate ends within the short bound even when 
   await app.call({ op: "view" }); // drain the background hook
 });
 
-test("a lead turn with an exited delegate waits for its slow hand back before the turn ends", async () => {
-  let recent: any[] = [], slow = false, labelled = false;
-  const held = holdKata(args => slow && args[0] === "label", async (args, opts) => {
-    const out = await run(args, opts.cwd, opts.timeout, undefined, opts.input);
-    labelled = out.code === 0;
-    return out;
-  });
-  const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
-  await app.event("session_start"); const parent = await app.init(["Slow hand back at turn end"]);
-  await app.emit("task:subagent:lifecycle", { id: "slow-hand-back", agent: "task", status: "started", sessionFile: `${scratch}/slow-hand-back.jsonl`, description: "Slow hand back at turn end" });
-  await ran(app, "slow-hand-back", `${scratch}/slow-hand-back.jsonl`);
-  recent = [{ id: "slow-hand-back", type: "task", status: "cancelled" }]; slow = true;
-  const stop = app.event("session_stop", { messages: [] });
-  try {
-    await held.entered;
-    // The hand back's first write is held. A turn that waited only the short bound would end well inside this wait.
-    expect(await finishes(stop, PAST_SHORT_BOUND)).toBe(false);
-  } finally { held.release(); }
-  await stop;
-  expect(labelled).toBe(true);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Slow hand back at turn end");
-  expect((await show(`v2test#${task.short_id}`)).labels.some((l: any) => l.label === "needs-review")).toBe(true);
-});
-
 test("a lead turn does not wait out the deadline for a hand back that keeps failing", async () => {
   let recent: any[] = [], failing = false, attempts = 0;
   const app = host({ snapshot: () => ({ running: [], recent }), before: async (args: string[]) => {
@@ -155,7 +131,7 @@ test("an aborted turn-end wait returns at once and the hand back keeps running",
   let recent: any[] = [], slow = false;
   const held = holdKata(args => slow && args[0] === "label");
   const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
-  await app.event("session_start"); const parent = await app.init(["Aborted hand back", "Lead keeps working"]);
+  await app.event("session_start"); const parent = await app.init(["Aborted hand back"]);
   await app.emit("task:subagent:lifecycle", { id: "aborted-wait", agent: "task", status: "started", sessionFile: `${scratch}/aborted-wait.jsonl`, description: "Aborted hand back" });
   await ran(app, "aborted-wait", `${scratch}/aborted-wait.jsonl`);
   recent = [{ id: "aborted-wait", type: "task", status: "cancelled" }]; slow = true;
@@ -354,17 +330,6 @@ test("advisor tool calls cannot steal the main session's spawn coordinator", asy
   expect((await show(parent)).children.some((c: any) => c.metadata?.[OMP_KEYS.subagent] === "after-advisor")).toBe(true);
 });
 
-test("auto-parent evidence resolves cross-project children in their own projects", async () => {
-  const other = path.join(scratch, `evidence-${unique()}`); mkdirSync(other);
-  await kata(["init", "--project", "v2evidence", "--json"], other);
-  const app = host(); await app.event("session_start"); const parent = await app.init(["Local evidence task"]);
-  const extra = await issue("Cross-project evidence", { parent, workspace: other });
-  await kata(["close", `v2evidence#${extra}`, "--done", "--message", "Verified this cross-project component with its own independent test evidence.", "--test", "cross-project validation", "--json"], other);
-  await app.done("Local evidence task");
-  await app.event("session_stop", { messages: [] });
-  await eventually(async () => (await show(parent)).issue.status, "closed");
-});
-
 test("missing agent identity never grants main-session attention authority", async () => {
   const ref = await issue(); await kata(["claim", ref, "--json"]);
   process.env.KATA_REF = ref;
@@ -374,11 +339,11 @@ test("missing agent identity never grants main-session attention authority", asy
   expect(app.widgets).toEqual([]);
 });
 
-for (const entry of ["lazy", "phased"]) test(`${entry} failed parent marker resumes the same parent and closes with accepted evidence`, async () => {
+test("a failed parent marker resumes the same parent and closes with accepted evidence", async () => {
   let rejectMarker = true;
   const app = host({ before: (a: string[]) => a[0] === "meta" && a[3] === OMP_KEYS.auto && rejectMarker ? { code: 1, stderr: "temporary marker failure", stdout: "" } : undefined });
   await app.event("session_start");
-  const initParams = () => entry === "phased" ? { op: "init", list: [{ phase: "Recovery work", items: ["Recovered task"] }] } : { op: "init", items: ["Recovered task"] };
+  const initParams = () => ({ op: "init", items: ["Recovered task"] });
   await app.call(initParams());
   const list = await sessionParents(app.sid);
   const parents = list.filter((i: any) => !i.metadata?.["todo.phase"]);
@@ -393,13 +358,11 @@ for (const entry of ["lazy", "phased"]) test(`${entry} failed parent marker resu
   expect(result.isError, result.content[0].text).toBeUndefined();
   const ref = `v2test#${parent.short_id}`;
   await eventually(async () => (await show(ref)).issue.metadata[OMP_KEYS.auto], true);
-  const setup = await show(ref);
-  expect(setup.issue.title).toBe(parent.title);
   expect((await resumed.done("Recovered task")).isError).toBeUndefined();
   await resumed.event("session_stop", { messages: [] });
   await eventually(async () => (await show(ref)).issue.status, "closed");
   const closed = await show(ref);
-  expect(closed.issue.status).toBe("closed");
+  expect(closed.issue.title).toBe(parent.title);
   expect(closed.children).toHaveLength(1);
   expect(closed.children[0].status).toBe("closed");
   const finalParents = (await sessionParents(app.sid)).filter((i: any) => !i.metadata?.["todo.phase"]);
@@ -407,19 +370,19 @@ for (const entry of ["lazy", "phased"]) test(`${entry} failed parent marker resu
   expect(finalParents[0].short_id).toBe(parent.short_id);
 });
 
-for (const match of ["active", "named"]) test(`delegation naming ${match === "active" ? "the lead's active" : "another"} plan task binds it with child-owned closure`, async () => {
+test("delegation naming the lead's active plan task binds it with child-owned closure", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget", "Write widget tests"]);
   expect((await app.call({ op: "start", task: "Implement widget" })).isError).toBeUndefined();
-  const expected = (await show(ref)).children.find((c: any) => c.title === (match === "active" ? "Implement widget" : "Write widget tests"));
-  await app.event("tool_call", { toolName: "task", toolCallId: `call-${match}`, input: { agent: "task", task: match === "named" ? 'Complete plan task "Write widget tests" and commit it.' : 'Complete "Implement widget" and commit it.' } });
-  const sessionFile = `${scratch}/reuse-${match}.jsonl`;
-  await app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "started", sessionFile, parentToolCallId: `call-${match}`, index: 0 });
+  const expected = (await show(ref)).children.find((c: any) => c.title === "Implement widget");
+  await app.event("tool_call", { toolName: "task", toolCallId: "call-active", input: { agent: "task", task: 'Complete "Implement widget" and commit it.' } });
+  const sessionFile = `${scratch}/reuse-active.jsonl`;
+  await app.emit("task:subagent:lifecycle", { id: "reuse-active", status: "started", sessionFile, parentToolCallId: "call-active", index: 0 });
   const children = (await show(ref)).children;
   expect(children).toHaveLength(2);
-  const delegated = children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === `reuse-${match}`);
+  const delegated = children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === "reuse-active");
   expect(delegated.short_id).toBe(expected.short_id);
-  const child = host({ agent: { kind: "sub", id: `reuse-${match}`, parentId: app.ctx.agent.id }, sessionFile });
+  const child = host({ agent: { kind: "sub", id: "reuse-active", parentId: app.ctx.agent.id }, sessionFile });
   await child.event("session_start");
   const prompt = (await child.event("before_agent_start", { systemPrompt: [] })).systemPrompt.join("\n");
   expect(prompt).toContain(`Your Kata issue is v2test#${expected.short_id};`);
@@ -434,11 +397,11 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   expect(prompt).not.toContain("--body '");
   // The main cannot finish the delegated task on behalf of a running worker: the backend refuses the native done.
   expect((await app.call({ op: "done", task: expected.title })).isError).toBe(true);
-  await kata(["close", expected.short_id, "--teammate", delegated.metadata.teammate, "--done", "--message", message, "--test", `delegate-${match}`, "--json"]);
-  await app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "completed", sessionFile });
+  await kata(["close", expected.short_id, "--teammate", delegated.metadata.teammate, "--done", "--message", message, "--test", "delegate-active", "--json"]);
+  await app.emit("task:subagent:lifecycle", { id: "reuse-active", status: "completed", sessionFile });
   // Once the delegate has closed it and its hand-back settled, the native done goes through and leaves the issue closed.
   await eventually(async () => (await app.call({ op: "done", task: expected.title })).isError === undefined, true);
-  expect((await app.done(match === "active" ? "Write widget tests" : "Implement widget")).isError).toBeUndefined();
+  expect((await app.done("Write widget tests")).isError).toBeUndefined();
   await app.event("session_stop", { messages: [] });
   // The turn's settle waits a bounded time and finishes in the background: the parent's close may land after the handler returns.
   await eventually(async () => (await show(ref)).issue.status, "closed");

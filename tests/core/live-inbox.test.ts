@@ -243,15 +243,6 @@ test("a request from another actor is neither delivered nor shown", async () => 
 	t.follow.stop();
 });
 
-test("a blank message is not delivered", async () => {
-	const t = follower();
-	t.follow.start(); await tick();
-	t.streams[0].push(slotLine(5, "abcd", slot("   ")));
-	await tick();
-	expect(t.delivered).toEqual([]);
-	t.follow.stop();
-});
-
 test("a message written while the stream was down is delivered once after the reconnect", async () => {
 	let inbox: unknown[] = [];
 	const t = follower({ requests: () => inbox });

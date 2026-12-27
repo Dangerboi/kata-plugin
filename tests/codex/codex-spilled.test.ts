@@ -66,7 +66,7 @@ test.concurrent("a stop with an empty report that cannot get the lock still land
     f.run(E.prompt({ prompt: "Continue" }));
     expect(readdirSync(spillDir(f, "missed-empty-lead"))).toHaveLength(0);
     // Nothing was done and nothing said: the item goes back, and the record is finished.
-    expect(record(f, "child-a")?.exited ?? "settled").not.toBeUndefined();
+    expect(record(f, "child-a")).toMatchObject({ exited: "ended" });
     expect(f.state().turns["child-a"].stops).toEqual(["turn-1"]);
   } finally { kata.releaseCalls(); f.close(); }
 });

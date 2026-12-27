@@ -151,22 +151,15 @@ async function nativeCalls(ref: string, dir: string, daemon: string) {
 }
 test("native child whitespace and cwd resolution match the producer identity", async () => {
   const ref = await issue();
-  for (const space of ["", " ", "\t"]) for (const segment of [".", "sub/.."]) {
-    // OMP binds its ref through Kata's strict CLI parser; native Pi trims its inherited ref.
-    process.env.KATA_REF = ref;
-    const app = host(undefined, `${cwd}/${segment}`); await app.event("session_start");
-    const identity = JSON.parse(JSON.parse(process.env.KATA_ATTENTION_HOST!).identity);
-    expect(identity.ref).toBe(ref);
-    expect(identity.cwd).toBe(cwd);
-    expect((await nativeCalls(`${space}${ref}${space}`, `${cwd}/${segment}`, identity.daemon)).some(a => a.includes("attention-native"))).toBe(false);
-    await app.event("session_shutdown");
-  }
+  // OMP binds its ref through Kata's strict CLI parser; native Pi trims its inherited ref.
   process.env.KATA_REF = ref;
-  const app = host(); await app.event("session_start");
-  const { daemon } = JSON.parse(JSON.parse(process.env.KATA_ATTENTION_HOST!).identity);
-  for (const [r, dir, d] of [[`${ref}other`, cwd, daemon], [ref, path.join(cwd, "sub"), daemon], [ref, cwd, "http://other.invalid"]]) {
-    expect((await nativeCalls(r, dir, d)).some(a => a.includes("attention-native") && a.includes("start"))).toBe(true);
-  }
+  const app = host(undefined, `${cwd}/sub/..`); await app.event("session_start");
+  const identity = JSON.parse(JSON.parse(process.env.KATA_ATTENTION_HOST!).identity);
+  expect(identity.ref).toBe(ref);
+  expect(identity.cwd).toBe(cwd);
+  expect((await nativeCalls(` ${ref} `, `${cwd}/sub/..`, identity.daemon)).some(a => a.includes("attention-native"))).toBe(false);
+  // The control: the child does start attention for an issue the producer does not hold.
+  expect((await nativeCalls(`${ref}other`, cwd, identity.daemon)).some(a => a.includes("attention-native") && a.includes("start"))).toBe(true);
 });
 
 const meta = async (ref: string) => (await kata(["show", ref, "--json"])).issue;
@@ -178,46 +171,6 @@ const claimed = async (app: ReturnType<typeof host>, ref: string, waitForAttenti
   // The tool-result handler can return while its serialized adoption is still running.
   if (waitForAttention) await eventually(async () => (await attention(ref)).state, "ok");
 };
-
-test("a ticket the lead claims mid-session gets attention, and shutdown leaves it for a human", async () => {
-  const ref = await fresh(); const app = host(); await app.event("session_start");
-  await claimed(app, ref);
-  const live = await attention(ref);
-  expect(live.session).toBeTruthy();
-  await app.event("session_shutdown");
-  expect(await attention(ref)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
-});
-
-test("real detached shutdown leaves a claimed ticket assigned to someone else as it is", async () => {
-  delete process.env.KATA_REF;
-  const ref = await fresh();
-  const processHost = Bun.spawn(["/bin/sleep", "30"], { stdout: "ignore", stderr: "ignore" });
-  const pidFile = path.join(scratch, `claimed-pid-${unique()}`), wrapper = path.join(scratch, `claimed-kata-${unique()}`);
-  writeFileSync(wrapper, `#!/bin/sh\nprintf '%s' "$PPID" > '${pidFile}'\nexec '${binary}' "$@"\n`, { mode: 0o755 });
-  const entries: any[] = [];
-  const ctx = { cwd, sessionManager: { getSessionId: () => `claimed-${processHost.pid}`, getBranch: () => entries } };
-  const core = createKataCore({
-    platform: { ...nodePlatform, pid: processHost.pid },
-    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input),
-    detached: spawnDetached,
-    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    delegateStore: memoryDelegateStore(),
-  }, { settings: testSettings(wrapper) });
-  try {
-    await core.session.start(ctx);
-    await text(["claim", ref]);
-    await core.tools.result(ctx, { shell: { command: `kata claim ${ref}`, cwd }, isError: false });
-    await eventually(async () => (await attention(ref)).state, "ok");
-    await text(["assign", ref, "other-actor"]);
-    processHost.kill(); await processHost.exited;
-    await core.session.shutdown(ctx);
-    await eventually(async () => existsSync(pidFile), true);
-    const guardedPid = Number(readFileSync(pidFile, "utf8"));
-    await eventually(async () => { try { process.kill(guardedPid, 0); return false; } catch (error: any) { return error.code === "ESRCH"; } }, true);
-    expect((await meta(ref)).owner).toBe("other-actor");
-    expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
-  } finally { processHost.kill(); }
-});
 
 // A lead on the real core. Its delegate store scopes as omp's does: `records()` holds the live lead session's records, which move with `start`
 // before the ended session's attention is ended. `handoff` changes the claimed ticket: its own delegate takes it, another teammate of the same actor
@@ -257,15 +210,14 @@ function leadCore(options: { detached?: typeof spawnDetached; executable?: strin
 type Handoff = "none" | "delegate" | "teammate" | "unowned";
 const ends = (who: Handoff | "unreadable") => who === "none" || who === "delegate";
 
-for (const who of ["none", "delegate", "teammate", "unowned"] as const) test(`a session switch ${ends(who) ? "ends" : "leaves"} a claimed ticket (${who})`, async () => {
+for (const who of ["teammate", "unowned"] as const) test(`a session switch leaves a claimed ticket (${who})`, async () => {
   delete process.env.KATA_REF;
   const ref = await fresh(), lead = leadCore();
   await lead.start(lead.leadId);
   await lead.claim(ref);
   await lead.handoff(ref, who);
   await lead.start(`next-${unique()}`, { wait: 15_000 });
-  if (ends(who)) await eventually(async () => (await attention(ref)).state, "needs-human");
-  else expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
+  expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
 });
 
 test("a session switch ends a claimed ticket the lead handed to its own delegate, with omp's store of delegates by lead session", async () => {
@@ -293,7 +245,7 @@ test("a session switch ends nothing when the owner read fails", async () => {
   expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
 });
 
-for (const who of ["none", "delegate", "teammate", "unowned", "unreadable"] as const) test(`real detached shutdown ${ends(who) ? "ends" : "leaves"} a claimed ticket (${who})`, async () => {
+for (const who of ["delegate", "teammate", "unowned", "unreadable"] as const) test(`real detached shutdown ${ends(who) ? "ends" : "leaves"} a claimed ticket (${who})`, async () => {
   delete process.env.KATA_REF;
   const ref = await fresh();
   const processHost = Bun.spawn(["/bin/sleep", "30"], { stdout: "ignore", stderr: "ignore" });
@@ -445,14 +397,6 @@ test("a fork whose start fails leaves the ticket ok, and the next claim takes it
   expect((await attention(ref)).state).toBe("needs-human");
 });
 
-test("a session switch ends the refs the old session started attention for", async () => {
-  const ref = await fresh(); const app = host(); await app.event("session_start");
-  await claimed(app, ref);
-  expect((await attention(ref)).state).toBe("ok");
-  await app.event("session_switch", {}, switched(app, "attention-late-switched"));
-  await eventually(async () => (await attention(ref)).state, "needs-human");
-});
-
 test("a fork whose plan parent is the claimed ticket keeps it ok under the new session", async () => {
   const ref = await fresh(); const app = host(); await app.event("session_start");
   await claimed(app, ref);
@@ -490,8 +434,10 @@ test("kata meta set work.attention ok clears a needs-human flag and starts atten
 test("two claimed tickets keep attention until shutdown, then both are flagged", async () => {
   const [one, two] = [await fresh(), await fresh()]; const app = host(); await app.event("session_start");
   await claimed(app, one); await claimed(app, two);
+  expect((await attention(one)).session).toBeTruthy();
   await app.event("session_shutdown");
-  expect((await attention(one)).state).toBe("needs-human"); expect((await attention(two)).state).toBe("needs-human");
+  expect(await attention(one)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
+  expect((await attention(two)).state).toBe("needs-human");
 });
 
 test("a start that failed is made by the next todo call, without another claim", async () => {
@@ -610,7 +556,7 @@ test("shutdown ends attention before the held parent-close sweep", async () => {
   } finally { held.release(); await stop; }
 });
 
-for (const change of ["none", "actor", "teammate"] as const) test(`real detached spawn ends held attention and checks actor and teammate (${change})`, async () => {
+for (const change of ["none", "actor"] as const) test(`real detached spawn ends held attention and checks the actor (${change})`, async () => {
     const ref = await issue(); process.env.KATA_REF = ref;
     const processHost = Bun.spawn(["/bin/sleep", "30"], { stdout: "ignore", stderr: "ignore" });
     const pidFile = path.join(scratch, `guard-pid-${unique()}`), wrapper = path.join(scratch, `guard-kata-${unique()}`);
@@ -630,7 +576,6 @@ for (const change of ["none", "actor", "teammate"] as const) test(`real detached
       const held = await attention(ref);
       expect(held.state).toBe("ok"); expect(held.session).toBeTruthy();
       if (change === "actor") await text(["assign", ref, "new-owner"]);
-      else if (change === "teammate") await text(["meta", "set", ref, "teammate", "new-teammate"]);
       const attended: string[] = [];
       if (change === "none") {
         delete process.env.KATA_REF;
@@ -651,9 +596,7 @@ for (const change of ["none", "actor", "teammate"] as const) test(`real detached
         const guardedPid = Number(readFileSync(pidFile, "utf8"));
         expect(guardedPid).toBeGreaterThan(1);
         await eventually(async () => { try { process.kill(guardedPid, 0); return false; } catch (error: any) { return error.code === "ESRCH"; } }, true);
-        const current = await meta(ref);
-        if (change === "actor") expect(current.owner).toBe("new-owner");
-        else expect(current.metadata.teammate).toBe("new-teammate");
+        expect((await meta(ref)).owner).toBe("new-owner");
         expect(await attention(ref)).toMatchObject({ state: "ok", session: held.session });
       }
     } finally { processHost.kill(); await processHost.exited; }

@@ -147,19 +147,20 @@ test("a promoted idle entry owes its end from the sweep on, so a Kata outage cou
   } finally { f.close(); }
 });
 
-test("an idle session whose state file is gone is judged by its record's own age", () => {
+test("an idle session whose state file is gone is judged by its record's own age, which a recent change keeps alive", () => {
   const f = suppliedLead("nostate-a");
   try {
     runAs(f, "nostate-a", E.start());
     runAs(f, "nostate-b", E.start());
     idleFor(f.root, "nostate-a", 100, { keepState: false });
     idleFor(f.root, "nostate-b", 100, { keepState: false });
-    // The record of b is touched, as a hook of the session would: it is not idle.
-    const touched = path.join(f.root, "attention", "nostate-b.json");
-    writeFileSync(touched, JSON.stringify({ ...JSON.parse(readFileSync(touched, "utf8")), entries: JSON.parse(readFileSync(touched, "utf8")).entries.map((e: object) => ({ ...e, startedAt: Date.now() })) }));
+    // The record of b is touched, as a hook of the session would: its entry's start is old, so the file's change alone decides.
+    const now = new Date();
+    utimesSync(path.join(f.root, "attention", "nostate-b.json"), now, now);
     runAs(f, "nostate-c", E.start());
     expect(recordOf(f.root, "nostate-a")).toBeUndefined();
-    expect(recordOf(f.root, "nostate-b")).toBeDefined();
+    expect(recordOf(f.root, "nostate-b").entries[0].ending).toBeUndefined();
+    expect(endCalls(f.root)).toHaveLength(1);
   } finally { f.close(); }
 });
 
@@ -173,19 +174,6 @@ test("an entry whose start is older than 72 hours but whose session saved its st
     runAs(f, "recent-next", E.start());
     expect(endCalls(f.root)).toHaveLength(0);
     expect(recordOf(f.root, "recent-state").entries[0].ending).toBeUndefined();
-  } finally { f.close(); }
-});
-
-test("with the state file gone, a record changed lately keeps an old entry alive: the record's own change decides", () => {
-  const f = suppliedLead("rec-mtime");
-  try {
-    runAs(f, "rec-mtime", E.start());
-    idleFor(f.root, "rec-mtime", 100, { keepState: false });
-    const now = new Date();
-    utimesSync(path.join(f.root, "attention", "rec-mtime.json"), now, now);
-    runAs(f, "rec-next", E.start());
-    expect(endCalls(f.root)).toHaveLength(0);
-    expect(recordOf(f.root, "rec-mtime").entries[0].ending).toBeUndefined();
   } finally { f.close(); }
 });
 

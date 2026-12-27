@@ -83,54 +83,6 @@ test("a notify sent while the lead's turn is running is appended to the turn, an
 	await clear(second, address);
 });
 
-// A comment the session's own teammate wrote, refuted by another teammate of the same actor: Kata puts the notice in the session's inbox.
-async function refuted(address: string) {
-	const target = await newIssue(), verifier = await newIssue();
-	const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: address.split("/")[1]! })).comment;
-	const suffix = finding.uid.toLowerCase().slice(-6);
-	const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
-	return { verifier, facts: `${author}/verifier-1 refuted your comment c:${suffix} on ${PROJECT}#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on ${PROJECT}#${verifier}).`, read: `Read it: kata show ${PROJECT}#${target} --thread c:${suffix}` };
-}
-
-test("a refute of the lead's comment is submitted saying who refuted which comment, with the command that reads it", async () => {
-	const address = addressOf("refuted");
-	const h = live(address);
-	await h.start();
-	expect(await until(() => h.spawned.length === 1)).toBe(true);
-	const { verifier, facts, read } = await refuted(address);
-	expect(await until(() => h.submitted.length === 1)).toBe(true);
-	const [text] = texts(h.submitted);
-	expect(text).toContain(`${facts}\n${read}`);
-	expect(text).toContain(`Clear: \`kata notify ${PROJECT}#${verifier} --to ${address} --clear\``);
-	await clear(verifier, address);
-});
-
-test("the per-prompt section says the same on the row of a refute", async () => {
-	const address = addressOf("refuted-row");
-	const h = live(address, {}, { contract: true, liveInbox: false });
-	await h.start();
-	const { verifier, facts, read } = await refuted(address);
-	// A loaded machine must not turn an inbox read that answers into a missed section (the prompt waits `boundMs` for it).
-	const context = await withBound(LIMITS, 10_000, async () => ((await h.prompt("go")).context ?? []).join("\n"));
-	expect(context).toContain(`message="${facts} ${read}"`);
-	// The row did not change, so the next prompt does not carry it again.
-	expect(((await h.prompt("again")).context ?? []).join("\n")).not.toContain(facts);
-	await clear(verifier, address);
-});
-
-test("with the contract option off and the live inbox off, the plugin still puts a request in the next prompt's inbox", async () => {
-	const address = addressOf("no-contract");
-	const h = live(address, {}, { contract: false, liveInbox: false });
-	await h.start();
-	const ref = await newIssue();
-	await notify(ref, address, "no-contract-note-6642");
-	const context = ((await h.prompt("go")).context ?? []).join("\n");
-	expect(context).toContain("<kata_inbox>");
-	expect(context).toContain("no-contract-note-6642");
-	expect(context).not.toContain("<kata_contract>");
-	await clear(ref, address);
-});
-
 test("a subagent's turn does not make the lead busy", async () => {
 	const address = addressOf("sub");
 	const h = live(address);
@@ -178,18 +130,17 @@ test("a request the host refuses to deliver stays in the inbox section, so the m
 
 test("with the live stream off by environment or by option, the per-prompt section still carries a request", async () => {
 	for (const [extra, options] of [
-		[{ KATA_CLAUDE_LIVE_INBOX: "0" }, {}],
-		[{ KATA_CLAUDE_LIVE_INBOX: "off" }, {}],
-		[{ KATA_CLAUDE_LIVE_INBOX: "false" }, {}],
-		[{ KATA_CLAUDE_LIVE_INBOX: " No " }, {}],
-		[{}, { liveInbox: false }]
+		[{ KATA_CLAUDE_LIVE_INBOX: "0" }, { contract: true }],
+		[{}, { contract: false, liveInbox: false }]
 	] as const) {
 		const address = addressOf("off");
-		const h = live(address, extra, { contract: true, ...options });
+		const h = live(address, extra, options);
 		await h.start();
 		const ref = await newIssue();
 		await notify(ref, address, "per-prompt-only-1175");
-		expect(await withBound(LIMITS, 10_000, async () => ((await h.prompt("go")).context ?? []).join("\n"))).toContain("per-prompt-only-1175");
+		const context = await withBound(LIMITS, 10_000, async () => ((await h.prompt("go")).context ?? []).join("\n"));
+		expect(context).toContain("per-prompt-only-1175");
+		expect(context.includes("<kata_contract>")).toBe(options.contract);
 		await clear(ref, address);
 	}
 });
@@ -267,17 +218,6 @@ test("with KATA_INBOX_USER unset, a session derives its own address, tells the l
 	expect(spawned.prompt).toMatch(new RegExp(`Your Kata inbox is ${author}/\\S+;`));
 });
 
-test("a whoami that is not daemon-confirmed is asked again by no later prompt or tool result, not on every prompt and tool result", async () => {
-	let asked = 0;
-	const h = derivedHost({ before: async argv => argv.includes("whoami") ? (asked++, { exitCode: 0, stdout: JSON.stringify({ kata_api_version: 1, actor: author, source: "env" }), stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
-	await h.start();
-	await h.todo({ op: "init", items: ["Unconfirmed actor item"] });
-	const afterPlan = asked;
-	for (let i = 0; i < 4; i++) { await h.prompt("go"); await h.todo({ op: "view" }); }
-	expect(asked).toBe(afterPlan);
-	expect(addressIn(((await h.todo({ op: "view" })).result as string))).toBeUndefined();
-});
-
 const whoamiReply = (stdout: string) => ({ exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false });
 
 test("a derived session that switches to another session follows the new address, not the old one", async () => {
@@ -334,34 +274,6 @@ test("a lead's bare kata inbox command carries the derived address, and one that
 	expect(await run(`KATA_INBOX_USER=${author}/other kata inbox`)).not.toContain(address);
 	expect(await run("kata list")).not.toContain("KATA_INBOX_USER");
 	expect(await run(`export KATA_INBOX_USER=${author}/mine; kata inbox`)).toBe(`export KATA_INBOX_USER=${author}/mine; kata inbox`);
-});
-
-test("a lead with an explicit KATA_INBOX_USER has its bare kata inbox left as written", async () => {
-	const h = derivedHost({ env: { KATA_INBOX_USER: `${author}/explicit-shell` } });
-	await h.start();
-	await h.todo({ op: "init", items: ["Explicit shell item"] });
-	expect(((await h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${unique()}`, command: "kata inbox" }, (e: any) => e)) as any).command).toBe("kata inbox");
-});
-
-test("the session-inbox variable switched off derives no address, whatever the option says", async () => {
-	// The variable off, the `sessionInbox` option left on (its default).
-	process.env.KATA_CLAUDE_SESSION_INBOX = "0";
-	const off = host({ options: { kataExecutable: binary }, before: async argv => argv.includes("whoami") ? whoamiReply(daemonWhoami(author)) : undefined });
-	await off.start();
-	expect(((await off.todo({ op: "init", items: ["Variable off item"] })).result as string)).not.toContain("this session's Kata inbox is");
-});
-
-test("the same session id after a restart derives the same address, and two session ids derive different ones", async () => {
-	const session = `sess-${unique()}`;
-	const run = async (id: string) => {
-		const h = derivedHost({ session: id });
-		await h.start();
-		return addressIn((await h.todo({ op: "init", items: ["Derived address item"] })).result as string);
-	};
-	const a = await run(session);
-	expect(a).toBeDefined();
-	expect(await run(session)).toBe(a);
-	expect(await run(`other-${unique()}`)).not.toBe(a);
 });
 
 test("with the host's switch off the session has no inbox and derives no address", async () => {

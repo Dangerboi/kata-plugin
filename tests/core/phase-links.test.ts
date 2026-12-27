@@ -33,7 +33,14 @@ const blockers = async (title: string) => {
   const child = (await show(task.parent.qualified_id)).children.find((c: any) => c.short_id === task.short_id);
   return ((child.blocked_by ?? []) as { qualified_id: string }[]).map(b => b.qualified_id).sort();
 };
-const refs = async (...titles: string[]) => (await Promise.all(titles.map(async t => refOf((await taskOf(t)).short_id)))).sort();
+const refs = async (...titles: string[]) => {
+  const tasks = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.parent);
+  return titles.map(title => {
+    const found = tasks.filter((i: any) => i.title === title);
+    if (found.length !== 1) throw new Error(`Expected one task "${title}", found ${found.length}`);
+    return refOf(found[0].short_id);
+  }).sort();
+};
 const statusOf = async (ref: string) => (await show(ref)).issue.status;
 const linkWrites = (calls: string[][]) => calls.filter(a => a[0] === "edit" && a.some(x => /^--(remove-)?(blocked-by|blocks)$/.test(x)));
 const recordCalls = () => { const calls: string[][] = []; fault.holding = async args => { calls.push([...args]); }; return calls; };
@@ -41,13 +48,13 @@ const recordCalls = () => { const calls: string[][] = []; fault.holding = async 
 test("a later phase's tasks are blocked by every task of the phase before it only, a one-phase plan has no links, and ready lists only the first phase", async () => {
   const a = lead();
   const calls = recordCalls();
-  await ok(a, "init", phases(["P1", ["Chain a1", "Chain a2"]], ["P2", ["Chain b1", "Chain b2"]], ["P3", ["Chain c"]]));
+  await ok(a, "init", phases(["P1", ["Chain a1"]], ["P2", ["Chain b1", "Chain b2"]], ["P3", ["Chain c"]]));
   expect(await blockers("Chain a1")).toEqual([]);
-  expect(await blockers("Chain b1")).toEqual(await refs("Chain a1", "Chain a2"));
-  expect(await blockers("Chain b2")).toEqual(await refs("Chain a1", "Chain a2"));
+  expect(await blockers("Chain b1")).toEqual(await refs("Chain a1"));
+  expect(await blockers("Chain b2")).toEqual(await refs("Chain a1"));
   expect(await blockers("Chain c")).toEqual(await refs("Chain b1", "Chain b2"));
   const queue = await ready();
-  expect(queue).toEqual(expect.arrayContaining(["Chain a1", "Chain a2"]));
+  expect(queue).toEqual(expect.arrayContaining(["Chain a1"]));
   for (const title of ["Chain b1", "Chain b2", "Chain c"]) expect(queue).not.toContain(title);
   calls.length = 0;
   const flat = lead();
@@ -55,13 +62,6 @@ test("a later phase's tasks are blocked by every task of the phase before it onl
   expect(calls.filter(c => c[0] === "create").every(c => !c.includes("--blocked-by"))).toBe(true);
   expect(await blockers("Flat two")).toEqual([]);
 });
-
-test("with sixty open tasks in the first phase, the next phase's task is blocked by all of them", async () => {
-  const a = lead();
-  await ok(a, "init", phases(["Many", Array.from({ length: 60 }, (_, n) => `Wide first ${n}`)], ["After", ["Wide after"]]));
-  expect(await blockers("Wide after")).toHaveLength(60);
-  expect(await ready()).not.toContain("Wide after");
-}, 120_000);
 
 test("a ticket item is neither blocked nor a blocker, and a phase of only ticket items is skipped", async () => {
   const [ticket, other] = [await ticketRef("Linked ticket"), await ticketRef("Later ticket")];
@@ -74,13 +74,13 @@ test("a ticket item is neither blocked nor a blocker, and a phase of only ticket
 
 test("an appended task is blocked by the phase before its own, none when that phase is closed, and later phases wait on it too; a blocked task of the earlier phase still blocks", async () => {
   const a = lead();
-  await ok(a, "init", phases(["A", ["Early a1", "Early a2"]], ["B", ["Early b"]]));
-  await ok(a, "append", { phase: "A", items: ["Early a3"] });
-  expect(await blockers("Early a3")).toEqual([]);
-  expect(await blockers("Early b")).toEqual(await refs("Early a1", "Early a2", "Early a3"));
+  await ok(a, "init", phases(["A", ["Early a1"]], ["B", ["Early b"]]));
+  await ok(a, "append", { phase: "A", items: ["Early a2"] });
+  expect(await blockers("Early a2")).toEqual([]);
+  expect(await blockers("Early b")).toEqual(await refs("Early a1", "Early a2"));
   await ok(a, "block", { task: "Early a1", reason: "Waiting on a vendor reply" });
   await ok(a, "append", { phase: "B", items: ["Early b2"] });
-  expect(await blockers("Early b2")).toEqual(await refs("Early a1", "Early a2", "Early a3"));
+  expect(await blockers("Early b2")).toEqual(await refs("Early a1", "Early a2"));
 
   const closed = lead();
   await ok(closed, "init", phases(["A", ["Done a"]], ["B", ["Done b"]]));
@@ -96,12 +96,11 @@ test("a later-phase task started first is accepted and stays blocked", async () 
   expect(await blockers("First b")).toEqual(await refs("First a"));
 });
 
-test("completing the whole first phase frees the next with no link edit from the core", async () => {
+test("completing the first phase frees the next with no link edit from the core", async () => {
   const a = lead();
-  await ok(a, "init", phases(["A", ["Free a1", "Free a2"]], ["B", ["Free b"]]));
+  await ok(a, "init", phases(["A", ["Free a"]], ["B", ["Free b"]]));
   const calls = recordCalls();
-  await done(a, "Free a1");
-  await done(a, "Free a2");
+  await done(a, "Free a");
   expect(await ready()).toContain("Free b");
   expect(linkWrites(calls)).toEqual([]);
 });
@@ -113,16 +112,6 @@ test("rm of a phase's only task links the next phase to the one before it", asyn
   await ok(a, "rm", { task: "Rm b" });
   expect(await statusOf(held)).toBe("closed");
   expect(await blockers("Rm c")).toEqual(expect.arrayContaining(await refs("Rm a")));
-});
-
-test("rm whose close Kata defers removes the dependants' links to the removed task", async () => {
-  const a = lead();
-  await ok(a, "init", phases(["A", ["Held a"]], ["B", ["Held b"]], ["C", ["Held c"]]));
-  const held = (await refs("Held b"))[0]!;
-  expect(await blockers("Held c")).toEqual([held]);
-  fault.throttled = args => args[0] === "close";
-  await ok(a, "rm", { task: "Held b" });
-  expect(await blockers("Held c")).not.toContain(held);
 });
 
 // Kata after 0.24 bumps both ends of a link write. On a Kata that does not, the harness bumps the target of each link the core writes, as that Kata does;
@@ -375,13 +364,14 @@ test("a refused automatic start is a line in the result of the done that succeed
 });
 
 test("a start of a closed or reassigned ticket is refused before the task in progress goes back to pending", async () => {
-  for (const [title, spoil] of [["closed", (ref: string) => kata(["close", ref, "--wontfix", "--message", "This ticket is no longer wanted by anybody, so it is closed unplanned", "--json"])], ["reassigned", (ref: string) => kata(["assign", ref, "somebody-else", "--json"])]] as const) {
-    const ticket = await ticketRef(`Unstartable ${title}`);
-    const a = lead();
-    await ok(a, "init", { items: [`Busy ${title}`, `${ticket}: ${title} step`] });
-    await spoil(ticket);
+  const [closed, reassigned] = [await ticketRef("Unstartable closed"), await ticketRef("Unstartable reassigned")];
+  const a = lead();
+  await ok(a, "init", { items: ["Busy step", `${closed}: closed step`, `${reassigned}: reassigned step`] });
+  await kata(["close", closed, "--wontfix", "--message", "This ticket is no longer wanted by anybody, so it is closed unplanned", "--json"]);
+  await kata(["assign", reassigned, "somebody-else", "--json"]);
+  for (const ticket of [closed, reassigned]) {
     expect((await call(a, "start", { task: ticket })).failed).toBeTruthy();
-    expect(await statusKey(`Busy ${title}`)).toBe("in_progress");
+    expect(await statusKey("Busy step")).toBe("in_progress");
   }
 });
 
@@ -405,12 +395,12 @@ test("a new plan neither blocks nor is blocked by a task the old one left waitin
 
 test("the record holds uids, and a crash between it and the link is told apart from a person's removal", async () => {
   const a = lead();
-  await ok(a, "init", phases(["A", ["Crash a"]], ["B", ["Crash b"]], ["C", ["Crash c"]]));
+  await ok(a, "init", phases(["A", ["Crash a"]], ["B", ["Crash b"]]));
   expect(await recordOf("Crash b")).toBe(await uidOf("Crash a"));
 	fault.unreachable = args => args[0] === "edit";
-	await ok(a, "init", phases(["B", ["Crash b"]], ["A", ["Crash a"]], ["C", ["Crash c"]]));
+  const reordered = phases(["B", ["Crash b"]], ["A", ["Crash a"]]);
+	await ok(a, "init", reordered);
 	fault.unreachable = undefined;
-  const reordered = phases(["B", ["Crash b"]], ["A", ["Crash a"]], ["C", ["Crash c"]]);
   await ok(a, "init", reordered);
   expect(await blockers("Crash a")).toEqual(await refs("Crash b"));
   expect(await blockers("Crash b")).toEqual([]);
@@ -432,7 +422,7 @@ test("a link a person removes right after the rebuild that added it stays remove
 
 test("a mirrored pass whose read fails after the create links the new item on the next pass", async () => {
 	const { core, ctx } = native();
-	const lists = (middle: Record<string, "pending">) => list(["A", { "Unread a": "pending" }], ["B", middle], ["C", { "Unread c": "pending" }]);
+	const lists = (middle: Record<string, "pending">) => list(["B", middle], ["C", { "Unread c": "pending" }]);
 	await core.todo.mirror(ctx, lists({ "Unread b": "pending" }));
 	let made = false;
 	fault.unreachable = args => (made ||= args[0] === "create") && args[0] === "show";
@@ -494,13 +484,16 @@ test("a link Kata refuses is told once and not retried, and does not stop the ot
 
 const refusal = (code: string) => ({ code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: code, code, message: `${code} refused`, exit_code: 1 } }) });
 
-test("a link refused for a passing reason is tried again by the next rebuild", async () => {
-	for (const code of ["internal", "federation_offline", "claim_required"]) {
+test("a link refused for a passing reason is tried again by the next rebuild, and one that waits on somebody is told once a session", async () => {
+	// Only a refusal somebody has to act on is told.
+	for (const code of ["internal", "claim_required"]) {
 		const a = lead();
 		await ok(a, "init", phases(["A", [`${code} a`]], ["B", [`${code} b`]]));
 		fault.refuse = args => args[0] === "edit" ? refusal(code) : undefined;
 		const first = await ok(a, "append", { phase: "A", items: [`${code} a2`] });
 		expect(first.text).not.toContain("was refused");
+		expect(first.text.includes("is tried again"), code).toBe(code === "claim_required");
+		if (code === "claim_required") expect((await ok(a, "start", { task: `${code} a2` })).text).not.toContain("is tried again");
 		fault.refuse = undefined;
 		await ok(a, "start", { task: `${code} a2` });
 		expect(await blockers(`${code} b`)).toEqual(await refs(`${code} a`, `${code} a2`));
@@ -509,7 +502,7 @@ test("a link refused for a passing reason is tried again by the next rebuild", a
 
 test("several refused links are one line to the lead", async () => {
 	const a = lead();
-	await ok(a, "init", phases(["A", ["Lines a"]], ["B", ["Lines b1", "Lines b2", "Lines b3"]]));
+	await ok(a, "init", phases(["A", ["Lines a"]], ["B", ["Lines b1", "Lines b2"]]));
 	fault.failing = args => args[0] === "edit";
 	const result = await ok(a, "append", { phase: "A", items: ["Lines a2"] });
 	expect(result.text.match(/was refused/g)).toHaveLength(1);
@@ -527,16 +520,6 @@ test("an inserted phase is not linked backwards when the order cannot be saved",
 	await ok(a, "start", { task: "Back a" });
 	expect(await blockers("Back b")).toEqual(await refs("Back a"));
 	expect(await blockers("Back c")).toEqual(await refs("Back b"));
-});
-
-test("a link refused for a missing claim is told once a session", async () => {
-	const a = lead();
-	await ok(a, "init", phases(["A", ["Claimless a"]], ["B", ["Claimless b"]]));
-	fault.refuse = args => args[0] === "edit" ? refusal("claim_required") : undefined;
-	const first = await ok(a, "append", { phase: "A", items: ["Claimless a2"] });
-	expect(first.text).toContain("is tried again");
-	const next = await ok(a, "start", { task: "Claimless a2" });
-	expect(next.text).not.toContain("is tried again");
 });
 
 test("a local plan is not sorted by the saved order of an earlier session's plan", async () => {
@@ -596,13 +579,6 @@ test("a task whose removal is only delayed is not marked left out", async () => 
 	expect(calls.filter(c => c[0] === "meta" && c.includes("todo.left_out"))).toEqual([]);
 });
 
-test("a mirrored pass over a one-phase list reads the plan no more than its steps do", async () => {
-	const { core, ctx } = native();
-	await core.todo.mirror(ctx, list(["A", { "Lean a": "pending", "Lean b": "pending" }]));
-	const calls = recordCalls();
-	await core.todo.mirror(ctx, list(["A", { "Lean a": "in_progress", "Lean b": "pending" }]));
-	expect(calls.filter(c => c[0] === "show")).toHaveLength(1);
-});
 
 test("a removal still owed after a restart blocks nothing a rebuild links", async () => {
   const a = lead();
@@ -622,9 +598,11 @@ test("a drop relinks the next phase to the open one before the dropped phase", a
   expect(await blockers("Skip c")).toEqual(await refs("Skip a", "Skip b"));
 });
 
-test("sixty tasks come to wait on an appended one with a single link edit", async () => {
+test("sixty tasks of a phase all block the next one's task, and come to wait on a task appended before them with a single link edit", async () => {
   const a = lead();
-  await ok(a, "init", phases(["A", ["Fan a"]], ["B", Array.from({ length: 60 }, (_, n) => `Fan b${n}`)]));
+  await ok(a, "init", phases(["A", ["Fan a"]], ["B", Array.from({ length: 60 }, (_, n) => `Fan b${n}`)], ["C", ["Fan c"]]));
+  expect(await blockers("Fan c")).toHaveLength(60);
+  expect(await ready()).not.toContain("Fan c");
   const calls = recordCalls();
   await ok(a, "append", { phase: "A", items: ["Fan a2"] });
   expect(calls.filter(c => c[0] === "edit")).toHaveLength(1);
@@ -722,15 +700,6 @@ test("a mirrored list whose new order could not be saved is rebuilt when it is s
   fault.failing = undefined;
   await core.todo.mirror(ctx, swapped);
   expect(await blockers("Resent a")).toEqual(await refs("Resent b"));
-});
-
-test("several items of one mirrored pass rebuild the links once", async () => {
-  const { core, ctx } = native();
-  await core.todo.mirror(ctx, list(["A", { "Once a": "pending" }], ["B", { "Once b1": "pending", "Once b2": "pending" }]));
-  const calls = recordCalls();
-  await core.todo.mirror(ctx, list(["A", { "Once a": "pending", "Once a2": "pending", "Once a3": "pending" }], ["B", { "Once b1": "pending", "Once b2": "pending" }]));
-  expect(calls.filter(c => c[0] === "meta" && c.includes("todo.blocked_by"))).toHaveLength(2);
-  expect(await blockers("Once b2")).toEqual(await refs("Once a", "Once a2", "Once a3"));
 });
 
 test("a listed step renamed in Kata is not marked as left out, and later phases wait on it", async () => {

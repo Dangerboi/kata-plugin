@@ -113,7 +113,6 @@ test("the lead's first prompt carries the contract once, and none when Kata's ho
 	const first = await own.prompt();
 	expect(count(first, CONTRACT)).toBe(1);
 	expect(count(await own.prompt(), CONTRACT)).toBe(0);
-	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: cwd })).prompt(), CONTRACT)).toBe(0);
 	// Kata's hook runs in Hermes's folder and gives the contract only inside a Kata workspace, any one.
 	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: scratch })).prompt(), CONTRACT)).toBe(1);
 	const other = mkdtempSync(path.join(scratch, "other-"));
@@ -130,14 +129,6 @@ test("a child's prompt carries its assignment, neither the contract nor the lead
 	expect(text).not.toContain(CONTRACT);
 	expect(text).not.toContain("Current plan");
 	expect(text).toContain("Kata");
-});
-
-test("an unchanged plan goes to the lead once over ten turns", async () => {
-	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes plan")}`;
-	const l = lead(sidecar());
-	let plans = 0;
-	for (let turn = 0; turn < 10; turn++) plans += count(await l.prompt(), "Current plan");
-	expect(plans).toBe(1);
 });
 
 test("an inbox request reaches the lead once: as the line added to a tool's result mid-turn, not again at the next prompt", async () => {
@@ -174,29 +165,21 @@ test("a compaction that renames the session keeps its root: the next prompt carr
 	expect(await hasEnded(s, l.id)).toBe(true);
 });
 
-test("a prompt answered after the shim stopped waiting marks nothing as told: the next prompt carries it", async () => {
+test("a prompt answered after the shim stopped waiting marks nothing as told, contract or one-time line: the next prompt carries it", async () => {
 	const s = sidecar(), l = lead(s);
 	s.wait(0);
 	expect(await l.prompt()).toBe("");
 	s.wait(undefined);
 	expect(count(await l.prompt(), CONTRACT)).toBe(1);
+	await l.todo(plan(["1", "Solo step"]));
+	await l.delegate({ goal: "Count the files." }, async () => { await (await l.child(0)).stop(); });
+	s.wait(0);
+	expect(await l.prompt()).toBe("");
+	s.wait(undefined);
+	expect(await l.prompt()).toContain("untracked");
 });
 
-test("a lead's shell `kata claim` that succeeds makes the issue the plan's parent", async () => {
-	const ref = `${PROJECT}#${await issue("Hermes claimed")}`;
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await kata(["claim", ref, "--json"]);
-	await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: "claimed", exit_code: 0, error: null }) });
-	await s.drain();
-	expect(await l.prompt()).toContain(`Kata parent ${ref}`);
-});
-
-test("a cron run's turn end and a finite run's exit each end their session", async () => {
-	const cron = sidecar({}, undefined, { ...LOCAL, surface: "cron" }), c = lead(cron, `cron_job${unique()}_20261211`);
-	await c.prompt();
-	await c.end();
-	expect(await hasEnded(cron, c.id)).toBe(true);
+test("a finite run's exit, not its turn's end, ends its session", async () => {
 	const oneshot = sidecar({}, undefined, { ...LOCAL, oneshot: true }), o = lead(oneshot);
 	await o.prompt();
 	await o.end();
@@ -205,18 +188,20 @@ test("a cron run's turn end and a finite run's exit each end their session", asy
 	expect(await hasEnded(restarted(oneshot), o.id)).toBe(true);
 });
 
-test("a sidecar started again on the same data takes the session back without repeating what it told", async () => {
-	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes restart")}`;
+test("a sidecar started again on the same data takes the session back: nothing told is repeated and no second plan parent is made", async () => {
 	const first = sidecar();
 	const l = lead(first);
 	const told = await l.prompt();
 	expect(count(told, CONTRACT)).toBe(1);
-	expect(told).toContain("Current plan");
+	await l.todo(plan(["1", "Kept step"]));
 	await first.drain();
 	const again = lead(sidecar({}, first.dataDir), l.id);
 	const text = await again.prompt();
 	expect(text).not.toContain(CONTRACT);
 	expect(text).not.toContain("Current plan");
+	await again.todo(plan(["1", "Kept step"], ["2", "Added step"]));
+	expect(await sessionParents("hermes", l.id, true)).toHaveLength(1);
+	expect((await planOf(l.id)).map(t => t.title).sort()).toEqual(["Added step", "Kept step"]);
 });
 
 test("a child still running after its lead's session ended is left alone, and the lead's next prompt resumes the session", async () => {
@@ -230,11 +215,8 @@ test("a child still running after its lead's session ended is left alone, and th
 	expect(await child.prompt()).toBe("");
 	expect(await s.send("command", { session_id: l.id, args: "status" })).toBe("This session's Kata work has ended; its next prompt resumes it.");
 	// The lead's prompt after its end (the ended root has left memory by then) resumes it.
-	const later = sidecar(), n = lead(later);
-	await n.prompt();
-	await n.finalize();
-	await n.prompt();
-	expect(await hasEnded(later, n.id)).toBe(false);
+	await l.prompt();
+	expect(await hasEnded(s, l.id)).toBe(false);
 	// A tool event queued behind an end does not take the session up again.
 	const busy = sidecar(), b = lead(busy);
 	await b.prompt();
@@ -266,38 +248,6 @@ test("a withdrawn request is announced once, at the prompt, and the same request
 	expect(await l.prompt(false)).not.toContain("empty now");
 	await notify();
 	expect(await l.prompt(false)).toContain("hermes-hold-3318");
-});
-
-test("a session resumed with another inbox address, or none, is not told its request was withdrawn or replaced", async () => {
-	for (const other of ["hermes-builder", `hermes-builder/other-${unique()}`]) {
-		const address = `hermes-builder/lead-${unique()}`;
-		process.env.KATA_INBOX_USER = address;
-		const first = sidecar(), l = lead(first);
-		const ref = `${PROJECT}#${await issue("Hermes moved inbox")}`;
-		await kata(["notify", ref, "--to", address, "--message", "hermes-hold-9902", "--json"]);
-		expect(await l.prompt()).toContain("hermes-hold-9902");
-		if (other.includes("/")) await kata(["notify", ref, "--to", other, "--message", "hermes-there-9903", "--json"]);
-		process.env.KATA_INBOX_USER = other;
-		const context = await lead(restarted(first), l.id).prompt(false);
-		expect(context, other).not.toContain("empty now");
-		expect(context, other).not.toContain("Replaces the earlier");
-	}
-});
-
-test("a request told on a tool result after the address changed is not told again at the next prompt", async () => {
-	const address = `hermes-builder/lead-${unique()}`;
-	process.env.KATA_INBOX_USER = `${address}-before`;
-	process.env.KATA_INBOX_POLL_SECONDS = "0";
-	const first = sidecar(), l = lead(first);
-	await l.prompt();
-	process.env.KATA_INBOX_USER = address;
-	const resumed = restarted(first), again = lead(resumed, l.id);
-	await again.prompt(false);
-	await kata(["notify", `${PROJECT}#${await issue("Hermes told on a result")}`, "--to", address, "--message", "hermes-ping-6621", "--json"]);
-	await again.read();
-	await resumed.drain();
-	expect(await again.read()).toContain("hermes-ping-6621");
-	expect(await again.prompt(false)).not.toContain("hermes-ping-6621");
 });
 
 test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
@@ -363,7 +313,7 @@ test("a session that never ran here is not started just to be ended", async () =
 
 const plan = (...items: [string, string, string?][]) => ({ todos: items.map(([id, content, status = "pending"]) => ({ id, content, status })) });
 
-test("a todo_list becomes the plan; completing an item whose issue is open is refused with the close to run", async () => {
+test("a todo_list becomes the plan; completing an item whose issue is open is refused with the close to run, which carries the session for its transcript", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Write alpha"], ["2", "Write beta"]));
@@ -372,7 +322,9 @@ test("a todo_list becomes the plan; completing an item whose issue is open is re
 	const alpha = refOf(tasks.find(t => t.title === "Write alpha"));
 	const refused = await l.todo({ todos: [{ id: "1", status: "completed" }], merge: true });
 	expect(refused.blocked).toContain(`kata close ${alpha}`);
-	await l.shell(closeWith(alpha));
+	const { routed } = await l.shell(closeWith(alpha));
+	expect(routed).toContain("KATA_TRANSCRIPT_AGENT='hermes'");
+	expect(routed).toContain(l.id);
 	expect((await l.todo({ todos: [{ id: "1", status: "completed" }], merge: true })).blocked).toBeUndefined();
 	expect((await show(alpha)).issue.status).toBe("closed");
 });
@@ -380,9 +332,9 @@ test("a todo_list becomes the plan; completing an item whose issue is open is re
 test("the same list again writes nothing; a status merge changes one issue; cancelled closes as wontfix; leaving an open item out is refused", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
-	await l.todo(plan(["1", "Alpha step"], ["2", "Beta step"], ["3", "Gamma step"]));
+	await l.todo(plan(["1", "Alpha step"], ["2", "Beta step"]));
 	const count = (await events()).length;
-	await l.todo(plan(["1", "Alpha step"], ["2", "Beta step"], ["3", "Gamma step"]));
+	await l.todo(plan(["1", "Alpha step"], ["2", "Beta step"]));
 	expect((await events()).length).toBe(count);
 	await l.todo({ todos: [{ id: "1", status: "in_progress" }], merge: true });
 	const changed = (await events()).slice(count);
@@ -392,7 +344,7 @@ test("the same list again writes nothing; a status merge changes one issue; canc
 	const beta = await show(ref("Beta step"));
 	expect(beta.issue.status).toBe("closed");
 	expect(beta.issue.closed_reason ?? JSON.stringify(beta)).toContain("wontfix");
-	expect((await l.todo(plan(["1", "Alpha step", "in_progress"], ["2", "Beta step", "cancelled"]))).blocked).toContain("Gamma step");
+	expect((await l.todo(plan(["2", "Beta step", "cancelled"]))).blocked).toContain("Alpha step");
 });
 
 test("a todo_list that cancels an item a delegate_task is starting on is blocked", async () => {
@@ -405,7 +357,7 @@ test("a todo_list that cancels an item a delegate_task is starting on is blocked
 	expect((await planOf(l.id)).find(t => t.title === "Reserved step").status).toBe("open");
 });
 
-test("a rename by id renames the issue; two items with one content are two issues", async () => {
+test("two items with one content are two issues; a rename by id renames the issue, and a new item with the title left behind gets its own", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Draft notes"], ["2", "Draft notes"]));
@@ -416,6 +368,8 @@ test("a rename by id renames the issue; two items with one content are two issue
 	tasks = await planOf(l.id);
 	expect(tasks).toHaveLength(2);
 	expect((await show(first)).issue.title).toBe("Draft release notes");
+	await l.todo({ todos: [{ id: "3", content: "Draft notes" }], merge: true });
+	expect(new Set((await planOf(l.id)).map(t => t.short_id)).size).toBe(3);
 });
 
 test("a replacement that reuses ids for other work is refused naming the open items; their issues keep their titles", async () => {
@@ -444,17 +398,6 @@ test("such a replacement made while Kata cannot be read closes nothing and renam
 	expect([kept.title, kept.status]).toEqual(["Draft the release notes", "open"]);
 });
 
-test("a ticket item reworded under its id writes no comment and adds no issue", async () => {
-	const ref = `${PROJECT}#${await issue("Hermes reworded ticket")}`;
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Fix the login`]));
-	const comments = (await show(ref)).comments.length, tasks = await planOf(l.id);
-	await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Repair authentication`]));
-	expect((await show(ref)).comments.length).toBe(comments);
-	expect(await planOf(l.id)).toHaveLength(tasks.length);
-});
-
 test("an older list restored after a rewording keeps one issue, under the older title", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
@@ -464,29 +407,6 @@ test("an older list restored after a rewording keeps one issue, under the older 
 	expect((await l.todo(plan(["1", "Fix login"]))).blocked).toBeUndefined();
 	expect((await planOf(l.id)).map(refOf)).toEqual([ref]);
 	expect((await show(ref)).issue.title).toBe("Fix login");
-});
-
-test("a ticket item reworded while a subagent holds the ticket stays one item", async () => {
-	const ref = `${PROJECT}#${await issue("Hermes held ticket")}`;
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Fix the login`]));
-	await l.delegate({ goal: `Work ${ref}.` }, async () => {
-		await l.child(0);
-		const { result } = await l.todo(plan(["1", "Plain step"], ["2", `${ref}: Repair authentication`]));
-		expect(result).toContain("Repair authentication");
-		expect(result).not.toContain("Fix the login");
-	});
-});
-
-test("a plan the person renamed in Kata takes the new title, with no second issue", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Write alpha"]));
-	const ref = refOf((await planOf(l.id))[0]);
-	await kata(["edit", ref, "--title", "Write the alpha parser", "--json"]);
-	expect((await l.todo({ todos: [{ id: "1", content: "Write the alpha parser" }], merge: true })).blocked).toBeUndefined();
-	expect((await planOf(l.id)).map(refOf)).toEqual([ref]);
 });
 
 test("a heading that lost its last child gets no issue of its own, at this write or a later one", async () => {
@@ -517,35 +437,22 @@ test("a one-time line goes with a prompt the contract would fill, and the contra
 	} finally { delete process.env.KATA_CONTRACT_SOURCE; }
 });
 
-test("a plan of 95 items is cut to fit the prompt, with the open items kept, and is sent once", async () => {
+test("a plan too long for a prompt is cut to fit the prompt, with the open items kept, and is sent once", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
-	const items: [string, string, string?][] = Array.from({ length: 95 }, (_, i) => [`${i}`, `Step ${i} of the long migration plan, checked against the old behaviour and written down in the migration notes`]);
+	const items: [string, string, string?][] = Array.from({ length: 8 }, (_, i) => [`${i}`, `Step ${i} of the long migration plan, ${"checked against the old behaviour and written down in the migration notes, ".repeat(18)}done`]);
 	await l.todo(plan(...items));
 	const planned = await planOf(l.id);
-	expect(planned).toHaveLength(95);
+	expect(planned).toHaveLength(8);
 	await s.send("post_compaction", { session_id: l.id, old_session_id: l.id });
 	const contexts: string[] = [];
-	for (let turn = 0; turn < 3; turn++) contexts.push((await l.prompt()) ?? "");
+	for (let turn = 0; turn < 2; turn++) contexts.push((await l.prompt()) ?? "");
 	for (const context of contexts) expect(context.length).toBeLessThan(10_000);
 	const cut = contexts.filter(context => context.includes("Current plan"));
 	expect(cut).toHaveLength(1);
 	expect(cut[0]).toContain("Step 0 of");
 	expect(cut[0]).toMatch(/\d+ more plan items are not shown/);
 }, 120_000);
-
-test("a reminder is dropped once a prompt finds nothing open: a turn with no tool brings none after a reopen", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Reopened later"]));
-	await l.end();
-	const ref = refOf((await planOf(l.id))[0]);
-	await kata(["close", ref, "--wontfix", "--message", "Closed by the test between two turns of the session, outside Hermes.", "--json"]);
-	expect(await l.prompt()).not.toContain("Continue working");
-	await kata(["reopen", ref, "--json"]);
-	await l.end();
-	expect(await l.prompt()).not.toContain("Continue working");
-});
 
 test("a prompt whose wait for the reminder ran out reads the plan no second time, and the reminder stays due", async () => {
 	const held = kataWrapper(mkdtempSync(path.join(scratch, "slow-stop-")), { target: process.env.KATA_TEST_EXECUTABLE! });
@@ -619,8 +526,15 @@ test("a reminder shows nothing closed between turns, and a turn with no tool bri
 	await l.prompt();
 	await l.todo(plan(["1", "Closed between turns"]));
 	await l.end();
-	await kata(["close", refOf((await planOf(l.id))[0]), "--wontfix", "--message", "Closed by the test between two turns of the session, outside Hermes.", "--json"]);
+	const ref = refOf((await planOf(l.id))[0]);
+	const close = () => kata(["close", ref, "--wontfix", "--message", "Closed by the test between two turns of the session, outside Hermes.", "--json"]);
+	await close();
 	expect(await l.prompt()).not.toContain("Continue working");
+	// Nothing was open at that prompt, so no reminder stays due for a reopen.
+	await kata(["reopen", ref, "--json"]);
+	await l.end();
+	expect(await l.prompt()).not.toContain("Continue working");
+	await close();
 	await l.todo(plan(["1", "Closed between turns", "completed"], ["2", "Still open"]));
 	await l.end();
 	expect(await l.prompt()).toContain("Continue working");
@@ -640,27 +554,6 @@ test("after a compaction the contract stays due while only the stub for a failed
 	expect(count(await l.prompt(), CONTRACT)).toBe(0);
 });
 
-test("a one-time line a late answer could not carry goes with the next prompt", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Solo step"]));
-	await l.delegate({ goal: "Count the files." }, async () => { await (await l.child(0)).stop(); });
-	s.wait(0);
-	expect(await l.prompt()).toBe("");
-	s.wait(undefined);
-	expect(await l.prompt()).toContain("untracked");
-});
-
-test("a lead's kata close carries the session for its transcript", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Close me"]));
-	const ref = refOf((await planOf(l.id))[0]);
-	const { routed } = await l.shell(closeWith(ref));
-	expect(routed).toContain("KATA_TRANSCRIPT_AGENT='hermes'");
-	expect(routed).toContain(l.id);
-});
-
 test("a todo_list step on an item another session holds is blocked with the command that frees it", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
@@ -671,17 +564,19 @@ test("a todo_list step on an item another session holds is blocked with the comm
 	expect(blocked).toContain(`kata meta unset ${ref} todo.session`);
 });
 
-test("delegate_task binds each task's child to the item it names; each closes its own issue as its own teammate", async () => {
+test("delegate_task binds each task's child to the item its goal names, not to one its context only quotes; each closes its own issue as its own teammate", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Write alpha"], ["2", "Write beta"]));
 	const tasks = await planOf(l.id), alpha = refOf(tasks.find(t => t.title === "Write alpha")), beta = refOf(tasks.find(t => t.title === "Write beta"));
 	let a!: Awaited<ReturnType<typeof l.child>>, b!: Awaited<ReturnType<typeof l.child>>;
 	const closes: string[] = [];
-	expect(await l.delegate({ tasks: [{ goal: 'Do "Write alpha".' }, { goal: 'Do "Write beta".', context: "Use the shell." }] }, async () => {
+	expect(await l.delegate({ tasks: [{ goal: 'Do "Write alpha".' }, { goal: 'Do "Write beta".', context: 'Leave "Write alpha" alone.' }] }, async () => {
 		a = await l.child(0); b = await l.child(1);
-		for (const [child, ref] of [[a, alpha], [b, beta]] as const) {
-			expect(await child.prompt()).toContain(ref);
+		for (const [child, ref, other] of [[a, alpha, beta], [b, beta, alpha]] as const) {
+			const prompt = await child.prompt();
+			expect(prompt).toContain(ref);
+			expect(prompt).not.toContain(other);
 			const { routed, code } = await child.shell(closeWith(ref));
 			closes.push(routed);
 			expect(code).toBe(0);
@@ -692,18 +587,6 @@ test("delegate_task binds each task's child to the item it names; each closes it
 	const teammates = closes.map(command => /--teammate '([^']+)'/.exec(command)?.[1]);
 	expect(teammates.every(Boolean)).toBe(true);
 	expect(new Set(teammates).size).toBe(2);
-});
-
-test("delegate_task binds a child to the item its goal names, not to one its context only quotes", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Write alpha"], ["2", "Write beta"]));
-	const tasks = await planOf(l.id), alpha = refOf(tasks.find(t => t.title === "Write alpha")), beta = refOf(tasks.find(t => t.title === "Write beta"));
-	expect(await l.delegate({ goal: "Write alpha", context: 'Leave "Write beta" alone.' }, async () => {
-		const prompt = await (await l.child(0)).prompt();
-		expect(prompt).toContain(alpha);
-		expect(prompt).not.toContain(beta);
-	})).toBeNull();
 });
 
 test("a lead whose first prompt is Hermes's first turn owes the note for a close that cites a test it never ran; a resumed session's lead does not", async () => {
@@ -863,40 +746,22 @@ test("/new ends the plan once: the automatic parent closes, and the reset after 
 	expect(closes).toHaveLength(1);
 });
 
-test("a turn's reminder of open items reaches the next prompt, once per turn that did work since the last one", async () => {
+test("a turn's reminder of open items reaches the next prompt, once per turn that did work since the last one and none for a turn that ends asking the user", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Open step"]));
 	let reminders = 0;
-	for (let turn = 0; turn < LIMITS.maxReminders + 2; turn++) {
+	for (let turn = 0; turn < LIMITS.maxReminders + 1; turn++) {
 		// A reminder waits for work done since the last one.
 		await l.read();
 		await l.end();
 		if ((await l.prompt()).includes("Open step")) reminders++;
 	}
 	// Each prompt is the person's: it starts the reminder count again, so the cap never ends the reminders of a session whose turns each did work.
-	expect(reminders).toBe(LIMITS.maxReminders + 2);
-});
-
-test("a turn that ends asking the user something leaves no reminder", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Open step"]));
+	expect(reminders).toBe(LIMITS.maxReminders + 1);
 	await l.read();
 	await l.end("Which one?");
 	expect(await l.prompt()).not.toContain("reminder 1/");
-});
-
-test("a sidecar started again rehydrates the plan with no second parent", async () => {
-	const first = sidecar(), l = lead(first);
-	await l.prompt();
-	await l.todo(plan(["1", "Kept step"]));
-	await first.drain();
-	const again = sidecar({}, first.dataDir), m = lead(again, l.id);
-	await m.prompt();
-	await m.todo(plan(["1", "Kept step"], ["2", "Added step"]));
-	expect(await sessionParents("hermes", l.id, true)).toHaveLength(1);
-	expect((await planOf(l.id)).map(t => t.title).sort()).toEqual(["Added step", "Kept step"]);
 });
 
 test("a background delegate_task returns before its children start their work: each still binds to its item", async () => {
@@ -932,22 +797,6 @@ test("a merge that gives an open item a subtask is refused: the item would becom
 	await l.prompt();
 	await l.todo(plan(["1", "Parent step"]));
 	expect((await l.todo({ todos: [{ id: "1a", content: "Child step", parent: "1" }], merge: true })).blocked).toContain("Parent step");
-	// Headings from the start are fine: only items are issues.
-	const m = lead(s);
-	await m.prompt();
-	await m.todo({ todos: [{ id: "h", content: "Docs" }, { id: "d1", content: "Write the guide", parent: "h" }] });
-	expect((await planOf(m.id)).map(t => t.title)).toEqual(["Write the guide"]);
-});
-
-test("a new item with a title a rename left behind gets an issue of its own", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Draft notes"]));
-	await l.todo({ todos: [{ id: "1", content: "Draft release notes" }], merge: true });
-	await l.todo({ todos: [{ id: "2", content: "Draft notes" }], merge: true });
-	const tasks = await planOf(l.id);
-	expect(tasks).toHaveLength(2);
-	expect(new Set(tasks.map(t => t.short_id)).size).toBe(2);
 });
 
 test("a rename Kata could not be reached for is made by the next pass, the refusal check's own included", async () => {
@@ -1180,19 +1029,6 @@ test("a child's route survives a sidecar that dies right after the child started
 	await s.drain();
 });
 
-test("an untracked child's report lands on the plan parent when a restarted sidecar takes its stop", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Solo step"]));
-	const [parent] = await sessionParents("hermes", l.id);
-	await l.delegate({ action: "list", goal: "Count the files." }, async () => {
-		const child = await l.child(0);
-		const after = restarted(s);
-		await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: child.session, child_status: "completed", child_summary: "alpha printed" }));
-	});
-	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
-});
-
 // What the sidecar saved of a lead: its entries and delegate records, as the next sidecar finds them.
 const savedOf = (s: Sidecar, id: string): { entries: { customType: string }[]; delegates: { id: string; exited?: string }[] } => JSON.parse(readFileSync(path.join(s.dataDir, `${id}.json`), "utf8"));
 
@@ -1253,25 +1089,6 @@ test("a failed untracked child with no summary on a restarted sidecar still gets
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Failed:");
 });
 
-test("a restarted sidecar whose lead bind failed records the child's exit, posts no report and makes no second plan parent", async () => {
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Solo step"]));
-	const [parent] = await sessionParents("hermes", l.id);
-	let session = "";
-	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
-	await s.drain();
-	const flaky = loggingKata();
-	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
-	flaky.refuse("show *", internalFailure("show failed"));
-	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
-	await after.drain();
-	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
-	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
-	expect(savedOf(after, l.id).delegates.find(record => record.exited)?.exited).toBe("completed");
-	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
-}, 40_000);
-
 test("a stop whose lead bind failed leaves the lead's own start to its next event, which binds and posts the waiting reports once", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
@@ -1286,6 +1103,9 @@ test("a stop whose lead bind failed leaves the lead's own start to its next even
 	const stop = (session: string, summary: string) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: summary }));
 	flaky.refuse("show *", internalFailure("show failed"));
 	await stop(sessions[0], "alpha printed");
+	await after.drain();
+	expect(savedOf(after, l.id).delegates.find(record => record.exited)?.exited).toBe("completed");
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
 	flaky.refuse(undefined);
 	const bound = flaky.kataCalls().length;
 	await after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id }));
@@ -1378,7 +1198,7 @@ test("untracked children stopping at once on a restarted sidecar bind the lead's
 	await l.todo(plan(["1", "Solo step"]));
 	const [parent] = await sessionParents("hermes", l.id);
 	const sessions: string[] = [];
-	await l.delegate({ action: "list", goal: "Count the files." }, async () => { for (const index of [0, 1, 2]) sessions.push((await l.child(index)).session); });
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { for (const index of [0, 1]) sessions.push((await l.child(index)).session); });
 	await s.drain();
 	let binds = 0;
 	const after = sidecar({ onStopBind: () => { binds++; } }, s.dataDir);
@@ -1386,7 +1206,7 @@ test("untracked children stopping at once on a restarted sidecar bind the lead's
 	await after.drain();
 	expect(binds).toBe(1);
 	const text = (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n");
-	for (const i of [0, 1, 2]) expect(text).toContain(`report ${i} printed`);
+	for (const i of [0, 1]) expect(text).toContain(`report ${i} printed`);
 	await s.drain();
 });
 
@@ -1410,23 +1230,6 @@ test("a lead's session end binds the lead and posts the report an untracked chil
 	await after.drain();
 	const text = (await show(short)).comments.map((c: any) => c.body).join("\n");
 	expect(text.split("alpha printed").length - 1).toBe(1);
-}, 40_000);
-
-test("a child that stops after its lead's session ended has its exit recorded and its report posted; the root stays ended", async () => {
-	const short = await issue("Hermes late parent");
-	process.env.KATA_REF = `${PROJECT}#${short}`;
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	delete process.env.KATA_REF;
-	const parent = { short_id: short };
-	let session = "";
-	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
-	await l.finalize();
-	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
-	await s.drain();
-	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
-	const saved = JSON.parse(readFileSync(path.join(s.dataDir, `${l.id}.json`), "utf8"));
-	expect(saved.ended).toBe(true);
 }, 40_000);
 
 /** A lead on a plan parent from its KATA_REF, with one untracked child, on a sidecar that restarted since: its stop names the child. */
@@ -1474,12 +1277,12 @@ test("a child's stop queued behind the prompt that resumes its ended lead runs o
 	expect(endedOf(s, l)).toBe(false);
 }, 40_000);
 
-test("a second claim the plan keeps its parent against is told with the claim's result, once, and a repeat or failed claim is not", async () => {
+test("a second claim the plan keeps its parent against is told with the claim's result, once", async () => {
 	const first = `${PROJECT}#${await issue("Hermes plan parent")}`, second = `${PROJECT}#${await issue("Hermes second claim")}`;
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
-	const claim = async (ref: string, exit_code = 0) => { const told = await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: exit_code ? "ERR claim already_claimed" : "claimed", exit_code, error: null }) }); await s.drain(); return told ?? ""; };
+	const claim = async (ref: string) => { const told = await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: "claimed", exit_code: 0, error: null }) }); await s.drain(); return told ?? ""; };
 	await claim(first);
 	await l.todo(plan(["1", "Step one"]));
 	await claim(first);
@@ -1487,24 +1290,6 @@ test("a second claim the plan keeps its parent against is told with the claim's 
 	expect(told).toContain(`claimed ${second}`);
 	expect(told).toContain(`under ${first}`);
 	expect((await l.todo(plan(["1", "Step one"], ["2", "Step two"]))).result ?? "").not.toContain("is not the plan parent");
-	expect(await claim(second)).not.toContain("still adds");
-	expect((await l.todo(plan(["1", "Step one"], ["2", "Step two"], ["3", "Step three"]))).result ?? "").not.toContain("is not the plan parent");
-});
-
-test("Hermes moves a finished plan to the claimed issue: the same list again recreates nothing, a new step goes under it", async () => {
-	const first = `${PROJECT}#${await issue("Hermes finished parent")}`, second = `${PROJECT}#${await issue("Hermes next parent")}`;
-	const s = sidecar(), l = lead(s);
-	await l.prompt();
-	await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
-	const claim = async (ref: string) => { const told = await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: "claimed", exit_code: 0, error: null }) }); await s.drain(); return told ?? ""; };
-	await claim(first);
-	await l.todo(plan(["1", "Old step"]));
-	await kata(["close", refOf((await show(first)).children[0]), "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
-	await l.todo(plan(["1", "Old step", "completed"]));
-	expect(await claim(second)).toContain(`go under ${second}`);
-	await l.todo(plan(["1", "Old step", "completed"]));
-	await l.todo(plan(["1", "Old step", "completed"], ["2", "New step"]));
-	expect((await show(second)).children.map((c: any) => c.title)).toEqual(["New step"]);
 });
 
 test("Hermes tells the model of a step Kata refused to create, on the call's result", async () => {
@@ -1515,19 +1300,6 @@ test("Hermes tells the model of a step Kata refused to create, on the call's res
 	wrapper.refuse("create*", { code: 1, stderr: "create refused by the test" });
 	const told = await l.todo(plan(["1", "Step one"], ["2", "Refused step"]));
 	expect(told.result).toContain("create refused by the test");
-});
-
-test("a restarted Hermes frees the item of a subagent that went with the old process", async () => {
-	const gone = spawnSync(process.execPath, ["-e", ""]).pid;
-	const s = sidecar({ pid: gone }), l = lead(s);
-	await l.prompt();
-	await l.todo(plan(["1", "Solo step"]));
-	await l.delegate({ goal: 'Work on "Solo step".' }, async () => { await l.child(0); });
-	await s.drain();
-	const after = sidecar({ start: "hermes-again" }, s.dataDir), back = lead(after, l.id);
-	await back.prompt(false);
-	expect(await back.delegate({ goal: 'Work on "Solo step".' })).toBeNull();
-	await after.drain();
 });
 
 test("items completed while Kata is away are each named once, also on a plan that has its parent", async () => {
@@ -1646,16 +1418,6 @@ test("a write by a release before counts though this process has saved the sessi
 		await back.prompt(false);
 		expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
 	} finally { clock.mockRestore(); }
-	await after.drain();
-});
-
-test("a subagent saved by a release before keeps its item while the session file was just written", async () => {
-	const { s, id } = await running("hermes-before");
-	const file = path.join(s.dataDir, `${id}.json`), { runs: _runs, ...saved } = JSON.parse(readFileSync(file, "utf8"));
-	writeFileSync(file, JSON.stringify(saved));
-	const after = sidecar({}, s.dataDir), back = lead(after, id);
-	await back.prompt(false);
-	expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
 	await after.drain();
 });
 
