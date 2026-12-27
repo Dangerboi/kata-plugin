@@ -27,16 +27,15 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
-- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is blocked, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
-- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is open, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
 
-- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
-- A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
-- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
 - A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
+- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+- With pi-subagents 0.91.0, a subagent's own subagents started by `subagent_workflow` are tracked under its issue. Before, their items stayed open and their reports went to the lead's plan parent.
 - While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
 
 #### Inbox and attention

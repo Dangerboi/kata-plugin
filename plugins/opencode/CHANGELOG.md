@@ -26,18 +26,15 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
 
-- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
-- A turn that a subagent starts by itself, such as after its own background command ends, no longer disturbs a hand-back of its issue that is under way. Before, the note and the flag on the issue could read `undefined without closing`.
-- A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
-- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
-- A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
+- A subagent's report is no longer posted twice: when the subagent takes up work again while the report is being posted, or goes on after a post that failed although Kata had taken it (a timeout, say).
+- A subagent that takes up work again, in a new call or in a turn it starts itself (such as after its own background command ends), no longer disturbs a report or hand-back that is under way. Before, a comment could read `undefined`, and the note and flag on the issue `undefined without closing`.
+- An earlier answer of a subagent that could not be posted, during a Kata outage or before the plan had a parent, is kept and posted as a comment of its own, ahead of the next report or at a later settle, also when that run commented for itself or the issue has closed. Before, it was lost, or joined to the next report and lost with it.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, a `todowrite` that completes or cancels it is refused. Before, it closed the item under the starting subagent.
-- An earlier run's answer that could not be posted, during a Kata outage or before the plan had a parent, is kept and posted at a later settle. Before, it was lost.
 
 ## [3.4.0] - 2026-12-24
 

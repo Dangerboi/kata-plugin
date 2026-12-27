@@ -1105,6 +1105,32 @@ test("a lead hands pi-subagents children its marker in the call's options, in ar
   expect(status).toEqual({ action: "status" });
 });
 
+test("a `subagent_workflow` call of a lead gets the plan parent made first and no binding, and one that only validates is left alone", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const validate: any = { script: "return 1", validate: true };
+  await lead.event("tool_call", { toolName: "subagent_workflow", toolCallId: "flow-0", input: validate });
+  expect(validate).toEqual({ script: "return 1", validate: true });
+  expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBeUndefined();
+  const flow: any = { script: "return 1" };
+  expect((await lead.event("tool_call", { toolName: "subagent_workflow", toolCallId: "flow-1", input: flow }))?.block).toBeUndefined();
+  expect(flow).toEqual({ script: "return 1" });
+  expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBeDefined();
+}));
+
+test("a child that shares its process hands its own marker to the children of its `subagent_workflow` call", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Shared workflow work", "Remaining lead work"]);
+  process.env.PI_SUBAGENT_EXTENSION_BINDINGS = JSON.stringify({ "kata-pi/1": JSON.parse(process.env.KATA_PI_PARENT!) });
+  const child = await host({ sid: `pi-flow-${unique()}` });
+  delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+  await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Complete Shared workflow work", systemPromptOptions: { sections: {} } });
+  const flow: any = { script: "return 1", options: { label: "Nested" } };
+  await child.event("tool_call", { toolName: "subagent_workflow", toolCallId: "flow-2", input: flow });
+  expect(flow.options.label).toBe("Nested");
+  expect(flow.options.extensionBindings["kata-pi/1"].ref).toBe(delegateRecord(child).ref);
+}));
+
 test("a pi-subagents label that is a plan item's title reserves nothing: the child matches its task alone", async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   await lead.init(["Labelled subagent task", "Other subagent task"]);

@@ -362,6 +362,10 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 
 	// pi-subagents reads a call's fields from `args` unless the call names a top-level `workflow` (`subagent_launch` has no `args`).
 	const fieldsOf = (input: Record<string, unknown>): Record<string, unknown> => input.workflow === undefined && isRecord(input.args) ? input.args : input;
+	// The pi-subagents calls that start children: `subagent`, `subagent_launch` (each child of a workflow) and, from 0.91.0, `subagent_workflow`.
+	const SUBAGENT_TOOLS = new Set(["subagent", "subagent_launch", "subagent_workflow"]);
+	const startsChildren = ({ toolName, input }: { toolName: string; input: Record<string, unknown> }): boolean =>
+		toolName === "subagent_launch" || (toolName === "subagent_workflow" ? input.validate !== true : toolName === "subagent" && fieldsOf(input).action === undefined);
 	// The `subagent` calls whose tasks are reserved, so the nested launches of a parallel workflow do not conflict with their own call's reservation.
 	const reservedCalls = new Set<string>();
 	// The sessions whose first child launch was refused for an unsettled bind.
@@ -379,8 +383,11 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			// `agent` is the agent's type, which names no item.
 			return typeof input.task === "string" ? reserve([spawnText({ prompt: input.task })]) : undefined;
 		}
-		const p = fieldsOf(event.input);
-		if (p.action !== undefined) return undefined;
+		const workflow = event.toolName === "subagent_workflow";
+		const p = workflow ? event.input : fieldsOf(event.input);
+		// A workflow's children inherit this process's marker. Only a session that shares its process, whose marker is not in the environment, hands it over
+		// in the call: pi-subagents refuses to resume a child inside a workflow that carries a binding.
+		if (workflow && !shared) { await core.session.inboxReady(); if (!ownMarker?.inbox) exportParent(ctx); return undefined; }
 		const options = isRecord(p.options) ? p.options : (p.options = {});
 		const bindings = isRecord(options.extensionBindings) ? options.extensionBindings : (options.extensionBindings = {});
 		// pi-subagents takes plain JSON only: a field the marker leaves undefined (`inbox`, `via`, `model`) is refused, so it goes through JSON.
@@ -464,8 +471,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			if (routed) Object.assign(event.input, { teammate: routed.input.teammate });
 		}
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
-		const subagent = event.toolName === "subagent" || event.toolName === "subagent_launch";
-		const launches = subagent && (event.toolName === "subagent_launch" || fieldsOf(event.input).action === undefined);
+		const launches = startsChildren(event);
 		const startsChild = role.kind !== "child" && ((bash && launchesPi(event.input.command as string)) || launches);
 		const next = await core.tools.call(ctx, { startsChild });
 		follow(next, ctx);
@@ -474,7 +480,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			unboundRefused.add(ctx.sessionManager.getSessionId());
 			return { block: true, reason: UNBOUND_LEAD };
 		}
-		if (subagent) { const refused = await subagentCall(event, ctx); if (refused) return refused; }
+		if (launches) { const refused = await subagentCall(event, ctx); if (refused) return refused; }
 		if (!bash || !childParent()) return;
 		const own = agent();
 		if (!own) {
@@ -492,12 +498,12 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	});
 	// A call another extension blocked or the user aborted ends with no `tool_result`: what it reserved is freed when its execution ends.
 	const released = (event: { toolName: string; toolCallId: string }) => {
-		if (event.toolName === "subagent" || event.toolName === "subagent_launch") { core.delegates.release(event.toolCallId); reservedCalls.delete(event.toolCallId); }
+		if (SUBAGENT_TOOLS.has(event.toolName)) { core.delegates.release(event.toolCallId); reservedCalls.delete(event.toolCallId); }
 	};
 	pi.on("tool_execution_end", released);
 	pi.on("tool_result", async (event, ctx) => {
 		released(event);
-		if (event.toolName === "subagent" || event.toolName === "subagent_launch") recordEnds(ctx);
+		if (SUBAGENT_TOOLS.has(event.toolName)) recordEnds(ctx);
 		if (childParent() && current) core.mcp.learn(event.toolName, toolResultOf(event), { ctx, delegate: current.id });
 		const next = await core.tools.result(ctx, { ...toolResultOf(event), details: undefined });
 		if (role.kind !== "child") lead = next;

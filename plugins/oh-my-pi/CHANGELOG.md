@@ -26,17 +26,16 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Plans
 
 - The Kata refs the plugin adds to omp's stop reminder leave out a pending item that waits on an open task, such as a later phase's item while the earlier phase is open; omp's own reminder text still names it. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
-- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
 
-- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
-- A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
+- A subagent's report is no longer posted twice: when the subagent takes up work again while the report is being posted, or goes on after a post that failed although Kata had taken it (a timeout, say).
+- A subagent that takes up work again while its previous end is still being settled now waits for that and gets its item back. Before, the item could be handed back under the new run, and a comment could read `undefined`.
 - An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
-- A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
 - While a subagent is being started on an item, the lead's `todo` `done`, `drop` and `rm` on it are refused; before, `drop` and `rm` closed it and a ticket item's `done` went through. A `todo` `start` of it writes nothing and says nothing; the next list change writes it if no subagent took the item.
-  - A `task` call that another extension or the approval prompt refused no longer keeps its item reserved.
+- A `task` call that another extension or the approval prompt refused no longer keeps its item reserved.
 
 #### Inbox and attention
 

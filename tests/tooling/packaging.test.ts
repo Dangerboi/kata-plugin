@@ -241,7 +241,7 @@ test("the dsh package publishes from the shared workflow, loads its built entry 
   expect(admits("0.2.9")).toBe(true);
   expect(admits("0.2.3-alpha.2")).toBe(false);
   expect(admits("0.2.2-rc.5")).toBe(false);
-  expect(admits("0.3.0-rc.4")).toBe(true);
+  expect(admits("0.3.0-rc.5")).toBe(true);
   expect(admits("0.3.0")).toBe(true);
   expect(admits("0.4.0-alpha.1")).toBe(false);
   expect(admits("0.4.0")).toBe(false);

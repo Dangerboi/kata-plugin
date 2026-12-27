@@ -27,23 +27,23 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is blocked, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
-- A piped `kata claim` of an issue the session already claimed no longer hides the line that says the plan keeps its parent.
+- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is open, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
+- In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 
 #### Delegates
 
-- A subagent's report is no longer posted twice when it takes up work again while the report is being posted.
-- A subagent that takes up work again just before its report is posted no longer gets a comment that reads `undefined`.
-- A teammate's report is no longer posted twice when its next turn ends while the report is being posted.
-- A subagent's turn that fails right after a turn it went on from has its reason posted behind that turn's answer. Before, only the answer was posted.
-- A subagent's answer is no longer lost when its next turn is stopped before it says anything. Before, it was not posted, and a Workflow agent's item was dropped.
-- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
-- An earlier answer of a subagent that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
-- A subagent's report whose post failed after Kata had taken it (a timeout, say) is no longer posted a second time after the subagent goes on.
-- A failed subagent that gave no answer has its reason posted also when it had commented on its issue itself.
-- A subagent's earlier question no longer stays up while it works again after Kata failed several times in a row.
-- During Kata outages, a question a subagent asked while it waited between turns stays up, and an earlier one goes once the subagent has really ended and starts again.
+- A subagent's or teammate's report is no longer posted twice: when it takes up work again, or ends its next turn, while the report is being posted, or goes on after a post that failed although Kata had taken it (a timeout, say).
+- A subagent that takes up work again while its previous end is still being settled now waits for that and gets its item back. Before, the item could be handed back under the new run, and a comment could read `undefined`.
 - Another plugin's slow hook at the end of a subagent's turn no longer gets the subagent's task handed back while its next turn is running.
+- An earlier answer of a subagent that could not be posted is now a comment of its own, posted ahead of the next report, also when that run commented for itself or the issue has closed. Before, it was joined to the next report, and lost when that one was not posted.
+  - One that Kata refuses for good is no longer tried at every settle, where it could hold back the next report and hand-back: the lead is told, with the answer's first words.
+- A subagent's turn that fails or is stopped no longer costs a report:
+  - A turn that fails right after a turn the subagent went on from has its reason posted behind that turn's answer. Before, only the answer was posted.
+  - An answer is no longer lost when the next turn is stopped before it says anything. Before, it was not posted, and a Workflow agent's item was dropped.
+  - A failed subagent that gave no answer has its reason posted also when it had commented on its issue itself.
+- A subagent's question on its issue follows what the subagent does also through Kata outages:
+  - An earlier question no longer stays up while the subagent works again after Kata was slow or failing.
+  - A question asked while it waited between turns stays up, and an earlier one goes once the subagent has really ended and starts again.
 - While a subagent is being started on an item, the lead's `done`, `drop`, `block`, `unblock` and `rm` on it are refused, and `start` changes nothing and says so. Before, they acted on it.
 
 #### Inbox and attention
