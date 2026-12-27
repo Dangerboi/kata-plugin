@@ -347,7 +347,7 @@ export interface Delegates {
 	endTeammates(job: Job): void;
 	// Settles the exited delegates. A record whose item still waits in the background lane belongs to its own job: it is left out unless `which`
 	// is that record (its exit's job, which then settles no other) or "all" (the turn's or the session's end).
-	// `ending`: the live lead session is ending, so a use still waiting behind this takes nothing up again.
+	// `ending`: the live lead session is ending, so a use that waited behind this for its delegate's exit takes nothing up again.
 	settle(job: Job, which?: "all" | StoredDelegate, ending?: boolean): Promise<void>;
 	// The plan is about to be left while delegates run, for a host that keeps their records (`DelegateStore.left`): each run that has no
 	// item of its own keeps this plan's parent for its report.
@@ -2007,7 +2007,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r) return Promise.resolve();
 		const since = asked ?? endsOf(r.leadSessionId), pending = ahead(r);
 		if (pending) return pending.then(() => goOn(delegate, run, within, since));
-		// The end of the delegate's lead session has handed the item back or left it: nothing takes it up again after that.
+		// The end of the delegate's lead session, run while this use waited, has handed the item back or left it: this use does not take it up again.
 		if (since !== endsOf(r.leadSessionId) || exitIsOf(r, run)) return Promise.resolve();
 		if (FINAL.has(r.state)) return open(within, { ...startedOf(r, ""), runNo: run }, r);
 		if (!r.exited) return Promise.resolve();
