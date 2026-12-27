@@ -124,7 +124,7 @@ exit $code
       hookEventName: "PostToolUse", conversationId: c.id, rootConversationId: c.id, artifactDirectoryPath: c.brain, transcriptPath: c.transcriptPath, cwd, workspacePaths: [cwd], stepIdx: 2, error: "", result: "Created file.",
       toolCall: { id: "call_killed", name: "write_file", args: { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Content: content, Overwrite: true, Path: c.task } },
     }));
-    await until(() => existsSync(reached) || hook.exitCode !== null, 30_000);
+    await until(() => existsSync(reached) || hook.exitCode !== null || hook.signalCode !== null, 30_000);
     expect(existsSync(reached), "the hook ended before its create").toBe(true);
   } finally {
     hook.kill("SIGKILL");

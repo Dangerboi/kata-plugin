@@ -290,7 +290,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// omp's own stop-time reminder names the open items by text only, and its text cannot be reworded. With Kata as the backend the plugin steers a hidden message
-	// with the Kata ref of each open item into the turn the reminder continues, so the model closes the issue by ref without searching Kata for it.
+	// with the Kata ref of each open item into the turn the reminder continues, so the model closes the issue by ref without searching Kata for it. A pending item that waits on an open issue gets no ref.
 	on("todo_reminder", async (event, ctx) => {
 		if (!main(ctx) || await kataBackend() !== BACKEND_ID || typeof pi.sendMessage !== "function" || !Array.isArray(event.todos)) return;
 		const content = await core.todo.remind(ctx, event.todos);

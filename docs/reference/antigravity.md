@@ -42,7 +42,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines, bare 
 ## Prompts and stops
 
 - `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection. With `KATA_ANTIGRAVITY_CONTRACT` on, the lead's first injection also carries the contract the plugin supplies, when SessionStart did not. A plan or an inbox that becomes empty sends one line saying so.
-- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times in a row. A reminder waits for the lead to make progress (a tool call) before the next one, and the count starts again at the first model invocation after a turn that ended with no reminder owed, since agy sends no event for the person's prompt.
+- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain (pending tasks that wait on an open issue do not count, see [closing rules](closing-rules.md)), it answers `{"decision": "continue", "reason": …}`, at most three times in a row. A reminder waits for the lead to make progress (a tool call) before the next one, and the count starts again at the first model invocation after a turn that ended with no reminder owed, since agy sends no event for the person's prompt.
 
 ## Attention and resume
 

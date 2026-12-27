@@ -5,7 +5,7 @@ import { testKataMeets } from "../support/kata-version";
 import { workflowKata, launch, spawnOf, ran, view, refOfPrompt, sharedItem, toldOver } from "./claude-workflow-host";
 
 // An agent's own close of a Workflow item whose child issues are open, against a real Kata: what is held, and how the plugin makes it.
-const { host, show, text, issue, commentsOf, started, closeDone, shell, agentClose, labelsOf, handedBack, landed, finishAndHandBack } = workflowKata();
+const { host, show, text, issue, commentsOf, started, itemsOf, closeDone, shell, agentClose, labelsOf, handedBack, landed, finishAndHandBack } = workflowKata();
 
 test("the first agent's own done on an item whose children are open is held, raises no flag, and is made with its words once the children close", async () => {
 	const h = await started();
@@ -240,6 +240,17 @@ test("a held close whose child's agent ended without closing it is named on the 
 	await closeDone(child);
 	await landed(h, item);
 	expect(await planLine(h, "Implement parser module")).not.toContain("close held");
+});
+
+test("a stalled held close stays in the Stop reminder although its pending item waits on an open task", async () => {
+	const h = await started(["First step", "Implement parser module"]);
+	const { holder, item, child } = await sharedItem(h, "wf_bk");
+	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, holder, item);
+	const first = (await itemsOf(h)).find(c => c.title === "First step")!.qualified_id;
+	await text(["edit", item, "--blocked-by", first]);
+	expect((await show(item)).issue.metadata["todo.status"]).not.toBe("in_progress");
+	expect(await stopLine(h, "Implement parser module")).toContain(`close held for ${child}`);
 });
 
 test("the run's end names the stalled child, after a cut-off child agent, instead of asking to mark the item", async () => {

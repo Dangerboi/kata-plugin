@@ -22,6 +22,7 @@
 
 #### Plans
 
+- The stop reminder no longer lists a pending task that waits on an open one, such as a later phase's task while the earlier phase is open, and none is sent when nothing else is left. A task in progress is still listed. Thanks to @salmonumbrella ([#891](https://github.com/Dangerboi/kata-plugin/issues/891)).
 - A step closed since is no longer reopened, or made a second time, after a `task.md` write whose hook was cut off or killed: the hook records the list and saves before each step is created, and the next write asks Kata whether the create landed. Ticking such a step `[x]` is no longer refused as a new finished item.
 - In one command that claims an issue twice, a piped `kata claim` no longer hides the line that says the plan keeps its parent.
 

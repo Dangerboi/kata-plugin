@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: omp/claude-sonnet-5-6, at: "2026-12-26T17:40:41Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-26T23:27:12Z" }
 ---
 
 # dsh reference
@@ -124,7 +124,7 @@ dsh runs a lead and its subagents in one process. The plugin makes one core per 
 
 | Moment | What the plugin does |
 | --- | --- |
-| `agent/turn-stopping` of a lead | Settles pending closes and exited delegates, then steers a reminder when work remains, unless the lead's last answer ends in a question or it is offered neither `todo_write` nor `run_code`. |
+| `agent/turn-stopping` of a lead | Settles pending closes and exited delegates, then steers a reminder when work remains (pending tasks that wait on an open issue do not count, see [closing rules](closing-rules.md)), unless the lead's last answer ends in a question or it is offered neither `todo_write` nor `run_code`. |
 | `agent/disposed` of a lead | Ends the lead as a session that may resume: drains, releases the tasks it holds, and closes the automatic parent when its children are closed. A record with an explicit parent or finished items is kept for a resume; one with nothing open or owed is removed 30 days after the end, at most five per start. A resume reopens the parent the plugin closed on its next plan task. dsh does not wait for this; the plugin's own teardown does, before it closes its storage. An end of one of its subagents that cannot be recorded yet is saved with the lead, which the next start records. |
 | `agent/created` with `source: resume` | The saved lead comes back with its plan, its accepted list and its delegates, including an untracked subagent whose report was not posted yet (it ended while the lead's plan parent was not read from Kata): the resumed lead posts that report on the plan parent. |
 | Next start | A lead that ended with work left (dsh exited first, or Kata was out of reach) is ended again: at most five per start, the ones tried longest ago first, so records that keep failing do not hold back the rest. The plugin saves a lead as ended before it starts the end, so an exit in the middle of it is covered too. |
