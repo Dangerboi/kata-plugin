@@ -9,7 +9,7 @@ import { daemonUnavailable } from "../support/kata-errors";
 
 // The Antigravity hook when Kata is slow or hangs: it answers agy within its budget and keeps its state consistent.
 
-const { cwd, scratch, kata, close, childrenOf, planRef, ticketRef, conversation, written, planned, wrapKata, withKata, hung, lockOf, endHungWork } = antigravityHost();
+const { cwd, scratch, kata, close, childrenOf, planRef, ticketRef, conversation, written, planned, wrapKata, withKata, hung, lockOf, endHungWork, savedOf } = antigravityHost();
 
 // The event's work holds its state lock until it has answered or been cut off: a lock still held when the answer comes means the budget's timer answered, a free one that the work did.
 test("a Kata that never answers a ticket tick still gets an answer from the hook's own wait, and the lock is free once its work ends", async () => {
@@ -45,6 +45,8 @@ test("an event the budget answered for saves nothing; one that answered for itse
   // The next event waits for that work's lock, then gives the step itself.
   expect(injected(await firstTurn(c, 1))).toContain("Count files");
   expect(await firstTurn(c, 2)).toEqual({});
+  // The write's pass took every step: the record of it is cleared by a second save.
+  expect(savedOf(c)).not.toHaveProperty("interrupted");
 });
 
 test("a lock that cannot be removed after the work answered does not turn its answer into a failure", async () => {
@@ -100,15 +102,17 @@ test("a bare-id claim whose pin outlasts its hook is told by the next tool hook 
   expect(await next()).not.toContain("still adds");
 });
 
-// Writes `content` through a hook of its own that is killed once its create of the step `title` has landed: the answer of that create is held until then.
-async function killedWrite(c: Conversation, content: string, title: string) {
+// Writes `content` through a hook of its own that is killed at its create of the step `title`: `after` it landed, its answer held until then, or `before` it was sent, which it then never is.
+async function killedWrite(c: Conversation, content: string, title: string, at: "before" | "after" = "after") {
   const counted = wrapKata(`killed-${c.id}`);
   const reached = path.join(scratch, `${c.id}-reached`), script = path.join(scratch, `${c.id}-held.sh`);
   writeFileSync(script, `#!/bin/sh
+held() { : > "${reached}"; n=0; while [ $n -lt 200 ] && kill -0 $PPID 2>/dev/null; do sleep 0.2; n=$((n+1)); done; }
+last=; for arg; do last=$arg; done
+[ "${at}" = before ] && [ "$1" = create ] && [ "$last" = "${title}" ] && { held; exit 1; }
 "${counted.path}" "$@"
 code=$?
-last=; for arg; do last=$arg; done
-if [ $code -eq 0 ] && [ "$1" = create ] && [ "$last" = "${title}" ]; then : > "${reached}"; n=0; while [ $n -lt 200 ] && kill -0 $PPID 2>/dev/null; do sleep 0.2; n=$((n+1)); done; fi
+[ "${at}" = after ] && [ $code -eq 0 ] && [ "$1" = create ] && [ "$last" = "${title}" ] && held
 exit $code
 `);
   chmodSync(script, 0o755);
@@ -154,4 +158,15 @@ test("a step a killed write added beside one an outage had left out is neither c
   await withKata(counted.path, () => written(c, writeTask(c, three), three, "Overwrote file."));
   expect(counted.kataCalls().filter(argv => /^(reopen|close)/.test(argv))).toEqual([]);
   expect(await stepsOf(c)).toEqual(["Count files open", "Sort files open", "Sum files open"]);
+}, 90_000);
+
+test("a step a killed write never sent, ticked [x] while Kata is out of reach, gets its issue once Kata is back", async () => {
+  const c = await planned("- [ ] Count files\n");
+  const content = "- [ ] Count files\n- [ ] Send files\n", ticked = "- [ ] Count files\n- [x] Send files\n";
+  await killedWrite(c, content, "Send files", "before");
+  const down = wrapKata("ticked-outage");
+  down.refuse("*", daemonUnavailable());
+  await withKata(down.path, () => written(c, writeTask(c, ticked), ticked, "Overwrote file."));
+  await written(c, writeTask(c, ticked), ticked, "Overwrote file.");
+  expect(await stepsOf(c)).toEqual(["Count files open", "Send files open"]);
 }, 90_000);

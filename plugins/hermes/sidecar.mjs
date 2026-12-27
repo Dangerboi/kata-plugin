@@ -12221,8 +12221,11 @@ function createNativeMirror(e) {
         if (e.issuesTitled(content).some((uid) => !before.includes(uid))) {
           state.native.owed.delete(content);
           interrupted.landed[content] ??= "pending";
-        } else
+        } else {
           delete interrupted.tried[content];
+          if (!state.native.owed.has(content))
+            state.native.owed.set(content, "outage");
+        }
       }
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
       if (!state.native.owed.has(content))
@@ -12987,7 +12990,8 @@ function createNativeMirror(e) {
   return {
     pastOf: (snapshot) => ({ ...nativeMemory(undefined), past: nativeMemory(snapshot?.native).past }),
     made(title, ref) {
-      answered.add(title);
+      if (interrupted)
+        answered.add(title);
       made(title, ref);
     },
     moved,

@@ -996,12 +996,12 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		planAfresh(items);
 		// A step a cut-off pass was making or made may have its issue: it is no new plan's to make again. One still owed its issue has none: a pass that ended
 		// saw its create fail. A create sent since (by a pass that was cut off, or one an outage answered) is judged by Kata: an issue of the plan with the title that was not there as it went out is
-		// that create's, so the debt is paid, though the saved entries still hold it, and the step stands as made, closed since or not. With none, nothing was made: the step is not `tried`.
+		// that create's, so the debt is paid, though the saved entries still hold it, and the step stands as made, closed since or not. With none, nothing was made: the step is not `tried`, and is owed its issue, so it gets one also when the list has it completed by now.
 		// A `tried` with no `sent` (a reopen, or a record an earlier version saved) stands as made.
 		if (state.plan.parent && !state.plan.local) for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
 			if (answered.has(content)) continue;
 			if (e.issuesTitled(content).some(uid => !before.includes(uid))) { state.native.owed.delete(content); interrupted!.landed[content] ??= "pending"; }
-			else delete interrupted!.tried[content];
+			else { delete interrupted!.tried[content]; if (!state.native.owed.has(content)) state.native.owed.set(content, "outage"); }
 		}
 		for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})]) if (!state.native.owed.has(content)) state.native.fresh.delete(content);
 		// Only a named phase, and the placeholder of items that are under it or new, has a place in the plan's order.
@@ -1693,7 +1693,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// What a snapshot keeps for a host that mirrors no list.
 		pastOf: (snapshot: Snapshot | undefined) => ({ ...nativeMemory(undefined), past: nativeMemory(snapshot?.native).past }),
 		// The create of a step answered with this issue.
-		made(title: string, ref: string) { answered.add(title); made(title, ref); },
+		made(title: string, ref: string) { if (interrupted) answered.add(title); made(title, ref); },
 		moved, renameRefs, recovery, sending, mirror, mirrorFailed, todoResult, listRefusal, listed, listedTasks, flagCompleted, parkOnPr, nativeFromBranch,
 		// The session's mirror memory as a bind finds it: read again from the branch's snapshot, with every entry of the session counted as read.
 		resume(ctx: HostContext, snapshot: Snapshot | undefined, branch: readonly any[]) { seenIds.clear(); state.native = loadNative(ctx, snapshot, branch); },

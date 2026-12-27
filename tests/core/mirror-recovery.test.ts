@@ -594,13 +594,13 @@ test("a step removed from the list and reopened by a person is in the plan again
 
 // A host whose hook can end at any moment: what its writer last copied, the session's entries and the record, is all the next process has. `cutAt` mirrors a list whose create of
 // `step` finds the hook's disk as it then is, and returns that disk; `unsent`: the client is frozen first, so the create never goes out. `next` is a later process over a disk.
-function savedSession() {
+function savedSession(wholeList?: true) {
   const id = `mirrec-${unique()}`, entries: any[] = [], creates: string[][] = [];
   type Disk = { entries: any[]; record: InterruptedUpdate | undefined };
   let step: string | undefined, unsent = false, disk: Disk | undefined, atCreate: Disk | undefined, writer = true;
   const start = (from: any[]) => {
     const own = structuredClone(from);
-    const core = ompCore({ entries: own, executable: binary, exec: async (_file, args, opts) => {
+    const core = ompCore({ entries: own, executable: binary, wholeList, exec: async (_file, args, opts) => {
       if (args[0] === "create") { creates.push(args); if (step && args.at(-1) === step) atCreate = disk; }
       return run(args, opts.cwd, opts.timeout, undefined, opts.input);
     } });
@@ -692,6 +692,8 @@ test("a create waits for the save of the record, and none goes out once the clie
   const pass = core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
   try {
     await asked.promise;
+    // A create that did not wait for the save reaches Kata within the promise jobs of this turn.
+    await new Promise(resolve => setImmediate(resolve));
     expect(creates).toEqual([]);
     core.todo.recovery.freeze();
   } finally { save.resolve(); }
@@ -710,4 +712,57 @@ test("a pause of a step whose create the same process replayed from a local plan
   core.todo.recovery.begin(list({ [a]: "pending" }));
   await core.todo.mirror(ctx, list({ [a]: "pending" }));
   expect((await issueOf(a)).metadata["todo.status"]).toBe("pending");
+});
+
+// The statuses of a step's issues after a create that was never sent, then met by a later process with `statuses`: a new plan's repeat of a finished step when `repeat`.
+async function unsentThen(status: "completed" | "abandoned", repeat: boolean) {
+  const s = savedSession(repeat || undefined);
+  const [a, b] = [title("Count"), title("Sort")];
+  await s.mirror({ [a]: "pending", ...(repeat ? { [b]: "pending" } : {}) });
+  if (repeat) {
+    // With nothing left to do, the next list of a whole-list host is a new plan.
+    await closeTask(a);
+    await closeTask(b);
+    await s.mirror({ [a]: "completed", [b]: "completed" });
+  }
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" }, { unsent: true });
+  await s.next(saved!, { [a]: "pending", [b]: status });
+  return statusesOf(b);
+}
+
+test("a step whose create was never sent, ticked completed since, gets its issue", async () => {
+  expect(await unsentThen("completed", false)).toEqual(["open"]);
+});
+
+test("a step whose create was never sent, dropped since, gets none", async () => {
+  expect(await unsentThen("abandoned", false)).toEqual([]);
+});
+
+test("a new plan's repeat whose create was never sent, ticked completed since, gets an issue beside the finished one", async () => {
+  expect(await unsentThen("completed", true)).toEqual(["closed", "open"]);
+});
+
+test("a later create of a title this process has already created is judged again when its answer is lost", async () => {
+  let lose = false;
+  const { core, ctx } = session(real => async (file, args, opts) => {
+    const result = await real(file, args, opts);
+    // The repeat's own create, under the key derived from the finished issue.
+    return lose && args[0] === "create" && result.code === 0 && args.some(arg => arg.includes(":after:")) ? daemonUnavailable() : result;
+  }, true);
+  const a = title("Count");
+  const mirrored = async (status: "pending" | "completed") => {
+    core.todo.recovery.begin(list({ [a]: status }));
+    await core.todo.mirror(ctx, list({ [a]: status }));
+    core.todo.recovery.settle();
+  };
+  await mirrored("pending");
+  await closeTask(a);
+  await mirrored("completed");
+  lose = true;
+  await mirrored("pending");
+  lose = false;
+  expect(await statusesOf(a)).toEqual(["closed", "open"]);
+  await closeTask(a);
+  await mirrored("pending");
+  expect(await statusesOf(a)).toEqual(["closed", "closed"]);
 });

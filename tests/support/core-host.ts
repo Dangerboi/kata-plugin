@@ -18,5 +18,5 @@ export function ompCore(parts: { exec: CoreHost["exec"]; entries: any[]; executa
     appendEntry: (customType, data) => parts.entries.push({ type: "custom", customType, data }),
     exec: parts.exec,
     delegateStore: parts.delegateStore ?? memoryDelegateStore(),
-	}, { settings: testSettings(parts.executable, parts.variables), mirror: true, wholeList: parts.wholeList, autoStart: false, wording: parts.wording ?? NATIVE_WORDING, delegateHost: { observes: true }, prefetch: true });
+  }, { settings: testSettings(parts.executable, parts.variables), mirror: true, wholeList: parts.wholeList, autoStart: false, wording: parts.wording ?? NATIVE_WORDING, delegateHost: { observes: true }, prefetch: true });
 }
