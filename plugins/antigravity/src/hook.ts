@@ -205,7 +205,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		// Saved before each create of a listed step. Past the budget nothing is saved, so nothing is made either; once the lock is let go the state is another holder's.
 		root.todo.recovery.writer(async () => {
 			if (claim.who === "late") root.todo.recovery.freeze();
-			else if (!released) await lock.save(() => file.capture());
+			else if (!released && !await lock.save(() => file.capture())) throw new Error("the record was not saved: the session lock is no longer this hook's");
 		});
 		const ctx = file.contextOf({ cwd: cwdOf(event), id, ...(child ? { delegate: child } : {}) });
 		const core = child ? root.delegate(child) : root;
@@ -328,12 +328,12 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		if (typeof text !== "string") { files.owed.owe(TASK_UNREADABLE, undefined, true); return; }
 		const list = parseTask(text);
 		void root.delegates.replay();
-		// Recorded first, so that a hook that is cut off leaves no step another write of this list would reopen or make twice.
+		// Recorded first, so that a hook that is cut off leaves no step another write of this list would reopen or make twice. The next write is compared with this list.
 		if (!child) root.todo.recovery.begin(list);
+		state.mirrored = list;
 		await core.todo.mirror(ctx, list);
 		const notice = (await core.todo.result(ctx, list)).notice;
 		if (notice) files.owed.owe(notice, undefined, true);
-		state.mirrored = list;
 		return;
 	}
 	const call = guardCall(event);

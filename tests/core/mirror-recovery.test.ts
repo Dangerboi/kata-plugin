@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { settingByName, varsOf } from "../../core/settings";
 import { realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, internalFailure } from "../support/kata-errors";
-import type { NativePhase } from "../../core/native-mirror";
+import type { InterruptedUpdate, NativePhase } from "../../core/native-mirror";
 import { diffTodoList } from "../../core/list-diff";
 import { planOf } from "../../core/list-apply";
 import { ompCore } from "../support/core-host";
@@ -11,10 +14,10 @@ const PROJECT = "delegates-test";
 const { binary, cwd, run, kata, text } = realKata({ prefix: "mirrec", author: "v2-builder", project: PROJECT, adopt: true });
 
 type Exec = Parameters<typeof ompCore>[0]["exec"];
-function session(wrap: (real: Exec) => Exec = real => real, wholeList?: true, wording?: typeof HERMES_WORDING) {
+function session(wrap: (real: Exec) => Exec = real => real, wholeList?: true, wording?: typeof HERMES_WORDING, variables?: Record<string, string>) {
   const id = `mirrec-${unique()}`, entries: any[] = [];
   const real: Exec = async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input);
-  const core = ompCore({ entries, executable: binary, exec: wrap(real), wholeList, wording });
+  const core = ompCore({ entries, executable: binary, exec: wrap(real), wholeList, wording, variables });
   return { core, ctx: { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } } };
 }
 const list = (statuses: Record<string, NativePhase["tasks"][number]["status"]>): NativePhase[] => [{ name: "Tasks", tasks: Object.entries(statuses).map(([content, status]) => ({ content, status })) }];
@@ -587,4 +590,124 @@ test("a step removed from the list and reopened by a person is in the plan again
   // A whole-list host's list: the item is missing from it.
   const whole = diffTodoList(planOf(view), new Set(), [{ content: b, status: "pending" }], { tool: "todowrite" });
   expect("problems" in whole ? whole.problems.join("\n") : "").toContain(`"${a}"`);
+});
+
+// A host whose hook can end at any moment: what its writer last copied, the session's entries and the record, is all the next process has. `cutAt` mirrors a list whose create of
+// `step` finds the hook's disk as it then is, and returns that disk; `unsent`: the client is frozen first, so the create never goes out. `next` is a later process over a disk.
+function savedSession() {
+  const id = `mirrec-${unique()}`, entries: any[] = [], creates: string[][] = [];
+  type Disk = { entries: any[]; record: InterruptedUpdate | undefined };
+  let step: string | undefined, unsent = false, disk: Disk | undefined, atCreate: Disk | undefined, writer = true;
+  const start = (from: any[]) => {
+    const own = structuredClone(from);
+    const core = ompCore({ entries: own, executable: binary, exec: async (_file, args, opts) => {
+      if (args[0] === "create") { creates.push(args); if (step && args.at(-1) === step) atCreate = disk; }
+      return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+    } });
+    return { core, entries: own, ctx: { cwd, sessionManager: { getSessionId: () => id, getBranch: () => own } } };
+  };
+  const first = start(entries);
+  first.core.todo.recovery.writer(async () => {
+    if (!writer) return;
+    disk = structuredClone({ entries: first.entries, record: first.core.todo.recovery.saved() });
+    if (unsent && first.core.todo.recovery.saved()?.sent?.[step!]) { writer = false; first.core.todo.recovery.freeze(); }
+  });
+  const mirror = async (statuses: Parameters<typeof list>[0]) => { await first.core.todo.mirror(first.ctx, list(statuses)); };
+  const cutAt = async (title: string, statuses: Parameters<typeof list>[0], cut: { unsent?: boolean } = {}) => {
+    step = title;
+    unsent = !!cut.unsent;
+    first.core.todo.recovery.begin(list(statuses));
+    await mirror(statuses);
+    return cut.unsent ? disk : atCreate;
+  };
+  const next = async (saved: Disk, statuses: Parameters<typeof list>[0]) => {
+    const later = start(saved.entries);
+    later.core.todo.recovery.load(saved.record);
+    creates.length = 0;
+    await later.core.todo.mirror(later.ctx, list(statuses));
+  };
+  const parent = () => first.entries.findLast((entry: any) => entry.data?.parent)!.data.parent as string;
+  return { mirror, cutAt, next, parent, creates };
+}
+
+test("the writer's copy names a step before its create goes out, and a later process that loads it neither reopens nor remakes the closed step", async () => {
+  const s = savedSession();
+  const [a, b] = [title("Count"), title("Sort")];
+  await s.mirror({ [a]: "pending" });
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" });
+  expect(saved?.record?.tried).toHaveProperty([b]);
+  expect(saved?.record?.sent?.[b]).toEqual([]);
+  await closeTask(b);
+  await s.next(saved!, { [a]: "pending", [b]: "pending" });
+  expect(s.creates).toEqual([]);
+  expect(await statusesOf(b)).toEqual(["closed"]);
+});
+
+test("a step whose create was never sent is made, also when an issue outside the plan has taken its title since", async () => {
+  const s = savedSession();
+  const [a, b] = [title("Count"), title("Sort")];
+  await s.mirror({ [a]: "pending" });
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" }, { unsent: true });
+  expect(await statusesOf(b)).toEqual([]);
+  await kata(["create", b, "--parent", s.parent(), "--force-new", "--json"]);
+  await s.next(saved!, { [a]: "pending", [b]: "pending" });
+  // The step's own issue, beside the one somebody else made.
+  expect(await runsOf(b)).toContainEqual(["open", "Tasks"]);
+  expect(await runsOf(b)).toHaveLength(2);
+});
+
+test("a removed step put back by a cut-off pass, and closed since, is left closed", async () => {
+  const s = savedSession();
+  const [a, b] = [title("Count"), title("Sort")];
+  await s.mirror({ [a]: "pending", [b]: "pending" });
+  await s.mirror({ [a]: "pending" });
+  const saved = await s.cutAt(b, { [a]: "pending", [b]: "pending" });
+  expect(await statusesOf(b)).toEqual(["open"]);
+  await closeTask(b);
+  await s.next(saved!, { [a]: "pending", [b]: "pending" });
+  expect(await statusesOf(b)).toEqual(["closed"]);
+});
+
+test("a save of the record that fails is logged, and the create goes out", async () => {
+  const log = path.join(cwd, `writer-${unique()}.log`);
+  const { core, ctx } = session(undefined, undefined, undefined, { [varsOf(settingByName("debugFile")!, "omp")[0]!]: log });
+  const [a, b] = [title("Count"), title("Sort")];
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  core.todo.recovery.writer(async () => { throw new Error("disk full of the test"); });
+  core.todo.recovery.begin(list({ [a]: "pending", [b]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  expect(await statusesOf(b)).toEqual(["open"]);
+  expect(readFileSync(log, "utf8")).toContain("disk full of the test");
+});
+
+test("a create waits for the save of the record, and none goes out once the client is frozen while it waits", async () => {
+  const creates: string[] = [];
+  const { core, ctx } = session(real => async (file, args, opts) => { if (args[0] === "create") creates.push(args.at(-1)!); return real(file, args, opts); });
+  const [a, b] = [title("Count"), title("Sort")];
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  const asked = Promise.withResolvers<void>(), save = Promise.withResolvers<void>();
+  core.todo.recovery.writer(() => { asked.resolve(); return save.promise; });
+  core.todo.recovery.begin(list({ [a]: "pending", [b]: "pending" }));
+  creates.length = 0;
+  const pass = core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  try {
+    await asked.promise;
+    expect(creates).toEqual([]);
+    core.todo.recovery.freeze();
+  } finally { save.resolve(); }
+  await pass;
+  expect(creates).toEqual([]);
+  expect(await statusesOf(b)).toEqual([]);
+});
+
+test("a pause of a step whose create the same process replayed from a local plan is still written", async () => {
+  let down = false;
+  const { core, ctx } = session(real => async (file, args, opts) => down ? daemonUnavailable() : real(file, args, opts));
+  const a = title("Count");
+  down = true;
+  await core.todo.mirror(ctx, list({ [a]: "in_progress" }));
+  down = false;
+  core.todo.recovery.begin(list({ [a]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  expect((await issueOf(a)).metadata["todo.status"]).toBe("pending");
 });

@@ -645,8 +645,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const runMade = (t: Pick<Task, "phase">) => !!options.workflow?.owns(t.phase);
 	const lastPhase = () => [...state.plan.tasks].reverse().find(t => t.phase && !isSubagentPhase(t.phase))?.phase;
 	const defaultPhase = () => lastPhase() ?? "Tasks";
-	// A removed child is left out only while closed: reopened, it is open work again.
-	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
+	// The parent's children that are the plan's: with a phase. A removed one is left out only while closed: reopened, it is open work again.
+	const planHolds = (c: KataIssue) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true);
+	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(planHolds), parent, {
 		delegated: c => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
 		holder: c => heldBySession(c, state.ownSessions),
 		owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref),
@@ -4697,7 +4698,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
 
 	const nativeMirror = createNativeMirror({
-		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, perEventProcess: !!options.perEventProcess, issuesTitled: content => loaded.filter(c => c.title === content).map(c => c.uid), wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
+		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, perEventProcess: !!options.perEventProcess, issuesTitled: content => loaded.filter(c => c.title === content && planHolds(c)).map(c => c.uid), wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
 		isLeadCall, delegates, leads, delegatedTask, closing, holdLinks, movePhases, followList, lastPhase, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly, probe,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, claimNotice, hintedRef, saveSoon,
 		readingOf, ticketOf: ticketRefOf, readItems,

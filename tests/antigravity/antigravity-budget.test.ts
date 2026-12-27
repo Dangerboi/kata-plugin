@@ -4,7 +4,8 @@ import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { until } from "../support/kata-fixture";
-import { antigravityHost, writeTask, editTask, injected, firstTurn, shell, plugin } from "./antigravity-host";
+import { antigravityHost, writeTask, editTask, injected, firstTurn, shell, plugin, type Conversation } from "./antigravity-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // The Antigravity hook when Kata is slow or hangs: it answers agy within its budget and keeps its state consistent.
 
@@ -99,16 +100,15 @@ test("a bare-id claim whose pin outlasts its hook is told by the next tool hook 
   expect(await next()).not.toContain("still adds");
 });
 
-test("a step whose create landed in a hook that was killed, and was closed since, is not reopened when the list is written again", async () => {
-  const c = await planned("- [ ] Count files\n");
-  const content = "- [ ] Count files\n- [ ] Sort files\n";
-  const counted = wrapKata("killed-create");
-  const reached = path.join(scratch, "killed-reached"), script = path.join(scratch, "killed-create-held.sh");
-  // A create lands and its answer is then held until the hook that made it has ended.
+// Writes `content` through a hook of its own that is killed once its create of the step `title` has landed: the answer of that create is held until then.
+async function killedWrite(c: Conversation, content: string, title: string) {
+  const counted = wrapKata(`killed-${c.id}`);
+  const reached = path.join(scratch, `${c.id}-reached`), script = path.join(scratch, `${c.id}-held.sh`);
   writeFileSync(script, `#!/bin/sh
 "${counted.path}" "$@"
 code=$?
-if [ "$1" = create ]; then : > "${reached}"; n=0; while [ $n -lt 200 ] && kill -0 $PPID 2>/dev/null; do sleep 0.2; n=$((n+1)); done; fi
+last=; for arg; do last=$arg; done
+if [ $code -eq 0 ] && [ "$1" = create ] && [ "$last" = "${title}" ]; then : > "${reached}"; n=0; while [ $n -lt 200 ] && kill -0 $PPID 2>/dev/null; do sleep 0.2; n=$((n+1)); done; fi
 exit $code
 `);
   chmodSync(script, 0o755);
@@ -126,9 +126,32 @@ exit $code
     hook.kill("SIGKILL");
     await exited;
   }
-  await close(await planRef(c.id, "Sort files"));
   counted.forgetCalls();
-  await withKata(counted.path, () => written(c, writeTask(c, content), content, "Overwrote file."));
-  expect(counted.kataCalls().filter(argv => /^(create|reopen)/.test(argv))).toEqual([]);
-  expect((await childrenOf(c.id)).map(child => `${child.title} ${child.status}`).sort()).toEqual(["Count files open", "Sort files closed"]);
+  return counted;
+}
+const stepsOf = async (c: Conversation) => (await childrenOf(c.id)).map(child => `${child.title} ${child.status}`).sort();
+
+test.each([["[ ]", "Sort"], ["[x]", "Merge"]])("a step whose create landed in a killed hook, closed since, takes the list written again with it as %s", async (mark, verb) => {
+  const c = await planned("- [ ] Count files\n");
+  const content = `- [ ] Count files\n- [ ] ${verb} files\n`, again = `- [ ] Count files\n- ${mark} ${verb} files\n`;
+  const counted = await killedWrite(c, content, `${verb} files`);
+  await close(await planRef(c.id, `${verb} files`));
+  counted.forgetCalls();
+  await withKata(counted.path, () => written(c, writeTask(c, again), again, "Overwrote file."));
+  expect(counted.kataCalls().filter(argv => /^(create|reopen|close)/.test(argv))).toEqual([]);
+  expect(await stepsOf(c)).toEqual(["Count files open", `${verb} files closed`]);
+}, 90_000);
+
+test("a step a killed write added beside one an outage had left out is neither closed nor made again by the next write", async () => {
+  const c = await planned("- [ ] Count files\n");
+  const two = "- [ ] Count files\n- [ ] Sort files\n", three = `${two}- [ ] Sum files\n`;
+  const down = wrapKata("outage-create");
+  down.refuse("create *", daemonUnavailable());
+  await withKata(down.path, () => written(c, writeTask(c, two), two, "Overwrote file."));
+  expect(await stepsOf(c)).toEqual(["Count files open"]);
+  // The write's own PreToolUse could not catch up: the killed hook is its PostToolUse.
+  const counted = await killedWrite(c, three, "Sum files");
+  await withKata(counted.path, () => written(c, writeTask(c, three), three, "Overwrote file."));
+  expect(counted.kataCalls().filter(argv => /^(reopen|close)/.test(argv))).toEqual([]);
+  expect(await stepsOf(c)).toEqual(["Count files open", "Sort files open", "Sum files open"]);
 }, 90_000);

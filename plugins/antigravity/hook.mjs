@@ -11342,6 +11342,7 @@ function createNativeMirror(e) {
   let finished;
   let passing = false;
   let write;
+  const answered = new Set;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", ...p.unnamed ? { unnamed: p.unnamed } : {}, content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -12079,13 +12080,16 @@ function createNativeMirror(e) {
       if (!state.native.refs.has(content))
         made(content, ref);
     planAfresh(items);
-    for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
-      if (e.issuesTitled(content).some((uid) => !before.includes(uid))) {
-        state.native.owed.delete(content);
-        interrupted.landed[content] ??= "pending";
-      } else if (state.plan.parent && !state.plan.local)
-        delete interrupted.tried[content];
-    }
+    if (state.plan.parent && !state.plan.local)
+      for (const [content, before] of Object.entries(interrupted?.sent ?? {})) {
+        if (answered.has(content))
+          continue;
+        if (e.issuesTitled(content).some((uid) => !before.includes(uid))) {
+          state.native.owed.delete(content);
+          interrupted.landed[content] ??= "pending";
+        } else
+          delete interrupted.tried[content];
+      }
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
       if (!state.native.owed.has(content))
         state.native.fresh.delete(content);
@@ -12762,6 +12766,7 @@ function createNativeMirror(e) {
   const sending = (content) => {
     if (!interrupted)
       return;
+    answered.delete(content);
     (interrupted.sent ??= {})[content] ??= e.issuesTitled(content);
     return write?.().catch(debug);
   };
@@ -12847,8 +12852,11 @@ function createNativeMirror(e) {
   };
   return {
     pastOf: (snapshot) => ({ ...nativeMemory(undefined), past: nativeMemory(snapshot?.native).past }),
+    made(title, ref) {
+      answered.add(title);
+      made(title, ref);
+    },
     moved,
-    made,
     renameRefs,
     recovery,
     sending,
@@ -14450,7 +14458,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const runMade = (t) => !!options.workflow?.owns(t.phase);
   const lastPhase = () => [...state.plan.tasks].reverse().find((t) => t.phase && !isSubagentPhase(t.phase))?.phase;
   const defaultPhase = () => lastPhase() ?? "Tasks";
-  const planTasks = (children, parent) => tasksOf(children.filter((c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true)), parent, {
+  const planHolds = (c) => typeof c?.metadata?.[META.phase] === "string" && (c.status !== "closed" || c.metadata[META.removed] !== true);
+  const planTasks = (children, parent) => tasksOf(children.filter(planHolds), parent, {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
     holder: (c) => heldBySession(c, state.ownSessions),
     owner: (c, ref) => delegates.holds(ref) ? undefined : issues.elsewhere(c, ref)
@@ -19083,7 +19092,7 @@ ${planText}` : planText;
     namespace,
     native: !!options.mirror,
     perEventProcess: !!options.perEventProcess,
-    issuesTitled: (content) => loaded.filter((c) => c.title === content).map((c) => c.uid),
+    issuesTitled: (content) => loaded.filter((c) => c.title === content && planHolds(c)).map((c) => c.uid),
     wholeList: !!options.wholeList,
     wording,
     listName,
@@ -20371,8 +20380,8 @@ async function withCore(event, deadline, claim, fn) {
     root.todo.recovery.writer(async () => {
       if (claim.who === "late")
         root.todo.recovery.freeze();
-      else if (!released)
-        await lock.save(() => file.capture());
+      else if (!released && !await lock.save(() => file.capture()))
+        throw new Error("the record was not saved: the session lock is no longer this hook's");
     });
     const ctx = file.contextOf({ cwd: cwdOf(event), id, ...child ? { delegate: child } : {} });
     const core = child ? root.delegate(child) : root;
@@ -20504,11 +20513,11 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }, eve
     root.delegates.replay();
     if (!child)
       root.todo.recovery.begin(list);
+    state.mirrored = list;
     await core.todo.mirror(ctx, list);
     const notice = (await core.todo.result(ctx, list)).notice;
     if (notice)
       files.owed.owe(notice, undefined, true);
-    state.mirrored = list;
     return;
   }
   const call = guardCall(event);

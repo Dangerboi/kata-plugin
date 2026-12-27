@@ -259,28 +259,25 @@ exit $code
   return { run, send, cut, close, shown, step, state, made, reopened };
 }
 
-// A step whose create landed in a hook whose record of it was not saved, closed since, then met by the next prompt or by the list sent whole again.
-async function closedUnrecorded(session: string, how: "miss" | "kill", next: "prompt" | "list") {
+// A step whose create landed in a hook whose record of it was not saved, closed since, then met by the next prompt.
+async function closedUnrecorded(session: string, how: "miss" | "kill") {
   const s = await heldLead(session);
   s.send({ Count: "pending" });
   const list = { Count: "pending", Sort: "pending", Sum: "pending" };
   const saved = await s.cut(list, "after create 0", how);
   await s.close("Sort");
-  if (next === "prompt") replayed(s, E.prompt({ prompt: "Continue" }));
-  else s.send(list);
+  replayed(s, E.prompt({ prompt: "Continue" }));
   expect(s.reopened()).toEqual([]);
   expect(s.made()).toHaveLength(1);
   expect(await s.shown()).toEqual([`${s.step("Count")} open`, `${s.step("Sort")} closed`, `${s.step("Sum")} open`]);
-  // The record was the one saved before the create went out.
+  // The record on disk never heard of the create's answer: it has the step as going out. Which save wrote it is not told here (see the writer's test in tests/core).
   expect(saved.interrupted.landed).not.toHaveProperty([s.step("Sort")]);
   expect(saved.interrupted.sent[s.step("Sort")]).toEqual([]);
 }
 
-test("a step whose create landed with the last save missed, and was closed since, is left closed by the next prompt", { timeout: 240000 }, () => closedUnrecorded("unsaved-prompt", "miss", "prompt"));
+test("a step whose create landed with the last save missed, and was closed since, is left closed by the next prompt", { timeout: 240000 }, () => closedUnrecorded("unsaved-prompt", "miss"));
 
-test("a step whose create landed with the last save missed, and was closed since, is left closed by the whole list sent again", { timeout: 240000 }, () => closedUnrecorded("unsaved-list", "miss", "list"));
-
-test("a step whose create landed in a hook that was killed, and was closed since, is left closed by the next prompt", { timeout: 240000 }, () => closedUnrecorded("unsaved-killed", "kill", "prompt"));
+test("a step whose create landed in a hook that was killed, and was closed since, is left closed by the next prompt", { timeout: 240000 }, () => closedUnrecorded("unsaved-killed", "kill"));
 
 test("a step of the first plan's automatic parent, landed with the last save missed and closed since, is not made again", { timeout: 240000 }, async () => {
   const s = await heldLead("unsaved-first", false);
