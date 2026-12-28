@@ -406,7 +406,22 @@ export function createAttention(deps: AttentionDeps) {
 			return current;
 		},
 
+		// A session left, when the bind of `session` has not replaced it yet: no hand-over of `session` takes it, so it ends here, with detached ends.
+		// A fork (`forkOf`) keeps the plan: its hand-over takes what the source attends.
+		endOthers(session: string, forkOf?: string) {
+			const left = current;
+			if (!left || left.id === session || left.id === forkOf) return;
+			current = undefined;
+			left.closed = true;
+			withdrawMarker(left);
+			detach(left);
+			// A ref whose start is on its way ends after it, outside the queue, which the next instance cuts off.
+			for (const ref of left.starting.keys()) void left.sent.get(ref)?.then(() => { left.starting.delete(ref); detach(left); });
+		},
+
 		takeOver(session: KeptAttention) {
+			// An instance that handed the session over and was never followed takes it back.
+			leaving = stopped = false;
 			current = session;
 			if (session.marker) markers.set(session.attended, session.marker);
 		},

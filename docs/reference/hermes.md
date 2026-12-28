@@ -23,7 +23,7 @@ The sidecar needs Node 22 or later. The shim runs the first of: the `node` setti
 
 ### Kata's hook
 
-Kata's hook is optional. Without it, the plugin supplies the contract and writes session attention itself. With it, Kata supplies the contract when Hermes runs in a Kata workspace (Hermes 1.0.2 runs CLI sessions in a gateway started in its own folder, usually in none), and the attention of a `KATA_REF` that names its project; the plugin covers the rest:
+Kata's hook is optional. Without it, the plugin supplies the contract and writes session attention itself. With it, Kata supplies the contract when Hermes runs in a Kata workspace (Hermes 1.0.2 and 1.1.2 run CLI sessions in a gateway started in Hermes's own folder, usually in none), and the attention of a `KATA_REF` that names its project; the plugin covers the rest:
 
 ```sh
 kata agent-hook install hermes
@@ -31,7 +31,7 @@ kata agent-hook install hermes
 
 Kata writes its hooks into the user's Hermes config, `~/.hermes/config.yaml` (`kata agent-hook status hermes --json` shows the path it uses); for another profile, name that profile's file with `--config <profile home>/config.yaml`. Hermes runs a shell hook only once it is approved. Start an interactive `hermes` once and approve Kata's hooks when Hermes asks (it records the approval in its allowlist), or set `hooks_auto_accept: true` in the profile's `config.yaml` (`--accept-hooks` and `HERMES_ACCEPT_HOOKS=1` do the same for one launch). The messaging gateway and cron have no terminal to ask in, so there a hook nobody approved is skipped with a warning.
 
-When the sidecar starts, the plugin reads whether Kata's contract hook (`pre_llm_call`) and both attention hooks (`on_session_start` and `on_session_finalize`) are configured and approved. A hook installed or approved later counts once the Hermes process running the session starts again. Kata's contract hook reads its workspace from the folder of the Hermes process that runs it, not from the session's, and gives the contract only inside a Kata workspace. Hermes 1.0.2 runs CLI and one-shot sessions in a gateway process started in Hermes's own folder, usually in none, so there the plugin gives the contract itself. The attention hooks resolve a `KATA_REF` that names its project (`<project>#<id>`) from any folder, a bare id only inside a workspace, so the plugin writes a bare `KATA_REF`'s attention itself when Hermes runs outside one. Rerun `kata agent-hook install hermes` after upgrading Kata.
+When the sidecar starts, the plugin reads whether Kata's contract hook (`pre_llm_call`) and both attention hooks (`on_session_start` and `on_session_finalize`) are configured and approved. A hook installed or approved later counts once the Hermes process running the session starts again. Kata's contract hook reads its workspace from the folder of the Hermes process that runs it, not from the session's, and gives the contract only inside a Kata workspace. Hermes 1.0.2 and 1.1.2 run CLI and one-shot sessions in a gateway process started in Hermes's own folder, usually in none, so there the plugin gives the contract itself. The attention hooks resolve a `KATA_REF` that names its project (`<project>#<id>`) from any folder, a bare id only inside a workspace, so the plugin writes a bare `KATA_REF`'s attention itself when Hermes runs outside one. Rerun `kata agent-hook install hermes` after upgrading Kata.
 
 ### Update and remove
 
@@ -140,5 +140,5 @@ These gaps are described in [Limits](../explanation/limits.md#hermes):
 - Repeated item content gets an `(<id>)` suffix in its title.
 - Another plugin's `transform_tool_result` string can replace what the plugin adds to a result.
 - A `hermes -z` session ends when the gateway process that ran it exits.
-- Kata's contract hook gives nothing when Hermes's process runs outside a Kata workspace, which is where Hermes 1.0.2 runs CLI sessions; the plugin gives the contract then.
+- Kata's contract hook gives nothing when Hermes's process runs outside a Kata workspace, which is where Hermes 1.0.2 and 1.1.2 run CLI sessions; the plugin gives the contract then.
 - A `pre_tool_call` check that runs past 15 seconds lets the tool run.

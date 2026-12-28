@@ -19,9 +19,13 @@ const record = (key: Sink, value: unknown) => { const file = fileOf(key); if (fi
 const textOf = (message: any): string => typeof message.content === "string" ? message.content
 	: (message.content ?? []).map((part: any) => part.text ?? (part.type === "toolCall" ? JSON.stringify(part.arguments) : "")).join("\n");
 
-export default function (pi: any) {
+// Set when a session shuts down for a `/reload`, read by the instance omp loads next: the state outlives the module.
+const RELOADING = Symbol.for("kata-smoke:reloading");
+
+export default async function (pi: any) {
 	const scenario = SCENARIOS.find(s => s.name === process.env[SMOKE_ENV.scenario]);
 	if (!scenario) throw new Error(`Unknown ${SMOKE_ENV.scenario} ${process.env[SMOKE_ENV.scenario]}`);
+	const runtime = globalThis as { [RELOADING]?: boolean };
 	// Loaded after the plugin, so this sees the system prompt with the plugin's sections.
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		record("prompts", { agent: ctx?.agent?.id ?? "", system: [event.systemPrompt].flat().filter(Boolean).join("\n"), mainThread: isMainThread });
@@ -36,4 +40,9 @@ export default function (pi: any) {
 		record("record", requestOf(agent, system, messages));
 		return blocks({ texts: messages.map(m => m.text), system, prompts: () => linesIn<Prompt>(fileOf("prompts")) });
 	}, PROVIDER, MODEL);
+	if (!scenario.reloadGap) return;
+	pi.on("session_shutdown", (event: any) => { if (event.reason === "reload") runtime[RELOADING] = true; });
+	if (!runtime[RELOADING]) return;
+	runtime[RELOADING] = false;
+	await scenario.reloadGap(pi.events);
 }

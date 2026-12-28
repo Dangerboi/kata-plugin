@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { canonicalPathSync } from "../core/canonical-path";
 import { TRANSCRIPT_ENV } from "../core/platform";
@@ -27,4 +27,30 @@ export function headerOf(file: string, debug: (error: unknown) => void): Record<
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
 	}
 	return undefined;
+}
+
+// How much of a session file's end is read for a delegate's last report: well past the longest report the core posts.
+const TAIL_BYTES = 1 << 20;
+// The messages of a session file's end, newest first, each with the time it was written (ms) where the file says. A file that cannot be read has none.
+export function* lastMessages(file: string, debug: (error: unknown) => void): Generator<{ role?: unknown; content?: unknown; stopReason?: unknown; at?: number }> {
+	let text: string;
+	try {
+		const fd = openSync(file, "r");
+		try {
+			const size = fstatSync(fd).size, buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+			text = buffer.toString("utf8", 0, readSync(fd, buffer, 0, buffer.length, size - buffer.length));
+		} finally { closeSync(fd); }
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
+		return;
+	}
+	const lines = text.split("\n");
+	for (let index = lines.length - 1; index >= 0; index--) {
+		// The first line of a cut tail is a fragment, and so is a last one still being written.
+		let entry: any;
+		try { entry = JSON.parse(lines[index]!); } catch { continue; }
+		if (entry?.type !== "message" || !entry.message) continue;
+		const { role, content, stopReason, timestamp } = entry.message, at = typeof timestamp === "number" ? timestamp : Date.parse(entry.timestamp);
+		yield { role, content, stopReason, ...(Number.isFinite(at) ? { at } : {}) };
+	}
 }

@@ -413,10 +413,9 @@ test("the oh-my-pi minimum is the same in the plugin, the attention workflow and
   expect(readFileSync(path.join(root, ".github/workflows/omp-attention.yml"), "utf8").match(/^\s+OMP_VERSION: "([^"]+)"$/m)?.[1]).toBe(minimumHost);
 });
 
-test("the Hermes release and the tested Kata are the same in the pin, the manifest, the Hermes workflow and the compatibility table", () => {
+test("the minimum Hermes release and the tested Kata are the same in the pin, the manifest, the Hermes workflow and the compatibility table", () => {
   const row = compatibilityRow("Hermes Agent");
   expect(HERMES_VERSION).toBe(row.minimumHost);
-  expect(HERMES_VERSION).toBe(row.testedHost);
   expect(readFileSync(path.join(root, "plugins/hermes/plugin.yaml"), "utf8").match(/^requires_hermes: ">=([^"]+)"$/m)?.[1]).toBe(row.minimumHost);
   expect(readFileSync(path.join(root, ".github/workflows/hermes.yml"), "utf8").match(/^\s+kata-version: "([^"]+)"$/m)?.[1]).toBe(row.testedKata);
 });

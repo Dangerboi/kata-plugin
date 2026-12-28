@@ -13,14 +13,14 @@ Install Kata 0.28.0 or later (see [Compatibility](#compatibility); on an older K
 
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
-| oh-my-pi | 19.3.0 | 19.8.14 | 0.28.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| oh-my-pi | 19.3.0 | 19.8.15 | 0.28.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.12.0 | 0.28.0 | 0.28.0 | Optional: pi-subagents 0.90.0 and 0.91.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.6.7 | 0.28.0 | 0.28.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. After upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. |
 | Claude Code | 2.1.334 | 2.1.358 | 0.28.0 | 0.28.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
 | Codex | 0.174.0 | 0.180.0 | 0.28.0 | 0.28.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). The tests feed hook payloads captured from Codex 0.174.0, and a fork's from 0.179.0; Codex 0.180.0 was run live. |
 | dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.4.0-0`; dsh checks it, see [dsh](#dsh)) | 0.3.0-rc.5 | 0.28.0 | 0.28.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.4.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
 | Antigravity | 1.5.23 | 1.6.4 | 0.28.0 | 0.28.0 | The hooks need Node 22 or later ([Antigravity](#antigravity)). The tests feed hook payloads captured from agy 1.5.23; agy 1.6.4 was run live. |
-| Hermes Agent | 1.0.2 | 1.0.2 | 0.28.0 | 0.28.0 | Hermes 1.1.1 was run live too. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
+| Hermes Agent | 1.0.2 | 1.1.2 | 0.28.0 | 0.28.0 | The tests feed hook payloads captured from Hermes 1.0.2, and CI runs that release; Hermes 1.1.2 was run live. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -307,7 +307,7 @@ Needs the Hermes Agent version in [Compatibility](#compatibility) and Node 22 or
 hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable
 ```
 
-Hermes loads the plugin at its next start and tracks every session of the profile with no further setup. Optional: install Kata's hook, which then supplies the contract when Hermes runs in a Kata workspace (Hermes 1.0.2 runs CLI sessions in a gateway started in its own folder, usually in none) and the attention of a `KATA_REF` that names its project:
+Hermes loads the plugin at its next start and tracks every session of the profile with no further setup. Optional: install Kata's hook, which then supplies the contract when Hermes runs in a Kata workspace (Hermes 1.0.2 and 1.1.2 run CLI sessions in a gateway started in its own folder, usually in none) and the attention of a `KATA_REF` that names its project:
 
 ```sh
 kata agent-hook install hermes

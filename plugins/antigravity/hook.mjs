@@ -7962,6 +7962,7 @@ function createDelegates(env) {
     save(job, r);
   }
   async function unmark(job, r, run = r.toolRun ?? r.runNo ?? 0) {
+    r.unmarkDue = undefined;
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
@@ -8792,8 +8793,10 @@ ${text}`;
     const firstTool = event.type === "ranTool" && !!known && isFirstTool(known, event.runNo ?? 0);
     const behind = !!known?.itemDue && assigning.has(known);
     const r = note(job, event, known);
-    if (r && firstTool && r.followUp)
+    if (r && firstTool && r.followUp) {
+      r.unmarkDue = true;
       return env.serial((queued) => unmark(queued, r, event.runNo), job).catch(env.debug);
+    }
     if (!r || event.type === "ranTool" || event.type === "reported")
       return Promise.resolve();
     if (event.type === "archived")
@@ -9154,7 +9157,9 @@ ${text}`;
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
-      const run = r && beginRun(r);
+      const owing = r, run = r && beginRun(r);
+      if (!wake && owing?.unmarkDue)
+        await env.bounded(env.serial((job) => unmark(job, owing), within).catch(env.debug), LIMITS.unmarkWaitMs);
       const pending = !!r && (assigning.has(r) || waking.has(r));
       if (wake && r?.itemDue && (!r.exited || pending)) {
         used(delegate, within);
@@ -13687,7 +13692,22 @@ function createAttention(deps) {
         markers.delete(current.attended);
       return current;
     },
+    endOthers(session, forkOf) {
+      const left = current;
+      if (!left || left.id === session || left.id === forkOf)
+        return;
+      current = undefined;
+      left.closed = true;
+      withdrawMarker(left);
+      detach(left);
+      for (const ref of left.starting.keys())
+        left.sent.get(ref)?.then(() => {
+          left.starting.delete(ref);
+          detach(left);
+        });
+    },
     takeOver(session) {
+      leaving = stopped = false;
       current = session;
       if (session.marker)
         markers.set(session.attended, session.marker);
@@ -13930,6 +13950,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const state = newState(path.resolve(platform.cwd()));
   let mem = newMemory(), touched = newShell();
   let queue = Promise.resolve(), queuedJobs = 0;
+  const claimSteps = new Set;
   const waitingBackground = [];
   let warnedFor;
   let startupChecked = false;
@@ -14303,10 +14324,14 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     const joined = within.batch?.open ? within.batch : undefined;
     if (background && !joined)
       return new Promise((resolve, reject) => {
-        waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject) });
+        waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject), reject });
         startBackground();
       });
-    const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
+    const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => {
+      if (host.superseded?.())
+        throw new Error("another instance took this session over");
+      return kata.operation({ ctx: within.ctx }, fn);
+    });
     const settled = run.catch(() => {
       return;
     });
@@ -14324,7 +14349,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   function startBackground() {
     const next = queuedJobs ? undefined : waitingBackground.shift();
     if (next)
-      serial(next.run, { ...NO_JOB, ctx: next.ctx });
+      serial(next.run, { ...NO_JOB, ctx: next.ctx }).catch(next.reject);
   }
   async function runBackground(job) {
     for (let next;next = waitingBackground.shift(); )
@@ -18443,7 +18468,7 @@ ${planText}` : planText;
     const shellCalls = takeNext(written, textOf(event.content), quotes(written));
     if (shellCalls.some((call) => call.projects))
       kata.forgetProjects();
-    const session = currentId;
+    const session = currentId, origin = sessionIdOf(ctx);
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
       const refused = refusedClaim(text, exit);
@@ -18558,7 +18583,10 @@ ${planText}` : planText;
       if (!pinning && !adopts && !(found.takesNext && note && checkIn))
         continue;
       const queuedFor = currentId, memory = mem;
+      const unfinished = { event, session: origin };
+      claimSteps.add(unfinished);
       const step = serial((job) => stepOf(job).finally(() => {
+        claimSteps.delete(unfinished);
         if (savedEntry && memory.stepping.get(key) === savedEntry)
           memory.stepping.delete(key);
       }));
@@ -18971,8 +18999,13 @@ ${planText}` : planText;
     const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
     if (forking && reason.kind === "fork")
       reason.leave(forking);
+    const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
+    if (handedOver?.attended)
+      attention.takeOver(handedOver.attended);
+    if (main(ctx) && reason.kind === "reload" && reason.session !== undefined)
+      attention.endOthers(reason.session, forkSource(ctx));
     const handOver = (last) => {
-      const kept = main(ctx) && reason.keepAttention ? attention.handOver(last) : undefined;
+      const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined;
       if (kept)
         reason.keepAttention(kept);
     };
@@ -18984,6 +19017,8 @@ ${planText}` : planText;
       await serial(async (job) => {
         await runBackground(job);
         await attention.release()(job);
+        if (handedOver)
+          await bind(job, ctx).catch(debug);
         if (main(ctx))
           await parentReady(job, ctx);
         const ends = main(ctx) && reason.kind === "end";
@@ -19343,6 +19378,7 @@ ${planText}` : planText;
           });
         return lead();
       },
+      unfinished: (session) => [...new Set([...claimSteps].filter((step) => step.session === session).map((step) => step.event))],
       async result(ctx, event) {
         see(ctx);
         await observeToolResult(event, ctx);

@@ -295,7 +295,7 @@ export function createSidecar(init: Init) {
 
 	const ctxOf = (root: Root, cwd: string, child?: string): HostContext => root.files.contextOf({ cwd, id: child ?? root.id, ...(child ? { delegate: child } : {}) });
 
-	// Kata's hooks read their workspace from the folder Hermes runs them in, Hermes's own, not the session's: Hermes 1.0.2 runs every
+	// Kata's hooks read their workspace from the folder Hermes runs them in, Hermes's own, not the session's: Hermes 1.0.2 and 1.1.2 run every
 	// CLI and one-shot session in a gateway started in its own folder, usually outside any workspace. There the contract hook gives no
 	// contract, and the attention hooks resolve only a KATA_REF that names its project.
 	const hooksRead: Promise<KataHooks> = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then(found => !!found, () => false) : Promise.resolve(false))

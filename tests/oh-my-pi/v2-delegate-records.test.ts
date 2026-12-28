@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CHANNEL } from "../../plugins/oh-my-pi/src/worker-bus";
 import { eventually, holdKata } from "../support/kata-fixture";
 import * as bus from "../../plugins/oh-my-pi/src/worker-bus";
 import { records } from "../../plugins/oh-my-pi/src/worker-bus";
@@ -62,7 +63,7 @@ async function leftBehind(name: string, id = "Parser", { plan = true } = {}) {
 
 test("a worker-thread delegate's tool use after the lead moved to another session is its own, so its later failure hands the ticket back instead of rolling it back", async () => {
   const { app, a, sessionFile, first } = await leftBehind("moved-tool");
-  const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
+  const channel = new BroadcastChannel(CHANNEL);
   const { promise: reported, resolve: heard } = Promise.withResolvers<void>();
   channel.onmessage = event => { if (event.data?.kind === "ranTool" && event.data.id === "Parser") heard(); };
   try {
