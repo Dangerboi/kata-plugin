@@ -22,11 +22,16 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
   - kata-dsh 0.9.0 is the last version for an older Kata. To stay on it: `dsh plugin --profile <profile> add @dangerboi/kata-dsh@0.9.0`.
 - dsh 0.4 can install and load the plugin: the accepted range is now `>=0.2.3-alpha.3 <0.5.0-0`. Before, dsh refused the plugin from 0.4.0's first alpha on.
 
+#### Development
+
+- `bun run smoke:dsh` uses a scripted model by default and needs no API key. `--live` runs it on a real DeepSeek model with `DEEPSEEK_API_KEY`, as before.
+
 ### Fixed
 
 #### Plans
 
 - A ticket item whose ticket was closed while it waited on a pull request no longer waits on that pull request again when it is reopened and blocked for another reason.
+- A shell command you stop in dsh no longer counts as successful when it still exits 0, so a Kata change it was making is not taken as done.
 
 ## [0.9.0] - 2026-12-27
 

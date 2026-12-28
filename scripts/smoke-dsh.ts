@@ -69,9 +69,9 @@ const SCRIPTS: Record<string, Turn[]> = {
 	],
 	[CHILD]: [
 		({ texts }) => { const word = wordOf(texts); return [bash(`echo ${word} > ${word}.txt`)]; },
+		({ texts }) => [bash(`kata close '${parseAssignment(texts.find(text => parseAssignment(text)) ?? "")?.ref}' --done --message 'Closed without the command its assignment gives, so this is refused' --reviewed`)],
 		({ texts }) => {
 			const word = wordOf(texts), told = texts.find(text => parseAssignment(text)) ?? "";
-			// The plugin refuses any other form of the command than the one its assignment gives.
 			const kata = /Run Kata as: (.+?) <command>/.exec(told)?.[1];
 			return [bash(`${kata} close '${parseAssignment(told)?.ref}' --done --message 'Created ${word}.txt with the word ${word} and checked it with cat' --test 'cat ${word}.txt'`)];
 		},
@@ -110,7 +110,7 @@ await runSmoke(async () => {
 	const dshHome = path.join(dir, "dsh-home"), debugFile = path.join(dir, "debug.log");
 	const env: NodeJS.ProcessEnv = { ...base, DSH_HOME: dshHome, KATA_AUTHOR: AUTHOR, KATA_DSH_DEBUG: debugFile, DEEPSEEK_API_KEY: KEY };
 	const provider = live ? undefined : await startMessagesProvider(SCRIPTS);
-	if (provider) { defer(provider.stop); env.DEEPSEEK_BASE_URL = provider.url; } else delete env.DEEPSEEK_BASE_URL;
+	if (provider) { defer(provider.stop); env.DEEPSEEK_BASE_URL = provider.url; }
 	const store = kataProject(env, cwd, PROJECT, user);
 	store.init();
 	writeFileSync(path.join(cwd, ".gitignore"), "*.txt\n");
@@ -176,6 +176,7 @@ await runSmoke(async () => {
 						{ name: "subs: the three items are issues under one plan parent", ok: !!plan && items.every(Boolean), detail: issues.map(i => i.title).join(", ") },
 						{ name: "subs: the failing `false` exited 1 and left no issue", ok: exitedWith(shellResult, 1) && issues.length === before + 4, detail: `${shellResult} / ${issues.length} issues, was ${before}, plus a plan parent and three items` },
 						{ name: "subs: each item closed done, once, with evidence", ok: items.every(item => item?.status === "closed" && closeCount(item) === 1 && (closeEvent(item)?.reason ?? "done") === "done" && closeEvidence(item).length > 0) },
+						...provider ? [{ name: "subs: a close without the assignment's own command is refused", ok: provider.requests.filter(request => request.agent === CHILD && request.results.at(-1)?.text.includes("Run Kata as your teammate")).length === 3 }] : [],
 						{ name: "subs: each close is under its own subagent's teammate", ok: teammates.every(Boolean) && new Set(teammates).size === 3, detail: items.map(teammateTrail).join(" | ") },
 						{ name: "subs: the second and third subagent ran in parallel", ok: parallelCalls(events, "subagent") >= 2, detail: `${calls(events, "subagent").length} subagent calls` },
 						{ name: "subs: the final todo_write reports all three done with each finding", ok: !!last && /3\/3 done/.test(last) && (last.match(/its finding is/g) ?? []).length === 3, detail: last },

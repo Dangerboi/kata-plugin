@@ -136,11 +136,11 @@ const FINISHED = /(?:^|\n)\[Command finished with exit code (\d+)\]$/;
 const SHELL_RESET = "The persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.";
 export const shellWasReset = (value: string) => value.endsWith(SHELL_RESET);
 // How a `bash` result ended. A command that ran and failed is a success of the tool (`isError: false`) with its code in
-// `value.exitCode`; a timeout or an abort says so in `value`. The persistent tool's `bash` answers a string with the code in
+// `value.exitCode`; a timeout, an abort or a job the person stopped says so in `value`, whatever code the command ended with. The persistent tool's `bash` answers a string with the code in
 // its last line. A result without an exit code proved nothing, so it counts as failed.
 export function shellOutcome(result: { isError: boolean; value?: any }): { failed: boolean; exitCode: number | null } {
 	const value = result.value ?? {};
 	const last = typeof value === "string" ? FINISHED.exec(value) : null;
 	const exitCode = last ? Number(last[1]) : typeof value.exitCode === "number" ? value.exitCode : null;
-	return { failed: result.isError || exitCode !== 0 || value.timedOut === true || value.aborted === true, exitCode };
+	return { failed: result.isError || exitCode !== 0 || value.timedOut === true || value.aborted === true || value.stopped !== undefined, exitCode };
 }
