@@ -28,7 +28,7 @@ export type Lead = { parent?: string; workspace: string; label?: string; settled
 // second time when the shutdown stops waiting for the queued work; the last call counts, and this instance attends nothing after it.
 // `handedOver`: an end of a session an earlier instance handed over and no start took up: what that attended ends here, and this instance binds the session to end it.
 // `taken`: another end or instance has taken the session up since this reload began, so it hands nothing over any more.
-// `session` (of `reload`): the session being reloaded. What is attended for another one is not handed over: it ends.
+// `session` (of `reload`): the session being reloaded. What is attended for another one, which it is no fork of, is not handed over: it ends.
 export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> }; handedOver?: { attended?: KeptAttention } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean; session?: string; taken?(): boolean }) & { keepAttention?(kept: KeptAttention): void };
 export type Leaving = { session: string; workspace: string; parent: string; refs: string[] };
 export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string; sessionName?: string };

@@ -41,8 +41,8 @@ const state = shared("bus", () => {
 		leadRefs: new Map<string, () => Known | undefined>(),
 		/** Leads whose session shut down while a delegate was still unfinished. */
 		shutDown: new Set<string>(),
-		/** What the instance a /reload replaces leaves for the one that takes over its lead session. */
-		reloads: new Map<string, unknown>(),
+		/** Where each lead session stands between the instances of the plugin (`SessionState`, kata.ts). */
+		sessions: new Map<string, unknown>(),
 		/** The hook of the main thread's plugin instance: it hears every record put there, to keep the ones of a lead session that was left (see left-state.ts). */
 		onPut: undefined as ((record: StoredDelegate) => void) | undefined,
 		/** State kept beside the bus that a fresh process starts without, by owner. */
@@ -59,7 +59,7 @@ const state = shared("bus", () => {
 		latestQuestion: new Map<string, Promise<void>>(),
 	};
 });
-const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, reloads, resets, arrivals, leadOwners, owed, awaitingAnswer, awaitingRefs, latestQuestion } = state;
+const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, sessions, resets, arrivals, leadOwners, owed, awaitingAnswer, awaitingRefs, latestQuestion } = state;
 /** The async-job fields `ends` and `jobOwners` read. */
 export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
@@ -244,15 +244,13 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; reloads.clear(); leadOwners.clear(); owed.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
+export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; sessions.clear(); leadOwners.clear(); owed.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (owner: string, reset: () => void) => { resets.set(owner, reset); };
-export const leaveForReload = (lead: string, kept: unknown) => { reloads.set(lead, kept); };
-/** What the instance replaced by a /reload left for `lead`, taken once. */
-export function takeReload(lead: string | undefined): unknown {
-	const kept = lead === undefined ? undefined : reloads.get(lead);
-	if (lead !== undefined) reloads.delete(lead);
-	return kept;
+export const sessionState = (lead: string | undefined): unknown => lead === undefined ? undefined : sessions.get(lead);
+export function setSessionState(lead: string | undefined, state: unknown) {
+	if (lead === undefined) return;
+	if (state === undefined) sessions.delete(lead); else sessions.set(lead, state);
 }
 
 export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined, owner: symbol) {

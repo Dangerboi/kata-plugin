@@ -4451,7 +4451,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// The shell made, renamed or merged a project: the held list is read again when next asked.
 		if (shellCalls.some(call => call.projects)) kata.forgetProjects();
 		// Naming a project may wait for Kata: a result whose session has ended by then is dropped.
-		const session = currentId;
+		// `origin`: the session the result is of, as omp's live context answers it only until the first wait.
+		const session = currentId, origin = sid(ctx);
 		if (failedResult(event)) {
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
 			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing, but for a `next --claim` whose answer says held.
@@ -4571,7 +4572,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!pinning && !adopts && !(found.takesNext && note && checkIn)) continue;
 			const queuedFor = currentId, memory = mem;
 			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
-			const unfinished = { event, session: sid(ctx) };
+			const unfinished = { event, session: origin };
 			claimSteps.add(unfinished);
 			const step = serial(job => stepOf(job).finally(() => { claimSteps.delete(unfinished); if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
 			const stepOf = async (job: Job): Promise<void> => {
@@ -4890,7 +4891,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (forking && reason.kind === "fork") reason.leave(forking);
 		const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
 		if (handedOver?.attended) attention.takeOver(handedOver.attended);
-		const endLeft = main(ctx) && reason.kind === "reload" && reason.session !== undefined ? attention.endOthers(reason.session) : undefined;
+		if (main(ctx) && reason.kind === "reload" && reason.session !== undefined) attention.endOthers(reason.session, forkSource(ctx));
 		const handOver = (last?: boolean) => { const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined; if (kept) reason.keepAttention!(kept); };
 		handOver();
 		attention.detachStarted();
@@ -4898,7 +4899,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await bounded((async () => {
 			await serial(async job => {
 				await runBackground(job);
-				await endLeft?.(job);
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
 				if (handedOver) await bind(job, ctx).catch(debug);

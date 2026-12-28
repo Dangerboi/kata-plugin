@@ -9787,7 +9787,7 @@ ${text}`;
       let r = resolve(delegate);
       const owing = r, run = r && beginRun(r);
       if (!wake && owing?.unmarkDue)
-        await env.serial((job) => unmark(job, owing), within).catch(env.debug);
+        await env.bounded(env.serial((job) => unmark(job, owing), within).catch(env.debug), LIMITS.unmarkWaitMs);
       const pending = !!r && (assigning.has(r) || waking.has(r));
       if (wake && r?.itemDue && (!r.exited || pending)) {
         used(delegate, within);
@@ -14307,22 +14307,19 @@ function createAttention(deps) {
         markers.delete(current.attended);
       return current;
     },
-    endOthers(session) {
+    endOthers(session, forkOf) {
       const left = current;
-      if (!left || left.id === session)
-        return async () => {};
+      if (!left || left.id === session || left.id === forkOf)
+        return;
       current = undefined;
       left.closed = true;
       withdrawMarker(left);
-      if (deps.detached) {
-        detach(left);
-        if (!left.starting.size)
-          return async () => {};
-      }
-      return async (job) => {
-        await run(job, "end", left);
-        await endAttended(job, left);
-      };
+      detach(left);
+      for (const ref of left.starting.keys())
+        left.sent.get(ref)?.then(() => {
+          left.starting.delete(ref);
+          detach(left);
+        });
     },
     takeOver(session) {
       leaving = stopped = false;
@@ -19317,7 +19314,7 @@ ${planText}` : planText;
     const shellCalls = takeNext(written, textOf(event.content), quotes(written));
     if (shellCalls.some((call) => call.projects))
       kata.forgetProjects();
-    const session = currentId;
+    const session = currentId, origin = sessionIdOf(ctx);
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
       const refused = refusedClaim(text, exit);
@@ -19439,7 +19436,7 @@ ${planText}` : planText;
       if (!pinning && !adopts && !(found.takesNext && note && checkIn))
         continue;
       const queuedFor = currentId, memory = mem;
-      const unfinished = { event, session: sessionIdOf(ctx) };
+      const unfinished = { event, session: origin };
       claimSteps.add(unfinished);
       const step = serial((job) => stepOf(job).finally(() => {
         claimSteps.delete(unfinished);
@@ -19868,7 +19865,8 @@ ${planText}` : planText;
     const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
     if (handedOver?.attended)
       attention.takeOver(handedOver.attended);
-    const endLeft = main(ctx) && reason.kind === "reload" && reason.session !== undefined ? attention.endOthers(reason.session) : undefined;
+    if (main(ctx) && reason.kind === "reload" && reason.session !== undefined)
+      attention.endOthers(reason.session, forkSource(ctx));
     const handOver = (last) => {
       const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined;
       if (kept)
@@ -19881,7 +19879,6 @@ ${planText}` : planText;
     await bounded((async () => {
       await serial(async (job) => {
         await runBackground(job);
-        await endLeft?.(job);
         await attention.release()(job);
         if (handedOver)
           await bind(job, ctx).catch(debug);
