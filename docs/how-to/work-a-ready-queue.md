@@ -2,7 +2,7 @@
 type: Guide
 title: Work a Kata ready queue under the plugin
 description: What the plugin adds when a lead works through kata ready, such as skipping plan tasks and automatic parents, leaving held tasks alone and resuming a delegate's hand-back.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T19:09:31Z" }
 ---
 
 # Work a ready queue under the plugin
@@ -20,7 +20,7 @@ How the plugin binds and settles delegates is in the [oh-my-pi](../reference/oh-
 
 ## Keep the deadline of a timed claim
 
-By default the plugin removes the deadline of a claim it keeps for the session, so the ticket of a worker that crashed stays claimed until somebody releases it. Set `KATA_KEEP_CLAIM_EXPIRY=on` in the environment that starts the host (on OpenCode, its server) to keep the deadline: the ticket then returns to the queue by itself. Turn it on for every worker of the queue, since the next worker needs it too to take over a ticket that still carries the last one's marks. Give each worker its own actor (`KATA_AUTHOR`): the plugin cannot tell two workers under one actor apart ([limits](../explanation/limits.md)).
+By default the plugin removes the deadline of a claim it keeps for the session, so the ticket of a worker that crashed stays claimed until somebody releases it. Set `KATA_KEEP_CLAIM_EXPIRY=on` in the environment that starts the host (on OpenCode, its server) to keep the deadline: the ticket then returns to the queue by itself. kata-omp 6.6.0, kata-pi 4.6.0, kata-opencode 3.5.0, kata-cc 3.14.0, kata-codex 0.10.0, kata-dsh 0.9.0, kata-antigravity 0.10.0, kata-hermes 0.8.0 and older do not know the variable and still remove the deadline. Turn it on for every worker of the queue, since the next worker needs it too to take over a ticket that still carries the last one's marks. Give each worker its own actor (`KATA_AUTHOR`): the plugin cannot tell two workers under one actor apart ([limits](../explanation/limits.md)).
 
 1. Claim with a deadline: `kata claim <ref> --ttl 1h`, or `kata next --claim --ttl 1h --agent` from Kata 0.29.0.
 2. Renew before the deadline: the worker runs `kata claim <ref> --ttl 1h` again, and the new deadline counts. The plugin does not renew the claim or warn before it ends.
