@@ -406,6 +406,8 @@ export function createAttention(deps: AttentionDeps) {
 		},
 
 		takeOver(session: KeptAttention) {
+			// An instance that handed the session over and was never followed takes it back.
+			leaving = stopped = false;
 			current = session;
 			if (session.marker) markers.set(session.attended, session.marker);
 		},

@@ -57,6 +57,8 @@ export interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   execKata?: typeof import("../../core/node-host").execKata;
   /** Omitted: the session manager has no session file. */
   sessionFile?: string;
+  /** The adapter's factory, when a test loads a copy of the plugin's modules of its own. */
+  adapter?: typeof ompKata;
   /** Async-job snapshot; omitted: nothing is running. */
   snapshot?: () => any;
   /** Tool call id passed to `execute`. */
@@ -126,7 +128,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage }, ...options.sendMessage && { sendMessage: options.sendMessage } }, runtime);
+  (options.adapter ?? ompKata)({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage }, ...options.sendMessage && { sendMessage: options.sendMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
   return { host, bus, commands, presenters, settings };

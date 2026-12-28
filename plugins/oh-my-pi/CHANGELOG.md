@@ -19,7 +19,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A `/reload` (omp 19.8.15 or later) keeps the plan, the running subagents and the session's attention as they are. Before, it marked a running subagent's task aborted, flagged the plan parent `needs-human` and never posted the subagent's report. A subagent that finishes while the plugin is being replaced has its report read from its session file. Thanks to @Ribelio ([#901](https://github.com/Dangerboi/kata-plugin/issues/901)).
+- A `/reload` (omp 19.8.15 or later) keeps the plan, the running subagents and the session's attention as they are. Before, it marked a running subagent's task aborted, flagged the plan parent `needs-human` and never posted the subagent's report. A subagent that starts, is woken, reports or finishes while the plugin is being replaced is caught up from omp's jobs and its session file. The first `/reload` that upgrades from an earlier version still behaves as before ([limits](https://github.com/Dangerboi/kata-plugin/blob/main/docs/explanation/limits.md#oh-my-pi)). Thanks to @Ribelio ([#901](https://github.com/Dangerboi/kata-plugin/issues/901)).
 
 ## [6.6.0] - 2026-12-27
 

@@ -6,15 +6,17 @@ import { describe, type DelegateOutcome, type StoredDelegate } from "../core/del
 import { LIMITS } from "../core/limits";
 import type { Known } from "../core/ref-learning";
 import type { HostDelegates } from "../core/core-api";
-import { shared } from "./shared";
+import { shared, STATE_VERSION } from "./shared";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
 export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet">;
 
 export const onWorker = !isMainThread;
+// One channel per state version: a copy of another version neither hears a question nor answers it.
+export const CHANNEL = `kata-plugin:omp-delegates:state-${STATE_VERSION}`;
 
 const state = shared("bus", () => {
-	const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
+	const channel = new BroadcastChannel(CHANNEL);
 	channel.unref();
 	return {
 		channel,
@@ -45,9 +47,18 @@ const state = shared("bus", () => {
 		/** State kept beside the bus that a fresh process starts without, by owner. */
 		resets: new Map<string, () => void>(),
 		arrivals: new Map<string, (() => void)[]>(),
+		/** Which instance registered each lead. */
+		leadOwners: new Map<string, symbol>(),
+		/** Records, by session key, whose run was going when an instance handed over: its report may have gone unheard. */
+		owed: new Set<string>(),
+		// A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
+		requestCount: 0,
+		awaitingAnswer: new Map<string, (record: StoredDelegate | undefined) => void>(),
+		awaitingRefs: new Map<string, (known?: Known) => void>(),
+		latestQuestion: new Map<string, Promise<void>>(),
 	};
 });
-const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, reloads, resets, arrivals } = state;
+const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, reloads, resets, arrivals, leadOwners, owed, awaitingAnswer, awaitingRefs, latestQuestion } = state;
 /** The async-job fields `ends` and `jobOwners` read. */
 export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
@@ -170,6 +181,7 @@ export function exited(id: string, key: string, { keepHeld = false }: { keepHeld
 }
 const dropRecord = (key: string, record: StoredDelegate) => {
 	recordsBySession.delete(key);
+	owed.delete(key);
 	rowExits.delete(key);
 	exited(record.id, key);
 	const stamps = exitedKeys.get(record.id);
@@ -228,7 +240,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; reloads.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
+export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; reloads.clear(); leadOwners.clear(); owed.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (owner: string, reset: () => void) => { resets.set(owner, reset); };
 export const leaveForReload = (lead: string, kept: unknown) => { reloads.set(lead, kept); };
@@ -239,10 +251,24 @@ export function takeReload(lead: string | undefined): unknown {
 	return kept;
 }
 
-export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined) {
+export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined, owner: symbol) {
 	leads.set(id, delegates);
+	leadOwners.set(id, owner);
 	leadRefs.set(id, refs);
 	shutDown.delete(id);
+}
+/** The leads the replaced instance `from` registered, a session it had left included, answer to the one that took over. */
+export function moveLeads(from: symbol, delegates: DelegateEvents, refs: () => Known | undefined, to: symbol) {
+	for (const [id, owner] of leadOwners) if (owner === from) { leads.set(id, delegates); leadRefs.set(id, refs); leadOwners.set(id, to); }
+}
+/** Every record between its lifecycle start and exit may end its run unheard. */
+export function oweReports() { for (const record of records.allInLifecycle()) owed.add(describe(record).sessionId); }
+/** Whether the report of the record under `key` is still to be read from its session file; asking, or hearing a report, settles it. */
+export const takeOwed = (key: string): boolean => owed.delete(key);
+export const isOwed = (key: string): boolean => owed.has(key);
+/** Forgets a lead's records, for a hand-over nobody took in time: the session's saved state is then all there is. */
+export function forgetLead(id: string) {
+	for (const [key, record] of recordsBySession) if (describe(record).leadSessionId === id) dropRecord(key, record);
 }
 /** Whether the lead's session shut down and it stays registered only for a delegate still unfinished. */
 export const hasShutDown = (id: string): boolean => shutDown.has(id);
@@ -305,12 +331,6 @@ async function answerWorker(message: Wire) {
 	if (message.kind === "nextUse") channel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies Wire);
 }
 
-let requestCount = 0;
-// A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
-const awaitingAnswer = new Map<string, (record: StoredDelegate | undefined) => void>();
-const awaitingRefs = new Map<string, (known?: Known) => void>();
-const latestQuestion = new Map<string, Promise<void>>();
-
 /** Starts answering on this thread: the main thread's copy answers workers' questions (a failure goes to `debug`; the worker's wait ends on its own), a worker's copy receives the answers. */
 export function joinBus(debug: (error: unknown) => void) {
 	channel.onmessage = (event: { data: unknown }) => {
@@ -328,7 +348,7 @@ export function nextUse(key: string, id: string): Promise<void> | undefined {
 		const record = recordsBySession.get(key);
 		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(record, { wake: false }) : undefined;
 	}
-	const req = `${threadId}:${++requestCount}`;
+	const req = `${threadId}:${++state.requestCount}`;
 	const answered = new Promise<void>(resolve => {
 		const timer = setTimeout(resolve, LIMITS.workerAnswerMs);
 		timer.unref?.();
@@ -357,7 +377,7 @@ export async function ranTool(record: StoredDelegate): Promise<void> {
 
 /** A worker's copy knows only its delegate's own issue; the lead's refs and learned projects come from the main thread. Nothing when it does not answer in time. */
 export function askRefs(key: string): Promise<Known | undefined> {
-	const req = `${threadId}:${++requestCount}`;
+	const req = `${threadId}:${++state.requestCount}`;
 	return new Promise(resolve => {
 		const timer = setTimeout(() => { awaitingRefs.delete(req); resolve(undefined); }, LIMITS.workerRefsMs);
 		timer.unref?.();

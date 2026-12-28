@@ -77,6 +77,8 @@ interface CoreHost {
 	getSessionName?(): string | undefined;
 	// Whether the context is the main session's. Default: a context with an `agent` is a delegate's (the convention of `hostContext`).
 	isMain?(ctx: any): boolean;
+	// Another instance of the host has taken this one's session over: queued work is left to it, and nothing is handed over any more.
+	superseded?(): boolean;
 	allowUI?(ctx: any): boolean;
 	delegateStore: DelegateStore;
 	// Present: the main session follows its session inbox live (the host spawns the event stream and delivers each request as an aside).
@@ -551,7 +553,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			waitingBackground.push({ ctx: within.ctx, run: job => fn(job).then(resolve, reject) });
 			startBackground();
 		});
-		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
+		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => {
+			if (host.superseded?.()) throw new Error("another instance took this session over");
+			return kata.operation({ ctx: within.ctx }, fn);
+		});
 		const settled = run.catch(() => undefined);
 		if (joined) joined.tail = settled;
 		else {
@@ -4671,7 +4676,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// Left for the fork before the bounded work: pi starts the fork's instance once this shutdown returns or times out.
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
 		if (forking && reason.kind === "fork") reason.leave(forking);
-		const handOver = (last?: boolean) => { const kept = main(ctx) && reason.keepAttention ? attention.handOver(last) : undefined; if (kept) reason.keepAttention!(kept); };
+		const handOver = (last?: boolean) => { const kept = main(ctx) && reason.keepAttention && !host.superseded?.() ? attention.handOver(last) : undefined; if (kept) reason.keepAttention!(kept); };
 		handOver();
 		attention.detachStarted();
 		if (reason.kind === "reload" && reason.quiet) return;

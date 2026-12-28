@@ -13688,6 +13688,7 @@ function createAttention(deps) {
       return current;
     },
     takeOver(session) {
+      leaving = stopped = false;
       current = session;
       if (session.marker)
         markers.set(session.attended, session.marker);
@@ -14306,7 +14307,11 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject) });
         startBackground();
       });
-    const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
+    const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => {
+      if (host.superseded?.())
+        throw new Error("another instance took this session over");
+      return kata.operation({ ctx: within.ctx }, fn);
+    });
     const settled = run.catch(() => {
       return;
     });
@@ -18972,7 +18977,7 @@ ${planText}` : planText;
     if (forking && reason.kind === "fork")
       reason.leave(forking);
     const handOver = (last) => {
-      const kept = main(ctx) && reason.keepAttention ? attention.handOver(last) : undefined;
+      const kept = main(ctx) && reason.keepAttention && !host.superseded?.() ? attention.handOver(last) : undefined;
       if (kept)
         reason.keepAttention(kept);
     };
