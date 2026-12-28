@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { finishes, unique } from "../support/kata-fixture";
+import { finishes, unique, withBound } from "../support/kata-fixture";
 import { dshHost, savedLeads } from "./dsh-host";
 import { quote } from "../../core/shell-lex";
 import * as dsh from "../../plugins/dsh/src/kata";
 import { nodePlatform } from "../../plugins/dsh/core/node-host";
 import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
+import { LIMITS } from "../../plugins/dsh/core/limits";
 import { dshFixture, todos } from "./dsh-fixture";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
@@ -84,7 +85,7 @@ test("a Kata task line creates and assigns a plan item for a subagent", async ()
 	expect((await host.step(childId!))[0]).toContain(qref(task));
 });
 
-test("a subagent's Kata command without its teammate is refused with the exact command, which then runs", async () => {
+test("a subagent's Kata command without its teammate is refused with the exact command, which then runs", () => withBound(LIMITS, 10_000, async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Delegate the close", "pending"]));
 	const [task] = (await planOf(id)).children;
@@ -102,7 +103,7 @@ test("a subagent's Kata command without its teammate is refused with the exact c
 	const wanted = refused.denied!.split("\n").at(-1)!;
 	expect(wanted).toContain("--teammate");
 	expect((await host.callTool(childId!, "bash", { command: wanted, description: "comment" })).denied).toBeUndefined();
-});
+}));
 
 test("a subagent's Kata command with a workdir in another project's folder is routed for that folder", async () => {
 	const other = path.join(store.scratch, "subagent-other");
