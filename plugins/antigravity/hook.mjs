@@ -7962,6 +7962,7 @@ function createDelegates(env) {
     save(job, r);
   }
   async function unmark(job, r, run = r.toolRun ?? r.runNo ?? 0) {
+    r.unmarkDue = undefined;
     if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
       return;
     try {
@@ -8792,8 +8793,10 @@ ${text}`;
     const firstTool = event.type === "ranTool" && !!known && isFirstTool(known, event.runNo ?? 0);
     const behind = !!known?.itemDue && assigning.has(known);
     const r = note(job, event, known);
-    if (r && firstTool && r.followUp)
+    if (r && firstTool && r.followUp) {
+      r.unmarkDue = true;
       return env.serial((queued) => unmark(queued, r, event.runNo), job).catch(env.debug);
+    }
     if (!r || event.type === "ranTool" || event.type === "reported")
       return Promise.resolve();
     if (event.type === "archived")
@@ -9154,6 +9157,9 @@ ${text}`;
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
+      const owing = r;
+      if (!wake && owing?.unmarkDue)
+        await env.serial((job) => unmark(job, owing), within).catch(env.debug);
       const run = r && beginRun(r);
       const pending = !!r && (assigning.has(r) || waking.has(r));
       if (wake && r?.itemDue && (!r.exited || pending)) {
@@ -13931,6 +13937,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const state = newState(path.resolve(platform.cwd()));
   let mem = newMemory(), touched = newShell();
   let queue = Promise.resolve(), queuedJobs = 0;
+  const claimSteps = new Set;
   const waitingBackground = [];
   let warnedFor;
   let startupChecked = false;
@@ -14304,7 +14311,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     const joined = within.batch?.open ? within.batch : undefined;
     if (background && !joined)
       return new Promise((resolve, reject) => {
-        waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject) });
+        waitingBackground.push({ ctx: within.ctx, run: (job) => fn(job).then(resolve, reject), reject });
         startBackground();
       });
     const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => {
@@ -14329,7 +14336,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   function startBackground() {
     const next = queuedJobs ? undefined : waitingBackground.shift();
     if (next)
-      serial(next.run, { ...NO_JOB, ctx: next.ctx });
+      serial(next.run, { ...NO_JOB, ctx: next.ctx }).catch(next.reject);
   }
   async function runBackground(job) {
     for (let next;next = waitingBackground.shift(); )
@@ -18563,7 +18570,10 @@ ${planText}` : planText;
       if (!pinning && !adopts && !(found.takesNext && note && checkIn))
         continue;
       const queuedFor = currentId, memory = mem;
+      const unfinished = { event };
+      claimSteps.add(unfinished);
       const step = serial((job) => stepOf(job).finally(() => {
+        claimSteps.delete(unfinished);
         if (savedEntry && memory.stepping.get(key) === savedEntry)
           memory.stepping.delete(key);
       }));
@@ -18976,8 +18986,11 @@ ${planText}` : planText;
     const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
     if (forking && reason.kind === "fork")
       reason.leave(forking);
+    const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
+    if (handedOver?.attended)
+      attention.takeOver(handedOver.attended);
     const handOver = (last) => {
-      const kept = main(ctx) && reason.keepAttention && !host.superseded?.() ? attention.handOver(last) : undefined;
+      const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined;
       if (kept)
         reason.keepAttention(kept);
     };
@@ -18989,6 +19002,8 @@ ${planText}` : planText;
       await serial(async (job) => {
         await runBackground(job);
         await attention.release()(job);
+        if (handedOver)
+          await bind(job, ctx).catch(debug);
         if (main(ctx))
           await parentReady(job, ctx);
         const ends = main(ctx) && reason.kind === "end";
@@ -19348,6 +19363,7 @@ ${planText}` : planText;
           });
         return lead();
       },
+      unfinished: () => [...new Set([...claimSteps].map((step) => step.event))],
       async result(ctx, event) {
         see(ctx);
         await observeToolResult(event, ctx);

@@ -143,13 +143,14 @@ export function pruneLive() {
 	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));
 	for (const session of liveSince.keys()) if (session !== state.liveSession && session !== state.lastLive && !held.has(session)) liveSince.delete(session);
 }
-export function started(id: string, key: string) {
+/** `at`: when the run began, for one caught up after the fact. */
+export function started(id: string, key: string, at = Date.now()) {
 	const firsts = firstStartKeys.get(id) ?? new Map<string, number>();
 	// Held exits were counted against the runs known before this start. A revival of a record already known changes that count, so none is kept: a lost hold leaves records unended for the job path, a kept one could end a running record.
 	// A first start under a new key cannot be the record whose exit was held, so the hold stays.
-	if (firsts.has(key)) unplacedExits.delete(id); else firsts.set(key, Date.now());
+	if (firsts.has(key)) unplacedExits.delete(id); else firsts.set(key, at);
 	firstStartKeys.set(id, firsts);
-	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys);
+	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, at); inLifecycleKeys.set(id, keys);
 }
 export const noteUnplacedExit = (id: string, outcome: DelegateOutcome) => { unplacedExits.set(id, [...(unplacedExits.get(id) ?? []), outcome]); };
 /**
@@ -263,6 +264,8 @@ export function moveLeads(from: symbol, delegates: DelegateEvents, refs: () => K
 }
 /** Every record between its lifecycle start and exit may end its run unheard. */
 export function oweReports() { for (const record of records.allInLifecycle()) owed.add(describe(record).sessionId); }
+/** The run under `key` began while no instance listened. */
+export const owe = (key: string) => { owed.add(key); };
 /** Whether the report of the record under `key` is still to be read from its session file; asking, or hearing a report, settles it. */
 export const takeOwed = (key: string): boolean => owed.delete(key);
 export const isOwed = (key: string): boolean => owed.has(key);
@@ -274,6 +277,8 @@ export function forgetLead(id: string) {
 export const hasShutDown = (id: string): boolean => shutDown.has(id);
 export const leadDelegates = (id: string): DelegateEvents | undefined => leads.get(id);
 
+const dropLead = (id: string) => { leads.delete(id); leadRefs.delete(id); leadOwners.delete(id); shutDown.delete(id); };
+
 /** Drops a lead's finished records once its session shuts down, and the lead itself when no record of it is left. */
 export function releaseLead(id: string) {
 	let kept = false;
@@ -282,7 +287,7 @@ export function releaseLead(id: string) {
 		if (leadSessionId !== id) continue;
 		if (settled) dropRecord(key, record); else kept = true;
 	}
-	if (!kept) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); } else shutDown.add(id);
+	if (!kept) dropLead(id); else shutDown.add(id);
 }
 
 /** Drops the finished records of every lead but `current`, and a lead that has shut down and is left with none; a live lead stays registered. */
@@ -293,7 +298,7 @@ export function releaseOthers(current: string) {
 		if (leadSessionId === current) continue;
 		if (settled) { dropRecord(key, record); purged.add(leadSessionId); } else held.add(leadSessionId);
 	}
-	for (const id of purged) if (!held.has(id) && shutDown.has(id)) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); }
+	for (const id of purged) if (!held.has(id) && shutDown.has(id)) dropLead(id);
 }
 
 function recordArrival(key: string): Promise<void> {

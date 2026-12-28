@@ -653,6 +653,8 @@ SCENARIOS.push({
 		],
 	},
 	async reloadGap(events) {
+		// The second reload has no gap of its own to fill.
+		if (existsSync(GAP_SEEN)) return;
 		const ended = Promise.withResolvers<string>();
 		events.on("task:subagent:lifecycle", payload => {
 			if (payload?.id === RELOAD[2].agent && payload.status !== "started") ended.resolve(payload.status);
@@ -679,6 +681,7 @@ SCENARIOS.push({
 		const seen = path.join(session.work, GAP_SEEN);
 		await waitFor(() => existsSync(seen), 70_000);
 		await waitFor(async () => reports(find(await session.issues(), gap.item), gap.item) > 0, 15_000, 250);
+		await session.prompt("/reload keep");
 		// What a new instance settles in the background is written by now.
 		await sleep(3000);
 		const after = await session.issues();
@@ -697,8 +700,8 @@ SCENARIOS.push({
 		return [
 			{ name: "before the /reload all three delegates held their tasks, each inside its slow step", ok: held, detail: `${session.requests().filter(r => r.agent === SLOW).length} delegate requests` },
 			{ name: "the third delegate ended inside the reload, while no instance of the plugin listened", ok: gapStatus === "completed", detail: gapStatus },
-			{ name: "right after the /reload both running delegates' tasks are still theirs and in progress, not aborted", ok: survivors.every(t => t.issue?.status === "open" && t.issue.metadata[META.status] === "in_progress" && t.issue.metadata[OMP.subagent] === t.agent && t.issue.metadata[OMP.status] === "running"), detail: JSON.stringify(survivors.map(t => [t.item, t.issue?.status, t.issue?.metadata])) },
-			{ name: "the /reload flagged neither a task nor the plan parent (no needs-human, no needs-review)", ok: !!parent && flagged.length === 0, detail: JSON.stringify(flagged.map(i => [i?.title, i?.metadata])) },
+			{ name: "after a /reload and a /reload keep both running delegates' tasks are still theirs and in progress, not aborted", ok: survivors.every(t => t.issue?.status === "open" && t.issue.metadata[META.status] === "in_progress" && t.issue.metadata[OMP.subagent] === t.agent && t.issue.metadata[OMP.status] === "running"), detail: JSON.stringify(survivors.map(t => [t.item, t.issue?.status, t.issue?.metadata])) },
+			{ name: "neither reload flagged a task nor the plan parent (no needs-human, no needs-review)", ok: !!parent && flagged.length === 0, detail: JSON.stringify(flagged.map(i => [i?.title, i?.metadata])) },
 			{ name: "each delegate's report is on its task exactly once", ok: RELOAD.every(t => reports(find(done, t.item), t.item) === 1), detail: JSON.stringify(RELOAD.map(t => [t.item, reports(find(done, t.item), t.item), eventsOf(find(done, t.item), "issue.commented").map(e => e.payload?.body)])) },
 		];
 	},

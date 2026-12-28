@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { Worker, BroadcastChannel } from "node:worker_threads";
 import { eventually, withBound } from "../support/kata-fixture";
+import { daemonUnavailable } from "../support/kata-errors";
+import { setPluginSettings } from "./omp-host";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import * as bus from "../../plugins/oh-my-pi/src/worker-bus";
 import { records, resetBus } from "../../plugins/oh-my-pi/src/worker-bus";
@@ -45,9 +48,10 @@ const fileOf = (app: ReturnType<typeof host>, name: string) => {
   return path.join(folder, `${name}.jsonl`);
 };
 const at = () => new Date(nextStart()).toISOString();
-const entry = (role: string, content: unknown[]) => ({ type: "message", timestamp: at(), message: { role, content } });
+const entry = (role: string, content: unknown[], stopReason = "stop") => ({ type: "message", timestamp: at(), message: { role, content, stopReason } });
 const said = (value: string) => entry("assistant", [{ type: "text", text: value }]);
-const yielded = (value: string) => entry("assistant", [{ type: "toolCall", id: "y", name: "yield", arguments: { data: value } }]);
+const yielded = (value: string) => entry("assistant", [{ type: "toolCall", id: "y", name: "yield", arguments: { data: value } }], "toolUse");
+const calling = () => entry("assistant", [{ type: "toolCall", id: "r", name: "read", arguments: { path: "README.md" } }], "toolUse");
 const write = (file: string, ...entries: object[]) => writeFileSync(file, [{ type: "session", id: path.basename(file) }, ...entries].map(line => JSON.stringify(line)).join("\n") + "\n");
 
 const call = (app: ReturnType<typeof host>, id: string, tasks: { name: string; ref: string }[]) =>
@@ -74,9 +78,9 @@ const successor = async (app: ReturnType<typeof host>, rows: Rows, options: Opti
 const start = (app: ReturnType<typeof host>) => withBound(LIMITS, 10_000, () => app.event("session_start"));
 
 /** The instance omp starts after it shut `app`'s down for a reload; `meanwhile` happens while neither listens. */
-async function reload(app: App, rows: Rows, { meanwhile, jobs = true }: { meanwhile?: () => void; jobs?: boolean } = {}): Promise<App> {
+async function reload(app: App, rows: Rows, { meanwhile, jobs = true }: { meanwhile?: () => unknown; jobs?: boolean } = {}): Promise<App> {
   await shutDown(app);
-  meanwhile?.();
+  await meanwhile?.();
   const next = await successor(app, rows);
   if (!jobs) next.ctx.getAsyncJobSnapshot = undefined;
   await start(next);
@@ -85,6 +89,16 @@ async function reload(app: App, rows: Rows, { meanwhile, jobs = true }: { meanwh
 
 const attention = async (ref: string) => (await show(ref)).issue.metadata?.["work.attention"];
 const reports = async (ref: string, report: string) => ((await show(ref)).comments ?? []).filter((c: any) => c.body.includes(report)).length;
+
+// Kata answers nothing, for the hosts built with `before`, between `hold` and `release`.
+function gate() {
+  let held: Promise<void> | undefined, open = () => {};
+  return {
+    before: async (args: string[]) => { if (args[0] !== "agent-hook") await held; return undefined; },
+    hold() { held = new Promise<void>(resolve => { open = () => { held = undefined; resolve(); }; }); },
+    release: () => open(),
+  };
+}
 
 // Still the subagent's: not exited, its task in progress under its teammate, nothing flagged.
 async function running(agent: Spawned) {
@@ -129,7 +143,9 @@ test("a /reload keeps two running subagents, their tasks and the plan parent's a
 test("a report that falls in the gap is read from the session file when the run's end comes after it", async () => {
   const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
   const parser = await spawn(app, rows, "Parser", a!), printer = await spawn(app, rows, "Printer", b!);
-  const next = await reload(app, rows, { meanwhile: () => {
+  const next = await reload(app, rows, { meanwhile: async () => {
+    // omp disposes the replaced instance's listeners only once its shutdown returns: it can still hear an earlier turn.
+    await app.emit("task:subagent:event", { id: "Parser", sessionFile: parser.sessionFile, event: text("still reading the grammar") });
     write(parser.sessionFile, said("still reading the grammar"), yielded("the parser is written"));
     write(printer.sessionFile, yielded("the printer is written"));
   } });
@@ -203,6 +219,119 @@ test("an idle subagent woken in the gap runs again, and its next report is poste
   expect(await reports(a!, "the parser is written")).toBe(1);
 }, 60_000);
 
+test("a run that starts or wakes in the gap and reports there keeps that report when its end comes later", async () => {
+  const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
+  const printer = await spawn(app, rows, "Printer", b!);
+  await finish(app, rows, printer, "the printer is written");
+  await call(app, "queued", [{ name: "Parser", ref: a! }]);
+  await launched(app, rows, "queued", "Parser", "Parser");
+  const sessionFile = fileOf(app, "Parser");
+  rows.recent.length = 0;
+  const next = await reload(app, rows, { meanwhile: () => {
+    write(sessionFile, yielded("the parser is written"));
+    rows.running.push({ id: "Printer", agentId: "Printer", type: "task", status: "running", startTime: nextStart() });
+    write(printer.sessionFile, yielded("the printer is written"), entry("user", [{ type: "text", text: "and the errors" }]), yielded("the errors are handled too"));
+  } });
+  await complete(next, rows, { name: "Parser", sessionFile });
+  await complete(next, rows, printer);
+  await eventually(() => reports(a!, "the parser is written"), 1);
+  await eventually(() => reports(b!, "the errors are handled too"), 1);
+}, 60_000);
+
+test("a turn omp made no job for is caught up from the session file: posted once it ended, running while it has not", async () => {
+  const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
+  const parser = await spawn(app, rows, "Parser", a!), printer = await spawn(app, rows, "Printer", b!);
+  await finish(app, rows, parser, "the parser is written");
+  await finish(app, rows, printer, "the printer is written");
+  rows.recent.length = 0;
+  const next = await reload(app, rows, { meanwhile: () => {
+    write(parser.sessionFile, said("the errors are handled too"));
+    write(printer.sessionFile, calling());
+  } });
+  await eventually(() => reports(a!, "the errors are handled too"), 1);
+  await eventually(async () => printer.record().exited, undefined);
+  await next.emit("task:subagent:event", { id: "Printer", sessionFile: printer.sessionFile, event: text("the printer handles tabs") });
+  await next.emit("task:subagent:lifecycle", { id: "Printer", status: "completed", sessionFile: printer.sessionFile });
+  await eventually(() => reports(b!, "the printer handles tabs"), 1);
+}, 60_000);
+
+test("a delegate restored by a resume and woken in the gap runs again", async () => {
+  const { rows, app, tickets: [a] } = await planned("write the parser");
+  const parser = await spawn(app, rows, "Parser", a!);
+  await finish(app, rows, parser, "the parser is written");
+  resetBus();
+  rows.recent.length = 0;
+  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries), snapshot: () => rows });
+  await start(resumed);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  expect(parser.record().exited).toBe("completed");
+  const next = await reload(Object.assign(resumed, { parent: app.parent }), rows, { meanwhile: () => { rows.running.push({ id: "Parser", agentId: "Parser", type: "task", status: "running", startTime: nextStart() }); } });
+  await eventually(async () => parser.record().exited, undefined);
+  await next.emit("task:subagent:event", { id: "Parser", sessionFile: parser.sessionFile, event: text("the errors are handled too") });
+  await complete(next, rows, parser);
+  await eventually(() => reports(a!, "the errors are handled too"), 1);
+}, 60_000);
+
+test("a run whose settle never ran and that is woken in the gap is not handed back while it works", async () => {
+  let down = false;
+  const rows = jobBoard(), a = await issue("write the parser"), before = () => down ? daemonUnavailable() : undefined;
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before });
+  const parser = await spawn(app, rows, "Parser", a);
+  await app.emit("task:subagent:event", { id: "Parser", sessionFile: parser.sessionFile, event: text("the parser is written") });
+  down = true;
+  await complete(app, rows, parser);
+  rows.recent.length = 0;
+  await shutDown(app);
+  rows.running.push({ id: "Parser", agentId: "Parser", type: "task", status: "running", startTime: nextStart() });
+  const next = await successor(app, rows, { before });
+  await start(next);
+  down = false;
+  // A todo call runs behind whatever the take-over queued.
+  await next.call({ op: "append", items: ["Another step"] });
+  expect(parser.record().exited).toBeUndefined();
+  expect((await show(a)).issue.metadata["todo.status"]).toBe("in_progress");
+}, 60_000);
+
+test("a follow-up's marks still to be taken off when the next instance takes over are taken off by it", async () => {
+  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
+  const parser = await spawn(app, rows, "Parser", a!);
+  const marked = async () => ((await show(a!)).labels ?? []).some((l: any) => l.label === "needs-review");
+  await complete(app, rows, parser, "failed");
+  await eventually(marked, true);
+  await started(app, "Parser", parser.sessionFile);
+  await app.call({ op: "append", items: ["Another step"] });
+  held.hold();
+  const busy = app.call({ op: "append", items: ["In flight"] });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const tool = firstTool(app, "Parser", parser.sessionFile);
+  const late = shutDown(app);
+  await start(await successor(app, rows, { entries: structuredClone(app.entries) }));
+  held.release();
+  await Promise.all([busy, late, tool]);
+  await eventually(marked, false);
+}, 60_000);
+
+test("a claim whose step was still queued when the next instance took over is made by it", async () => {
+  const held = gate(), rows = jobBoard();
+  const app = host({ snapshot: () => rows, before: held.before });
+  await app.event("session_start");
+  await app.bound();
+  const ticket = await issue("Claimed ticket");
+  await kata(["claim", ticket, "--json"]);
+  held.hold();
+  const busy = app.commands.get("kata").handler("refresh", app.ctx);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  const late = shutDown(app);
+  const next = await successor(app, rows, { entries: structuredClone(app.entries) });
+  await start(next);
+  held.release();
+  await Promise.all([busy, late]);
+  await next.call({ op: "init", items: ["write the parser"] });
+  await eventually(async () => (await show(ticket)).children?.length ?? 0, 1);
+}, 60_000);
+
 test("a /reload keeps the reservation of a queued spawn, also one of a call whose other spawn started, and it binds when it starts", async () => {
   const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
   await call(app, "batch", [{ name: "Parser", ref: a! }, { name: "Printer", ref: b! }]);
@@ -230,27 +359,40 @@ test("a run omp no longer lists after the /reload is ended by the yield its sess
   expect(printer.record().exited).toBeUndefined();
 }, 60_000);
 
-test("a shutdown still running when the next instance starts hands nothing over afterwards", async () => {
-  let hold: Promise<void> | undefined;
-  const rows = jobBoard(), a = await issue("write the parser");
-  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: async () => { await hold; return undefined; } });
-  let release!: () => void;
-  hold = new Promise<void>(resolve => { release = resolve; });
-  // omp stops waiting for the handler after 2 s and starts the next instance while it still runs.
+test("a shutdown still running when the next instance starts hands nothing over, saves nothing and starts no queued work", async () => {
+  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
+  held.hold();
+  // A todo call whose mirror is at Kata, one queued behind it, and the shutdown omp stops waiting for after 2 s.
+  const first = app.call({ op: "append", items: ["In flight"] }), second = app.call({ op: "append", items: ["Still queued"] });
+  await new Promise(resolve => setTimeout(resolve, 100));
   const late = shutDown(app);
-  const next = await successor(app, rows);
-  await next.event("session_start");
-  release();
-  await late;
+  const next = await successor(app, rows, { entries: structuredClone(app.entries) });
+  await start(next);
+  // The plugin's own entries: the fake omp adds its tool results to the branch too.
+  const saved = () => app.entries.filter((e: any) => e.type === "custom").length, before = saved();
+  held.release();
+  await Promise.all([first, second, late]);
+  expect(saved()).toBe(before);
+  const titles = (await kata(["list", "--all", "--status", "all", "--limit", "0", "--json"])).issues.map((i: any) => i.title);
+  expect(titles).not.toContain("Still queued");
   await next.switchSession(`${app.sid}-next`);
   await eventually(() => attention(app.parent), "needs-human");
 }, 60_000);
 
-test("a quit that reaches the replaced instance before the next one is bound ends the session", async () => {
-  const { app } = await planned("write the parser");
-  await shutDown(app);
-  await shutDown(app, "shutdown");
+test("a quit that reaches the replaced instance while its reload shutdown still runs ends the session", async () => {
+  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
+  await call(app, "queued", [{ name: "Parser", ref: a }]);
+  held.hold();
+  const busy = app.call({ op: "append", items: ["In flight"] });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const reloading = shutDown(app), quit = shutDown(app, "shutdown");
+  // Ended without an answer from Kata, so within the little time omp gives a quit.
   await eventually(() => attention(app.parent), "needs-human");
+  held.release();
+  await Promise.all([busy, reloading, quit]);
+  expect(await attention(app.parent)).toBe("needs-human");
 }, 60_000);
 
 test("a quit that reaches the next instance before its session_start ends the session", async () => {
@@ -259,6 +401,37 @@ test("a quit that reaches the next instance before its session_start ends the se
   const next = await successor(app, rows);
   await shutDown(next, "shutdown");
   await eventually(() => attention(app.parent), "needs-human");
+}, 60_000);
+
+test("a quit of the next instance ends the attention before Kata answers it", async () => {
+  const held = gate(), { rows, app, tickets: [a] } = await planned("write the parser");
+  await call(app, "queued", [{ name: "Parser", ref: a! }]);
+  await shutDown(app);
+  const next = await successor(app, rows, { before: held.before });
+  held.hold();
+  const quit = shutDown(next, "shutdown");
+  await eventually(() => attention(app.parent), "needs-human");
+  held.release();
+  await quit;
+}, 60_000);
+
+test("a quit while the next instance's session_start still reads its settings ends the session", async () => {
+  const { rows, app } = await planned("write the parser");
+  await shutDown(app);
+  const next = await successor(app, rows);
+  const read = Promise.withResolvers<Record<string, unknown>>();
+  let asked = false;
+  setPluginSettings(() => { asked = true; return read.promise; });
+  try {
+    const starting = next.event("session_start");
+    await eventually(async () => asked, true);
+    setPluginSettings(() => ({}));
+    await shutDown(next, "shutdown");
+    await eventually(() => attention(app.parent), "needs-human");
+    read.resolve({});
+    await starting;
+    expect(await attention(app.parent)).toBe("needs-human");
+  } finally { read.resolve({}); setPluginSettings(() => ({})); }
 }, 60_000);
 
 test("two /reloads in a row and a quit leave what one instance would", async () => {
@@ -285,6 +458,75 @@ test("a hand-over no instance took in time is not used by a later start of the p
   await eventually(async () => parser.record().exited, "aborted");
 }, 60_000);
 
+test("a ticket the session attended is ended with it also after a hand-over left too long", async () => {
+  const { rows, app } = await planned("write the parser");
+  const other = await issue("Second claimed ticket");
+  await kata(["claim", other, "--json"]);
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${other}` }, isError: false, details: { exitCode: 0 } });
+  await eventually(() => attention(other), "ok");
+  await shutDown(app);
+  const left = bus.takeReload(app.sid) as { at: number };
+  left.at -= 3_600_000;
+  bus.leaveForReload(app.sid!, left);
+  const next = await successor(app, rows);
+  await start(next);
+  await shutDown(next, "shutdown");
+  await eventually(() => attention(other), "needs-human");
+}, 60_000);
+
+test("exits without a session file that are placed together still read each report", async () => {
+  // Records of earlier tests with the same id would count among those still to exit.
+  resetBus();
+  const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
+  // Two records with one id: the lead's before a /new, and one of the session after it.
+  const spawned = async (callId: string, ref: string) => {
+    const sessionFile = `${scratch}/${app.sid}-${callId}.jsonl`;
+    await call(app, callId, [{ name: "Parser", ref }]);
+    await started(app, "Parser", sessionFile, callId);
+    await firstTool(app, "Parser", sessionFile);
+    return sessionFile;
+  };
+  const first = app.sid!, one = await spawned("one", a!);
+  await app.switchSession(`${first}-next`);
+  await app.call({ op: "init", items: [`v2test#${b}: write the printer`] });
+  const two = await spawned("two", b!);
+  const next = await reload(app, rows, { meanwhile: () => { write(one, yielded("the parser is written")); write(two, yielded("the printer is written")); } });
+  await next.emit("task:subagent:lifecycle", { id: "Parser", status: "completed" });
+  await next.emit("task:subagent:lifecycle", { id: "Parser", status: "completed" });
+  await eventually(() => reports(b!, "the printer is written"), 1);
+  await next.switchSession(first, { resume: true });
+  await next.call({ op: "append", items: ["Another step"] });
+  await eventually(() => reports(a!, "the parser is written"), 1);
+}, 60_000);
+
+test("a released lead is not registered again by a later take-over", () => {
+  resetBus();
+  const was = Symbol(), now = Symbol();
+  bus.registerLead("released", {} as bus.DelegateEvents, () => undefined, was);
+  bus.releaseLead("released");
+  bus.moveLeads(was, {} as bus.DelegateEvents, () => undefined, now);
+  expect(bus.leadDelegates("released")).toBeUndefined();
+});
+
+test("what a subagent of a session left by /new does after a /reload is still kept in that session's file", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "omp-reload-left-")), saved = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = data;
+  try {
+    const { rows, app, tickets: [a] } = await planned("write the parser");
+    const parser = await spawn(app, rows, "Parser", a!, { tool: false });
+    const first = app.sid!, file = path.join(data, "left", `${first}.json`);
+    await app.switchSession(`${first}-next`);
+    // The subagent's instance is from before the reload, as in omp: it evaluates the plugin's modules again only for the main session.
+    const sub = host({ sessionFile: parser.sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
+    await reload(app, rows);
+    await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    await eventually(async () => existsSync(file) && JSON.parse(readFileSync(file, "utf8")).records.some((r: any) => r.ranTool), true);
+  } finally {
+    if (saved === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = saved;
+    rmSync(data, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test("a session left by /new answers to the instance a /reload starts", async () => {
   const { rows, app, tickets: [a] } = await planned("write the parser");
   const parser = await spawn(app, rows, "Parser", a!, { tool: false });
@@ -298,8 +540,8 @@ test("a session left by /new answers to the instance a /reload starts", async ()
   await eventually(async () => parser.record().ranTool, true);
 }, 60_000);
 
-// A worker thread with two copies of the bus, as two isolated subagents on it have; it asks through the first one.
-async function askFromWorker(key: string): Promise<unknown> {
+// A worker thread with two copies of the bus, as two isolated subagents on it have; it asks through the first one: the lead's refs, or the record its delegate's next use answers with.
+async function askFromWorker(key: string, question = `await first.askRefs(${JSON.stringify(key)})`): Promise<unknown> {
   const script = path.join(scratch, `worker-${++generation}.ts`), module = path.join(import.meta.dir, "../../plugins/oh-my-pi/src/worker-bus.ts");
   writeFileSync(script, `
     import { parentPort } from "node:worker_threads";
@@ -307,7 +549,7 @@ async function askFromWorker(key: string): Promise<unknown> {
     setInterval(() => {}, 1000);
     first.joinBus(console.error);
     second.joinBus(console.error);
-    parentPort!.postMessage({ known: await first.askRefs(${JSON.stringify(key)}) });
+    parentPort!.postMessage({ known: ${question} });
   `);
   const worker = new Worker(script);
   try { return await new Promise((resolve, reject) => { worker.once("message", message => resolve(message.known)); worker.once("error", reject); }); }
@@ -325,6 +567,15 @@ function leadOnBus(key: string) {
 test("two copies of the plugin on one worker thread both hear the answers", async () => {
   const known = leadOnBus("two-copies");
   expect(await askFromWorker("two-copies")).toEqual(known);
+}, 30_000);
+
+test("two copies of the plugin on one worker thread both hear the answer to a delegate's next use", async () => {
+  bus.joinBus(() => undefined);
+  const record = { id: "Parser", sessionId: "next-use", leadSessionId: "next-use", state: "started" };
+  bus.registerLead("next-use", { retryAssignment: async () => {} } as any, () => undefined, Symbol());
+  records.put(record as any);
+  const key = JSON.stringify("next-use");
+  expect(await askFromWorker("next-use", `await first.nextUse(${key}, "Parser").then(() => first.records.at(${key}))`)).toEqual(record);
 }, 30_000);
 
 test("a copy from before the reload hand-over neither hears a question of this version's nor answers it", async () => {

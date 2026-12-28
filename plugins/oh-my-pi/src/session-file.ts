@@ -32,7 +32,7 @@ export function headerOf(file: string, debug: (error: unknown) => void): Record<
 // How much of a session file's end is read for a delegate's last report: well past the longest report the core posts.
 const TAIL_BYTES = 1 << 20;
 // The messages of a session file's end, newest first, each with the time it was written (ms) where the file says. A file that cannot be read has none.
-export function* lastMessages(file: string, debug: (error: unknown) => void): Generator<{ role?: unknown; content?: unknown; at?: number }> {
+export function* lastMessages(file: string, debug: (error: unknown) => void): Generator<{ role?: unknown; content?: unknown; stopReason?: unknown; at?: number }> {
 	let text: string;
 	try {
 		const fd = openSync(file, "r");
@@ -50,7 +50,7 @@ export function* lastMessages(file: string, debug: (error: unknown) => void): Ge
 		let entry: any;
 		try { entry = JSON.parse(lines[index]!); } catch { continue; }
 		if (entry?.type !== "message" || !entry.message) continue;
-		const { role, content, timestamp } = entry.message, at = typeof timestamp === "number" ? timestamp : Date.parse(entry.timestamp);
-		yield { role, content, ...(Number.isFinite(at) ? { at } : {}) };
+		const { role, content, stopReason, timestamp } = entry.message, at = typeof timestamp === "number" ? timestamp : Date.parse(entry.timestamp);
+		yield { role, content, stopReason, ...(Number.isFinite(at) ? { at } : {}) };
 	}
 }
