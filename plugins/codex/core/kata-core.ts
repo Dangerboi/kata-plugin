@@ -311,7 +311,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const state = newState(path.resolve(platform.cwd()));
 	let mem = newMemory(), touched = newShell();
 	let queue: Promise<unknown> = Promise.resolve(), queuedJobs = 0;
-	const claimSteps = new Set<{ event: ToolResult }>();
+	const claimSteps = new Set<{ event: ToolResult; session: string | undefined }>();
 	const waitingBackground: { ctx: HostContext | undefined; run: (job: Job) => Promise<void>; reject(error: unknown): void }[] = [];
 	let warnedFor: string | undefined;
 	let startupChecked = false;
@@ -4369,7 +4369,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!pinning && !adopts && !(found.takesNext && note && checkIn)) continue;
 			const queuedFor = currentId, memory = mem;
 			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
-			const unfinished = { event };
+			const unfinished = { event, session: sid(ctx) };
 			claimSteps.add(unfinished);
 			const step = serial(job => stepOf(job).finally(() => { claimSteps.delete(unfinished); if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
 			const stepOf = async (job: Job): Promise<void> => {
@@ -4681,6 +4681,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (forking && reason.kind === "fork") reason.leave(forking);
 		const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
 		if (handedOver?.attended) attention.takeOver(handedOver.attended);
+		const endLeft = main(ctx) && reason.kind === "reload" && reason.session !== undefined ? attention.endOthers(reason.session) : undefined;
 		const handOver = (last?: boolean) => { const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined; if (kept) reason.keepAttention!(kept); };
 		handOver();
 		attention.detachStarted();
@@ -4688,6 +4689,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await bounded((async () => {
 			await serial(async job => {
 				await runBackground(job);
+				await endLeft?.(job);
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
 				if (handedOver) await bind(job, ctx).catch(debug);
@@ -4932,7 +4934,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				});
 				return lead();
 			},
-			unfinished: () => [...new Set([...claimSteps].map(step => step.event))],
+			unfinished: session => [...new Set([...claimSteps].filter(step => step.session === session).map(step => step.event))],
 			async result(ctx, event) {
 				see(ctx);
 				await observeToolResult(event, ctx);

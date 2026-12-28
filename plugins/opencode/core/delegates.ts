@@ -2218,9 +2218,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
 			let r = resolve(delegate);
-			const owing = r;
+			// Numbered before the wait below: a run that ends meanwhile stays ended.
+			const owing = r, run = r && beginRun(r);
 			if (!wake && owing?.unmarkDue) await env.serial(job => unmark(job, owing), within).catch(env.debug);
-			const run = r && beginRun(r);
 			// A tool use of an agent whose item is still to be made is only noted: it is told nothing of the item, so nothing holds its tool, also
 			// not the retry of a create that failed.
 			const pending = !!r && (assigning.has(r) || waking.has(r));

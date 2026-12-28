@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Worker, BroadcastChannel } from "node:worker_threads";
-import { eventually, withBound } from "../support/kata-fixture";
+import { eventually, holdKata, withBound } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import { setPluginSettings } from "./omp-host";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
@@ -455,7 +455,7 @@ test("a hand-over no instance took in time is not used by a later start of the p
   bus.leaveForReload(app.sid!, left);
   await start(await successor(app, rows));
   // An ordinary start over the saved session: its delegates are the saved ones, and none of them is taken as running.
-  await eventually(async () => parser.record().exited, "aborted");
+  await eventually(async () => parser.record()?.exited, "aborted");
 }, 60_000);
 
 test("a ticket the session attended is ended with it also after a hand-over left too long", async () => {
@@ -628,4 +628,213 @@ test("a shutdown that is not a reload, with a reason or without one, still ends 
     await app.event("session_shutdown", { type: "session_shutdown", reason });
     await eventually(() => attention(app.parent), "needs-human");
   }
+}, 60_000);
+
+const startCall = (args: string[]) => args[0] === "agent-hook" && args.includes("start");
+// The shutdown's bound, lowered for as long as `run` takes: for a shutdown that has to give up on its queued work.
+async function quickShutdown<T>(run: () => Promise<T>): Promise<T> {
+  const usual = LIMITS.shutdownMs;
+  (LIMITS as { shutdownMs: number }).shutdownMs = 200;
+  try { return await run(); } finally { (LIMITS as { shutdownMs: number }).shutdownMs = usual; }
+}
+
+test("a subagent that finishes while the next instance still takes its follow-up's marks off stays finished", async () => {
+  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
+  const parser = await spawn(app, rows, "Parser", a);
+  const marked = async () => ((await show(a)).labels ?? []).some((l: any) => l.label === "needs-review");
+  await complete(app, rows, parser, "failed");
+  await eventually(marked, true);
+  await started(app, "Parser", parser.sessionFile);
+  await app.call({ op: "append", items: ["Another step"] });
+  held.hold();
+  const busy = app.call({ op: "append", items: ["In flight"] });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const tool = firstTool(app, "Parser", parser.sessionFile);
+  const late = shutDown(app);
+  const next = await successor(app, rows, { entries: structuredClone(app.entries) });
+  await start(next);
+  const ended = complete(next, rows, parser);
+  held.release();
+  await Promise.all([busy, late, tool, ended]);
+  await next.call({ op: "append", items: ["After"] });
+  expect(parser.record().exited).toBe("completed");
+  expect((await show(a)).issue.metadata["todo.status"]).not.toBe("in_progress");
+}, 60_000);
+
+test("a claim made in the session /new left is not made again in the session a /reload hands over", async () => {
+  const held = gate(), rows = jobBoard();
+  const app = host({ snapshot: () => rows, before: held.before });
+  await app.event("session_start");
+  await app.bound();
+  const ticket = await issue("Claimed ticket");
+  await kata(["claim", ticket, "--json"]);
+  held.hold();
+  const busy = app.commands.get("kata").handler("refresh", app.ctx);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  // The new session's bind waits behind the todo call that is at Kata.
+  await app.switchSession(`${app.sid}-next`);
+  const late = shutDown(app);
+  const next = await successor(app, rows, { entries: [] });
+  await start(next);
+  held.release();
+  await Promise.all([busy, late]);
+  await next.call({ op: "init", items: ["write the parser"] });
+  expect((await show(ticket)).children ?? []).toHaveLength(0);
+}, 60_000);
+
+test("the attention of a session /new left is ended by a /reload before the new session's bind, not handed to it", async () => {
+  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
+  held.hold();
+  const busy = app.call({ op: "append", items: ["In flight"] });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await app.switchSession(`${app.sid}-next`);
+  await quickShutdown(() => shutDown(app));
+  await eventually(() => attention(app.parent), "needs-human");
+  const next = await successor(app, rows, { entries: [] });
+  held.release();
+  await busy;
+  await start(next);
+  expect(await attention(app.parent)).toBe("needs-human");
+}, 60_000);
+
+test("a wake turn without a job that failed or was interrupted in the gap ends as that, not as completed", async () => {
+  const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
+  const parser = await spawn(app, rows, "Parser", a!), printer = await spawn(app, rows, "Printer", b!);
+  await finish(app, rows, parser, "the parser is written");
+  await finish(app, rows, printer, "the printer is written");
+  rows.recent.length = 0;
+  await reload(app, rows, { meanwhile: () => {
+    write(parser.sessionFile, entry("assistant", [], "error"));
+    write(printer.sessionFile, entry("assistant", [{ type: "text", text: "the printer handles" }], "aborted"));
+  } });
+  await eventually(async () => parser.record().exited, "failed");
+  await eventually(async () => printer.record().exited, "aborted");
+}, 60_000);
+
+test("a wake turn whose last message is an error omp may be retrying is not ended", async () => {
+  const { rows, app, tickets: [a] } = await planned("write the parser");
+  const parser = await spawn(app, rows, "Parser", a!);
+  await finish(app, rows, parser, "the parser is written");
+  rows.recent.length = 0;
+  const next = await reload(app, rows, { meanwhile: () => write(parser.sessionFile, entry("assistant", [{ type: "text", text: "the errors are" }], "error")) });
+  await next.call({ op: "append", items: ["Another step"] });
+  expect(parser.record().exited).toBeUndefined();
+  await next.emit("task:subagent:event", { id: "Parser", sessionFile: parser.sessionFile, event: text("the errors are handled too") });
+  await complete(next, rows, parser);
+  await eventually(() => reports(a!, "the errors are handled too"), 1);
+}, 60_000);
+
+test("a report yielded just before omp registers the wake's job is read from the session file", async () => {
+  const { rows, app, tickets: [a] } = await planned("write the parser");
+  const parser = await spawn(app, rows, "Parser", a!);
+  await finish(app, rows, parser, "the parser is written");
+  rows.recent.length = 0;
+  const next = await reload(app, rows, { meanwhile: () => {
+    write(parser.sessionFile, yielded("the errors are handled too"));
+    rows.running.push({ id: "Parser", agentId: "Parser", type: "task", status: "running", startTime: nextStart() });
+  } });
+  await complete(next, rows, parser);
+  await eventually(() => reports(a!, "the errors are handled too"), 1);
+}, 60_000);
+
+test("a quit after the next instance's start took the attention ends what that start attends, not what was handed over", async () => {
+  const ref = await issue("Configured ticket");
+  await kata(["claim", ref, "--json"]);
+  const before = process.env.KATA_REF;
+  process.env.KATA_REF = ref;
+  // The replaced instance's start never gets its answer, so its bind is handed over unfinished and the next one makes the starts anew.
+  const old = holdKata(startCall);
+  try {
+    const app = host({ before: old.before });
+    const first = app.event("session_start");
+    await old.entered;
+    await quickShutdown(() => shutDown(app));
+    // Its start lands; the daemon read that follows it keeps the session start from returning.
+    const second = holdKata(args => args[0] === "daemon" && args[1] === "locate");
+    const next = await successor(app, jobBoard(), { before: second.before });
+    const starting = next.event("session_start");
+    await second.entered;
+    const quit = shutDown(next, "shutdown");
+    second.release();
+    await Promise.all([quit, starting]);
+    await eventually(() => attention(ref), "needs-human");
+    old.release();
+    await first;
+  } finally {
+    old.release();
+    if (before === undefined) delete process.env.KATA_REF; else process.env.KATA_REF = before;
+  }
+}, 60_000);
+
+test("a quit while a start is held is not undone by the reload shutdown giving up on it", async () => {
+  const held = holdKata(startCall), rows = jobBoard(), a = await issue("write the parser");
+  let holding = false;
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: async (args, opts) => holding ? held.before(args, opts) : undefined });
+  const other = await issue("Second claimed ticket");
+  await kata(["claim", other, "--json"]);
+  holding = true;
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${other}` }, isError: false, details: { exitCode: 0 } });
+  await held.entered;
+  await quickShutdown(() => Promise.all([shutDown(app), shutDown(app, "shutdown")]));
+  held.release();
+  await eventually(() => attention(other), "needs-human");
+}, 60_000);
+
+test("the instance a /reload starts after a quit starts nothing", async () => {
+  const { rows, app } = await planned("write the parser");
+  await shutDown(app);
+  await shutDown(app, "shutdown");
+  await eventually(() => attention(app.parent), "needs-human");
+  const calls: string[][] = [];
+  const next = await successor(app, rows, { before: async args => { calls.push(args); return undefined; } });
+  await start(next);
+  expect(calls).toEqual([]);
+  expect(bus.leadDelegates(app.sid!)).toBeUndefined();
+}, 60_000);
+
+test("a quit while the next instance makes a handed-over claim step catches nothing up afterwards", async () => {
+  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
+  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
+  const ticket = await issue("Second claimed ticket");
+  await kata(["claim", ticket, "--json"]);
+  await call(app, "queued", [{ name: "Parser", ref: a }]);
+  await launched(app, rows, "queued", "Parser", "Parser");
+  const sessionFile = fileOf(app, "Parser");
+  held.hold();
+  const busy = app.call({ op: "append", items: ["In flight"] });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  const late = shutDown(app);
+  write(sessionFile);
+  const step = holdKata(args => args[0] === "show" && args.some(arg => arg.endsWith(ticket)));
+  const next = await successor(app, rows, { entries: structuredClone(app.entries), before: step.before });
+  const starting = next.event("session_start");
+  await step.entered;
+  const quit = shutDown(next, "shutdown");
+  step.release();
+  held.release();
+  await Promise.all([busy, late, starting, quit]);
+  expect(records.at(sessionKey(sessionFile, cwd))).toBeUndefined();
+}, 60_000);
+
+test("a quit while the next instance takes the reservations up again catches nothing up afterwards", async () => {
+  const { rows, app, tickets: [a] } = await planned("write the parser");
+  await call(app, "queued", [{ name: "Parser", ref: a! }]);
+  await launched(app, rows, "queued", "Parser", "Parser");
+  const sessionFile = fileOf(app, "Parser");
+  await shutDown(app);
+  write(sessionFile);
+  // The bind reads the item first; taking the reservation up again reads it once more.
+  let reads = 0;
+  const check = holdKata(args => args[0] === "show" && args.some(arg => arg.endsWith(a!)) && ++reads === 2);
+  const next = await successor(app, rows, { entries: structuredClone(app.entries), before: check.before });
+  const starting = next.event("session_start");
+  await check.entered;
+  const quit = shutDown(next, "shutdown");
+  check.release();
+  await Promise.all([starting, quit]);
+  expect(records.at(sessionKey(sessionFile, cwd))).toBeUndefined();
 }, 60_000);

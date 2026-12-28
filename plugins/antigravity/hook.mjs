@@ -9157,10 +9157,9 @@ ${text}`;
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
       let r = resolve(delegate);
-      const owing = r;
+      const owing = r, run = r && beginRun(r);
       if (!wake && owing?.unmarkDue)
         await env.serial((job) => unmark(job, owing), within).catch(env.debug);
-      const run = r && beginRun(r);
       const pending = !!r && (assigning.has(r) || waking.has(r));
       if (wake && r?.itemDue && (!r.exited || pending)) {
         used(delegate, within);
@@ -13692,6 +13691,23 @@ function createAttention(deps) {
       if (last && current)
         markers.delete(current.attended);
       return current;
+    },
+    endOthers(session) {
+      const left = current;
+      if (!left || left.id === session)
+        return async () => {};
+      current = undefined;
+      left.closed = true;
+      withdrawMarker(left);
+      if (deps.detached) {
+        detach(left);
+        if (!left.starting.size)
+          return async () => {};
+      }
+      return async (job) => {
+        await run(job, "end", left);
+        await endAttended(job, left);
+      };
     },
     takeOver(session) {
       leaving = stopped = false;
@@ -18570,7 +18586,7 @@ ${planText}` : planText;
       if (!pinning && !adopts && !(found.takesNext && note && checkIn))
         continue;
       const queuedFor = currentId, memory = mem;
-      const unfinished = { event };
+      const unfinished = { event, session: sessionIdOf(ctx) };
       claimSteps.add(unfinished);
       const step = serial((job) => stepOf(job).finally(() => {
         claimSteps.delete(unfinished);
@@ -18989,6 +19005,7 @@ ${planText}` : planText;
     const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
     if (handedOver?.attended)
       attention.takeOver(handedOver.attended);
+    const endLeft = main(ctx) && reason.kind === "reload" && reason.session !== undefined ? attention.endOthers(reason.session) : undefined;
     const handOver = (last) => {
       const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined;
       if (kept)
@@ -19001,6 +19018,7 @@ ${planText}` : planText;
     await bounded((async () => {
       await serial(async (job) => {
         await runBackground(job);
+        await endLeft?.(job);
         await attention.release()(job);
         if (handedOver)
           await bind(job, ctx).catch(debug);
@@ -19363,7 +19381,7 @@ ${planText}` : planText;
           });
         return lead();
       },
-      unfinished: () => [...new Set([...claimSteps].map((step) => step.event))],
+      unfinished: (session) => [...new Set([...claimSteps].filter((step) => step.session === session).map((step) => step.event))],
       async result(ctx, event) {
         see(ctx);
         await observeToolResult(event, ctx);

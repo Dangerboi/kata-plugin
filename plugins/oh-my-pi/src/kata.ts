@@ -55,9 +55,9 @@ type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?
 const EFFORTS = new Set(["lo", "med", "hi"]);
 // What an instance a /reload replaces leaves for the next one: the attention the session attends, the task calls whose spawns may not have started and what they reserve,
 // the tool results whose claim step it has not finished (`claims`), and the settings it read. `takenBy` is set by the instance that goes on with the session, or ends it;
-// from then on `from` hands nothing over, and once it is another instance, changes nothing.
-type HandOver = { at: number; from: symbol; takenBy?: symbol; stale?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
-// omp starts the next instance within the reload. One left longer had no successor (the plugin was removed or turned off), and a later start of the plugin does not take it.
+// from then on `from` hands nothing over, and once it is another instance, changes nothing. `ended`: the session ended during the reload, so the next instance starts nothing.
+type HandOver = { at: number; from: symbol; takenBy?: symbol; stale?: true; ended?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
+// omp starts the next instance within the reload. One left longer had no successor (the plugin was removed or turned off): a later start of the plugin takes only its attention, to end it with the session.
 const HANDOVER_MS = 120_000;
 // How long a take-over's session start waits for the bind before it compares the session with omp's subagents (with an explicit ref the core's own wait for attention applies).
 const TAKEOVER_BIND_MS = 10_000;
@@ -605,7 +605,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The run also ends, going back, at the message that opened it. `yielded`: that report is a terminal yield, after which omp ends the run.
 	function lastReport(file: string, since = 0): { text: string; yielded: boolean } | undefined {
 		for (const message of lastMessages(file, debug)) {
-			if (message.role === "user" || message.at !== undefined && message.at < since) return undefined;
+			if (message.role === "user" || message.at !== undefined && message.at <= since) return undefined;
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			const call = [...message.content].reverse().find((part: any) => part?.type === "toolCall" && part.name === "yield") as { arguments?: unknown } | undefined;
 			const given = call && yieldText(call.arguments), text = given ?? textOf(message.content);
@@ -613,24 +613,33 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		}
 		return undefined;
 	}
-	// What the session file says of a run begun after `since`, by its newest assistant turn; undefined when it shows none.
-	function runAfter(file: string, since: number): { text?: string; ended: boolean } | undefined {
+	// What the session file says of a run begun after `since`, by its newest assistant turn: its text, and how the run ended if it did; undefined when it shows none.
+	// As omp judges a turn: a yield completes it, `aborted` aborts it and `error` fails it. omp may be retrying an error turn that had begun an answer
+	// (it records an empty one only once it gave up), so that one ends nothing.
+	function runAfter(file: string, since: number): { text?: string; outcome?: DelegateOutcome } | undefined {
 		for (const message of lastMessages(file, debug)) {
 			if (message.at === undefined || message.at <= since) return undefined;
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			const call = [...message.content].reverse().find((part: any) => part?.type === "toolCall" && part.name === "yield") as { arguments?: unknown } | undefined;
 			const given = call && yieldText(call.arguments);
-			return { text: given ?? (textOf(message.content)?.trim() || undefined), ended: !!given || message.stopReason !== "toolUse" };
+			// No part with anything in it: what omp counts as an empty turn.
+			const empty = () => (message.content as { type?: string; text?: string; thinking?: string; thinkingSignature?: string }[])
+				.every(part => part.type === "text" ? !part.text?.trim() : part.type === "thinking" && !part.thinking?.trim() && !part.thinkingSignature);
+			const outcome: DelegateOutcome | undefined = given ? "completed" : message.stopReason === "aborted" ? "aborted"
+				: message.stopReason === "error" ? (empty() ? "failed" : undefined)
+				: message.stopReason === "toolUse" ? undefined : "completed";
+			return { text: given ?? (textOf(message.content)?.trim() || undefined), outcome };
 		}
 		return undefined;
 	}
-	// When the run of a record began, as far as this process saw: after its last exit, and not before its latest start.
-	const runSince = (record: StoredDelegate) => { const { id, sessionId: key } = describe(record); return Math.max(bus.records.startedAt(id, key) ?? 0, bus.records.exitedAt(id, key) ?? 0); };
+	// From when a record's session file is read for the report of its run: its last exit. The start stamped for a run is its job's (see `catchUp`), which omp
+	// may register only after the report, so it counts only for a record with no exit seen.
+	const readFrom = (record: StoredDelegate) => { const { id, sessionId: key } = describe(record); return bus.records.exitedAt(id, key) ?? bus.records.startedAt(id, key) ?? 0; };
 	// Before the exit of a run that was going across a hand-over: the report nobody may have heard. Call it while the record is still in the lifecycle set.
 	function recoverReport(delegates: bus.DelegateEvents, record: StoredDelegate) {
 		const { id, sessionId: key } = describe(record);
 		if (!bus.takeOwed(key)) return;
-		const report = lastReport(key, runSince(record));
+		const report = lastReport(key, readFrom(record));
 		if (report) void delegates.apply({ type: "reported", id, text: report.text, record });
 	}
 
@@ -650,11 +659,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// What happened to the lead's subagents between the last event the replaced instance heard and the first this one does, read from omp's jobs and their session files.
-	// `calls`: the task calls as handed over, since a job sync may have closed one by now. A run started or woken here is stamped with its own start, so no older job row ends it.
+	// `calls`: the task calls as handed over, since a job sync may have closed one by now. A run started or woken here is stamped with its job's start, which tells its job rows from older ones.
 	async function catchUp(ctx: any, calls: [string, TaskCall][]) {
 		const lead = sessionId(ctx);
 		if (!lead) return;
 		await core.delegates.replay();
+		// A quit meanwhile has ended the session.
+		if (quitting) return;
 		const snapshot = ctx.getAsyncJobSnapshot?.();
 		const file: string | undefined = ctx.sessionManager?.getSessionFile?.();
 		const own = file?.endsWith(".jsonl") ? file.slice(0, -".jsonl".length) : undefined;
@@ -696,14 +707,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				const next = start({ id, sessionFile: key, index: 0 }, job?.startTime ?? exitedAt!);
 				if (!next) continue;
 				if (done) end(next, OUTCOME[done.status]!, run!.text);
-				else if (!job && run!.ended) end(next, "completed", run!.text);
+				else if (!job && run!.outcome) end(next, run!.outcome, run!.text);
 				else bus.owe(key);
 				continue;
 			}
 			// Settled and already dropped from omp's short list of recent jobs: a terminal yield in the session file of a subagent of this session says it ended.
 			// Without one the record is kept, for the next thing omp says of it.
 			if (!snapshot || !own || !bus.isOwed(key) || key !== sessionKey(path.join(own, `${id}.jsonl`), ctx.cwd) || [...running, ...snapshot.recent ?? []].some(of)) continue;
-			const report = lastReport(key, runSince(record));
+			const report = lastReport(key, readFrom(record));
 			if (report?.yielded) end(record, "completed", report.text);
 		}
 		// Work the replaced instance had queued and not started: an assignment still open, a follow-up's marks, an exit still to settle. A run that is going is not ended.
@@ -719,6 +730,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	function handOverOf(id: string | undefined): HandOver | undefined {
 		const found = bus.takeReload(id) as HandOver | undefined;
 		if (!found || Date.now() - found.at <= HANDOVER_MS) return found;
+		if (found.ended) return undefined;
 		bus.forgetLead(id!);
 		return { ...found, stale: true };
 	}
@@ -853,7 +865,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const backend = await kataBackend();
 		// A quit during the reads above has ended the session.
 		if (quitting) return;
-		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx, { resumed: !fresh, attended, wait }), startup: () => startup, ui: () => ctx.ui, debug });
+		// `start` takes the attention before it waits for anything, so a quit from then on finds it in the core.
+		const start = () => { adopting = undefined; return core.session.start(ctx, { resumed: !fresh, attended, wait }); };
+		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start, startup: () => startup, ui: () => ctx.ui, debug });
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
 	}
@@ -861,8 +875,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp names no reason on `session_start`: a /reload is known by what the instance it replaced left (see `session_shutdown`).
 	// Registered without `on`: after a reload the job sync waits for the session to be bound.
 	pi.on("session_start", async (_event: any, ctx: any) => {
-		see(ctx);
 		const replaced = main(ctx) ? handOverOf(sessionId(ctx)) : undefined;
+		// A quit during the reload has ended the session: omp starts this instance all the same.
+		if (main(ctx) && (quitting || replaced?.ended)) { quitting = true; return; }
+		see(ctx);
 		if (!replaced || replaced.stale) {
 			await syncJobs(ctx);
 			left.prune(sessionId(ctx));
@@ -870,10 +886,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		}
 		const calls = [...replaced.taskCalls], claims = takeOver(replaced);
 		await begin(ctx, false, false, replaced.attended, TAKEOVER_BIND_MS);
-		adopting = undefined;
-		if (quitting) return;
 		// A claim step the replaced instance had queued and not finished is this one's to make.
-		for (const event of claims) await core.tools.result(ctx, event);
+		for (const event of claims) {
+			if (quitting) return;
+			await core.tools.result(ctx, event);
+		}
+		if (quitting) return;
 		await catchUp(ctx, calls);
 	});
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
@@ -952,10 +970,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const id = sessionId(ctx);
 		const reloading = event?.reason === "reload";
 		if (reloading) {
-			const left: HandOver = handed = { at: Date.now(), from: instance, stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(), taskCalls, awaiting, callsLead };
+			const left: HandOver = handed = { at: Date.now(), from: instance, stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), taskCalls, awaiting, callsLead };
 			if (id) bus.leaveForReload(id, left);
 			// The job sync is the next instance's: what it would queue here may never start.
-			try { await core.session.shutdown(ctx, { kind: "reload", taken: () => !!left.takenBy, keepAttention: attended => { left.attended = attended; } }); }
+			try { await core.session.shutdown(ctx, { kind: "reload", session: id, taken: () => !!left.takenBy, keepAttention: attended => { left.attended = attended; } }); }
 			finally { unwatch?.(); unwatch = undefined; replay.forget(ctx); }
 			return;
 		}
@@ -963,7 +981,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// at once, since omp gives a quit little time; nothing is caught up first.
 		quitting = true;
 		const unclaimed = handOverOf(id), untaken = unclaimed ?? adopting;
-		if (unclaimed) { unclaimed.takenBy = instance; stored = unclaimed.stored; bus.oweReports(); }
+		if (unclaimed) {
+			unclaimed.takenBy = instance;
+			stored = unclaimed.stored;
+			bus.oweReports();
+			// This instance was shut down for a reload, and omp still starts the next one: left again, to say that the session is over.
+			if (unclaimed === handed) { unclaimed.ended = true; bus.leaveForReload(id!, unclaimed); }
+		}
 		const shutdown = core.session.shutdown(ctx, untaken ? { kind: "end", handedOver: { attended: untaken.attended } } : undefined);
 		try { await syncJobs(ctx); }
 		finally {
