@@ -1,10 +1,11 @@
-// Smoke test: run the working tree's `plugins/dsh` in a real, headless dsh against a real Kata and a real DeepSeek model, and check
-// what lands in a throwaway Kata store.
+// Smoke test: run the working tree's `plugins/dsh` in a real, headless dsh against a real Kata, and check what lands in a throwaway
+// Kata store.
 //
-//   DEEPSEEK_API_KEY=… bun run smoke:dsh [--scenario <name>] [--verbose]
+//   bun run smoke:dsh [--scenario <name>] [--verbose]                               scripted model, no credentials
+//   DEEPSEEK_API_KEY=… bun run smoke:dsh --live [--scenario <name>] [--verbose]     a real DeepSeek model, paid
 //
-// It needs `dsh` and `kata` on PATH and DEEPSEEK_API_KEY. It calls a real model, so it is paid and runs locally only. Each scenario
-// is one `dsh --profile headless --json` run in a shared scratch DSH_HOME, KATA_HOME and Git folder (the plugin is added to the
+// It needs `dsh`, `pnpm` and `kata` on PATH, and runs locally only. The scripted model is a local Messages server
+// (scripts/smoke-messages-provider.ts) dsh reaches through DEEPSEEK_BASE_URL. Each scenario is one `dsh --profile headless --json` run in a shared scratch DSH_HOME, KATA_HOME and Git folder (the plugin is added to the
 // profile once):
 //   plan     a `todo_write` plan becomes issues, a `completed` mark of an open item is refused, a failing shell command is not adopted
 //   subs     one subagent and then two in parallel bind to their items, close them as their own teammates and hand back findings
@@ -18,11 +19,14 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { parseAssignment } from "../core/delegate-text";
+import type { Turn } from "./smoke-chat-provider";
+import { startMessagesProvider } from "./smoke-messages-provider";
 import { closeCount, closeEvent, closeEvidence, closingTeammate, exitedWith, teammateTrail, waitFor, type Issue } from "./smoke-checks";
-import { cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, out, pickScenarios, report, reportChecks, ROOT, runSmoke, runToEnd, sandbox, scratchRoot, startChild, type Child } from "./smoke-lib";
+import { cleanEnv, defer, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, out, pickScenarios, report, reportChecks, ROOT, runSmoke, runToEnd, sandbox, scratchRoot, startChild, type Child } from "./smoke-lib";
 
-const KEY = process.env.DEEPSEEK_API_KEY;
-if (!KEY) { console.error("smoke:dsh needs DEEPSEEK_API_KEY (a DeepSeek API key) in the environment."); process.exit(2); }
+const live = flag("--live"), KEY = live ? process.env.DEEPSEEK_API_KEY : "scripted";
+if (!KEY) { console.error("smoke:dsh --live needs DEEPSEEK_API_KEY (a DeepSeek API key) in the environment."); process.exit(2); }
 
 const PLUGIN = path.join(ROOT, "plugins/dsh");
 const built = spawnSync(process.execPath, ["run", "build"], { cwd: PLUGIN, encoding: "utf8" });
@@ -35,6 +39,50 @@ const POLL = 500;
 const NAMES = ["plan", "subs", "inbox", "ready"];
 // A mistyped `--scenario` ends here, before the scratch Kata daemon and folder exist.
 const wanted = pickScenarios(NAMES.map(name => ({ name }))).map(scenario => scenario.name);
+
+const bash = (command: string) => ({ tool: "bash", args: { command, description: "smoke step" } });
+const todoWrite = (status: string, ...items: string[]) => ({ tool: "todo_write", args: { todos: items.map(content => ({ content, status })) } });
+const CHILD = "[smoke:child]", WORDS = ["one", "two", "three"];
+const itemOf = (word: string) => `Write ${word}.txt`, findingOf = (word: string) => `Finding: ${word}.txt holds its word.`;
+const spawnFor = (word: string) => ({ tool: "subagent", args: { name: `writer-${word}`, description: itemOf(word), prompt: `${CHILD} Task: "${itemOf(word)}".` } });
+const wordOf = (texts: string[]) => WORDS.find(word => texts.some(text => text.includes(`${CHILD} Task: "${itemOf(word)}"`)))!;
+// The scripted model's turns, by the marker its agent's first user message holds. dsh wakes the lead for each subagent that ends, once or
+// for several together, so the lead's last turn reads from the request what has come in.
+const SCRIPTS: Record<string, Turn[]> = {
+	"[smoke:plan]": [
+		[todoWrite("pending", "Write hello.txt", "Write bye.txt")],
+		[{ tool: "todo_write", args: { todos: [{ content: "Write hello.txt", status: "completed" }, { content: "Write bye.txt", status: "pending" }] } }],
+		[bash("ls /nonexistent-dir-xyz")],
+		["The list was refused and ls failed."],
+	],
+	"[smoke:subs]": [
+		[bash("false")],
+		[todoWrite("pending", ...WORDS.map(itemOf))],
+		[spawnFor("one")],
+		({ texts }) => {
+			const has = (part: string) => texts.some(text => text.includes(part));
+			if (!has(findingOf("one"))) return ["Waiting for the first subagent."];
+			if (!has("writer-two")) return [spawnFor("two"), spawnFor("three")];
+			if (!has(findingOf("two")) || !has(findingOf("three"))) return ["Waiting for both subagents."];
+			return has('"status":"completed"') ? ["All three files are written."] : [todoWrite("completed", ...WORDS.map(itemOf))];
+		},
+	],
+	[CHILD]: [
+		({ texts }) => { const word = wordOf(texts); return [bash(`echo ${word} > ${word}.txt`)]; },
+		({ texts }) => [bash(`kata close '${parseAssignment(texts.find(text => parseAssignment(text)) ?? "")?.ref}' --done --message 'Closed without the command its assignment gives, so this is refused' --reviewed`)],
+		({ texts }) => {
+			const word = wordOf(texts), told = texts.find(text => parseAssignment(text)) ?? "";
+			const kata = /Run Kata as: (.+?) <command>/.exec(told)?.[1];
+			return [bash(`${kata} close '${parseAssignment(told)?.ref}' --done --message 'Created ${word}.txt with the word ${word} and checked it with cat' --test 'cat ${word}.txt'`)];
+		},
+		({ texts }) => [findingOf(wordOf(texts))],
+	],
+	"[smoke:inbox]": [
+		...[1, 2, 3].map((): Turn => [bash("sleep 15")]),
+		({ texts }) => [texts.some(text => text.includes("PINEAPPLE")) ? "A request arrived: PINEAPPLE." : "No request arrived."],
+	],
+	"[smoke:ready]": [["ok"]],
+};
 
 type Event = { type: string; callId?: string; tool?: string; input?: Record<string, unknown>; status?: string; result?: string; text?: string; reason?: { kind?: string } };
 /** The `--json` stream: one object per line; anything else dsh prints is not an event. */
@@ -61,6 +109,8 @@ await runSmoke(async () => {
 	const { dir, work: cwd, home: user, kataHome, env: base } = sandbox(path.join(scratch, "run"), { env: cleanEnv(new RegExp(`${FOREIGN_AGENT_ENV.source}|^(PNPM_.*|npm_config_.*|NPM_CONFIG_.*|BUN_INSTALL.*|COREPACK_HOME)$`)), isolatedHome: true, closeTranscript: false });
 	const dshHome = path.join(dir, "dsh-home"), debugFile = path.join(dir, "debug.log");
 	const env: NodeJS.ProcessEnv = { ...base, DSH_HOME: dshHome, KATA_AUTHOR: AUTHOR, KATA_DSH_DEBUG: debugFile, DEEPSEEK_API_KEY: KEY };
+	const provider = live ? undefined : await startMessagesProvider(SCRIPTS);
+	if (provider) { defer(provider.stop); env.DEEPSEEK_BASE_URL = provider.url; }
 	const store = kataProject(env, cwd, PROJECT, user);
 	store.init();
 	writeFileSync(path.join(cwd, ".gitignore"), "*.txt\n");
@@ -69,7 +119,7 @@ await runSmoke(async () => {
 	if (added.code !== 0) return;
 	out(`dsh ${(await runToEnd("dsh", ["--version"], { env, cwd, timeout: 30_000 })).output.trim()}, kata home ${kataHome}`);
 
-	const dsh = (prompt: string, extra: NodeJS.ProcessEnv = {}) => startChild("dsh", ["--profile", "headless", "--permission-mode", "danger-full-access", "--approval-policy", "never", "--json", prompt], { env: { ...env, ...extra }, cwd, timeout: RUN_TIMEOUT });
+	const dsh = (name: string, prompt: string, extra: NodeJS.ProcessEnv = {}) => startChild("dsh", ["--profile", "headless", "--permission-mode", "danger-full-access", "--approval-policy", "never", "--json", live ? prompt : `[smoke:${name}] Follow the script.`], { env: { ...env, ...extra }, cwd, timeout: RUN_TIMEOUT });
 	async function finish(name: string, child: Child) {
 		const code = await child.closed;
 		const events = eventsOf(child.output.text);
@@ -84,7 +134,7 @@ await runSmoke(async () => {
 			name: "plan",
 			async run() {
 				const before = (await store.issues()).length;
-				const events = await finish("plan", dsh("Do exactly these steps and nothing else. 1) Call todo_write with two pending items: 'Write hello.txt' and 'Write bye.txt'. 2) Call todo_write again marking 'Write hello.txt' as completed, without running any kata command first, and quote exactly what the tool returned. 3) Run the shell command: ls /nonexistent-dir-xyz . Report its exit status. 4) Stop."));
+				const events = await finish("plan", dsh("plan", "Do exactly these steps and nothing else. 1) Call todo_write with two pending items: 'Write hello.txt' and 'Write bye.txt'. 2) Call todo_write again marking 'Write hello.txt' as completed, without running any kata command first, and quote exactly what the tool returned. 3) Run the shell command: ls /nonexistent-dir-xyz . Report its exit status. 4) Stop."));
 				await reportChecks(async () => {
 					const issues = await store.issues();
 					const hello = byTitle(issues, "Write hello.txt"), bye = byTitle(issues, "Write bye.txt");
@@ -110,7 +160,7 @@ await runSmoke(async () => {
 			async run() {
 				const before = (await store.issues()).length;
 				const prompt = (word: string) => `Task: "Write ${word}.txt". Create ${word}.txt containing ${word}, then close your Kata issue with kata close <your issue ref> --done --message \\"Created ${word}.txt with the word ${word} and checked it with cat\\" --test \\"cat ${word}.txt\\"`;
-				const events = await finish("subs", dsh(`Do exactly these steps. 1) Run the shell command false exactly as written, with nothing added, and report the result. 2) Call todo_write with three pending items: 'Write one.txt', 'Write two.txt', 'Write three.txt'. 3) Using the subagent tool, start ONE subagent with the prompt: '${prompt("one")}'. Wait for it to finish. 4) Then start TWO subagents in the same turn, in parallel, with the same kind of prompt for 'Write two.txt' (word two) and 'Write three.txt' (word three). Wait for both. 5) Report what each subagent returned, call todo_write marking the three items completed, and stop.`));
+				const events = await finish("subs", dsh("subs", `Do exactly these steps. 1) Run the shell command false exactly as written, with nothing added, and report the result. 2) Call todo_write with three pending items: 'Write one.txt', 'Write two.txt', 'Write three.txt'. 3) Using the subagent tool, start ONE subagent with the prompt: '${prompt("one")}'. Wait for it to finish. 4) Then start TWO subagents in the same turn, in parallel, with the same kind of prompt for 'Write two.txt' (word two) and 'Write three.txt' (word three). Wait for both. 5) Report what each subagent returned, call todo_write marking the three items completed, and stop.`));
 				const titles = ["Write one.txt", "Write two.txt", "Write three.txt"];
 				await waitFor(async () => { const issues = await store.issues(); return titles.every(title => byTitle(issues, title)?.status === "closed"); }, 30_000, POLL);
 				await reportChecks(async () => {
@@ -126,6 +176,7 @@ await runSmoke(async () => {
 						{ name: "subs: the three items are issues under one plan parent", ok: !!plan && items.every(Boolean), detail: issues.map(i => i.title).join(", ") },
 						{ name: "subs: the failing `false` exited 1 and left no issue", ok: exitedWith(shellResult, 1) && issues.length === before + 4, detail: `${shellResult} / ${issues.length} issues, was ${before}, plus a plan parent and three items` },
 						{ name: "subs: each item closed done, once, with evidence", ok: items.every(item => item?.status === "closed" && closeCount(item) === 1 && (closeEvent(item)?.reason ?? "done") === "done" && closeEvidence(item).length > 0) },
+						...provider ? [{ name: "subs: a close without the assignment's own command is refused", ok: provider.requests.filter(request => request.agent === CHILD && request.results.at(-1)?.text.includes("Run Kata as your teammate")).length === 3 }] : [],
 						{ name: "subs: each close is under its own subagent's teammate", ok: teammates.every(Boolean) && new Set(teammates).size === 3, detail: items.map(teammateTrail).join(" | ") },
 						{ name: "subs: the second and third subagent ran in parallel", ok: parallelCalls(events, "subagent") >= 2, detail: `${calls(events, "subagent").length} subagent calls` },
 						{ name: "subs: the final todo_write reports all three done with each finding", ok: !!last && /3\/3 done/.test(last) && (last.match(/its finding is/g) ?? []).length === 3, detail: last },
@@ -138,7 +189,7 @@ await runSmoke(async () => {
 			async run() {
 				const target = store.create("Inbox target");
 				const inbox = `${AUTHOR}/lead`;
-				const child = dsh("Run the shell command sleep 15, then again sleep 15, then again sleep 15, as three separate shell calls. Then, in your final answer, quote any Kata inbox request you received during the work, word for word, or say that none arrived.", { KATA_INBOX_USER: inbox, KATA_INBOX_POLL_SECONDS: "0" });
+				const child = dsh("inbox", "Run the shell command sleep 15, then again sleep 15, then again sleep 15, as three separate shell calls. Then, in your final answer, quote any Kata inbox request you received during the work, word for word, or say that none arrived.", { KATA_INBOX_USER: inbox, KATA_INBOX_POLL_SECONDS: "0" });
 				// The first sleep is running (its tool_call is out): the notification arrives while the lead is inside a shell call.
 				try {
 					const started = await waitFor(() => calls(eventsOf(child.output.text), "bash").some(call => /sleep 15/.test(String(call.input?.command))), 120_000, 200);
@@ -157,7 +208,7 @@ await runSmoke(async () => {
 			// The plugin's own start line (`startLine` in plugins/dsh/src/report.ts) goes to dsh's stderr, which the child's output holds.
 			name: "ready",
 			async run() {
-				const child = dsh("Reply with the single word ok and nothing else.");
+				const child = dsh("ready", "Reply with the single word ok and nothing else.");
 				await finish("ready", child);
 				const line = child.output.text.split("\n").find(l => l.startsWith("[kata] "));
 				await reportChecks(async () => [
@@ -169,9 +220,10 @@ await runSmoke(async () => {
 
 	if (SCENARIOS.map(scenario => scenario.name).join() !== NAMES.join()) throw new Error("NAMES and SCENARIOS differ");
 	for (const scenario of SCENARIOS.filter(scenario => wanted.includes(scenario.name))) {
-		out(`\n# scenario ${scenario.name}`);
+		out(`\n# scenario ${scenario.name}${live ? " (live)" : " (scripted)"}`);
 		try { await scenario.run(); }
 		catch (error) { report(`${scenario.name}: scenario setup`, false, String(error)); }
 	}
+	if (provider && flag("--verbose")) for (const request of provider.requests) out(`${request.agent}: ${request.results.at(-1)?.text.slice(0, 400) ?? "(first request)"}`);
 	out(`\n--- the plugin's debug file ---\n${existsSync(debugFile) ? readFileSync(debugFile, "utf8").trim() || "(none)" : "(none)"}`);
 });

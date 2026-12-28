@@ -20,6 +20,26 @@ const textOf = (message: ChatMessage): string => {
 	return [content, ...calls].filter(Boolean).join("\n");
 };
 
+/** A local server for one model endpoint: `answer` turns a request's body into its SSE stream, or into undefined to never answer (`{ hang: true }`: the call stays pending until the run is killed). */
+export async function serveModel(endpoint: string, answer: (body: any) => string | undefined): Promise<{ origin: string; stop(): void }> {
+	const reply = async (req: IncomingMessage, res: ServerResponse) => {
+		try {
+			if (!new URL(req.url ?? "", "http://localhost").pathname.endsWith(endpoint)) { res.writeHead(404).end("not found"); return; }
+			req.setEncoding("utf8");
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			const stream = answer(JSON.parse(body));
+			if (stream === undefined) return;
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" }).end(stream);
+		} catch (error) {
+			res.writeHead(500).end(String(error));
+		}
+	};
+	const server = createServer((req, res) => void reply(req, res));
+	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+	return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, stop() { server.closeAllConnections(); server.close(); } };
+}
+
 type Provider = { url: string; requests: Request[]; stop(): void };
 
 export async function startProvider(scripts: Record<string, Turn[]>): Promise<Provider> {
@@ -53,24 +73,9 @@ export async function startProvider(scripts: Record<string, Turn[]>): Promise<Pr
 		}
 		return [...chunks, delta({}, tools ? "tool_calls" : "stop"), usage];
 	};
-	const reply = async (req: IncomingMessage, res: ServerResponse) => {
-		try {
-			if (!new URL(req.url ?? "", "http://localhost").pathname.endsWith("/chat/completions")) { res.writeHead(404).end("not found"); return; }
-			req.setEncoding("utf8");
-			let body = "";
-			for await (const chunk of req) body += chunk;
-			const chunks = answer(JSON.parse(body));
-			// `{ hang: true }` never answers: the model call stays pending until the run is killed.
-			if (!chunks) return;
-			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" }).end(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n");
-		} catch (error) {
-			res.writeHead(500).end(String(error));
-		}
-	};
-	const server = createServer((req, res) => void reply(req, res));
-	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-	return {
-		url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, requests,
-		stop() { server.closeAllConnections(); server.close(); },
-	};
+	const { origin, stop } = await serveModel("/chat/completions", (body: ChatRequest) => {
+		const chunks = answer(body);
+		return chunks && chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+	});
+	return { url: `${origin}/v1`, requests, stop };
 }
