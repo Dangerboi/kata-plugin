@@ -222,7 +222,7 @@ test("the dsh package installs from npm, loads its built entry, ships its bundle
   expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
   // dsh's plugin manager (`evaluatePluginCompatibility` in @deepseek-ai/dsh-app-boot) refuses a plugin whose range excludes the running dsh,
   // at `dsh plugin add` and when the profile boots, prereleases included. The floor is the first dsh the plugin was tested on. The cap stays
-  // below every 0.4.0 release (`<0.4.0-0`: a plain `<0.4.0` admits 0.4.0's alphas) because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
+  // below every 0.5.0 release (`<0.5.0-0`: a plain `<0.5.0` admits 0.5.0's alphas) because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
   // the same change (docs/development.md, Releases). A floor with no cap would let dsh run a plugin nobody tested against it.
   // dsh counts prereleases in the range (`includePrerelease`): the same check, with dsh's own semver, on the versions that matter.
   const semver = createRequire(import.meta.url)("semver") as { satisfies(version: string, range: string, options: { includePrerelease: boolean }): boolean };
@@ -234,8 +234,10 @@ test("the dsh package installs from npm, loads its built entry, ships its bundle
   expect(admits("0.2.2-rc.5")).toBe(false);
   expect(admits("0.3.0-rc.5")).toBe(true);
   expect(admits("0.3.0")).toBe(true);
-  expect(admits("0.4.0-alpha.1")).toBe(false);
-  expect(admits("0.4.0")).toBe(false);
+  expect(admits("0.4.0-rc.1")).toBe(true);
+  expect(admits("0.4.0")).toBe(true);
+  expect(admits("0.5.0-alpha.1")).toBe(false);
+  expect(admits("0.5.0")).toBe(false);
   expect(readFileSync(path.join(root, "plugins", "dsh", "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
   expect(manifest.dependencies).toBeUndefined();
 });

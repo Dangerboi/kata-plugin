@@ -20,6 +20,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin; an older Kata is refused with the upgrade message.
   - kata-dsh 0.9.0 is the last version for an older Kata. To stay on it: `dsh plugin --profile <profile> add @dangerboi/kata-dsh@0.9.0`.
+- dsh 0.4 can install and load the plugin: the accepted range is now `>=0.2.3-alpha.3 <0.5.0-0`. Before, dsh refused the plugin from 0.4.0's first alpha on.
 
 ### Fixed
 
