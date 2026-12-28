@@ -34,7 +34,7 @@
     },
     "plugins/dsh": {
       "name": "@dangerboi/kata-dsh",
-      "version": "0.9.0",
+      "version": "0.10.0",
     },
     "plugins/hermes": {
       "name": "@dangerboi/kata-hermes",
@@ -42,7 +42,7 @@
     },
     "plugins/oh-my-pi": {
       "name": "@dangerboi/kata-omp",
-      "version": "6.6.0",
+      "version": "7.0.0",
     },
     "plugins/opencode": {
       "name": "@dangerboi/kata-opencode",
