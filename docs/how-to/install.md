@@ -13,7 +13,7 @@ Install Kata 0.28.0 or later (see [Compatibility](#compatibility); on an older K
 
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
-| oh-my-pi | 19.3.0 | 19.8.14 | 0.28.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| oh-my-pi | 19.3.0 | 19.8.15 | 0.28.0 | 0.28.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.12.0 | 0.28.0 | 0.28.0 | Optional: pi-subagents 0.90.0 and 0.91.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.6.7 | 0.28.0 | 0.28.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. After upgrading Kata, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode. |
 | Claude Code | 2.1.334 | 2.1.358 | 0.28.0 | 0.28.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |

@@ -72,7 +72,7 @@ async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv,
 		return done;
 	};
 	const session: Session = {
-		...store, kata,
+		...store, kata, work,
 		async fork() {
 			const frame = await send(`f${++sequence}`, { type: "fork" });
 			if (!frame.success || frame.data?.cancelled) throw new Error(`fork failed: ${JSON.stringify(frame)}`);
@@ -150,8 +150,10 @@ async function run(scenario: Scenario) {
 		};
 		const installed = await scenario.install?.({ omp, root, work, home: box.home, env });
 		const extension = installed?.extension ?? path.join(root, "plugins/oh-my-pi/src/kata.ts");
-		// The smoke extension also records each agent's system prompt, so it loads after the plugin in live runs too.
-		const args = [...ompArgs([extension, path.join(root, "scripts/smoke-omp-provider.ts")], { config: writeOmpConfig(dir, scenario.ompConfig), session: scenario.persist }),
+		// The smoke extension also records each agent's system prompt, so it loads after the plugin in live runs too; a scenario
+		// with a reload gap needs it ahead of the plugin instead.
+		const smoke = path.join(root, "scripts/smoke-omp-provider.ts");
+		const args = [...ompArgs(scenario.reloadGap ? [smoke, extension] : [extension, smoke], { config: writeOmpConfig(dir, scenario.ompConfig), session: scenario.persist }),
 			"--model", live ? liveModel! : `${PROVIDER}/${MODEL}`];
 		const { code, output, checks } = scenario.drive ? await drive(scenario, args, env, work, store, project.kata)
 			: { ...await runToEnd("omp", ["-p", "--wait-async", ...(flag("--verbose") ? ["--mode", "json"] : []), ...args, live ? scenario.livePrompt!(vars) : scenario.prompt!], { env, cwd: work, timeout: TIMEOUT_MS }), checks: [] };
