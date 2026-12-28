@@ -1,4 +1,5 @@
 // What a host sees of the engine: the plan, the prompt, the lead and the answers of one `todo` call, and the `KataCore` a host drives them through.
+import type { SavedClaims } from "./claim-ledger";
 import type { AttentionDecision, KeptAttention, NativeAttention } from "./attention";
 import type { AgentHook, AgentHooks } from "./agent-hook";
 import type { Delegates } from "./delegates";
@@ -99,6 +100,10 @@ export interface SessionApi {
 	// The lead's saved plan and records taken back with no Kata call, for an event that needs none: deferred closes and parent checks wait for the next `start`. False when what was saved
 	// does need Kata (a claim still to qualify, a moved plan), so the host calls `start`.
 	restore(ctx: HostContext): Promise<boolean>;
+	// The claim ledger of the session under `KATA_KEEP_CLAIM_EXPIRY` (see `./claim-ledger`), for a host whose next instance goes on with it
+	// (omp's /reload): `timedClaims` as this instance holds it now, `adoptTimedClaims` taken over before anything is judged by it.
+	timedClaims(): SavedClaims | undefined;
+	adoptTimedClaims(claims: SavedClaims | undefined): void;
 	// A host that bound the session without knowing whether it was a resume now knows it started fresh: the lead's record is complete again. No rebind; nothing when the session was not left unknown.
 	fresh(ctx: HostContext): Promise<void>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
@@ -261,7 +266,7 @@ export interface RunEngine {
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
 export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "begins" | "ends" | "itemDue" | "reportsOnParent" | "resume" | "check" | "reserve" | "reservedFor" | "markerBinds" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
-	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport" | "takeRefused" | "restore" | "loseRuns">;
+	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport" | "takeRefused" | "restore" | "loseRuns">;
 
 export interface KataCore {
 	shell: HostShell;

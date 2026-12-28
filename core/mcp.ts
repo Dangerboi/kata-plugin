@@ -210,16 +210,17 @@ export function mcpBlocks(verb: McpVerb, text: string): McpOutcome[] {
 
 // Whether a claim's MCP input sets an expiry.
 export const asksTtl = (input: unknown): boolean => isRecord(input) && input.ttl_seconds != null;
+export const ttlSecondsOf = (input: unknown): number | undefined => isRecord(input) && typeof input.ttl_seconds === "number" ? input.ttl_seconds : undefined;
 
 // The Kata calls omp's bash tool reports it ran (`details.toolCommands`: `{ tool, mode, exitCode, args? }` per builtin call, `args` the parsed
 // input): each executed call that succeeded, with the issue it named (`ref`) when it names one. Undefined when the result carries no record, so the
 // caller falls back to reading the command text. Help calls and failed calls print no result.
-export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined; ttl: boolean }[] | undefined {
+export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined; ttl: boolean; ttlSeconds?: number }[] | undefined {
 	const record = isRecord(details) ? details.toolCommands : undefined;
 	if (!Array.isArray(record)) return undefined;
 	return record.flatMap(entry => {
 		const verb = isRecord(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
 		const ref = verb && isRecord(entry) && isRecord(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
-		return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args) }] : [];
+		return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args), ...(isRecord(entry) && ttlSecondsOf(entry.args) !== undefined ? { ttlSeconds: ttlSecondsOf(entry.args) } : {}) }] : [];
 	});
 }

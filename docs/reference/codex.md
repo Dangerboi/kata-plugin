@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T20:34:39Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 ---
 
 # Codex reference
@@ -31,6 +31,7 @@ The plugin has no settings file. Its variables must be in the environment Codex 
 |  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on Codex: the plugin puts no labels on its AgentsView sessions. |
+|  | shared | off | `KATA_KEEP_CLAIM_EXPIRY` | — | `on`, `1`, `true` or `yes` keeps the deadline of a claim made with `kata claim --ttl`. Once it has passed, the plugin writes nothing to the ticket but a subagent's report until the ticket is claimed again ([how it works](../how-to/work-a-ready-queue.md#keep-the-deadline-of-a-timed-claim)). Off, the plugin removes the deadline. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |

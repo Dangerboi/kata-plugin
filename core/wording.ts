@@ -543,6 +543,8 @@ export const leftHeldLine = (content: string, ref: string, by: { delegate?: stri
 export const reopenedLine = (content: string, ref: string, list: string, dropped: boolean, dropAgain = "remove it from the list") => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? `dropped. Send it as in progress to work it, or ${dropAgain} to close it again.` : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
 export const deletedItemLine = (content: string, ref: string) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
 export const deletedTicketLine = (content: string, ticket: string) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
+export const goneRestoredLine = (content: string, ticket: string) => `"${content}" left the plan when ${ticket} was deleted. ${ticket} exists again: add the item again (append) to work on it.`;
+export const goneTicketLine = (content: string, ticket: string) => `"${content}": ticket ${ticket} was deleted in Kata, so the item is no longer in the plan. \`kata restore ${ticket}\` brings the ticket back. Nothing changed.`;
 export const remadeItemLine = (content: string, ref: string, deleted: string) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
 export const renamedInKataLine = (from: string, to: string, ref: string, anothers = false) => `"${from}" is "${to}" in Kata now (${ref})${anothers ? `, the title of another step: keep listing it as "${from}"` : ": the list may take that title"}.`;
 export const sameIssueLine = (from: string, to: string, ref: string) => `"${from}" and "${to}" are one issue in Kata (${ref}): list it once, as "${to}", and word a different step differently.`;
@@ -721,6 +723,15 @@ export const stalledHoldMark = (children: readonly string[], block: boolean) => 
 export const stalledHoldLine = (label: string, ref: string, children: readonly string[], block: boolean) => `Kata: Workflow ${label} ended, and the close of ${ref} is still held for ${children.join(", ")}, which no agent closed: close ${children.length === 1 ? "it" : "them"} and the plugin runs that close${block ? `, or block ${ref} to take it up` : ""}.`;
 
 // Why Kata work on an issue is refused before anything is written (see `OwnershipRefused`).
+// A timed claim the session held that expired or changed hands: the one line that says so, and the refusal of a change to its issue.
+export const claimLapsedLine = (ref: string, dropped: boolean) => `Your claim of ${ref} expired or was taken. Claim it again (kata claim ${shellRef(ref)} --ttl 1h) before changing it.${dropped ? " Its pending close was dropped: ask to close it again after that." : ""}`;
+export const closeLapsedLine = (ref: string) => `Your claim of ${ref} had expired before you claimed it again: its pending close was dropped. Ask to close it again.`;
+export const closedLapsedLine = (ref: string) => `Your claim of ${ref} expired or was taken, and the issue is closed now: its pending close was dropped.`;
+export const releasedLapsedLine = (ref: string) => `Your claim of ${ref} had expired: its pending close was dropped.`;
+export const claimedAgainLine = (ref: string) => `Claimed ${ref} again.`;
+export const claimTakenLine = (ref: string, owner: string) => `${ref} is owned by ${owner}: it was not claimed.`;
+export const claimClosedRefusal = (ref: string) => `Your claim of ${ref} expired or was taken, and the issue is closed now`;
+export const claimLapsedRefusal = (ref: string) => `Your claim of ${ref} expired or was taken: claim it again (kata claim ${shellRef(ref)} --ttl 1h)`;
 export const ownership = {
 	changed: (ref: string) => `Kata issue ${ref} changed since the task was selected`,
 	delegated: (ref: string) => `Kata issue ${ref} belongs to a delegate`,

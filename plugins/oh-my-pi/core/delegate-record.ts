@@ -1,4 +1,5 @@
 // Generated from core/delegate-record.ts; edit there.
+import type { SeenClaim } from "./claim-ledger";
 import type { Binding } from "./model";
 
 // What the lead keeps of one delegate: the record every lifecycle module reads and writes. Hosts never read its fields (see `Delegates` in delegates.ts for the questions it answers); they store the records opaquely.
@@ -48,6 +49,10 @@ export interface DelegateRecord {
 	// The Workflow run the agent belongs to and its place in it, when the host says (Claude Code's Workflow tool).
 	run?: string;
 	runAgent?: number;
+	// Under `KATA_KEEP_CLAIM_EXPIRY`: the claims its commands made, on their way to the lead's claim ledger, which takes them at its next read of
+	// the issue. `timed`: the lead held its issue by a timed claim when it left the session, whose ledger no longer judges this record.
+	claimed?: SeenClaim[];
+	timed?: true;
 	// The name of the Workflow script the run belongs to, when the host knows it (Claude Code reads it from the script's `meta`).
 	workflowName?: string;
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).

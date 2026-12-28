@@ -2,7 +2,7 @@
 type: Reference
 title: Claude Code plugin settings and behavior
 description: Reference for the kata-cc Claude Code mod, covering settings, the todo tool, delegates, shell handling, Kata refs in repository content, session settling, display, the live inbox and AgentsView labels.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 ---
 
 # Claude Code reference
@@ -30,6 +30,7 @@ Plugin options are set with `claude plugin install kata-cc@kata-plugin --config 
 | `contractSource` | shared | none | `KATA_CONTRACT_SOURCE` | option | A file whose text replaces the Kata contract; applies only with `contract` on. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Blank: `KATA_CONTRACT_SOURCE`, else Kata's built-in contract. A file that does not exist gets one warning per session, the built-in contract is used and `/kata status` says so; in a folder with a `.kata.toml`, a file Kata refuses (a folder, an unreadable or non-UTF-8 file) fails the fetch, with the one warning and the section described under `contract`; without one it adds neither. The session folder decides this, whatever plan the session has. The session keeps the contract it first gets, the built-in one included: start a new session after editing the file or correcting its path. A folder without `.kata.toml` still gets no contract. |
 | `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false` or `no`, in the option (also the JSON `false`) or the variable, stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); either one turning it off wins. `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
+|  | shared | off | `KATA_KEEP_CLAIM_EXPIRY` | — | `on`, `1`, `true` or `yes` keeps the deadline of a claim made with `kata claim --ttl`. Once it has passed, the plugin writes nothing to the ticket but a subagent's report until the ticket is claimed again ([how it works](../how-to/work-a-ready-queue.md#keep-the-deadline-of-a-timed-claim)). Off, the plugin removes the deadline. No option. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |

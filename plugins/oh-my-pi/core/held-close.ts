@@ -32,6 +32,8 @@ type HeldReview =
 
 interface HeldDeps {
 	namespace: string;
+	// A close is held, or held anew.
+	asked?(ref: string, close: HeldClose): void;
 	// The host's run plug-in, when it has one: its issues made for agents that share an item, and the identity keys it adds to the agent's name.
 	workflow?: Pick<RunEngine, "isChild" | "identityKeys">;
 	// Whether an agent holds `ref` again: its own held close waits for it to hand the item back.
@@ -102,7 +104,9 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		hold(ref: string, cwd: string, request: { args: string[]; holder: string; teammate?: string; run?: string; mark: HeldMark; cleared?: Cleared }): void {
 			const args: string[] = [];
 			for (let i = 0; i < request.args.length; i++) { if (GUARDS.has(request.args[i]!)) i++; else args.push(request.args[i]!); }
-			holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.teammate ? { teammate: request.teammate } : {}), ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd, ...(request.cleared ? { cleared: request.cleared } : {}) });
+			const close: HeldClose = { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.teammate ? { teammate: request.teammate } : {}), ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd, ...(request.cleared ? { cleared: request.cleared } : {}) };
+			holds.set(ref, close);
+			deps.asked?.(ref, close);
 		},
 		has: (ref: string) => holds.has(ref),
 		heldBy: (ref: string) => holds.get(ref)?.holder,

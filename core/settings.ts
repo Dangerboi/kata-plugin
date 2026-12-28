@@ -77,6 +77,7 @@ export const SETTINGS: readonly Setting[] = [
 		opencode: { option: "refGuard", order: "either-off", reason: JSON_TRUE },
 		dsh: { option: "refGuard", order: "either-off", reason: JSON_TRUE } }) },
 	{ name: "agentsviewLabels", env: "KATA_AGENTSVIEW_LABELS", kind: "switch", scope: "shared", default: true, hosts: everyHost() },
+	{ name: "keepClaimExpiry", env: "KATA_KEEP_CLAIM_EXPIRY", kind: "switch", scope: "shared", default: false, hosts: everyHost() },
 	{ name: "inboxUser", env: "KATA_INBOX_USER", kind: "text", scope: "shared", default: "", hosts: everyHost() },
 	{ name: "inboxPollSeconds", env: "KATA_INBOX_POLL_SECONDS", kind: "text", scope: "shared", default: String(LIMITS.inboxPollMs / 1000), check: pollProblem, hosts: everyHost() },
 	{ name: "closeTranscript", env: "KATA_CLOSE_TRANSCRIPT_ENABLED", kind: "text", scope: "shared", default: "", hosts: everyHost() },

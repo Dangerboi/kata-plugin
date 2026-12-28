@@ -429,7 +429,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (WORKING.has(task.status) && !superseded) await settleTicket(job, task, cwd, true);
 			}
 			task.status = "completed";
-			task.blocker = undefined;
+			task.blocker = undefined; task.pr = undefined; task.prs = undefined; task.prState = undefined;
 		}
 		delete task.reopened;
 		memory().flagged.add(flag);

@@ -1,4 +1,6 @@
 // Generated from core/delegates.ts; edit there.
+import type { ClaimTtl, SeenClaim } from "./claim-ledger";
+import { claimLost, LapsedRefused } from "./issue-guard";
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, owesWork, type StoredDelegate, type Entry, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
@@ -22,7 +24,7 @@ import type { KataCall, KataShell } from "./shell";
 // What a host adds to the lifecycle's metadata. `observes`: the host sees its delegates run, so their run state (running at assignment, the
 // exit outcome at settle and return) and parent agent id are written under the host's own keys (see `delegateKeys`).
 // `alsoHeldBy`: other hosts' subagent-id keys this host holds an issue through too (pi's children are omp's), released with its own when a close returns the issue.
-export type DelegateHost = { observes?: boolean; alsoHeldBy?: readonly string[] };
+export type DelegateHost = { observes?: boolean; alsoHeldBy?: readonly string[]; childrenUnlisted?: true };
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
 // A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
@@ -81,8 +83,9 @@ export interface DelegateStore {
 	records(lead?: string): DelegateRecord[];
 	get(id: string): DelegateRecord | undefined;
 	put(record: DelegateRecord): void;
-	// A flag the record's own run set was just noted on it and put (see `noteFlagSet`): for a host whose lead reads another copy.
-	flagSet?(record: DelegateRecord): void;
+	// A flag the record's own run set was just noted on it and put (see `noteFlagSet`), or `claim` it made (see `noteClaimed`): for a host
+	// whose lead reads another copy.
+	flagSet?(record: DelegateRecord, claim?: SeenClaim): void;
 	of(ctx: any): DelegateRecord | undefined;
 	// The records of lead sessions the process left while their delegates ran, for a host that keeps them: their exits settle too.
 	left?(): DelegateRecord[];
@@ -139,6 +142,10 @@ interface NoticePort {
 interface GuardPort {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
+	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
+	keepsExpiry?(): boolean;
+	// A delegate is assigned `ref`: a step a lapse held back is being worked again.
+	started?(ref: string): void;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
@@ -182,6 +189,8 @@ interface DelegatesEnv {
 	teammate(): string;
 	// The lead's teammate is its host default, not one the user set.
 	teammateImplicit(): boolean;
+	// Whether this core is a child's own process, of a host whose lead lists no running child.
+	unlistedChild?(): boolean;
 	// The holds of done closes that wait for open children (see held-close.ts).
 	held: HeldCloses;
 	// A delegate began (its first run, a resume or a restored record): what must watch from then on starts.
@@ -408,6 +417,18 @@ export interface Delegates {
 	leadToldLeft(id: string, ref: string): boolean;
 	// `entry`: the object `leftTickets` gave; a deferred mark passes it so a record or ticket replaced since is left alone.
 	markLeadToldLeft(id: string, ref: string, told?: boolean, entry?: object): void;
+	// Whether a delegate still running, here or in a session left, has its marks on this issue. `ownGap`: this session's own claim of it
+	// lapsed or was released; a host whose lead lists no running child then counts a subagent's marks as a running one's until that child's
+	// end is listed.
+	liveOn(issue: KataIssue, ownGap: boolean): boolean;
+	// The claims of `ref` the delegates made since this was last asked.
+	takeClaims(ref: string): SeenClaim[];
+	// The delegate running in `ctx` claimed `ref` in its own shell with a TTL.
+	sawClaim(ctx: unknown, ref: string, ttl: ClaimTtl): void;
+	// Keeps on `record` the claim its delegate made, for the lead's ledger to take: the later one of an issue.
+	noteClaimed(record: StoredDelegate, claim: SeenClaim): void;
+	// The lead's session is left: each unfinished record on an issue of `refs`, those it held by a timed claim, keeps that it did.
+	carry(refs: readonly string[]): void;
 	// The record of the delegate running in `ctx`, to hand back to the core (`noteLeftTicket`); a host that holds records by something other than id keeps the one it means.
 	recordOf(ctx: unknown): StoredDelegate | undefined;
 	// A delegate's own command set `work.attention` or its message on its issue.
@@ -506,6 +527,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const runName = (r: DelegateRecord) => r.run === undefined ? undefined : nameOf(r);
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
+	function noteClaimed(r: DelegateRecord, claim: SeenClaim): void {
+		r.claimed = [...r.claimed?.filter(other => !sameRef(other.ref, claim.ref)) ?? [], claim];
+		env.store.put(r);
+	}
 	const undecided = (r: DelegateRecord) => !r.exited && (r.state === "started" || r.state === "failed");
 	// Whether the issue is this record's: its subagent id, under its lead's session. A fork's delegate can reuse a source
 	// delegate's name, so the id alone is not enough; a session key not yet written (or already rolled back) does not disown it.
@@ -856,6 +881,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const born = !r.followUp && r.pluginIssue?.marked && r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref);
 		const before: Restore = r.restore ?? (born ? { claimed: false, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
 		if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId) r.archived = { ref, id: r.archiveId };
+		// A child's own process holds no mark of its lead's claim: a ticket that claim left unowned is not the child's to claim.
+		if (env.unlistedChild?.() && env.guard.keepsExpiry?.() && !issue.owner && issue.metadata?.[META.timedBy] === await env.guard.actor(job, cwd)) throw new LapsedRefused(ref);
 		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.
 		// The check drops the lead's claim TTL and reports it through `renewed`, which keeps the deadline a rollback gives back in the
@@ -894,6 +921,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
+		env.guard.started?.(ref);
 		r.takes = (r.takes ?? 0) + 1;
 		// A switch away while the agent had no item yet noted a parent for its report (`leave`): it has its item now.
 		r.reportedOn = undefined;
@@ -1006,8 +1034,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A restore point saved by an earlier version has no deadline and leaves the claim untimed. The read waits at most `retimeMs`
 	// (longer on a slow daemon, see `kataWait`), the claim past Kata's own claim budget (see `claimWait`), a bound so a slow hub does not hold the lead's settle queue longer, though Kata may still be answering when it ends; a failure or a
 	// cut-off throws, and the next settle re-reads first and tries again, finding the claim timed (and doing nothing) once a claim landed.
+	// With claims keeping their expiry nothing took a deadline off, so none is put back, least of all on a claim made since.
 	async function retimeClaim(job: Job, ref: string, cwd: string, actor: string, restore: Restore) {
-		if (restore.claimed || !restore.expires) return;
+		if (env.guard.keepsExpiry?.() || restore.claimed || !restore.expires) return;
 		const timeout = kataWait(LIMITS.retimeMs, env.httpTimeout());
 		const last = (await env.kata.show(job, ref, cwd, { timeout })).issue;
 		if (last.status !== "open" || last.owner !== actor || last.assignment_expires_on) return;
@@ -1267,16 +1296,16 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// there, the issue is closed) leaves the key unused, so the same comment goes again plain; an outage is not a refusal and is thrown
 	// for the settle's retry. `replied` is the target a reply landed on.
 	const REPLY_REFUSED = ["comment_not_found", "duplicate_reply", "issue_closed"];
-	async function commentOrReply(job: Job, ref: string, cwd: string, args: string[], target: string | undefined, input?: string, evenClosed = false): Promise<{ out: string; replied?: string; closed?: true }> {
+	async function commentOrReply(job: Job, ref: string, cwd: string, args: string[], target: string | undefined, input?: string, evenClosed = false, report = false): Promise<{ out: string; replied?: string; closed?: true }> {
 		if (target) {
-			try { return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input }), replied: target }; }
+			try { return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input, unguarded: report }), replied: target }; }
 			catch (error) {
 				// An issue closed since it was read takes nothing more: no plain comment stands in for the reply.
 				if (!evenClosed && isKataCode(error, "issue_closed")) return { out: "{}", closed: true };
 				if (!REPLY_REFUSED.some(code => isKataCode(error, code))) throw error;
 			}
 		}
-		return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input }) };
+		return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input, unguarded: report }) };
 	}
 	const replyTarget = (r: DelegateRecord, ref: string) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
 
@@ -1306,7 +1335,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let posted: { out: string; replied?: string; closed?: true } | undefined;
 		try {
 			posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...(long ? ["--body-stdin"] : ["--body", body])], reply ? after : undefined,
-				long ? body : undefined, !!entry);
+				long ? body : undefined, !!entry, true);
 		// Kata already holds a comment under this key with another body: a first post cut short by a host that exited mid-write. It
 		// stays what was posted; refusing every retry would leave the record owed for good.
 		} catch (error) { if (!isKataCode(error, "idempotency_mismatch")) throw error; }
@@ -1458,6 +1487,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some(c => ownComment(c, r.teammate));
 		// Earlier turns' answers go first, each by itself, whatever becomes of this run's report.
 		await postEntries(job, r);
+		// The lead's timed claim lapsed: the report goes on the issue as a comment, and nothing else does, a rollback included. A teammate
+		// whose turn ended stays on: the idle branch below posts its report and writes nothing else.
+		// A record of a session left is judged by the mark it kept.
+		// So is one another actor closed with that claim's mark on it, also after a plan read took the lead's own mark.
+		const closed = issue.status === "closed";
+		let left = false;
+		if (env.guard.keepsExpiry?.() && (r.timed || (closed && issue.metadata?.[META.timedBy] !== undefined))) {
+			const actor = await env.guard.actor(job, cwd, ref);
+			left = closed ? issue.owner !== actor : claimLost(issue, actor, env.clock());
+		}
+		if (!(idles(r) && r.state === "assigned" && exited === "completed" && issue.status === "open" && holding(r, issue)) && (left || await env.guard.gone?.(job, ref, cwd, issue))) {
+			if (r.ranTool || r.followUp || answer(r)) await postOnce(job, r, ref, cwd, shown, exited);
+			return settled();
+		}
 		// Closed: the delegate holding the issue returns it to the lead. A failed or cut-off assignment leaves its report as a comment.
 		if (issue.status === "closed") {
 			env.plan.patchItem(ref, issue);
@@ -2161,6 +2204,38 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			env.store.put(r);
 		},
 		recordOf: ctx => env.store.of(ctx),
+		liveOn(issue, ownGap) {
+			const holders = [...env.store.records(), ...env.store.left?.() ?? []].filter(r => holding(r, issue));
+			if (holders.some(r => !FINAL.has(r.state))) return true;
+			return ownGap && !!env.host.childrenUnlisted && !holders.length && [keySubagent, ...(env.host.alsoHeldBy ?? [])].some(key => !!issue.metadata?.[key]);
+		},
+		takeClaims(ref) {
+			const taken: SeenClaim[] = [];
+			for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
+				const claims = r.claimed?.filter(claim => sameRef(claim.ref, ref));
+				if (!claims?.length) continue;
+				r.claimed = r.claimed!.filter(claim => !claims.includes(claim));
+				env.store.put(r);
+				taken.push(...claims);
+			}
+			return taken;
+		},
+		sawClaim(ctx, ref, ttl) {
+			const r = env.store.of(ctx);
+			if (!r) return;
+			const claim = { ref, ttl, at: env.clock() };
+			noteClaimed(r, claim);
+			env.store.flagSet?.(r, claim);
+		},
+		noteClaimed: (record, claim) => noteClaimed(record as DelegateRecord, claim),
+		carry(refs) {
+			for (const r of unfinished()) {
+				const ref = refOf(r);
+				if (ref === undefined || !refs.some(marked => sameRef(marked, ref))) continue;
+				r.timed = true;
+				env.store.put(r);
+			}
+		},
 		noteFlagSet(ctx, id, { ref, key, value }) {
 			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
 			if (!r?.ref || !sameRef(r.ref, ref)) return;

@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 ---
 
 # Hermes Agent
@@ -68,6 +68,7 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 |  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract the plugin supplies. Empty: Kata's built-in contract, which is also used, and reported by `/kata status`, when the file does not exist. Read only when the plugin gives the contract: without Kata's contract hook, when Hermes runs outside a Kata workspace, or after a context compression. |
 |  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | No effect on Hermes: the plugin puts no labels on its AgentsView sessions. |
+|  | shared | off | `KATA_KEEP_CLAIM_EXPIRY` | — | `on`, `1`, `true` or `yes` keeps the deadline of a claim made with `kata claim --ttl`. Once it has passed, the plugin writes nothing to the ticket but a subagent's report until the ticket is claimed again ([how it works](../how-to/work-a-ready-queue.md#keep-the-deadline-of-a-timed-claim)). Off, the plugin removes the deadline. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches Hermes overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |

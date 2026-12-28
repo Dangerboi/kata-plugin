@@ -116,9 +116,12 @@ export interface VersionCache {
 	write(executable: string, version: string): Promise<void>;
 }
 
+// `unguarded`: a write `guard` does not hold back (a subagent's report comment, the claim a user's command takes).
+export type RunOptions = { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean; unguarded?: boolean };
+
 export interface Kata {
 	argv(args: string[], cwd: string, workspace?: boolean, bare?: boolean): string[];
-	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string>;
+	run(job: Job, args: string[], cwd: string, options?: RunOptions): Promise<string>;
 	show(job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow>;
 	// The registered projects, read once per session and again with `fresh` (a project registered later).
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
@@ -184,6 +187,8 @@ export function createKata(env: {
 	lasting?: boolean;
 	// The release an earlier process's probe proved for this executable, and where this one keeps it; none for a changed file.
 	versions?: VersionCache;
+	// Throws before a write that must not be sent, and answers what to take in once it landed. `timeout`: the write's own, which its read keeps.
+	guard?(job: Job, args: readonly string[], cwd: string, timeout?: number): Promise<(() => void) | undefined>;
 }): Kata {
 	// The held list: `list` once its read answered.
 	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
@@ -270,7 +275,7 @@ export function createKata(env: {
 	// or upgrading Kata can recover without restarting the host; outages stay outages.
 	let compatible: Promise<void> | undefined;
 	let release: { version?: string; meets?: boolean } | undefined;
-	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string> {
+	async function run(job: Job, args: string[], cwd: string, options?: RunOptions): Promise<string> {
 		await (compatible ??= (async () => {
 			const kept = await env.versions?.read(env.executable);
 			let version: unknown = kept, output = "";
@@ -293,7 +298,10 @@ export function createKata(env: {
 				throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
 			}
 		})().catch(error => { compatible = undefined; throw error; }));
-		return invoke(job, args, cwd, options);
+		const landed = options?.unguarded ? undefined : await env.guard?.(job, args, cwd, options?.timeout);
+		const out = await invoke(job, args, cwd, options);
+		landed?.();
+		return out;
 	}
 
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));

@@ -4,12 +4,28 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- `KATA_KEEP_CLAIM_EXPIRY=on` keeps the deadline of a claim made with `kata claim --ttl` or `kata next --claim --ttl` (Kata 0.29.0), so the ticket of a session that crashed returns to the queue by itself. It is off by default: the plugin then removes the deadline, as before. It is a variable only, with no plugin option. Thanks to @salmonumbrella ([#887](https://github.com/Dangerboi/kata-plugin/issues/887)).
+  - The agent renews the claim itself, with `kata claim <ref> --ttl <time>`.
+  - After the deadline, or once another actor owns the ticket, a `todo_write` changes nothing on the ticket and the agent is told once to claim it again.
+  - A close the plugin still owed is dropped. After a new claim the agent closes the ticket again.
+  - Plan tasks under the ticket that the session's actor owns go on, and a subagent's report is still posted on the ticket.
+
 ### Changed
 
 #### Requirements
 
 - **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin; an older Kata is refused with the upgrade message.
   - kata-dsh 0.9.0 is the last version for an older Kata. To stay on it: `dsh plugin --profile <profile> add @dangerboi/kata-dsh@0.9.0`.
+
+### Fixed
+
+#### Plans
+
+- A ticket item whose ticket was closed while it waited on a pull request no longer waits on that pull request again when it is reopened and blocked for another reason.
 
 ## [0.9.0] - 2026-12-27
 

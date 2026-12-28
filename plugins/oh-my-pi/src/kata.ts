@@ -1,5 +1,6 @@
 // omp-kata: the adapter between oh-my-pi's extension API and the Kata core. What it does is described in docs/reference/oh-my-pi.md.
 
+import type { SavedClaims } from "../core/claim-ledger";
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
@@ -54,8 +55,8 @@ type Unreported = { lead?: string; label: string; model?: string; level?: string
 type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[]; started: Set<number>; ids?: Map<string, number> };
 const EFFORTS = new Set(["lo", "med", "hi"]);
 // What an instance a /reload replaces leaves for the next one: the attention the session attends, the task calls whose spawns may not have started and what they reserve,
-// the tool results whose claim step it has not finished (`claims`), and the settings it read.
-type HandOver = { at: number; stale?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
+// the tool results whose claim step it has not finished (`claims`), its claim ledger (`marks`), and the settings it read.
+type HandOver = { at: number; stale?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; marks(): SavedClaims | undefined; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
 // Where a session stands between the instances of one process, on the bus. Without an entry it is the running instance's. Once another instance has it (`by`), the one a reload shut down
 // hands nothing over and changes nothing.
 type SessionState =
@@ -654,6 +655,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// Goes on with a session an earlier instance handed over. Synchronous, before anything this instance hears is acted on.
 	function takeOver(replaced: HandOver, from: symbol): ToolResult[] {
+		core.session.adoptTimedClaims(replaced.marks());
 		// What may have gone unheard: the report of every run going on now, whatever the replaced instance heard of it.
 		bus.oweReports();
 		for (const [call, spawns] of replaced.taskCalls) taskCalls.set(call, spawns);
@@ -987,7 +989,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (event?.reason === "reload") {
 			// A quit got here first (omp prepares a reload before it shuts the instance down): the session is over, and the next instance is told so.
 			if (sessionOver(id)) { bus.setSessionState(id, { kind: "ended", by: instance, startDue: Date.now() }); return; }
-			const handOver: HandOver = { at: Date.now(), stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), taskCalls, awaiting, callsLead };
+			const handOver: HandOver = { at: Date.now(), stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), marks: () => core.session.timedClaims(), taskCalls, awaiting, callsLead };
 			const handed: SessionState = { kind: "handed", by: instance, handOver };
 			reloaded = id;
 			bus.setSessionState(id, handed);
@@ -1005,7 +1007,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		bus.setSessionState(id, { kind: "ended", by: instance, startDue });
 		// Shut down for a reload, and the quit came before another instance took the session up: it is this one's again, to end.
 		if (state?.kind === "handed" && state.by === instance) reloaded = undefined;
-		if (untaken && state?.kind === "handed") { stored = untaken.stored; bus.oweReports(); }
+		if (untaken && state?.kind === "handed") { stored = untaken.stored; core.session.adoptTimedClaims(untaken.marks()); bus.oweReports(); }
 		const shutdown = core.session.shutdown(ctx, untaken ? { kind: "end", handedOver: { attended: untaken.attended } } : undefined);
 		try { await syncJobs(ctx); }
 		finally {

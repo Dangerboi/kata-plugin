@@ -193,3 +193,11 @@ test("omp's native result saves the snapshot after it takes the queue, so a relo
   const b = await resume(a);
   expect((await b.core.todo.result(b.ctx, phases)).notice ?? "").not.toContain("shown once.");
 });
+
+test("a queued line follows a renamed issue", () => {
+  const notices = createLeadNotices();
+  notices.push({ key: "k:old#abc1", line: "Kata: claim old#abc1 again." });
+  notices.rename("old#abc1", "new#abc1");
+  expect(notices.unqueue("k:old#abc1")).toBe(false);
+  expect(notices.take()).toEqual(["Kata: claim new#abc1 again."]);
+});

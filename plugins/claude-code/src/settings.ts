@@ -26,6 +26,7 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 		KATA_REF_GUARD: await $.env.get("KATA_REF_GUARD"),
 		KATA_CONTRACT_SOURCE: await $.env.get("KATA_CONTRACT_SOURCE"),
 		KATA_AGENTSVIEW_LABELS: await $.env.get("KATA_AGENTSVIEW_LABELS"),
+		KATA_KEEP_CLAIM_EXPIRY: await $.env.get("KATA_KEEP_CLAIM_EXPIRY"),
 		KATA_HTTP_TIMEOUT: await $.env.get("KATA_HTTP_TIMEOUT"),
 		KATA_SESSION_ID: await $.env.get("KATA_SESSION_ID")
 	};

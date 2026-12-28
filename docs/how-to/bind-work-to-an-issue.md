@@ -2,7 +2,7 @@
 type: Guide
 title: Bind a session to an existing Kata issue
 description: How to make an existing open Kata issue a session's plan parent with KATA_REF, /todo ref, a kata claim from the lead's shell or the OpenCode ref option.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 ---
 
 # Bind work to an issue
@@ -26,4 +26,4 @@ A delegate's task binds the plan item or ticket it names by its exact title in q
 
 A delegate whose task names a blocked plan item or ticket item is not bound to it: the item stays as it is, and the delegate's report is posted on the item's issue. Unblock the item first to bind a delegate to it.
 
-A claim binds the session's first plan, and a later claim moves the plan once it has nothing open ([Claim detection](../reference/oh-my-pi.md#claim-detection)); `KATA_REF` takes precedence. Which shell shapes bind, what a claim does to attention and expiry, and what happens without an explicit parent: see [Claim detection](../reference/oh-my-pi.md#claim-detection).
+A claim binds the session's first plan, and a later claim moves the plan once it has nothing open ([Claim detection](../reference/oh-my-pi.md#claim-detection)); `KATA_REF` takes precedence. The plugin removes the deadline of a claim it keeps, unless `KATA_KEEP_CLAIM_EXPIRY` is on ([Keep the deadline of a timed claim](work-a-ready-queue.md#keep-the-deadline-of-a-timed-claim)). Which shell shapes bind, what a claim does to attention and expiry, and what happens without an explicit parent: see [Claim detection](../reference/oh-my-pi.md#claim-detection).

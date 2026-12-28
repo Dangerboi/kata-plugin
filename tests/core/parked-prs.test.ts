@@ -3,6 +3,8 @@ import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
 import type { Task } from "../../core/model";
 import { sweepParked, type ParkedSweepDeps } from "../../core/parked-prs";
+import { diffTodoList } from "../../core/list-diff";
+import { planOf } from "../../core/list-apply";
 import { delegateKeys } from "../../core/model";
 import { attachmentIdOf, docbankLink, EVIDENCE, finishes, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
@@ -881,6 +883,48 @@ test("a task reopened after the sweep closed it, or after a kata close of a merg
   const shown = (await b.view()).text as string;
   expect(shown).not.toContain("waiting on merge");
   for (const title of ["Reopened after the sweep", "Reopened after a shell close"]) expect(shown).toMatch(new RegExp(`\\[[ /]\\] [^\\n]*${title}`));
+});
+
+// A ticket item parked on two PRs, with `work.pr_state` recorded, whose ticket somebody then closed in the shell.
+const closedWhileParked = async (name: string) => {
+  const a = lead();
+  const ticket = await ticketRef(name);
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`, `pr:${PR(10)}`] })).failed).toBeFalsy();
+  await run(["meta", "set", ticket, "work.pr_state", "closed"], cwd);
+  await a.view();
+  const saved = () => [...a.entries].reverse().find(entry => entry.data?.named).data.named[0];
+  expect(saved()).toMatchObject({ status: "blocked", pr: PR(9), prs: [PR(9), PR(10)], prState: "closed" });
+  await run(["close", ticket, "--done", "--message", "Merged both pull requests and checked the result end to end.", "--evidence", `pr:${PR(9)}`], cwd);
+  const row = async () => planOf(await a.view())[0]!;
+  await row();
+  return { a, ticket, item, row, saved };
+};
+
+test("a ticket closed in Kata leaves its parked item no PR: reopened, a list that blocks it again cites none", async () => {
+  const { ticket, item, row, saved } = await closedWhileParked("Closed while parked");
+  expect(saved().status).toBe("completed");
+  for (const key of ["pr", "prs", "prState"]) expect(saved()[key], key).toBeUndefined();
+  await run(["reopen", ticket], cwd);
+  const reopened = await row();
+  expect(reopened).toMatchObject({ status: "pending" });
+  // What a whole-list host sends for the reopened item: a new reason, no evidence.
+  const diff = diffTodoList([reopened], new Set(), [{ content: item, status: "in_progress", blocker: "which database?" }], { tool: "todowrite" });
+  expect(diff).toEqual({ ops: [{ op: "block", task: item, reason: "which database?" }] });
+});
+
+test("a completed item that an earlier release saved with its PR is not asked about", async () => {
+  const { a } = await closedWhileParked("Saved with its PR");
+  const entries = structuredClone(a.entries);
+  const item = [...entries].reverse().find(entry => entry.data?.named).data.named[0];
+  expect(item.status).toBe("completed");
+  item.pr = PR(9);
+  const { asked } = gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a, { entries });
+  await b.core.tools.idle(IDLE_MS);
+  expect(planOf(await b.view())[0]).toMatchObject({ status: "completed", pr: PR(9) });
+  expect(asked).toEqual([]);
 });
 
 // A ticket worked as two items, each in turn: `steps` runs before the resume that finds `PR(9)` merged.
