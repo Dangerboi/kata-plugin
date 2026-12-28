@@ -1,4 +1,5 @@
 // Generated from core/delegates.ts; edit there.
+import { claimLost, type TimedClaim } from "./issue-guard";
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, owesWork, type StoredDelegate, type Entry, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
@@ -140,6 +141,7 @@ interface GuardPort {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
+	keepsExpiry?(): boolean;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
@@ -410,6 +412,14 @@ export interface Delegates {
 	// `entry`: the object `leftTickets` gave; a deferred mark passes it so a record or ticket replaced since is left alone.
 	markLeadToldLeft(id: string, ref: string, told?: boolean, entry?: object): void;
 	// The record of the delegate running in `ctx`, to hand back to the core (`noteLeftTicket`); a host that holds records by something other than id keeps the one it means.
+	// Whether a delegate still running, here or in a session left, has its marks on this issue.
+	liveOn(issue: KataIssue): boolean;
+	// Whether a delegate's command claimed `ref` since this was last asked.
+	claimSeen(ref: string): boolean;
+	// The delegate running in `ctx` claimed `ref` in its own shell.
+	sawClaim(ctx: unknown, ref: string): void;
+	// The lead's session is left: each unfinished record keeps the mark of its issue.
+	carry(marks: ReadonlyMap<string, TimedClaim>): void;
 	recordOf(ctx: unknown): StoredDelegate | undefined;
 	// A delegate's own command set `work.attention` or its message on its issue.
 	noteFlagSet(ctx: unknown, id: string | StoredDelegate, flagged: NonNullable<KataCall["flagged"]>): void;
@@ -1007,8 +1017,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A restore point saved by an earlier version has no deadline and leaves the claim untimed. The read waits at most `retimeMs`
 	// (longer on a slow daemon, see `kataWait`), the claim past Kata's own claim budget (see `claimWait`), a bound so a slow hub does not hold the lead's settle queue longer, though Kata may still be answering when it ends; a failure or a
 	// cut-off throws, and the next settle re-reads first and tries again, finding the claim timed (and doing nothing) once a claim landed.
+	// With claims keeping their expiry nothing took a deadline off, so none is put back, least of all on a claim made since.
 	async function retimeClaim(job: Job, ref: string, cwd: string, actor: string, restore: Restore) {
-		if (restore.claimed || !restore.expires) return;
+		if (env.guard.keepsExpiry?.() || restore.claimed || !restore.expires) return;
 		const timeout = kataWait(LIMITS.retimeMs, env.httpTimeout());
 		const last = (await env.kata.show(job, ref, cwd, { timeout })).issue;
 		if (last.status !== "open" || last.owner !== actor || last.assignment_expires_on) return;
@@ -1458,8 +1469,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some(c => ownComment(c, r.teammate));
 		// Earlier turns' answers go first, each by itself, whatever becomes of this run's report.
 		await postEntries(job, r);
-		// The lead's timed claim lapsed: the report goes on the issue as a comment, and nothing else does, a rollback included.
-		if (await env.guard.gone?.(job, ref, cwd, issue)) {
+		// The lead's timed claim lapsed: the report goes on the issue as a comment, and nothing else does, a rollback included. A teammate
+		// whose turn ended stays on: the idle branch below posts its report and writes nothing else.
+		// A record of a session left is judged by the mark it kept.
+		const left = !!r.timed && env.guard.keepsExpiry?.() && claimLost(issue, await env.guard.actor(job, cwd, ref), env.clock());
+		if (!(idles(r) && r.state === "assigned" && exited === "completed" && issue.status === "open" && holding(r, issue)) && (left || await env.guard.gone?.(job, ref, cwd, issue))) {
 			if (r.ranTool || r.followUp || answer(r)) await postOnce(job, r, ref, cwd, shown, exited);
 			return settled();
 		}
@@ -2165,6 +2179,33 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			env.store.put(r);
 		},
 		recordOf: ctx => env.store.of(ctx),
+		liveOn: issue => [...env.store.records(), ...env.store.left?.() ?? []].some(r => !FINAL.has(r.state) && holding(r, issue)),
+		claimSeen(ref) {
+			let seen = false;
+			for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
+				const rest = r.claimed?.filter(claimed => !sameRef(claimed, ref));
+				if (!rest || rest.length === r.claimed!.length) continue;
+				r.claimed = rest;
+				env.store.put(r);
+				seen = true;
+			}
+			return seen;
+		},
+		sawClaim(ctx, ref) {
+			const r = env.store.of(ctx);
+			if (!r) return;
+			r.claimed = [...r.claimed?.filter(claimed => !sameRef(claimed, ref)) ?? [], ref];
+			env.store.put(r);
+			env.store.flagSet?.(r);
+		},
+		carry(marks) {
+			for (const r of unfinished()) {
+				const ref = refOf(r), mark = ref === undefined ? undefined : [...marks].find(([marked]) => sameRef(marked, ref));
+				if (!mark) continue;
+				r.timed = { ...mark[1] };
+				env.store.put(r);
+			}
+		},
 		noteFlagSet(ctx, id, { ref, key, value }) {
 			const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
 			if (!r?.ref || !sameRef(r.ref, ref)) return;

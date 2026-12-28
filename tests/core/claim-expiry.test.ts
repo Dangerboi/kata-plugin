@@ -530,3 +530,14 @@ test("with the option unset the plugin makes the same Kata calls as with it off"
   const unset = await calls(undefined);
   expect(await calls("0")).toEqual(unset);
 });
+
+test("with the option off an op naming a ticket no plan has asks Kata nothing about it", async () => {
+  const ticket = await ticketRef("Named with no plan");
+  const a = worker(false);
+  await a.view();
+  const made: string[] = [];
+  fault.holding = async args => { made.push(args.slice(0, 2).join(" ")); };
+  await done(a, ticket);
+  fault.holding = undefined;
+  expect(made.filter(call => call.startsWith("show "))).toEqual([]);
+});

@@ -1979,6 +1979,7 @@ var leftHeldLine = (content, ref, by, dropped) => `"${content}" (${ref}) stays o
 var reopenedLine = (content, ref, list, dropped, dropAgain = "remove it from the list") => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? `dropped. Send it as in progress to work it, or ${dropAgain} to close it again.` : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
 var deletedItemLine = (content, ref) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
 var deletedTicketLine = (content, ticket) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
+var goneRestoredLine = (content, ticket) => `"${content}" left the plan when ${ticket} was deleted. ${ticket} exists again: add the item again (append) to work on it.`;
 var goneTicketLine = (content, ticket) => `"${content}": ticket ${ticket} was deleted in Kata, so the item is no longer in the plan. \`kata restore ${ticket}\` brings the ticket back. Nothing changed.`;
 var remadeItemLine = (content, ref, deleted) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
 var renamedInKataLine = (from, to, ref, anothers = false) => `"${from}" is "${to}" in Kata now (${ref})${anothers ? `, the title of another step: keep listing it as "${from}"` : ": the list may take that title"}.`;
@@ -2138,6 +2139,9 @@ function reminderText(parent, count, open, plain, advice = TODO_ADVICE, note = (
 var stalledHoldMark = (children, block) => ` — close held for ${children.join(", ")}, still open after the agents ended: close ${children.length === 1 ? "it" : "them"} and the close runs${block ? ", or block this item to take it up" : ""}`;
 var claimLapsedLine = (ref, dropped) => `Your claim of ${ref} expired or was taken. Claim it again (kata claim ${shellRef(ref)} --ttl 1h) before changing it.${dropped ? " Its pending close was dropped: ask to close it again after that." : ""}`;
 var closeLapsedLine = (ref) => `Your claim of ${ref} had expired before you claimed it again: its pending close was dropped. Ask to close it again.`;
+var closedLapsedLine = (ref) => `Your claim of ${ref} expired or was taken, and the issue is closed now: its pending close was dropped.`;
+var claimedAgainLine = (ref) => `Claimed ${ref} again.`;
+var claimTakenLine = (ref, owner) => `${ref} is owned by ${owner}: it was not claimed.`;
 var claimLapsedRefusal = (ref) => `Your claim of ${ref} expired or was taken: claim it again (kata claim ${shellRef(ref)} --ttl 1h)`;
 var ownership = {
   changed: (ref) => `Kata issue ${ref} changed since the task was selected`,
@@ -3756,6 +3760,7 @@ function kataShell({ basename, executable, vars, names }) {
         ...takesNext ? { takesNext } : {},
         target: verb === "claim" ? first : attention ? second : undefined,
         closes: kind === "close" && !isDryRun(parsed) ? first : undefined,
+        released: kind === "unassign" || kind === "assign" ? first : undefined,
         reply: kind === "comment" ? parsed.value("--reply") : undefined,
         folder: folderOf(invocation, parsed, cwd),
         ttl: kind === "claim" && parsed.options.has("--ttl")
@@ -4868,9 +4873,10 @@ function createKata(env) {
       compatible = undefined;
       throw error;
     }));
-    if (!options?.unguarded)
-      await env.guard?.(job, args, cwd);
-    return invoke(job, args, cwd, options);
+    const landed = options?.unguarded ? undefined : await env.guard?.(job, args, cwd, options?.timeout);
+    const out = await invoke(job, args, cwd, options);
+    landed?.();
+    return out;
   }
   const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
   async function readProjects(job, cwd, timeout) {
@@ -7025,6 +7031,531 @@ function createSessionInbox(e) {
   };
 }
 
+// core/issue-guard.ts
+class OwnershipRefused extends Error {
+  why;
+  advice;
+  constructor(why, advice = "") {
+    super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`);
+    this.why = why;
+    this.advice = advice;
+  }
+}
+
+class HoldRefused extends OwnershipRefused {
+}
+
+class LapsedRefused extends OwnershipRefused {
+  constructor(ref) {
+    super(claimLapsedRefusal(ref));
+  }
+}
+var claimLost = (issue, me, now) => issue.owner !== me || !!issue.assignment_expires_on && !(Date.parse(issue.assignment_expires_on) > now);
+var LINK_FLAGS = new Set(["--parent", "--blocked-by", "--blocks", "--remove-blocked-by", "--remove-blocks", "--related"]);
+var after = (args, flags) => args.filter((_, i) => flags.has(args[i - 1]));
+function writtenRefs(args) {
+  const [verb, sub] = args;
+  switch (verb) {
+    case "comment":
+    case "claim":
+    case "unassign":
+    case "assign":
+    case "close":
+    case "reopen":
+    case "notify":
+      return [sub];
+    case "label":
+    case "meta":
+      return sub === "add" || sub === "rm" || sub === "set" || sub === "unset" ? [args[2]] : [];
+    case "checklist":
+      return sub === "show" ? [] : [args[2]];
+    case "edit":
+      return [sub, ...after(args, LINK_FLAGS)];
+    case "create":
+      return after(args, LINK_FLAGS);
+    case "docbank":
+      return args[2] === "link" ? [args[3]] : [];
+    case "agent-hook":
+      return sub === "attention-native" ? after(args, new Set(["--ref"])) : [];
+    default:
+      return [];
+  }
+}
+var prWait = (wait) => {
+  const record = wait === undefined ? undefined : waitRecord({ [META.wait]: wait });
+  return !!record && record.kind !== "block";
+};
+function createIssueGuard(deps) {
+  const { kata, setting } = deps;
+  const localActor = () => setting("KATA_AUTHOR") || setting("USER");
+  const actors = new Map;
+  const confirmed = new Map;
+  async function whoami(job, cwd) {
+    if (deps.session().down)
+      return { answered: false };
+    try {
+      const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, setting("KATA_HTTP_TIMEOUT")) }));
+      return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
+    } catch (error) {
+      deps.debug(error);
+      return { answered: false };
+    }
+  }
+  async function actor(job, cwd, ref = deps.session().parent) {
+    const id = deps.session().id;
+    const key = [id, deps.path.resolve(cwd), ref ? projectOf(ref) : "", setting("KATA_AUTHOR")].join("\x00");
+    let known = actors.get(key);
+    if (known)
+      return known;
+    if (!ref) {
+      const named = (await whoami(job, cwd)).actor;
+      if (named) {
+        confirmed.set(id, named);
+        actors.set(key, Promise.resolve(named));
+        return named;
+      }
+      const author = localActor();
+      if (author)
+        return author;
+    }
+    const localKey = `${key}\x00local`;
+    known = actors.get(localKey);
+    if (!known) {
+      known = ref ? kata.run(job, ["status", ref], cwd).then((out) => {
+        const status = JSON.parse(out);
+        if (typeof status.actor !== "string" || !status.actor.trim())
+          throw new Error("Kata status returned no effective actor.");
+        confirmed.set(id, status.actor);
+        return status.actor;
+      }) : deps.exec("git", ["config", "user.name"], { cwd, timeout: LIMITS.gitUserMs }).then((result) => result.code === 0 && result.stdout.trim() ? result.stdout.trim() : "anonymous");
+      actors.set(localKey, known);
+      known.catch(() => {
+        if (actors.get(localKey) === known)
+          actors.delete(localKey);
+      });
+    }
+    return known;
+  }
+  const keepsExpiry = () => switchValue(setting("KATA_KEEP_CLAIM_EXPIRY")) === true;
+  const freed = new Set;
+  const noteFreed = (ref, issue, me) => {
+    if (!issue.owner && issue.metadata?.[META.timedBy] === me)
+      freed.add(ref);
+  };
+  const past = (at) => !!at && !(Date.parse(at) > deps.now());
+  function find(ref) {
+    for (const entry of deps.timed())
+      if (sameRef(entry[0], ref))
+        return entry;
+  }
+  function keep(key, mark, old) {
+    const marks = deps.timed(), kept = mark.held || mark.stale || !!mark.dropped;
+    if (old && (!kept || old[0] !== key))
+      marks.delete(old[0]);
+    if (kept)
+      marks.set(key, mark);
+    if (kept ? JSON.stringify(old?.[1]) !== JSON.stringify(mark) : !!old)
+      deps.saved();
+  }
+  function released(ref) {
+    const found = keepsExpiry() ? find(ref) : undefined;
+    if (!found)
+      return;
+    keep(found[0], {}, found);
+    deps.over(found[0], false);
+  }
+  function observe(ref, issue, me) {
+    if (!keepsExpiry())
+      return false;
+    const mine = issue.owner === me, expires = mine ? issue.assignment_expires_on ?? undefined : undefined;
+    const found = find(ref), key = isQualifiedRef(ref) ? ref : found?.[0] ?? ref;
+    const mark = { ...found?.[1] };
+    if (issue.status === "closed") {
+      if (!found)
+        return false;
+      const lost = !mine && !!mark.held && !mark.lapsed;
+      keep(found[0], {}, found);
+      deps.over(found[0], false);
+      if (lost)
+        deps.lapsed(key, { held: false, waited: prWait(mark.wait), closed: true });
+      return lost;
+    }
+    if (!found && !expires)
+      return false;
+    const wait = typeof issue.metadata?.[META.wait] === "string" ? issue.metadata[META.wait] : undefined;
+    if (mine && !past(expires)) {
+      const moved = !mark.lapsed && !!mark.held && past(mark.expires) && mark.expires !== expires;
+      const renewed = !!mark.expires && mark.expires !== expires && (deps.delegates().claimSeen(ref) || !!mark.seen);
+      const unseen = moved && !renewed;
+      const again = !!mark.lapsed;
+      if (again) {
+        delete mark.lapsed;
+        mark.stale = true;
+      }
+      delete mark.seen;
+      if (expires) {
+        mark.held = true;
+        mark.expires = expires;
+      } else {
+        delete mark.held;
+        delete mark.expires;
+      }
+      if (unseen && prWait(mark.wait))
+        mark.dropped = mark.wait;
+      if (wait === undefined || wait === mark.dropped)
+        delete mark.wait;
+      else
+        mark.wait = wait;
+      keep(key, mark, found);
+      if (again)
+        deps.over(key, true);
+      if (unseen)
+        deps.lapsed(key, { held: true, waited: prWait(mark.dropped), closed: false });
+      return false;
+    }
+    delete mark.seen;
+    if (mark.lapsed) {
+      keep(key, { ...mark, held: true }, found);
+      return true;
+    }
+    if (found && !mark.held && !expires) {
+      keep(found[0], {}, found);
+      return false;
+    }
+    const waited = mine ? mark.wait ?? wait : mark.wait;
+    if (prWait(waited))
+      mark.dropped = waited;
+    delete mark.wait;
+    delete mark.stale;
+    keep(key, { ...mark, lapsed: true, held: true }, found);
+    deps.lapsed(key, { held: false, waited: prWait(waited), closed: false });
+    return true;
+  }
+  async function gone(job, ref, cwd, issue, timeout) {
+    if (!keepsExpiry() || !find(ref) && !issue?.assignment_expires_on && !issue?.metadata?.[META.timedBy])
+      return false;
+    const read = issue ?? (await kata.show(job, ref, cwd, timeout === undefined ? undefined : { timeout })).issue;
+    const me = await actor(job, cwd, ref);
+    noteFreed(ref, read, me);
+    return observe(ref, read, me);
+  }
+  function claimed(ref, proven) {
+    if (!keepsExpiry())
+      return;
+    const found = find(ref);
+    if (found)
+      keep(found[0], { ...found[1], seen: true }, found);
+    else if (proven)
+      keep(ref, { held: true, seen: true }, undefined);
+  }
+  async function reclaim(job, ref, cwd, bare) {
+    if (!keepsExpiry())
+      return;
+    const { issue } = await kata.show(job, ref, cwd);
+    if (issue.status !== "open")
+      return;
+    const me = await actor(job, cwd, ref);
+    if (!observe(ref, issue, me))
+      return;
+    if (issue.owner && issue.owner !== me)
+      return { owner: issue.owner };
+    await kata.run(job, ["claim", ref, ...issue.owner ? [] : ["--if-unowned"]], cwd, { unguarded: true, ...bare ? { bare: true } : {} });
+    const now = (await kata.show(job, ref, cwd)).issue;
+    if (observe(ref, now, me))
+      return now.owner && now.owner !== me ? { owner: now.owner } : undefined;
+    await recoverClaim(job, ref, cwd, now);
+    return { claimed: true };
+  }
+  async function waitDropped(job, ref, cwd) {
+    if (!keepsExpiry() || !find(ref))
+      return false;
+    const { issue } = await kata.show(job, ref, cwd);
+    if (await gone(job, ref, cwd, issue))
+      return true;
+    const dropped = find(ref)?.[1].dropped;
+    return !!dropped && issue.metadata?.[META.wait] === dropped;
+  }
+  async function guardWrite(job, args, cwd, timeout) {
+    if (!keepsExpiry() || !deps.timed().size)
+      return;
+    const written = writtenRefs(args).filter((ref) => !!ref && !!find(ref));
+    if (!written.length)
+      return;
+    for (const ref of written)
+      if (await gone(job, ref, cwd, undefined, timeout))
+        throw new LapsedRefused(ref);
+    const [verb, sub, ref] = args;
+    if (verb === "close" || verb === "unassign" || verb === "assign")
+      return () => released(sub);
+    if (verb === "meta" && args[3] === META.wait)
+      return () => {
+        const found = find(ref);
+        if (!found)
+          return;
+        const { wait: _wait, ...rest } = found[1];
+        keep(found[0], sub === "set" ? { ...rest, wait: JSON.parse(args[4]) } : rest, found);
+      };
+  }
+  function leftOver(ref, issue, me) {
+    if (!keepsExpiry() || issue.owner && issue.owner !== me)
+      return false;
+    const by = issue.metadata?.[META.timedBy];
+    return (!!find(ref)?.[1].stale || typeof by === "string" && (by !== me || sweepMarked(issue) || freed.has(ref))) && !deps.delegates().liveOn(issue);
+  }
+  async function claimMarks(job, ref, cwd, issue, me, teammate, stamp) {
+    if (!keepsExpiry() || issue.status !== "open" || issue.owner !== me)
+      return issue;
+    const left = leftOver(ref, issue, me);
+    if (left) {
+      if (teammateOf(issue) && teammateOf(issue) !== teammate)
+        issue = await work(job, ref, META.teammate, teammate || undefined, cwd, issue);
+      for (const key of Object.keys(issue.metadata ?? {}))
+        if (key.endsWith(".subagent_id"))
+          issue = await work(job, ref, key, undefined, cwd, issue);
+      const marker = issue.metadata?.[SESSION_KEY];
+      if (typeof marker === "string" && !deps.session().ownSessions.includes(marker))
+        issue = await work(job, ref, SESSION_KEY, undefined, cwd, issue);
+    }
+    const found = find(ref);
+    if (found && (found[1].dropped || left && found[1].stale)) {
+      const { dropped } = found[1];
+      if (dropped && issue.metadata?.[META.wait] === dropped)
+        issue = await deps.resumed(job, ref, cwd, issue);
+      const now = find(ref);
+      if (now) {
+        const { dropped: _dropped, stale, ...rest } = now[1];
+        keep(now[0], !left && stale ? { ...rest, stale } : rest, now);
+      }
+    }
+    if (left)
+      freed.delete(ref);
+    const timed = !!issue.assignment_expires_on;
+    if (timed ? left || stamp : left)
+      issue = await work(job, ref, META.timedBy, timed ? me : undefined, cwd, issue);
+    return issue;
+  }
+  async function work(job, ref, key, value, cwd, expected) {
+    const meta = expected.metadata ?? {};
+    const exists = Object.hasOwn(meta, key);
+    if (!exists && value === undefined || meta[key] === value)
+      return expected;
+    const args = value === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, JSON.stringify(value)];
+    args.push("--if-match", String(expected.revision));
+    if (exists)
+      args.push("--if-value", JSON.stringify(meta[key]), "--json-value");
+    else
+      args.push("--if-absent", "--json-value");
+    await kata.run(job, args, cwd);
+    const changed = { ...meta };
+    if (value === undefined)
+      delete changed[key];
+    else
+      changed[key] = value;
+    return { ...expected, revision: nextRevision(expected), metadata: changed };
+  }
+  const parentRef = (ref, parent) => {
+    const configured = setting("KATA_REF");
+    return !!parent && sameRef(parent, ref) || !!configured && sameRef(configured, ref);
+  };
+  const releasedItem = (i, takeover) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
+  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i, o.ticket) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
+  function elsewhere(issue, ref, ticket = false) {
+    const session = deps.session(), me = confirmed.get(session.id);
+    if (!me || issue.status !== "open" || !issue.owner || deps.delegates().heldBy(issue.metadata))
+      return;
+    if (issue.owner !== me)
+      return issue.owner;
+    if (leftOver(ref, issue, me))
+      return;
+    if (!ticket && heldBySession(issue, session.ownSessions))
+      return;
+    const parental = parentRef(ref, session.parent);
+    if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false, ticket }))
+      return;
+    return teammateOf(issue) ? `${issue.owner}/${teammateOf(issue)}` : issue.owner;
+  }
+  async function owned(job, ref, cwd, { mayClaim = false, allowClosed = false, revision, who, known, silent = false } = {}) {
+    const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
+    const [shown, currentActor] = await Promise.all([known ?? kata.show(job, ref, cwd).then((out) => out.issue), actor(job, cwd, ref)]);
+    let issue = shown;
+    if (keepsExpiry()) {
+      if (known && find(ref))
+        issue = (await kata.show(job, ref, cwd)).issue;
+      noteFreed(ref, issue, currentActor);
+      if ((find(ref) || issue.assignment_expires_on) && observe(ref, issue, currentActor))
+        throw new LapsedRefused(ref);
+    }
+    const left = () => leftOver(ref, issue, currentActor);
+    if (revision !== undefined && issue.revision !== revision)
+      throw new OwnershipRefused(ownership.changed(ref));
+    if (!who?.delegate && lead && delegates.heldBy(issue.metadata) && !left()) {
+      if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor))
+        throw new HoldRefused(ownership.delegated(ref));
+      await delegates.returnClosed(job, ref, cwd, issue, session.teammate);
+      issue = (await kata.show(job, ref, cwd)).issue;
+    }
+    const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead && !(issue.owner && issue.owner !== currentActor) && !left() ? heldBySession(issue, session.ownSessions) : undefined;
+    if (holder)
+      throw new HoldRefused(...ownership.held(ref, holder, deps.retryTakeover));
+    const parental = lead && !who?.delegate && (!!who?.parent || parentRef(ref, session.parent));
+    const teammate = parental ? "" : who?.teammate ?? session.teammate;
+    if (issue.status !== "open" && !(allowClosed && issue.status === "closed"))
+      throw new OwnershipRefused(ownership.closed(ref));
+    const assignedTeammate = teammateOf(issue);
+    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate;
+    const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
+    const fits = (i) => leftOver(ref, i, currentActor) || sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
+    const hint = async (i) => {
+      const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
+        return;
+      });
+      if (qualified && isQualifiedRef(qualified))
+        deps.hinted(qualified);
+      return ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
+    };
+    const otherOwner = (i, advice) => !advice && i.owner !== currentActor ? i.owner : undefined;
+    if (!fits(issue) && (issue.owner || assignedTeammate)) {
+      const advice = pageAssigned(issue) ? await hint(issue) : "";
+      throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate, otherOwner(issue, advice)), advice);
+    }
+    const claimedNow = !issue.owner && mayClaim === true;
+    if (!issue.owner && mayClaim && !parental && !who?.ticket && session.parent && typeof issue.metadata?.[META.phase] === "string" && await gone(job, session.parent, cwd))
+      throw new LapsedRefused(session.parent);
+    if (claimedNow) {
+      await kata.run(job, ["claim", ref, "--if-unowned"], cwd, parental ? { bare: true } : undefined);
+      issue = (await kata.show(job, ref, cwd)).issue;
+      if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || issue.owner !== currentActor)
+        throw new OwnershipRefused(ownership.lost(ref, currentActor));
+      if (teammate && !teammateOf(issue))
+        issue = await work(job, ref, META.teammate, teammate, cwd, issue);
+    }
+    const unclaimed = mayClaim === "check" && !issue.owner;
+    const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata) && !left();
+    if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || !fits(issue)) || heldNow) {
+      const advice = pageAssigned(issue) && !heldNow ? await hint(issue) : "";
+      throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate, otherOwner(issue, advice)), advice);
+    }
+    if (!Number.isInteger(issue.revision) || issue.revision < 0)
+      throw new OwnershipRefused(ownership.noRevision(ref));
+    if (lead && !who?.delegate)
+      issue = await claimMarks(job, ref, cwd, issue, currentActor, teammate, mayClaim === true);
+    if (mayClaim === true && !parental && teammate && forAnyTeammate(issue, !!who?.ticket))
+      issue = await work(job, ref, META.teammate, teammate, cwd, issue);
+    if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate)
+      issue = await work(job, ref, META.teammate, teammate, cwd, issue);
+    if (mayClaim === true)
+      issue = await keepClaim(job, ref, cwd, issue, claimedNow);
+    return issue;
+  }
+  async function dropExpiry(job, ref, cwd, shown) {
+    let issue = shown ?? (await kata.show(job, ref, cwd)).issue;
+    if (keepsExpiry()) {
+      if (!find(ref) && !issue.assignment_expires_on)
+        return issue;
+      const me = await actor(job, cwd, ref), session = deps.session();
+      if (observe(ref, issue, me))
+        throw new LapsedRefused(ref);
+      return claimMarks(job, ref, cwd, issue, me, parentRef(ref, session.parent) ? "" : session.teammate, true);
+    }
+    if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on)
+      return issue;
+    const insideMargin = () => !(Date.parse(issue.assignment_expires_on) - deps.now() >= LIMITS.claimDropMarginMs);
+    if (insideMargin())
+      return issue;
+    const me = await actor(job, cwd, ref);
+    if (shown) {
+      if (issue.owner !== me)
+        return issue;
+      issue = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+      const heldState = (i) => JSON.stringify([i.status, i.owner, Object.entries(i.metadata ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
+      if (heldState(issue) !== heldState(shown))
+        throw new OwnershipRefused(ownership.expiryChanged(ref));
+    }
+    if (issue.status !== "open" || issue.owner !== me || !issue.assignment_expires_on || insideMargin())
+      return issue;
+    const out = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
+    if (out.issue.status !== "open" || !ownWriteLanded(out.issue, me, issue))
+      throw new OwnershipRefused(ownership.claimChanged(ref));
+    deps.delegates().renewed(job, ref, issue.assignment_expires_on);
+    deps.dropped(ref);
+    return out.issue;
+  }
+  async function keepClaim(job, ref, cwd, issue, recover) {
+    issue = await dropExpiry(job, ref, cwd, issue);
+    return recover ? recoverClaim(job, ref, cwd, issue) : issue;
+  }
+  const recoverClaim = (job, ref, cwd, issue) => issue.status === "open" && sweepMarked(issue) ? clearExpiryFlag(job, ref, cwd, issue) : Promise.resolve(issue);
+  async function clearExpiryFlag(job, ref, cwd, issue) {
+    issue = await work(job, ref, META.attention, "ok", cwd, issue);
+    return issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED ? work(job, ref, META.attentionMsg, undefined, cwd, issue) : issue;
+  }
+  async function markReview(job, task, on, cwd, revision) {
+    if (!on) {
+      const issue = await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision });
+      if (issue.metadata?.[META.handedBack] !== undefined)
+        await kata.run(job, ["meta", "unset", task.ref, META.handedBack], cwd);
+    }
+    await kata.run(job, reviewLabelArgs(task.ref, on), cwd);
+    task.review = on;
+  }
+  async function flagForReview(job, task, key, body, cwd, labelFailure) {
+    await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", body], cwd);
+    const labelled = markReview(job, task, true, cwd);
+    await (labelFailure ? labelled.catch(labelFailure) : labelled);
+  }
+  async function keepQuestion(job, ref, issue, cwd) {
+    const asked = issue.metadata?.[META.attentionMsg];
+    if (issue.metadata?.[META.handedBack] === undefined || typeof asked !== "string" || !asked || isPluginAttention(asked))
+      return;
+    try {
+      await kata.run(job, ["comment", ref, "--idempotency-key", `${deps.namespace}-handback-question:${digest(ref, asked)}`, "--body", handBackQuestionComment(asked)], cwd);
+    } catch (error) {
+      if (!isKataCode(error, "idempotency_mismatch"))
+        throw error;
+    }
+  }
+  async function endReview(job, ref, issue, cwd, ask = true) {
+    const sentence = isHandBackAttention(issue.metadata?.[META.attentionMsg]);
+    if (issue.metadata?.[META.handedBack] === undefined && !sentence)
+      return issue;
+    if (ask)
+      await keepQuestion(job, ref, issue, cwd);
+    let current = issue;
+    const labels = issue.labels ?? (await kata.show(job, ref, cwd)).labels;
+    if (hasLabel({ labels }, NEEDS_REVIEW))
+      current = { ...issue, revision: revisionOf(await kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
+    if (sentence) {
+      const flag = current.metadata?.[META.attention];
+      if (flag === "needs-human" || flag === "stuck")
+        current = await work(job, ref, META.attention, "ok", cwd, current);
+      current = await work(job, ref, META.attentionMsg, undefined, cwd, current);
+    }
+    return work(job, ref, META.handedBack, undefined, cwd, current);
+  }
+  return {
+    actor,
+    whoami,
+    work,
+    markReview,
+    flagForReview,
+    endReview,
+    owned,
+    dropExpiry,
+    recoverClaim,
+    clearExpiryFlag,
+    localActor,
+    confirmed: (id) => confirmed.get(id),
+    elsewhere,
+    keepsExpiry,
+    claimed,
+    released,
+    reclaim,
+    gone,
+    waitDropped,
+    guardWrite
+  };
+}
+
 // core/delegate-record.ts
 var FINAL = new Set(["handed-back", "settled", "recorded"]);
 var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
@@ -7940,7 +8471,7 @@ function createDelegates(env) {
     await retimeClaim(job, ref, cwd, actor, restore);
   }
   async function retimeClaim(job, ref, cwd, actor, restore) {
-    if (restore.claimed || !restore.expires)
+    if (env.guard.keepsExpiry?.() || restore.claimed || !restore.expires)
       return;
     const timeout = kataWait(LIMITS.retimeMs, env.httpTimeout());
     const last = (await env.kata.show(job, ref, cwd, { timeout })).issue;
@@ -8382,7 +8913,8 @@ ${text}`;
     const found = r.finding ? mine.findIndex((c) => c.uid === r.finding.uid) : -1;
     const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
     await postEntries(job, r);
-    if (await env.guard.gone?.(job, ref, cwd, issue)) {
+    const left = !!r.timed && env.guard.keepsExpiry?.() && claimLost(issue, await env.guard.actor(job, cwd, ref), env.clock());
+    if (!(idles(r) && r.state === "assigned" && exited === "completed" && issue.status === "open" && holding(r, issue)) && (left || await env.guard.gone?.(job, ref, cwd, issue))) {
       if (r.ranTool || r.followUp || answer(r))
         await postOnce(job, r, ref, cwd, shown, exited);
       return settled();
@@ -9222,6 +9754,36 @@ ${text}`;
       env.store.put(r);
     },
     recordOf: (ctx) => env.store.of(ctx),
+    liveOn: (issue) => [...env.store.records(), ...env.store.left?.() ?? []].some((r) => !FINAL.has(r.state) && holding(r, issue)),
+    claimSeen(ref) {
+      let seen = false;
+      for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
+        const rest = r.claimed?.filter((claimed) => !sameRef(claimed, ref));
+        if (!rest || rest.length === r.claimed.length)
+          continue;
+        r.claimed = rest;
+        env.store.put(r);
+        seen = true;
+      }
+      return seen;
+    },
+    sawClaim(ctx, ref) {
+      const r = env.store.of(ctx);
+      if (!r)
+        return;
+      r.claimed = [...r.claimed?.filter((claimed) => !sameRef(claimed, ref)) ?? [], ref];
+      env.store.put(r);
+      env.store.flagSet?.(r);
+    },
+    carry(marks) {
+      for (const r of unfinished()) {
+        const ref = refOf(r), mark = ref === undefined ? undefined : [...marks].find(([marked]) => sameRef(marked, ref));
+        if (!mark)
+          continue;
+        r.timed = { ...mark[1] };
+        env.store.put(r);
+      }
+    },
     noteFlagSet(ctx, id, { ref, key, value }) {
       const own = ctx ? env.store.of(ctx) : undefined, r = own?.id === id ? own : resolve(id);
       if (!r?.ref || !sameRef(r.ref, ref))
@@ -9566,467 +10128,6 @@ function createHeldCloses(deps) {
   };
 }
 
-// core/issue-guard.ts
-class OwnershipRefused extends Error {
-  why;
-  advice;
-  constructor(why, advice = "") {
-    super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`);
-    this.why = why;
-    this.advice = advice;
-  }
-}
-
-class HoldRefused extends OwnershipRefused {
-}
-
-class LapsedRefused extends OwnershipRefused {
-  constructor(ref) {
-    super(claimLapsedRefusal(ref));
-  }
-}
-var LINK_FLAGS = new Set(["--parent", "--blocked-by", "--blocks", "--remove-blocked-by", "--remove-blocks", "--related"]);
-var after = (args, flags) => args.filter((_, i) => flags.has(args[i - 1]));
-function writtenRefs(args) {
-  const [verb, sub] = args;
-  switch (verb) {
-    case "comment":
-    case "claim":
-    case "unassign":
-    case "assign":
-    case "close":
-    case "reopen":
-    case "notify":
-      return [sub];
-    case "label":
-    case "meta":
-      return sub === "add" || sub === "rm" || sub === "set" || sub === "unset" ? [args[2]] : [];
-    case "checklist":
-      return sub === "show" ? [] : [args[2]];
-    case "edit":
-      return [sub, ...after(args, LINK_FLAGS)];
-    case "create":
-      return after(args, LINK_FLAGS);
-    case "docbank":
-      return args[2] === "link" ? [args[3]] : [];
-    case "agent-hook":
-      return sub === "attention-native" ? after(args, new Set(["--ref"])) : [];
-    default:
-      return [];
-  }
-}
-var prWait = (wait) => {
-  const record = wait === undefined ? undefined : waitRecord({ [META.wait]: wait });
-  return !!record && record.kind !== "block";
-};
-function createIssueGuard(deps) {
-  const { kata, setting } = deps;
-  const localActor = () => setting("KATA_AUTHOR") || setting("USER");
-  const actors = new Map;
-  const confirmed = new Map;
-  async function whoami(job, cwd) {
-    if (deps.session().down)
-      return { answered: false };
-    try {
-      const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, setting("KATA_HTTP_TIMEOUT")) }));
-      return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
-    } catch (error) {
-      deps.debug(error);
-      return { answered: false };
-    }
-  }
-  async function actor(job, cwd, ref = deps.session().parent) {
-    const id = deps.session().id;
-    const key = [id, deps.path.resolve(cwd), ref ? projectOf(ref) : "", setting("KATA_AUTHOR")].join("\x00");
-    let known = actors.get(key);
-    if (known)
-      return known;
-    if (!ref) {
-      const named = (await whoami(job, cwd)).actor;
-      if (named) {
-        confirmed.set(id, named);
-        actors.set(key, Promise.resolve(named));
-        return named;
-      }
-      const author = localActor();
-      if (author)
-        return author;
-    }
-    const localKey = `${key}\x00local`;
-    known = actors.get(localKey);
-    if (!known) {
-      known = ref ? kata.run(job, ["status", ref], cwd).then((out) => {
-        const status = JSON.parse(out);
-        if (typeof status.actor !== "string" || !status.actor.trim())
-          throw new Error("Kata status returned no effective actor.");
-        confirmed.set(id, status.actor);
-        return status.actor;
-      }) : deps.exec("git", ["config", "user.name"], { cwd, timeout: LIMITS.gitUserMs }).then((result) => result.code === 0 && result.stdout.trim() ? result.stdout.trim() : "anonymous");
-      actors.set(localKey, known);
-      known.catch(() => {
-        if (actors.get(localKey) === known)
-          actors.delete(localKey);
-      });
-    }
-    return known;
-  }
-  const keepsExpiry = () => switchValue(setting("KATA_KEEP_CLAIM_EXPIRY")) === true;
-  const past = (at) => !!at && !(Date.parse(at) > deps.now());
-  function find(ref) {
-    for (const entry of deps.timed())
-      if (sameRef(entry[0], ref))
-        return entry;
-  }
-  function keep(key, mark, old) {
-    const marks = deps.timed(), kept = mark.held || mark.stale;
-    if (old && (!kept || old[0] !== key))
-      marks.delete(old[0]);
-    if (kept)
-      marks.set(key, mark);
-    if (kept ? JSON.stringify(old?.[1]) !== JSON.stringify(mark) : !!old)
-      deps.saved();
-  }
-  function observe(ref, issue, me, claiming = false) {
-    if (!keepsExpiry())
-      return false;
-    const mine = issue.owner === me, expires = issue.assignment_expires_on;
-    if (mine && issue.status === "closed")
-      return false;
-    const held = mine && !past(expires), found = find(ref);
-    if (!found && !(mine && expires))
-      return false;
-    const mark = { ...found?.[1] }, told = !!mark.lapsed;
-    const wait = typeof issue.metadata?.[META.wait] === "string" ? issue.metadata[META.wait] : undefined;
-    const unseen = held && !!mark.held && past(mark.expires) && mark.expires !== expires;
-    const lapses = !told && (unseen || !held && (!!mark.held || mine));
-    if (lapses) {
-      mark.lapsed = true;
-      if (mine && !held)
-        mark.wait ??= wait;
-    }
-    if (held) {
-      if (mark.lapsed) {
-        delete mark.lapsed;
-        mark.stale = true;
-        deps.reclaimed(found?.[0] ?? ref);
-      }
-      if (expires) {
-        mark.held = true;
-        mark.expires = expires;
-      } else {
-        delete mark.held;
-        delete mark.expires;
-      }
-      if (!mark.stale) {
-        if (wait === undefined)
-          delete mark.wait;
-        else
-          mark.wait = wait;
-      }
-    } else if (mark.lapsed)
-      mark.held = true;
-    const key = isQualifiedRef(ref) ? ref : found?.[0] ?? ref;
-    keep(key, mark, found);
-    if (lapses)
-      deps.lapsed(key, held || claiming, prWait(mark.wait));
-    return !!mark.lapsed;
-  }
-  async function gone(job, ref, cwd, issue) {
-    if (!keepsExpiry() || !find(ref) && !issue?.assignment_expires_on)
-      return false;
-    const read = issue ?? (await kata.show(job, ref, cwd)).issue;
-    return observe(ref, read, await actor(job, cwd, ref));
-  }
-  function claimed(ref) {
-    if (keepsExpiry() && !find(ref))
-      keep(ref, { held: true }, undefined);
-  }
-  async function reclaim(job, ref, cwd, bare) {
-    if (!keepsExpiry())
-      return;
-    const { issue } = await kata.show(job, ref, cwd);
-    if (issue.status !== "open")
-      return;
-    const me = await actor(job, cwd, ref);
-    if (!observe(ref, issue, me, true) || issue.owner && issue.owner !== me)
-      return;
-    await kata.run(job, ["claim", ref, ...issue.owner ? [] : ["--if-unowned"]], cwd, { unguarded: true, ...bare ? { bare: true } : {} });
-    observe(ref, (await kata.show(job, ref, cwd)).issue, me, true);
-  }
-  async function waitDropped(job, ref, cwd) {
-    if (!keepsExpiry() || !find(ref))
-      return false;
-    const { issue } = await kata.show(job, ref, cwd);
-    if (await gone(job, ref, cwd, issue))
-      return true;
-    const mark = find(ref)?.[1];
-    return !!mark?.stale && prWait(mark.wait) && issue.metadata?.[META.wait] === mark.wait;
-  }
-  async function guardWrite(job, args, cwd) {
-    if (!keepsExpiry() || !deps.timed().size)
-      return;
-    for (const ref of writtenRefs(args)) {
-      if (!ref || !find(ref))
-        continue;
-      if (await gone(job, ref, cwd))
-        throw new LapsedRefused(ref);
-      const found = args[0] === "meta" && args[1] === "set" && args[3] === META.wait ? find(ref) : undefined;
-      if (found)
-        keep(found[0], { ...found[1], wait: JSON.parse(args[4]) }, found);
-    }
-  }
-  function leftOver(ref, issue, me) {
-    if (!keepsExpiry() || issue.owner && issue.owner !== me)
-      return false;
-    const by = issue.metadata?.[META.timedBy];
-    return !!find(ref)?.[1].stale || typeof by === "string" && by !== me;
-  }
-  async function claimMarks(job, ref, cwd, issue, me, teammate, stamp) {
-    if (!keepsExpiry() || issue.status !== "open" || issue.owner !== me)
-      return issue;
-    const left = leftOver(ref, issue, me);
-    if (left) {
-      if (teammateOf(issue) && teammateOf(issue) !== teammate)
-        issue = await work(job, ref, META.teammate, teammate || undefined, cwd, issue);
-      for (const key of Object.keys(issue.metadata ?? {}))
-        if (key.endsWith(".subagent_id"))
-          issue = await work(job, ref, key, undefined, cwd, issue);
-      const marker = issue.metadata?.[SESSION_KEY];
-      if (typeof marker === "string" && !deps.session().ownSessions.includes(marker))
-        issue = await work(job, ref, SESSION_KEY, undefined, cwd, issue);
-      const found = find(ref);
-      if (found?.[1].stale) {
-        if (prWait(found[1].wait))
-          issue = await deps.resumed(job, ref, cwd, issue, found[1].wait);
-        const { stale: _stale, wait: _wait, ...rest } = find(ref)?.[1] ?? {};
-        keep(found[0], rest, find(ref));
-      }
-    }
-    const timed = !!issue.assignment_expires_on;
-    if (timed ? left || stamp : left)
-      issue = await work(job, ref, META.timedBy, timed ? me : undefined, cwd, issue);
-    return issue;
-  }
-  async function work(job, ref, key, value, cwd, expected) {
-    const meta = expected.metadata ?? {};
-    const exists = Object.hasOwn(meta, key);
-    if (!exists && value === undefined || meta[key] === value)
-      return expected;
-    const args = value === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, JSON.stringify(value)];
-    args.push("--if-match", String(expected.revision));
-    if (exists)
-      args.push("--if-value", JSON.stringify(meta[key]), "--json-value");
-    else
-      args.push("--if-absent", "--json-value");
-    await kata.run(job, args, cwd);
-    const changed = { ...meta };
-    if (value === undefined)
-      delete changed[key];
-    else
-      changed[key] = value;
-    return { ...expected, revision: nextRevision(expected), metadata: changed };
-  }
-  const parentRef = (ref, parent) => {
-    const configured = setting("KATA_REF");
-    return !!parent && sameRef(parent, ref) || !!configured && sameRef(configured, ref);
-  };
-  const releasedItem = (i, takeover) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || takeover);
-  const sameTeammate = (i, o) => o.parental || teammateOf(i) === o.teammate || (forAnyTeammate(i, o.ticket) || o.implicit && (!teammateOf(i) || releasedItem(i, o.takeover) && !!deps.session().defaultName?.(teammateOf(i)))) && !deps.delegates().heldBy(i.metadata);
-  function elsewhere(issue, ref, ticket = false) {
-    const session = deps.session(), me = confirmed.get(session.id);
-    if (!me || issue.status !== "open" || !issue.owner || deps.delegates().heldBy(issue.metadata))
-      return;
-    if (issue.owner !== me)
-      return issue.owner;
-    if (leftOver(ref, issue, me))
-      return;
-    if (!ticket && heldBySession(issue, session.ownSessions))
-      return;
-    const parental = parentRef(ref, session.parent);
-    if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false, ticket }))
-      return;
-    return teammateOf(issue) ? `${issue.owner}/${teammateOf(issue)}` : issue.owner;
-  }
-  async function owned(job, ref, cwd, { mayClaim = false, allowClosed = false, revision, who, known, silent = false } = {}) {
-    const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
-    const [shown, currentActor] = await Promise.all([known ?? kata.show(job, ref, cwd).then((out) => out.issue), actor(job, cwd, ref)]);
-    let issue = shown;
-    if (keepsExpiry()) {
-      if (known && find(ref))
-        issue = (await kata.show(job, ref, cwd)).issue;
-      if ((find(ref) || issue.assignment_expires_on) && observe(ref, issue, currentActor))
-        throw new LapsedRefused(ref);
-    }
-    const left = () => leftOver(ref, issue, currentActor);
-    if (revision !== undefined && issue.revision !== revision)
-      throw new OwnershipRefused(ownership.changed(ref));
-    if (!who?.delegate && lead && delegates.heldBy(issue.metadata) && !left()) {
-      if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor))
-        throw new HoldRefused(ownership.delegated(ref));
-      await delegates.returnClosed(job, ref, cwd, issue, session.teammate);
-      issue = (await kata.show(job, ref, cwd)).issue;
-    }
-    const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead && !(issue.owner && issue.owner !== currentActor) && !left() ? heldBySession(issue, session.ownSessions) : undefined;
-    if (holder)
-      throw new HoldRefused(...ownership.held(ref, holder, deps.retryTakeover));
-    const parental = lead && !who?.delegate && (!!who?.parent || parentRef(ref, session.parent));
-    const teammate = parental ? "" : who?.teammate ?? session.teammate;
-    if (issue.status !== "open" && !(allowClosed && issue.status === "closed"))
-      throw new OwnershipRefused(ownership.closed(ref));
-    const assignedTeammate = teammateOf(issue);
-    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate;
-    const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
-    const fits = (i) => leftOver(ref, i, currentActor) || sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
-    const hint = async (i) => {
-      const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
-        return;
-      });
-      if (qualified && isQualifiedRef(qualified))
-        deps.hinted(qualified);
-      return ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
-    };
-    const otherOwner = (i, advice) => !advice && i.owner !== currentActor ? i.owner : undefined;
-    if (!fits(issue) && (issue.owner || assignedTeammate)) {
-      const advice = pageAssigned(issue) ? await hint(issue) : "";
-      throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate, otherOwner(issue, advice)), advice);
-    }
-    const claimedNow = !issue.owner && mayClaim === true;
-    if (claimedNow && !parental && !who?.ticket && session.parent && typeof issue.metadata?.[META.phase] === "string" && await gone(job, session.parent, cwd))
-      throw new LapsedRefused(session.parent);
-    if (claimedNow) {
-      await kata.run(job, ["claim", ref, "--if-unowned"], cwd, parental ? { bare: true } : undefined);
-      issue = (await kata.show(job, ref, cwd)).issue;
-      if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || issue.owner !== currentActor)
-        throw new OwnershipRefused(ownership.lost(ref, currentActor));
-      if (teammate && !teammateOf(issue))
-        issue = await work(job, ref, META.teammate, teammate, cwd, issue);
-    }
-    const unclaimed = mayClaim === "check" && !issue.owner;
-    const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata) && !left();
-    if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || !fits(issue)) || heldNow) {
-      const advice = pageAssigned(issue) && !heldNow ? await hint(issue) : "";
-      throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate, otherOwner(issue, advice)), advice);
-    }
-    if (!Number.isInteger(issue.revision) || issue.revision < 0)
-      throw new OwnershipRefused(ownership.noRevision(ref));
-    if (lead && !who?.delegate)
-      issue = await claimMarks(job, ref, cwd, issue, currentActor, teammate, mayClaim === true);
-    if (mayClaim === true && !parental && teammate && forAnyTeammate(issue, !!who?.ticket))
-      issue = await work(job, ref, META.teammate, teammate, cwd, issue);
-    if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate)
-      issue = await work(job, ref, META.teammate, teammate, cwd, issue);
-    if (mayClaim === true)
-      issue = await keepClaim(job, ref, cwd, issue, claimedNow);
-    return issue;
-  }
-  async function dropExpiry(job, ref, cwd, shown) {
-    let issue = shown ?? (await kata.show(job, ref, cwd)).issue;
-    if (keepsExpiry()) {
-      if (!find(ref) && !issue.assignment_expires_on)
-        return issue;
-      const me = await actor(job, cwd, ref), session = deps.session();
-      if (observe(ref, issue, me))
-        throw new LapsedRefused(ref);
-      return claimMarks(job, ref, cwd, issue, me, parentRef(ref, session.parent) ? "" : session.teammate, true);
-    }
-    if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on)
-      return issue;
-    const insideMargin = () => !(Date.parse(issue.assignment_expires_on) - deps.now() >= LIMITS.claimDropMarginMs);
-    if (insideMargin())
-      return issue;
-    const me = await actor(job, cwd, ref);
-    if (shown) {
-      if (issue.owner !== me)
-        return issue;
-      issue = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-      const heldState = (i) => JSON.stringify([i.status, i.owner, Object.entries(i.metadata ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
-      if (heldState(issue) !== heldState(shown))
-        throw new OwnershipRefused(ownership.expiryChanged(ref));
-    }
-    if (issue.status !== "open" || issue.owner !== me || !issue.assignment_expires_on || insideMargin())
-      return issue;
-    const out = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
-    if (out.issue.status !== "open" || !ownWriteLanded(out.issue, me, issue))
-      throw new OwnershipRefused(ownership.claimChanged(ref));
-    deps.delegates().renewed(job, ref, issue.assignment_expires_on);
-    deps.dropped(ref);
-    return out.issue;
-  }
-  async function keepClaim(job, ref, cwd, issue, recover) {
-    issue = await dropExpiry(job, ref, cwd, issue);
-    return recover ? recoverClaim(job, ref, cwd, issue) : issue;
-  }
-  const recoverClaim = (job, ref, cwd, issue) => issue.status === "open" && sweepMarked(issue) ? clearExpiryFlag(job, ref, cwd, issue) : Promise.resolve(issue);
-  async function clearExpiryFlag(job, ref, cwd, issue) {
-    issue = await work(job, ref, META.attention, "ok", cwd, issue);
-    return issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED ? work(job, ref, META.attentionMsg, undefined, cwd, issue) : issue;
-  }
-  async function markReview(job, task, on, cwd, revision) {
-    if (!on) {
-      const issue = await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision });
-      if (issue.metadata?.[META.handedBack] !== undefined)
-        await kata.run(job, ["meta", "unset", task.ref, META.handedBack], cwd);
-    }
-    await kata.run(job, reviewLabelArgs(task.ref, on), cwd);
-    task.review = on;
-  }
-  async function flagForReview(job, task, key, body, cwd, labelFailure) {
-    await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", body], cwd);
-    const labelled = markReview(job, task, true, cwd);
-    await (labelFailure ? labelled.catch(labelFailure) : labelled);
-  }
-  async function keepQuestion(job, ref, issue, cwd) {
-    const asked = issue.metadata?.[META.attentionMsg];
-    if (issue.metadata?.[META.handedBack] === undefined || typeof asked !== "string" || !asked || isPluginAttention(asked))
-      return;
-    try {
-      await kata.run(job, ["comment", ref, "--idempotency-key", `${deps.namespace}-handback-question:${digest(ref, asked)}`, "--body", handBackQuestionComment(asked)], cwd);
-    } catch (error) {
-      if (!isKataCode(error, "idempotency_mismatch"))
-        throw error;
-    }
-  }
-  async function endReview(job, ref, issue, cwd, ask = true) {
-    const sentence = isHandBackAttention(issue.metadata?.[META.attentionMsg]);
-    if (issue.metadata?.[META.handedBack] === undefined && !sentence)
-      return issue;
-    if (ask)
-      await keepQuestion(job, ref, issue, cwd);
-    let current = issue;
-    const labels = issue.labels ?? (await kata.show(job, ref, cwd)).labels;
-    if (hasLabel({ labels }, NEEDS_REVIEW))
-      current = { ...issue, revision: revisionOf(await kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
-    if (sentence) {
-      const flag = current.metadata?.[META.attention];
-      if (flag === "needs-human" || flag === "stuck")
-        current = await work(job, ref, META.attention, "ok", cwd, current);
-      current = await work(job, ref, META.attentionMsg, undefined, cwd, current);
-    }
-    return work(job, ref, META.handedBack, undefined, cwd, current);
-  }
-  return {
-    actor,
-    whoami,
-    work,
-    markReview,
-    flagForReview,
-    endReview,
-    owned,
-    dropExpiry,
-    recoverClaim,
-    clearExpiryFlag,
-    localActor,
-    confirmed: (id) => confirmed.get(id),
-    elsewhere,
-    keepsExpiry,
-    claimed,
-    reclaim,
-    gone,
-    waitDropped,
-    guardWrite
-  };
-}
-
 // core/settlement.ts
 var MAX_FAILURES = 3;
 var EDITED = "its title or body changed";
@@ -10075,6 +10176,9 @@ function proofArgs(items) {
 function createSettlement(deps) {
   const { namespace, kata, owned, clock, debug } = deps;
   const autoParents = new Map;
+  const taskId = (ref, pending) => `task\x00${ref}\x00${pending.task.revision}\x00${pending.at}`;
+  const ticketId = (ref, pending) => `ticket\x00${ref}\x00${pending.key}`;
+  const heldId = (ref, held) => `held\x00${ref}\x00${JSON.stringify([held.args, held.mark, held.holder])}`;
   const retries = new Map;
   const pendingCloses = new Map;
   const failures = new Map;
@@ -10539,19 +10643,23 @@ function createSettlement(deps) {
     cancelTaskClose: dropTask,
     dropLapsed(ref) {
       let dropped = false, ticket;
-      for (const key of retries.keys())
+      const gone = deps.droppedCloses?.();
+      for (const [key, pending] of [...retries])
         if (sameRef(key, ref)) {
+          gone?.add(taskId(key, pending));
           dropTask(key);
           dropped = true;
         }
-      for (const [key, pending] of pendingCloses)
+      for (const [key, pending] of [...pendingCloses])
         if (sameRef(key, ref)) {
+          gone?.add(ticketId(key, pending));
           forgetTicket(key);
           ticket = pending;
           dropped = true;
         }
-      for (const [key] of deps.held.entries())
+      for (const [key, held] of deps.held.entries())
         if (sameRef(key, ref)) {
+          gone?.add(heldId(key, held));
           deps.held.cancel(key);
           dropped = true;
         }
@@ -10636,16 +10744,21 @@ function createSettlement(deps) {
       flagged.clear();
       parentDone.clear();
       throttled.clear();
-      deps.held.restore(saved?.held);
+      const gone = deps.droppedCloses?.(), dropped = [];
+      deps.held.restore(saved?.held?.filter(([ref, held]) => !gone?.has(heldId(ref, held))));
       clearTimer();
       if (!saved)
-        return;
+        return dropped;
       for (const binding of saved.autoParents ?? [])
         autoParents.set(binding.parent, binding);
       for (const [ref, pending] of saved.retries ?? [])
-        retries.set(ref, pending);
+        if (!gone?.has(taskId(ref, pending)))
+          retries.set(ref, pending);
       for (const [ticket, pending] of saved.pendingCloses ?? [])
-        pendingCloses.set(ticket, pending);
+        if (!gone?.has(ticketId(ticket, pending)))
+          pendingCloses.set(ticket, pending);
+        else
+          dropped.push(pending);
       for (const [ref, backoff] of saved.throttled ?? [])
         throttled.set(ref, backoff);
       for (const [key, count] of saved.failures ?? [])
@@ -10653,6 +10766,7 @@ function createSettlement(deps) {
       prune();
       if (arm && (retries.size || throttled.size))
         schedule();
+      return dropped;
     }
   };
 }
@@ -10909,6 +11023,11 @@ function createLeadNotices() {
       const before = queue.length;
       queue = queue.filter((n) => !n.key.startsWith(prefix));
       return queue.length < before;
+    },
+    rename(from, to) {
+      const moved = (text) => text.split(from).join(to);
+      queue = queue.map((n) => ({ key: moved(n.key), line: moved(n.line) }));
+      told = new Set([...told].map(moved));
     },
     told(key) {
       queue = queue.filter((n) => n.key !== key);
@@ -13283,6 +13402,7 @@ var newMemory = () => ({
   ttlClaims: new Set,
   unexpired: new Set,
   timed: new Map,
+  droppedCloses: new Set,
   unqualified: new Map,
   stepping: new Map,
   planned: false,
@@ -14382,7 +14502,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     abandoned: options.abandoned,
     lasting: options.perEventProcess,
     versions: host.versions,
-    guard: (job, args, cwd) => issues.guardWrite(job, args, cwd),
+    guard: (job, args, cwd, timeout) => issues.guardWrite(job, args, cwd, timeout),
     configured: () => {
       const { sources = {} } = options.settingsReport?.() ?? {};
       const set = (option, variable) => {
@@ -14416,9 +14536,9 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     hinted: (ref) => noteHint(ref),
     timed: () => mem.timed,
     saved: () => saveSoon(),
-    lapsed: (ref, held, waited) => claimLapsed(ref, held, waited),
-    reclaimed: (ref) => claimedAgain(ref),
-    resumed: (job, ref, cwd, issue, wait) => endLapsedWait(job, ref, cwd, issue, wait),
+    lapsed: (ref, lapse) => claimLapsed(ref, lapse),
+    over: (ref, claimed) => lapseOver(ref, claimed),
+    resumed: (job, ref, cwd, issue) => endLapsedWait(job, ref, cwd, issue),
     dropped: (ref) => {
       for (const claimed of mem.ttlClaims)
         if (sameRef(claimed, ref)) {
@@ -14529,6 +14649,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     work,
     held,
     gone: issues.gone,
+    droppedCloses: () => mem.droppedCloses,
     releaseToClose: (...args) => plan.releaseToClose(...args),
     clock: now,
     session: () => currentId,
@@ -14571,7 +14692,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     ...options.workflow ? { workflow: options.workflow } : {},
     leadCore,
     isLead: (ctx) => main(ctx) && sessionIdOf(ctx) === currentId,
-    guard: { actor, owned, gone: issues.gone, work, clearExpiryFlag, endReview, close: (job, args, cwd) => settlement.close(job, args, cwd) },
+    guard: { actor, owned, gone: issues.gone, keepsExpiry: issues.keepsExpiry, work, clearExpiryFlag, endReview, close: (job, args, cwd) => settlement.close(job, args, cwd) },
     notices: {
       tell: (key, line, lead, keep = false) => {
         if (!lead || lead === currentId)
@@ -14785,6 +14906,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     if (current === old || state.plan.parent !== old)
       return;
     settlement.renamePlan((ref) => ref === old ? current : ref);
+    moveTimed((ref) => ref === old ? current : ref);
     state.plan.parent = current;
     state.aliases.add(old);
     if (mem.ownerChecked === old)
@@ -14813,7 +14935,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         task.ref = moved(task.ref);
     }
     nativeMirror.renameRefs(moved);
-    mem.timed = new Map([...mem.timed].map(([ref, mark]) => [moved(ref), mark]));
+    moveTimed(moved);
     const parent = state.plan.parent ?? old;
     if (projectOf(parent) !== from)
       return;
@@ -14927,7 +15049,14 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   let failedReads = 0, unanswered = 0, refused = [];
   const goneItems = new WeakMap;
   const goneList = () => [...goneItems.get(mem)?.values() ?? []].flat();
-  const goneNamed = async (job, name) => (await namedBy(job, name, goneList()))[0];
+  const goneNamed = async (job, name) => {
+    const list = goneList();
+    return list.length ? list.find((t) => !!t.uid && name.includes(t.uid)) ?? (await namedBy(job, name, list))[0] : undefined;
+  };
+  async function goneItem(job, gone) {
+    const back = await kata.show(job, gone.ticket, state.plan.workspace).then(() => true, () => false);
+    return new ItemGone(back ? goneRestoredLine(gone.content, gone.ticket) : goneTicketLine(gone.content, gone.ticket));
+  }
   async function followTickets(job, cwd, children = [], done = new Set) {
     let answered = true;
     refused = [];
@@ -15748,6 +15877,8 @@ ${task.content}` : task.ref || task.content;
     currentId = id;
     const forkedFlags = mem.flagged;
     if (isNew && main(ctx)) {
+      if (previous !== undefined)
+        delegates.carry(mem.timed);
       host.switched?.(ctx);
       newSession();
       mem = newMemory();
@@ -15801,7 +15932,7 @@ ${task.content}` : task.ref || task.content;
       mem.linkNotes = new Set(saved.linkNotes);
     }
     state.ownSessions = id && main(ctx) ? [...new Set([id, ...source ? [source] : [], ...saved.lineage])] : [];
-    settlement.restore(snapshot && !source ? snapshot : undefined, { arm: !restoreOnly });
+    const stayDropped = settlement.restore(snapshot && !source ? snapshot : undefined, { arm: !restoreOnly });
     if (isNew && !source && id && main(ctx)) {
       const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch));
       delegates.restore(restored, job, live, host.ends?.(id));
@@ -15812,6 +15943,11 @@ ${task.content}` : task.ref || task.content;
       state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
     state.named = saved.named;
     state.stamp = Math.max(0, ...state.named.map((t) => t.at || 0));
+    for (const { done } of stayDropped) {
+      const item = state.named.find((t) => t.ref === done?.item);
+      if (item?.status === "completed")
+        reopenItem(item);
+    }
     state.plan.tasks = withNamed(state.plan.tasks);
     state.deletedParent = saved.deletedParent;
     if (main(ctx) && options.mirror)
@@ -16177,6 +16313,13 @@ ${task.content}` : task.ref || task.content;
     const list = error.info?.data?.candidates;
     return Array.isArray(list) ? list.filter((c) => !!c && typeof c.qualified_id === "string" && typeof c.title === "string") : [];
   };
+  async function unlapsed(job, refs, cwd) {
+    const kept = [];
+    for (const ref of refs)
+      if (!await issues.gone(job, ref, cwd))
+        kept.push(ref);
+    return kept;
+  }
   async function keyedCreate(job, key, args, cwd, lookalikes, bare = false) {
     let out, alike;
     const run = (force, related = []) => kata.run(job, ["create", "--idempotency-key", key, ...force ? ["--force-new"] : [], ...args.slice(0, -2), ...related.flatMap((ref) => ["--related", ref]), ...args.slice(-2)], cwd, bare ? { bare } : undefined);
@@ -16187,11 +16330,11 @@ ${task.content}` : task.ref || task.content;
         if (!lookalikes || !isKataCode(error, "duplicate_candidates"))
           throw error;
         alike = await lookalikes(candidatesOf(error));
-        const related = alike.filter((a) => a.status === "open" && !args.includes(a.ref)).map((a) => a.ref);
+        const related = await unlapsed(job, alike.filter((a) => a.status === "open" && !args.includes(a.ref)).map((a) => a.ref), cwd);
         try {
           out = JSON.parse(await run(true, related));
         } catch (refused) {
-          if (!related.length || !(refused instanceof KataError) || isUnusable(refused) || refused.info.data?.uid !== undefined)
+          if (!related.length || !(refused instanceof KataError || refused instanceof LapsedRefused) || refused instanceof KataError && (isUnusable(refused) || refused.info.data?.uid !== undefined))
             throw refused;
           out = JSON.parse(await run(true));
         }
@@ -16243,9 +16386,10 @@ ${task.content}` : task.ref || task.content;
     refuseUnread([[content, itemRead(job, content)]]);
     const parent = state.plan.parent;
     const holder = owner ?? await actor(job, cwd, parent);
-    const due = blockersFor(phase, pool.filter((t) => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = due.map((t) => t.ref);
+    const before = blockersFor(phase, pool.filter((t) => !settlement.owesRemoval(t.ref) && !t.leftOut), order), blockers = await unlapsed(job, before.map((t) => t.ref), cwd);
+    const due = before.filter((t) => blockers.includes(t.ref));
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || tickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
-    const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)) : [];
+    const cites = content.includes("#") ? await unlapsed(job, qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)), cwd) : [];
     const base = keyed ?? `${namespace}-kata:${digest(parent, phase, content)}`;
     const args = (related) => [
       "--parent",
@@ -16383,7 +16527,17 @@ ${task.content}` : task.ref || task.content;
         noteWrote(task.ticket, [reason, ...prs ?? []]);
         persist(job);
       }
-      decision = await plan.writeWait(job, ref, cwd, decision, { kind: prs ? "review" : "block", prs: prs ?? [], reason: change.reason, message: reason }, false, "blocked");
+      try {
+        decision = await plan.writeWait(job, ref, cwd, decision, { kind: prs ? "review" : "block", prs: prs ?? [], reason: change.reason, message: reason }, false, "blocked");
+      } catch (error) {
+        if (error instanceof LapsedRefused && task.ticket) {
+          task.status = from;
+          task.blocker = undefined;
+          task.pr = undefined;
+          task.prs = undefined;
+        }
+        throw error;
+      }
     } else if (to === "in_progress" || from === "blocked" || !OPEN.has(from) || waitRecord(decision.metadata ?? {})?.was) {
       if (to === "in_progress") {
         const reviewed = await endReview(job, ref, decision, cwd, from !== "blocked");
@@ -16825,6 +16979,8 @@ ${task.content}` : task.ref || task.content;
         settlement.pendTicketClose(ticket, { ...request, ...parked ? { cleared: parked } : {} }, cwd);
         if (parked)
           await restoreAttention(job, ticket, cwd, parked);
+        if (await issues.gone(job, ticket, cwd))
+          throw new LapsedRefused(ticket);
         mem.deferredDone.set(ticket, mem.stopOps);
         return ticketDelayedLine(task.content, ticket);
       }
@@ -16837,6 +16993,8 @@ ${task.content}` : task.ref || task.content;
         settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...parked ? { cleared: parked } : {} }, cwd);
       if (parked)
         await restoreAttention(job, ticket, cwd, parked);
+      if (await issues.gone(job, ticket, cwd))
+        throw new LapsedRefused(ticket);
       const why = ticketBlockedByChildrenLine(ticket, open.length);
       if (outside.length)
         await note(job, task, "done", comment, cwd);
@@ -16874,24 +17032,24 @@ ${task.content}` : task.ref || task.content;
       debug(error);
     }
   }
-  function claimLapsed(ref, held, waited) {
+  function claimLapsed(ref, { held, waited, closed }) {
     const { dropped, ticket } = settlement.dropLapsed(ref);
     mem.deferredDone.delete(ref);
-    const item = ticket && state.named.find((t) => t.ref === ticket.done?.item);
-    if (item?.status === "completed")
-      reopenItem(item);
-    if (waited) {
-      for (const task of state.named)
-        if (task.ticket && sameRef(task.ticket, ref) && task.pr)
-          reopenItem(task);
+    if (!closed) {
+      const item = ticket && state.named.find((t) => t.ref === ticket.done?.item);
+      if (item?.status === "completed")
+        reopenItem(item);
+      if (waited) {
+        for (const task of state.named)
+          if (task.ticket && sameRef(task.ticket, ref) && task.pr)
+            reopenItem(task);
+      }
     }
-    if (!held || dropped || waited)
-      tellLead(`claim-lapsed${dropped || waited ? "-close" : ""}:${ref}`, held ? closeLapsedLine(ref) : claimLapsedLine(ref, dropped || waited), undefined, { keep: true, repeat: true });
-  }
-  function claimedAgain(ref) {
-    mem.lead.unqueue(`claim-lapsed:${ref}:`);
-    if (mem.lead.unqueue(`claim-lapsed-close:${ref}:`))
-      tellLead(`claim-lapsed-close:${ref}`, closeLapsedLine(ref), undefined, { keep: true, repeat: true });
+    const lost = dropped || waited;
+    if ((held || closed) && !lost)
+      return;
+    const line = closed ? closedLapsedLine(ref) : held ? closeLapsedLine(ref) : claimLapsedLine(ref, lost);
+    tellLead(`claim-lapsed${lost ? "-close" : ""}:${ref}`, line, undefined, { keep: true, repeat: true });
   }
   function reopenItem(item) {
     item.status = "pending";
@@ -16903,11 +17061,24 @@ ${task.content}` : task.ref || task.content;
     plan.unflag(item);
     state.tidied.delete(item.ticket);
   }
-  async function endLapsedWait(job, ref, cwd, issue, wait) {
-    if (issue.metadata?.[META.wait] !== wait)
-      return issue;
+  function lapseOver(ref, claimed) {
+    mem.lead.unqueue(`claim-lapsed:${ref}:`);
+    if (mem.lead.unqueue(`claim-lapsed-close:${ref}:`))
+      tellLead(`claim-lapsed-close:${ref}`, claimed ? closeLapsedLine(ref) : closedLapsedLine(ref), undefined, { keep: true, repeat: true });
+  }
+  async function endLapsedWait(job, ref, cwd, issue) {
     issue = await plan.endWait(job, ref, cwd, issue);
     return work(job, ref, META.status, "pending", cwd, issue);
+  }
+  function moveTimed(moved) {
+    const entries = [...mem.timed];
+    mem.timed.clear();
+    for (const [ref, mark] of entries) {
+      const now = moved(ref);
+      mem.timed.set(now, mark);
+      if (now !== ref)
+        mem.lead.rename(ref, now);
+    }
   }
   async function ticketDropped(job, ticket, { comment, done, cwd }, reason, last = false) {
     let closed = false, unposted = false;
@@ -17019,7 +17190,7 @@ ${task.content}` : task.ref || task.content;
     return children.length ? stalledHoldMark(children, !options.toolGone?.()) : "";
   };
   async function remove(job, task, change, cwd, forget = false, call) {
-    if (forget && (waitsOnPr(task) || task.owner)) {
+    if (forget && (waitsOnPr(task) || task.owner || !state.plan.local && await issues.gone(job, task.ticket ?? task.ref, cwd))) {
       state.named = state.named.filter((t) => t !== task);
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
       for (const item of state.named)
@@ -17195,15 +17366,19 @@ ${task.content}` : task.ref || task.content;
     const open = new Set(pool.filter((t) => OPEN.has(t.status)).map((t) => t.uid));
     const closed = new Set(state.plan.tasks.filter((t) => !t.ticket && !OPEN.has(t.status)).map((t) => t.uid));
     const removals = new Set(state.plan.tasks.filter((t) => settlement.owesRemoval(t.ref)).map((t) => t.uid));
+    const lapsed = new Set;
+    for (const task of pool)
+      if (await issues.gone(job, task.ref, cwd))
+        lapsed.add(task.uid);
     const links = [];
     const records = [];
     for (const task of pool) {
       const row = rows.get(task.ref), settled = settledLinks(row, noted);
-      if (!row || !settled || !OPEN.has(task.status))
+      if (!row || !settled || !OPEN.has(task.status) || lapsed.has(task.uid))
         continue;
       const current = new Map(row.blocked_by?.map((b) => [b.uid, b.status]));
-      const wanted = blockersFor(task.phase, pool, loadedPhases).map((t) => t.uid);
-      const gone = settled.ours.filter((uid) => !wanted.includes(uid) && current.get(uid) !== "closed" && !closed.has(uid) && (open.has(uid) || removals.has(uid)));
+      const wanted = blockersFor(task.phase, pool, loadedPhases).map((t) => t.uid).filter((uid) => !lapsed.has(uid) || current.has(uid));
+      const gone = settled.ours.filter((uid) => !wanted.includes(uid) && current.get(uid) !== "closed" && !closed.has(uid) && !lapsed.has(uid) && (open.has(uid) || removals.has(uid)));
       const removed = settled.removed.filter((uid) => wanted.includes(uid) || !open.has(uid));
       const added = wanted.filter((uid) => !current.has(uid) && !removed.includes(uid));
       const entries = [...settled.ours.filter((uid) => !gone.includes(uid)), ...added.map((uid) => `+${uid}`), ...gone.map((uid) => `~${uid}`), ...removed.map((uid) => `-${uid}`)];
@@ -17391,8 +17566,12 @@ ${task.content}` : task.ref || task.content;
         throw new Error(severalActiveLine([...active, ...held].map((t) => t.content)));
       throw new Error(NAME_THE_TASK);
     }
-    if (!state.plan.local && !state.plan.tasks.some((t) => t.content === target) && FULL_ID_REF.test(target))
-      target = await kata.pin(job, target, state.plan.workspace);
+    if (!state.plan.local && !state.plan.tasks.some((t) => t.content === target) && FULL_ID_REF.test(target)) {
+      const full = target, gone = goneList().find((t) => !!t.uid && full.includes(t.uid));
+      if (gone)
+        throw await goneItem(job, gone);
+      target = await kata.pin(job, full, state.plan.workspace);
+    }
     const name = target;
     let found = await namedBy(job, name);
     if (phase && found.length) {
@@ -17420,7 +17599,7 @@ ${task.content}` : task.ref || task.content;
       throw new Error(noTaskLine(true, name, found));
     const gone = await goneNamed(job, name);
     if (gone)
-      throw new ItemGone(goneTicketLine(gone.content, gone.ticket));
+      throw await goneItem(job, gone);
     const needle = spaced(name), words = needle.split(" ").filter((word) => word.length > 2);
     const close = state.plan.tasks.filter((t) => {
       const title = spaced(t.content);
@@ -17591,6 +17770,10 @@ ${task.content}` : task.ref || task.content;
       return;
     const { issue } = await kata.show(job, state.plan.parent, state.plan.workspace);
     return issue.status === "closed" ? state.plan.parent : undefined;
+  }
+  async function refuseLapsedParent(job, parent, cwd) {
+    if (parent && !state.plan.local && await issues.gone(job, parent, cwd))
+      throw new LapsedRefused(parent);
   }
   async function reopenForChild(job) {
     if (await closedExplicitParent(job))
@@ -17987,6 +18170,10 @@ ${view}` : view;
           unwatched.add(t.ticket);
       };
       state.plan.tasks.forEach(keepsOpen);
+      const dead = new Set;
+      for (const t of state.plan.tasks)
+        if (!wanted.has(itemKey(t)) && await issues.gone(job, t.ticket ?? t.ref, state.plan.workspace))
+          dead.add(t.ref);
       const from = state.plan.parent, waited = state.plan.tasks.filter((t) => !t.ticket && waitsOnPr(t));
       const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
       if (moving?.moves) {
@@ -18002,7 +18189,7 @@ ${view}` : view;
       }
       const choice = await decidePlanParent(parentSources(ctx, params.ref));
       const target = choice.parent;
-      const removable = (tasks) => openPlain(tasks).filter((t) => !wanted.has(itemKey(t)) && !t.owner && !runMade(t) && !waitsOnPr(t) && !closing(t.ref));
+      const removable = (tasks) => openPlain(tasks).filter((t) => !wanted.has(itemKey(t)) && !dead.has(t.ref) && !t.owner && !runMade(t) && !waitsOnPr(t) && !closing(t.ref));
       if (givenBody(params.body) !== undefined && (target || !needsOwnIssue(job, desired.map((d) => d.content))))
         throw new Error(BODY_NO_AUTO_PARENT);
       const old = state.plan.parent, oldWorkspace = state.plan.workspace, oldAuto = state.plan.auto;
@@ -18021,7 +18208,7 @@ ${view}` : view;
         refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
         refusePlanChildTickets(desired, resolved, tasks);
         const kept = tasks.filter((t) => wanted.has(itemKey(t)));
-        const affected = new Set(tasks.filter((t) => !kept.includes(t) && (OPEN.has(t.status) || delegates.holds(t.ref)) && !runMade(t) && !waitsOnPr(t) && !t.owner));
+        const affected = new Set(tasks.filter((t) => !kept.includes(t) && !dead.has(t.ref) && (OPEN.has(t.status) || delegates.holds(t.ref)) && !runMade(t) && !waitsOnPr(t) && !t.owner));
         const next = nextTask(kept);
         if (next)
           affected.add(next);
@@ -18049,6 +18236,8 @@ ${view}` : view;
         await checkCloses(job, removable(state.plan.tasks), "abandoned", state.plan.workspace);
       }
       const creates = needsOwnIssue(job, desired.map((d) => d.content));
+      if (creates && desired.some((d) => !resolved.has(itemKey(d)) && !state.plan.tasks.some((t) => OPEN.has(t.status) && itemKey(t) === itemKey(d))))
+        await refuseLapsedParent(job, target ?? state.plan.parent, target ? choice.workspace : state.plan.workspace);
       if (target || creates) {
         const prior = state.plan.parent;
         const closeLeft = async () => {
@@ -18128,9 +18317,9 @@ ${view}` : view;
     let finishing = false;
     let children = await load(job, cwd);
     if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent)) {
-      const name = op === "block" && call.reasonInTask && params.task ? (await splitReason(job, params.task, goneList())).task : params.task;
+      const name = op === "block" && call.reasonInTask && params.task && goneList().length ? (await splitReason(job, params.task, goneList())).task : params.task;
       const gone = op !== "append" && name ? await goneNamed(job, name) : undefined;
-      throw gone ? new ItemGone(goneTicketLine(gone.content, gone.ticket)) : new Error(noPlanYetLine(wording));
+      throw gone ? await goneItem(job, gone) : new Error(noPlanYetLine(wording));
     }
     if (op === "done" && !params.task && params.phase) {
       const waiting = state.plan.tasks.filter((t) => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t) && !t.owner && !delegatedTask(t) && (params.takeover || !t.holder));
@@ -18153,9 +18342,17 @@ ${view}` : view;
       if (op === "block")
         parkedPrs(change.evidence);
       const named = await resolve(job, params.task, params.phase, { wholePhase: true, openCopy: op === "done" || op === "drop" || op === "block" });
-      if (call.user)
-        for (const task of named)
-          await issues.reclaim(job, task.ticket ?? task.ref, cwd, false);
+      if (call.user && !state.plan.local)
+        for (const task of named) {
+          const ref = task.ticket ?? task.ref;
+          if (takenLine(task, ref) || isStartReserved(task))
+            continue;
+          const claim = await issues.reclaim(job, ref, cwd, false);
+          if (claim?.owner)
+            throw new Error(claimTakenLine(ref, claim.owner));
+          if (claim?.claimed)
+            call.lines.push(`Kata: ${claimedAgainLine(ref)}`);
+        }
       if (op === "done" || op === "drop" || op === "rm") {
         const acted = (op === "rm" ? named : named.filter((t) => OPEN.has(t.status))).filter((t) => !passedOver(t)).map((t) => ({ ...t, holder: undefined }));
         await refuseSomebodyElses(job, acted, op === "done", cwd);
@@ -18184,6 +18381,8 @@ ${view}` : view;
         const added = items.map((content) => ({ phase, content }));
         refusePlanChildTickets(added, resolved, state.plan.tasks);
         const creates = needsOwnIssue(job, items);
+        if (creates && added.some((d) => !resolved.has(itemKey(d)) && !state.plan.tasks.some((t) => OPEN.has(t.status) && itemKey(t) === itemKey(d))))
+          await refuseLapsedParent(job, state.plan.parent, cwd);
         if (creates && !state.plan.parent && !state.plan.local) {
           await ensureParent(job, { list: [{ phase }], items, message: params.message }, ctx);
           cwd = state.plan.workspace;
@@ -18286,6 +18485,10 @@ ${view}` : view;
         if (autoStart) {
           for (const other of state.plan.tasks)
             if (other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref)) {
+              if (!state.plan.local && await issues.gone(job, other.ticket ?? other.ref, cwd)) {
+                other.status = "pending";
+                continue;
+              }
               await transition(job, other, "pending", {}, cwd);
               sentBack.push(`"${other.content}"`);
             }
@@ -18704,22 +18907,25 @@ ${planText}` : planText;
         const explicit = attendedRef(ctx);
         if (explicit && await kata.pin(job, explicit, path.resolve(ctx.cwd)) !== pinned)
           return pinRefFixedLine(explicit, ref);
-        await issues.reclaim(job, pinned, path.resolve(ctx.cwd), !state.named.some((t) => !!t.ticket && sameRef(t.ticket, pinned)));
+        const claim = await issues.reclaim(job, pinned, path.resolve(ctx.cwd), !state.named.some((t) => !!t.ticket && sameRef(t.ticket, pinned)));
+        if (claim?.owner)
+          return claimTakenLine(pinned, claim.owner);
+        const answer = (line) => claim?.claimed ? `${claimedAgainLine(pinned)} ${line}` : line;
         const names = !!state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, pinned);
         if (hasPlanned() && !names)
-          return pinRefKeptLine(state.plan.parent);
+          return answer(pinRefKeptLine(state.plan.parent));
         if (state.plan.parent && names) {
           if (!state.plan.auto)
-            return pinRefAlreadyLine(state.plan.parent);
+            return answer(pinRefAlreadyLine(state.plan.parent));
           state.requestedRef = state.plan.parent;
           await adoptParent(job, state.plan.parent, ctx);
           persist(job);
-          return pinRefExplicitLine(state.plan.parent);
+          return answer(pinRefExplicitLine(state.plan.parent));
         }
         state.requestedRef = pinned;
         await adoptParent(job, pinned, ctx);
         persist(job);
-        return pinRefDoneLine(pinned);
+        return answer(pinRefDoneLine(pinned));
       } catch (error) {
         debug(error);
         return commandFailedLine("ref", ref, messageOf(error));
@@ -18780,6 +18986,11 @@ ${planText}` : planText;
       const { uids, calls } = replyOutcomes(event, invocation.command, invocation.cwd);
       if (uids.length || calls.length)
         verdicts.settleOwnReplies(invocation.command, { uids, refused: calls.filter((call) => call.outcome === "refused").map((call) => call.reply) });
+    }
+    if (issues.keepsExpiry() && !main(ctx) && event.shell && !event.isError && !event.details?.exitCode) {
+      for (const call of shell.call(event.shell.command, event.shell.cwd || ctx.cwd).calls)
+        if (call.kind === "claim" && call.target && !call.as)
+          delegates.sawClaim(ctx, qualify(call.target, call.project));
     }
     await learn(ctx, event);
   }
@@ -18911,6 +19122,27 @@ ${planText}` : planText;
     const teammate = event.payload?.attributed_teammate;
     return transcript?.agent === namespace && transcript.session_id === session && (!teammate || teammate === ownTeammate());
   }
+  function releaseObserved(ctx, event, calls, command) {
+    if (!issues.keepsExpiry() || !main(ctx))
+      return;
+    const claimed = (ref, from) => calls.slice(from).some((call) => call.kind === "claim" && !!call.target && sameRef(qualify(call.target, call.project), ref));
+    for (const [at, call] of calls.entries()) {
+      if (!call.released || !call.proven || call.as)
+        continue;
+      const ref = qualify(call.released, call.project);
+      if (!claimed(ref, at + 1))
+        issues.released(ref);
+    }
+    const releases = (verb) => verb === "unassign" || verb === "assign";
+    const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
+    if (event.mcp && releases(mcpVerb(event.mcp)) && typeof input === "string")
+      issues.released(input);
+    else if (command !== undefined) {
+      for (const named of shell.mcpCommands(command))
+        if (named.proven && releases(named.verb) && named.words[0])
+          issues.released(named.words[0]);
+    }
+  }
   async function observeToolResult(event, ctx) {
     if (leadCore)
       ledger.progress();
@@ -18952,6 +19184,7 @@ ${planText}` : planText;
     if (session !== currentId)
       return;
     const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
+    releaseObserved(ctx, event, calls, invocation?.command);
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
     const pendingPins = [];
@@ -18959,6 +19192,7 @@ ${planText}` : planText;
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
+        issues.released(ref);
         if (workspace && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
           if (isRefValue(ref, names().earlier) && !isPlanTask(ref))
             labelLead(ref, ctx);
@@ -19016,10 +19250,10 @@ ${planText}` : planText;
       if (note)
         noteClaim(mem.claimNotes, key, note);
       const ttl = claiming && isRef && !!found.ttl;
-      if (ttl) {
+      if (ttl)
         mem.ttlClaims.add(ref);
-        issues.claimed(ref);
-      }
+      if (claiming && isRef && !pinning && !found.takesNext)
+        issues.claimed(ref, ttl && (found.proven || claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found && !c.call.takesNext))));
       const savedHinted = pinning && !!found.proven && isRef && hintedRef(ref);
       const savedEntry = savedHinted ? { ref, workspace, hinted: true, ...ttl ? { ttl: true } : {} } : undefined;
       if (savedEntry) {
@@ -19116,6 +19350,8 @@ ${planText}` : planText;
           }
         } else if (found.takesNext && checkIn && await notOurs(ref))
           return discardNote();
+        if (claiming && (pinning || found.takesNext))
+          issues.claimed(target, ttl && (found.proven || !!found.takesNext));
         if (!adopts)
           return;
         let moves = false, kept;

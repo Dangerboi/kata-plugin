@@ -120,6 +120,8 @@ export type Memory = {
 	moved?: string;
 	// The timed claims the session takes on, by ref, under `KATA_KEEP_CLAIM_EXPIRY`. Saved in the snapshot; a fork takes them too.
 	timed: Map<string, TimedClaim>;
+	// The owed closes a lapse dropped, so that a saved list restored later (`/tree`) does not bring one back. Memory only.
+	droppedCloses: Set<string>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// Project names listed before this process that only Kata's list can tell from prose (see `asksList`). Saved in the snapshot.
@@ -150,7 +152,7 @@ export type Memory = {
 };
 
 export const newMemory = (): Memory => ({
-	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), linkNotes: new Set(), linkRefused: new Set(), ttlClaims: new Set(), unexpired: new Set(), timed: new Map(), unqualified: new Map(), stepping: new Map(),
+	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), linkNotes: new Set(), linkRefused: new Set(), ttlClaims: new Set(), unexpired: new Set(), timed: new Map(), droppedCloses: new Set(), unqualified: new Map(), stepping: new Map(),
 	planned: false, names: new Set(), lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	closes: 0, stopOps: 0, deferredDone: new Map(),
 });

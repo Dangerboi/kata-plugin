@@ -70,7 +70,7 @@ A lead session making itself the holder of a plan task another session holds, on
 _Avoid_: steal, reclaim
 
 **Lapsed claim**:
-With `KATA_KEEP_CLAIM_EXPIRY` on, a claim with a deadline that the session held and has lost: the deadline passed, or the issue has another owner or none. The plugin writes nothing to the issue but a delegate's report until it is claimed again.
+With `KATA_KEEP_CLAIM_EXPIRY` on, a claim with a deadline that the session held and has lost without releasing it: the deadline passed, or the open issue has another owner or none. The plugin writes nothing to the issue but a delegate's report until it is claimed again.
 _Avoid_: stale claim, dead claim
 
 **Report**:

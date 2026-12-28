@@ -187,8 +187,8 @@ export function createKata(env: {
 	lasting?: boolean;
 	// The release an earlier process's probe proved for this executable, and where this one keeps it; none for a changed file.
 	versions?: VersionCache;
-	// Throws before a write that must not be sent.
-	guard?(job: Job, args: readonly string[], cwd: string): Promise<void>;
+	// Throws before a write that must not be sent, and answers what to take in once it landed. `timeout`: the write's own, which its read keeps.
+	guard?(job: Job, args: readonly string[], cwd: string, timeout?: number): Promise<(() => void) | undefined>;
 }): Kata {
 	// The held list: `list` once its read answered.
 	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
@@ -298,8 +298,10 @@ export function createKata(env: {
 				throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
 			}
 		})().catch(error => { compatible = undefined; throw error; }));
-		if (!options?.unguarded) await env.guard?.(job, args, cwd);
-		return invoke(job, args, cwd, options);
+		const landed = options?.unguarded ? undefined : await env.guard?.(job, args, cwd, options?.timeout);
+		const out = await invoke(job, args, cwd, options);
+		landed?.();
+		return out;
 	}
 
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));

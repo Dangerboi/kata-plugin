@@ -70,7 +70,7 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // `projects`: the call makes, renames or merges a project.
 // `flagged`: what a `meta set` of `work.attention` or its message writes; empty for a `meta unset`.
 // `word`: what a claim named before its output told the ref (`kata claim "$ref"`).
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; reply?: string; projects?: true; ttl?: boolean; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; released?: string; reply?: string; projects?: true; ttl?: boolean; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -270,7 +270,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 				kind, refs: callRefs(invocation.words, names?.()), project: unknownProject ? undefined : parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
 				...(kind === "init" || (kind === "projects" && (first === "create" || first === "rename" || first === "merge")) ? { projects: true as const } : {}),
 				...(takesNext ? { takesNext } : {}),
-				target: verb === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
+				target: verb === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, released: kind === "unassign" || kind === "assign" ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
 				ttl: kind === "claim" && parsed.options.has("--ttl"),
 			};

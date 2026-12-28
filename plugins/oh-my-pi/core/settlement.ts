@@ -65,6 +65,8 @@ interface SettlementDeps {
 	session(): string | undefined;
 	// Whether the timed claim of `ref` lapsed (see `IssueGuard.gone`): nothing owed under it is carried out.
 	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
+	// Where the closes a lapse dropped are remembered (see `Settlement.restore`).
+	droppedCloses?(): Set<string>;
 }
 
 interface Settlement {
@@ -106,7 +108,8 @@ interface Settlement {
 	// A close of a task or ticket is still owed or held.
 	owesClose(): boolean;
 	// `arm: false` takes the state back and starts no retry timer, for a restore that asks Kata nothing.
-	restore(saved: SettlementSnapshot | undefined, options?: { arm?: boolean }): void;
+	// Answers the ticket closes `saved` held that a lapse had dropped, which stay dropped.
+	restore(saved: SettlementSnapshot | undefined, options?: { arm?: boolean }): PendingClose[];
 }
 
 // Kata takes these evidence kinds only under their own close reason, never under the parent's `--done`.
@@ -153,6 +156,10 @@ function proofArgs(items: any[]): string[] {
 export function createSettlement(deps: SettlementDeps): Settlement {
 	const { namespace, kata, owned, clock, debug } = deps;
 	const autoParents = new Map<string, Binding>();
+	// What tells one owed close from a later one of the same ref.
+	const taskId = (ref: string, pending: TaskClose) => `task\0${ref}\0${pending.task.revision}\0${pending.at}`;
+	const ticketId = (ref: string, pending: PendingClose) => `ticket\0${ref}\0${pending.key}`;
+	const heldId = (ref: string, held: HeldClose) => `held\0${ref}\0${JSON.stringify([held.args, held.mark, held.holder])}`;
 	const retries = new Map<string, TaskClose>();
 	const pendingCloses = new Map<string, PendingClose>();
 	const failures = new Map<string, number>();
@@ -517,9 +524,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		cancelTaskClose: dropTask,
 		dropLapsed(ref) {
 			let dropped = false, ticket: PendingClose | undefined;
-			for (const key of retries.keys()) if (sameRef(key, ref)) { dropTask(key); dropped = true; }
-			for (const [key, pending] of pendingCloses) if (sameRef(key, ref)) { forgetTicket(key); ticket = pending; dropped = true; }
-			for (const [key] of deps.held.entries()) if (sameRef(key, ref)) { deps.held.cancel(key); dropped = true; }
+			const gone = deps.droppedCloses?.();
+			for (const [key, pending] of [...retries]) if (sameRef(key, ref)) { gone?.add(taskId(key, pending)); dropTask(key); dropped = true; }
+			for (const [key, pending] of [...pendingCloses]) if (sameRef(key, ref)) { gone?.add(ticketId(key, pending)); forgetTicket(key); ticket = pending; dropped = true; }
+			for (const [key, held] of deps.held.entries()) if (sameRef(key, ref)) { gone?.add(heldId(key, held)); deps.held.cancel(key); dropped = true; }
 			return { dropped, ...(ticket ? { ticket } : {}) };
 		},
 		hasTaskClose: ref => retries.has(ref),
@@ -572,16 +580,18 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
 		restore(saved, { arm = true } = {}) {
 			retries.clear(); autoParents.clear(); pendingCloses.clear(); failures.clear(); flagged.clear(); parentDone.clear(); throttled.clear();
-			deps.held.restore(saved?.held);
+			const gone = deps.droppedCloses?.(), dropped: PendingClose[] = [];
+			deps.held.restore(saved?.held?.filter(([ref, held]) => !gone?.has(heldId(ref, held))));
 			clearTimer();
-			if (!saved) return;
+			if (!saved) return dropped;
 			for (const binding of saved.autoParents ?? []) autoParents.set(binding.parent, binding);
-			for (const [ref, pending] of saved.retries ?? []) retries.set(ref, pending);
-			for (const [ticket, pending] of saved.pendingCloses ?? []) pendingCloses.set(ticket, pending);
+			for (const [ref, pending] of saved.retries ?? []) if (!gone?.has(taskId(ref, pending))) retries.set(ref, pending);
+			for (const [ticket, pending] of saved.pendingCloses ?? []) if (!gone?.has(ticketId(ticket, pending))) pendingCloses.set(ticket, pending); else dropped.push(pending);
 			for (const [ref, backoff] of saved.throttled ?? []) throttled.set(ref, backoff);
 			for (const [key, count] of saved.failures ?? []) failures.set(key, count);
 			prune();
 			if (arm && (retries.size || throttled.size)) schedule();
+			return dropped;
 		},
 	};
 }

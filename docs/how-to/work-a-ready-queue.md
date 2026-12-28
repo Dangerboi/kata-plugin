@@ -30,7 +30,7 @@ Once the deadline has passed, or another worker owns the ticket, the plugin no l
 - The lead is told once that the claim expired or was taken, and to claim the ticket again.
 - Every plan change that would write to the ticket is refused with the same advice. The plugin does not claim the ticket back, close it, or change its status, labels or attention, also when the session ends.
 - A close that was still pending, held or waiting for a PR to merge is dropped, and a ticket item that was done or waiting on the PR is open again in the plan. The line to the lead says so; nothing is posted on the ticket.
-- When the ticket is the plan parent, no new step is made under it, and a step nobody owns is not started.
+- When the ticket is the plan parent, no new step is made under it, and a step nobody owns is not started, finished or dropped. A new step that would cite or be blocked by a lapsed ticket is made without that link.
 
 Some work goes on:
 

@@ -1,11 +1,14 @@
+import type { DelegateRecord } from "../../core/delegate-record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { META } from "../../core/model";
 import { EVIDENCE, MESSAGE } from "../support/kata-fixture";
+import { memoryDelegateStore } from "../support/kata-fixture";
+import { recordStore } from "../../core/delegates";
 import { delegatesFixture } from "./delegates-fixture";
 
 // `KATA_KEEP_CLAIM_EXPIRY` through the engine over real Kata: what the plan, the owed closes and the subagents do once a timed claim is past.
 // Kata keeps the real clock and so its claims; `fault.skew` moves the plugin's past their deadlines.
-const { lead, resume, show, kata, ticketRef, childRef, fault, latestSnapshot, reportsOf } = delegatesFixture();
+const { lead, resume, show, kata, run, cwd, ticketRef, childRef, deleteIssue, sweptClaim, fault, latestSnapshot, reportsOf } = delegatesFixture();
 // The setting has no option key: the core reads it from its environment.
 beforeEach(() => { process.env.KATA_KEEP_CLAIM_EXPIRY = "1"; });
 afterEach(() => { delete process.env.KATA_KEEP_CLAIM_EXPIRY; });
@@ -205,4 +208,403 @@ test("with the option off the same claim loses its deadline and nothing new is s
   expect(issue.assignment_expires_on).toBeUndefined();
   expect(issue.metadata[META.timedBy]).toBeUndefined();
   expect(latestSnapshot(a.entries)).not.toHaveProperty("timed");
+});
+
+const view = async (a: Lead) => (await a.view()).text as string;
+/** The lead's own shell command, run in Kata and shown to the plugin as the host's result. */
+async function shell(a: Lead, command: string, args: string[]) {
+  const out = await run(args, cwd);
+  expect(out.code, out.stderr).toBe(0);
+  await a.core.tools.result(a.ctx, { shell: { command, cwd }, content: out.stdout, isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+}
+const shellClaim = (a: Lead, ref: string, ttl = "5h") => shell(a, `kata claim ${ref} --ttl ${ttl} --agent`, ["claim", ref, "--ttl", ttl, "--agent"]);
+/** The plugin's clock is past every one-hour deadline from the moment `when` answers true. */
+function lateOnce(when: () => boolean) {
+  Object.defineProperty(fault, "skew", { configurable: true, enumerable: true, get: () => when() ? PAST : 0, set: value => { Object.defineProperty(fault, "skew", { configurable: true, enumerable: true, writable: true, value }); } });
+}
+
+test("other work starts beside a lapsed item in progress, which goes back in the plan with no write", async () => {
+  const { a, ticket } = await onTicket();
+  fault.skew = PAST;
+  const before = await written(ticket);
+  const started = await ok(a, "start", { task: "Other step" });
+  expect(started.text).toContain(`[ ] ${ticket}: Timed step`);
+  expect(await written(ticket)).toEqual(before);
+});
+
+async function onParent() {
+  const parent = await ticketRef("Explicit parent");
+  await claim(parent);
+  const a = lead();
+  await a.core.todo.command(a.ctx, `ref ${parent}`);
+  await ok(a, "init", { items: ["Old step"] });
+  return { a, parent, old: await childRef(parent, "Old step") };
+}
+
+test("a replace or append that would create under a lapsed parent changes nothing", async () => {
+  const { a, parent, old } = await onParent();
+  const ticket = await ticketRef("Beside it");
+  fault.skew = PAST;
+  const before = [await written(old), await written(ticket)];
+  for (const [op, params] of [["init", { items: ["New step"], replace: true }], ["append", { items: [`${ticket}: a ticket item`, "A plain one"] }]] as const) {
+    const refused = await call(a, op, params);
+    expect(refused.failed, refused.text).toBeTruthy();
+    expect(refused.text).toContain(`kata claim ${parent}`);
+  }
+  expect([await written(old), await written(ticket)]).toEqual(before);
+  expect(await view(a)).not.toContain("a ticket item");
+});
+
+test("a replace that leaves a lapsed ticket item out takes it from the plan with no write", async () => {
+  const { a, ticket } = await onTicket();
+  fault.skew = PAST;
+  const before = await written(ticket);
+  const replaced = await ok(a, "init", { items: ["Other step"], replace: true });
+  expect(replaced.text).not.toContain("Timed step (");
+  expect(replaced.text).not.toContain(`${ticket}: Timed step`);
+  expect(await written(ticket)).toEqual(before);
+});
+
+test("a step nobody owns under a lapsed parent is not finished or dropped", async () => {
+  const { a, parent, old } = await onParent();
+  await kata(["unassign", old, "--json"]);
+  await a.view();
+  fault.skew = PAST;
+  const before = await written(old);
+  for (const [op, params] of [["done", proof], ["drop", { message: "not needed after all" }]] as const) {
+    const refused = await call(a, op, { task: "Old step", ...params });
+    expect(refused.failed, refused.text).toBeTruthy();
+    expect(refused.text).toContain(`kata claim ${parent}`);
+  }
+  expect(await written(old)).toEqual(before);
+});
+
+test("a new step that a lapsed step would block is made without that link", async () => {
+  const a = lead();
+  const parent = await a.plan(["First phase step"]);
+  const first = await childRef(parent, "First phase step");
+  await shellClaim(a, first, "1h");
+  fault.skew = PAST;
+  const before = (await issueOf(first)).revision;
+  await ok(a, "append", { phase: "Later", items: ["Second phase step"] });
+  await childRef(parent, "Second phase step");
+  expect((await issueOf(first)).revision).toBe(before);
+});
+
+test("a new step that resembles a lapsed ticket is made without the link to it", async () => {
+  const title = "Refactor the parser cache layer for the importer";
+  const ticket = await ticketRef(title);
+  const a = lead();
+  const parent = await a.plan(["Something else"]);
+  await shellClaim(a, ticket, "1h");
+  await kata(["unassign", ticket, "--json"]);
+  await a.view();
+  const before = await written(ticket);
+  await ok(a, "append", { items: [title] });
+  await childRef(parent, title);
+  expect((await written(ticket)).issue.revision).toBe(before.issue.revision);
+});
+
+test("after the sweep, `/todo ref` takes the ticket back, clears the flag and says it claimed it", async () => {
+  const { a, parent } = await onParent();
+  await sweptClaim(parent);
+  await a.view();
+  const reply = (await a.core.todo.command(a.ctx, `ref ${parent}`)).text;
+  expect(reply).toContain(`Claimed ${parent} again.`);
+  const now = await issueOf(parent);
+  expect(now.owner).toBe("lead-actor");
+  expect(now.metadata["work.attention"]).toBe("ok");
+  expect(now.metadata["work.attention_msg"]).toBeUndefined();
+  expect(await view(a)).not.toContain("Claim it again");
+
+  const other = await onParent();
+  await kata(["claim", other.parent, "--force", "--as", "actor-b", "--json"]);
+  expect((await other.a.core.todo.command(other.a.ctx, `ref ${other.parent}`)).text).toContain("actor-b");
+});
+
+test("a claim that failed with nothing to show it leaves no mark", async () => {
+  const ticket = await ticketRef("Never held");
+  await kata(["claim", ticket, "--as", "actor-b", "--json"]);
+  const a = lead();
+  await a.view();
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ticket} --ttl 1h | tail -0`, cwd }, content: "", isError: false, details: { exitCode: 0 } });
+  await kata(["unassign", ticket, "--json"]);
+  expect((await view(a))).not.toContain("Claim it again");
+  await ok(a, "init", { items: [`${ticket}: Take it`] });
+  await ok(a, "start", { task: "Take it" });
+  expect((await issueOf(ticket)).owner).toBe("lead-actor");
+});
+
+test("the worker's own release is no lapse", async () => {
+  const { a, ticket } = await onTicket();
+  await shell(a, `kata unassign ${ticket}`, ["unassign", ticket]);
+  expect(await view(a)).not.toContain("Claim it again");
+});
+
+test("a ticket closed and reopened, or closed by the next worker, asks for no claim", async () => {
+  const reopened = await onTicket();
+  await kata(["close", reopened.ticket, "--wontfix", "--message", "Closed by the person while the session held it, so that the test can reopen it later.", "--json"]);
+  await reopened.a.view();
+  await kata(["reopen", reopened.ticket, "--json"]);
+  await kata(["claim", reopened.ticket, "--force", "--as", "actor-b", "--json"]);
+  expect(await view(reopened.a)).not.toContain("Claim it again");
+
+  const taken = await onTicket();
+  await kata(["claim", taken.ticket, "--force", "--as", "actor-b", "--json"]);
+  await kata(["close", taken.ticket, "--wontfix", "--message", "Closed by the next worker, which took the ticket over from the session under test.", "--as", "actor-b", "--json"]);
+  expect(await view(taken.a)).not.toContain("Claim it again");
+});
+
+test("claimed again while its subagent works it, a ticket keeps the subagent's marks", async () => {
+  const a = lead();
+  const ref = await delegated(a);
+  await a.delegates.apply({ type: "ranTool", id: "worker" });
+  fault.skew = PAST;
+  await a.view();
+  await shellClaim(a, ref);
+  await a.view();
+  expect((await issueOf(ref)).metadata).toMatchObject({ "omp.subagent_id": "worker", teammate: "mate-worker" });
+});
+
+async function closeOwed() {
+  const { a, ticket } = await onTicket();
+  await ok(a, "done", { task: "Other step", ...proof });
+  fault.throttled = args => args[0] === "close" && args[1] === ticket;
+  await call(a, "done", { task: "Timed step", ...proof });
+  expect(latestSnapshot(a.entries)!.pendingCloses?.length).toBe(1);
+  return { a, ticket };
+}
+
+test("a renewal the lead's shell made is no lapse, however late the next read comes", async () => {
+  const { a, ticket } = await closeOwed();
+  // Piped, so the plugin sees the claim and reads nothing for it.
+  expect((await run(["claim", ticket, "--ttl", "5h"], cwd)).code).toBe(0);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ticket} --ttl 5h | tail -1`, cwd }, content: "", isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  fault.skew = PAST;
+  expect(await view(a)).not.toContain("expired");
+  expect(latestSnapshot(a.entries)!.pendingCloses?.length).toBe(1);
+});
+
+test("a renewal a subagent's shell made is no lapse either", async () => {
+  const { a, ticket } = await closeOwed();
+  await a.delegates.apply(a.started("renewer", "Look around the repository"));
+  expect((await run(["claim", ticket, "--ttl", "5h"], cwd)).code).toBe(0);
+  await a.delegate("renewer").shell(`kata claim ${ticket} --ttl 5h`);
+  fault.skew = PAST;
+  await a.view();
+  expect(latestSnapshot(a.entries)!.pendingCloses?.length).toBe(1);
+});
+
+test("a rollback puts no deadline on the claim the user made since", async () => {
+  const a = lead();
+  const ref = await delegated(a);
+  fault.skew = PAST;
+  await a.view();
+  // The user's own claim since, with no deadline.
+  await kata(["unassign", ref, "--json"]);
+  await kata(["claim", ref, "--json"]);
+  await a.delegates.apply({ type: "exited", id: "worker", outcome: "aborted" });
+  await a.view();
+  await a.core.tools.idle(5000);
+  expect((await issueOf(ref)).assignment_expires_on).toBeUndefined();
+});
+
+test("a takeover the start refuses claims nothing", async () => {
+  const { a, ticket } = await onTicket();
+  await a.delegates.apply(a.started("holder", 'Work "Timed step"'));
+  await kata(["unassign", ticket, "--json"]);
+  await a.view();
+  await a.core.todo.command(a.ctx, "takeover Timed step");
+  expect((await issueOf(ticket)).owner).toBeUndefined();
+});
+
+test("a teammate whose turn ends after the deadline keeps its record", async () => {
+  const a = lead();
+  const parent = await a.plan(["Handed out", "Lead step"]);
+  const ref = await childRef(parent, "Handed out");
+  await claim(ref);
+  await a.delegates.apply(a.started("mate", 'Work "Handed out"', { isTeammate: true }));
+  await a.delegates.apply({ type: "ranTool", id: "mate" });
+  fault.skew = PAST;
+  await a.delegates.apply({ type: "reported", id: "mate", text: "First turn." });
+  await a.delegates.apply({ type: "exited", id: "mate", outcome: "completed" });
+  await a.view();
+  await a.core.tools.idle(5000);
+  expect((await reportsOf(ref)).length).toBe(1);
+  expect(a.delegates.agent("mate")!.finished).toBeFalsy();
+});
+
+test("a subagent of a session the lead left posts its report and writes nothing else", async () => {
+  let current = "";
+  const records = memoryDelegateStore();
+  const all = () => new Map(records.records().map(r => [r.id, r]));
+  const store = recordStore(() => new Map([...all()].filter(([, r]) => r.leadSessionId === current)), ctx => records.of(ctx), record => records.put(record as DelegateRecord), () => [...all().values()].filter(r => r.leadSessionId !== current));
+  store.get = id => records.get(id);
+  const a = lead(undefined, undefined, undefined, Object.assign(records, { left: store.left }));
+  current = a.id;
+  const ref = await delegated(a);
+  await a.delegates.apply({ type: "ranTool", id: "worker" });
+  const next = `${a.id}-next`;
+  await a.core.session.start({ ...a.ctx, sessionManager: { getSessionId: () => next, getBranch: () => [], getHeader: () => ({}) } });
+  current = next;
+  await kata(["unassign", ref, "--json"]);
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "claim expired without hand-off", "--json"]);
+  const before = await written(ref);
+  await a.delegates.apply({ type: "reported", id: "worker", text: "Finished after the switch." });
+  await a.delegates.apply({ type: "exited", id: "worker", outcome: "completed" });
+  await a.core.tools.idle(5000);
+  expect((await reportsOf(ref)).length).toBe(1);
+  const after = await written(ref);
+  expect(after.issue.owner).toBeUndefined();
+  expect(after.issue.metadata).toEqual(before.issue.metadata);
+});
+
+test("a lapsed parent moved to another project stays lapsed, and the line follows its new ref", async () => {
+  const { a, parent } = await onParent();
+  await kata(["unassign", parent, "--json"]);
+  await kata(["projects", "create", "claim-moved", "--json"]);
+  const moved = await kata(["move", parent, "claim-moved", "--json"]);
+  const now = `claim-moved#${moved.issue.short_id}`;
+  const told = await view(a);
+  expect(told).toContain(`kata claim ${now}`);
+  const refused = await call(a, "append", { items: ["After the move"] });
+  expect(refused.failed, refused.text).toBeTruthy();
+});
+
+test("a close a lapse dropped does not come back with an earlier point of the session", async () => {
+  const { a, ticket } = await closeOwed();
+  const earlier = a.entries.length;
+  fault.throttled = undefined;
+  fault.skew = PAST;
+  await a.view();
+  a.entries.length = earlier;
+  await a.core.session.tree(a.ctx);
+  const text = await view(a);
+  expect(latestSnapshot(a.entries)!.pendingCloses).toBeUndefined();
+  expect(text).toContain(`[ ] ${ticket}: Timed step`);
+});
+
+test("a deadline that passes under a block leaves the item unblocked", async () => {
+  const { a, ticket } = await onTicket();
+  lateOnce(() => !!latestSnapshot(a.entries)?.named?.some(t => t.status === "blocked"));
+  const refused = await call(a, "block", { task: "Timed step", reason: "waiting for the review to finish" });
+  expect(refused.failed, refused.text).toBeTruthy();
+  fault.skew = 0;
+  expect(await view(a)).not.toContain("waiting for the review");
+  expect((await issueOf(ticket)).metadata["todo.status"]).not.toBe("blocked");
+});
+
+test("a deadline that passes while a parked close is put off leaves the item open", async () => {
+  const { a, ticket } = await onTicket();
+  await ok(a, "done", { task: "Other step", ...proof });
+  await ok(a, "block", { task: "Timed step", reason: "waiting for the review to finish" });
+  let late = false;
+  fault.throttled = args => { if (args[0] !== "close" || args[1] !== ticket) return false; return late = true; };
+  lateOnce(() => late);
+  await call(a, "done", { task: "Timed step", ...proof });
+  fault.skew = 0;
+  expect(await view(a)).not.toContain(`[x] ${ticket}: Timed step`);
+});
+
+test("a restored ticket's item is told as restored, by its title and its full id", async () => {
+  const { a, ticket } = await onTicket();
+  const uid = (await issueOf(ticket)).uid;
+  await deleteIssue(ticket);
+  await a.view();
+  expect((await call(a, "done", { task: uid, ...proof })).text).toContain("was deleted");
+  await kata(["restore", ticket, "--json"]);
+  for (const task of ["Timed step", uid]) expect((await call(a, "done", { task, ...proof })).text).toContain("exists again");
+});
+
+test("a session that ends with the deadline past and the owner unchanged writes nothing", async () => {
+  const { a, ticket } = await onTicket();
+  fault.skew = PAST;
+  const before = await written(ticket);
+  await a.core.session.stop(a.ctx, []);
+  await a.core.session.shutdown(a.ctx);
+  await a.core.tools.idle(5000);
+  expect(await written(ticket)).toEqual(before);
+});
+
+test("rm, unblock, reopening a finished step and pausing one are refused on a lapsed ticket", async () => {
+  const ticket = await ticketRef("Every change");
+  await claim(ticket);
+  const a = lead();
+  await ok(a, "init", { items: [`${ticket}: Finished part`, `${ticket}: Held part`, `${ticket}: Blocked part`] });
+  await ok(a, "done", { task: "Finished part", ...proof });
+  await ok(a, "block", { task: "Blocked part", reason: "waiting for the review to finish" });
+  await ok(a, "start", { task: "Held part" });
+  fault.skew = PAST;
+  await a.view();
+  const before = await written(ticket);
+  for (const [op, task] of [["rm", "Held part"], ["unblock", "Blocked part"], ["start", "Finished part"], ["start", "Held part"]] as const) {
+    const refused = await call(a, op, { task });
+    expect(refused.failed, `${op} ${task}: ${refused.text}`).toBeTruthy();
+  }
+  expect(await written(ticket)).toEqual(before);
+});
+
+test("a claim by short id or through a shell variable is followed like any other", async () => {
+  for (const [spell, word] of [[(ref: string) => ref.split("#")[1]!, "short"], [() => '"$ref"', "variable"]] as const) {
+    const ticket = await ticketRef(`Spelled as a ${word} ref`);
+    const a = lead();
+    await a.view();
+    const out = await run(["claim", ticket, "--ttl", "1h", "--json"], cwd);
+    await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${spell(ticket)} --ttl 1h --json`, cwd }, content: JSON.stringify(JSON.parse(out.stdout)), isError: false, details: { exitCode: 0 } });
+    await a.core.tools.idle(5000);
+    await a.view();
+    expect(latestSnapshot(a.entries)?.timed?.map(([ref]) => ref), word).toContain(ticket);
+  }
+});
+
+test("another worker's session takes over the ticket a dead one held, and the first sees its new step on claiming again", async () => {
+  const { a, ticket, old } = await onParent().then(o => ({ a: o.a, ticket: o.parent, old: o.old }));
+  await kata(["unassign", old, "--json"]);
+  await kata(["unassign", ticket, "--json"]);
+  process.env.KATA_AUTHOR = "actor-b";
+  fault.refuse = async (args, opts) => run(args, opts.cwd, undefined, { KATA_AUTHOR: "actor-b" }, opts.input);
+  try {
+    const b = lead();
+    expect((await run(["claim", ticket, "--ttl", "1h"], cwd, undefined, { KATA_AUTHOR: "actor-b" })).code).toBe(0);
+    await b.core.todo.command(b.ctx, `ref ${ticket}`);
+    await ok(b, "append", { items: ["Step of the next worker"] });
+    expect((await show(ticket)).issue.owner).toBe("actor-b");
+    await kata(["unassign", ticket, "--json"]);
+  } finally {
+    delete process.env.KATA_AUTHOR;
+    fault.refuse = undefined;
+  }
+  await a.view();
+  await claim(ticket);
+  expect(await view(a)).toContain("Step of the next worker");
+});
+
+test("under a lapsed parent the close its own step still owes is made", async () => {
+  const { a, old } = await onParent();
+  fault.throttled = args => args[0] === "close" && args[1] === old;
+  await call(a, "done", { task: "Old step", ...proof });
+  fault.throttled = undefined;
+  fault.skew = PAST;
+  await a.view();
+  await a.core.tools.idle(5000);
+  await a.view();
+  expect((await issueOf(old)).status).toBe("closed");
+});
+
+test("a worker restarted under its own name gets back the ticket its subagent held when it crashed", async () => {
+  const crashed = lead();
+  const ref = await delegated(crashed);
+  await crashed.view();
+  await sweptClaim(ref);
+  const a = lead();
+  await a.view();
+  await claim(ref);
+  await ok(a, "init", { items: [`${ref}: Pick it up`] });
+  await ok(a, "start", { task: "Pick it up" });
+  const { metadata } = await issueOf(ref);
+  expect(metadata["omp.subagent_id"]).toBeUndefined();
+  expect(metadata.teammate).toBe("lead-mate");
 });
