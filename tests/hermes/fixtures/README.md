@@ -12,6 +12,15 @@ What Hermes Agent passes its plugin hooks, recorded from a real run so the Kata 
 | `terminal` | `hermes -z` | `terminal` with `echo hi`, `exit 3` and `background: true` |
 | `write` | `hermes chat -q` (non-TTY) | `write_file` and `patch`, and the `on_session_finalize` a finite chat fires at exit |
 
+## Hermes 1.1.2
+
+These recordings stay at 1.0.2, the oldest release the plugin supports. **v1.1.2** (commit `d8778557d325ba4ad5c7da02ec9717c7e7b72e66`) was recorded once with the same four scenarios and compared: the same hook calls, and two differences in their kwargs.
+
+- `post_tool_call` and `transform_tool_result` get the coerced `args`: a `todo_list` sent with `todos` and `merge` as text reaches them as a list and a boolean. `pre_tool_call` still gets the text. The sidecar reads both forms (`coerced` in `plugins/hermes/src/todo.ts`).
+- `on_session_end` adds `conversation_id`, `failure_class`, `failure_retryable`, `failure_resets_at` and `failure_attempts`. The sidecar reads none of them.
+
+Read from source, not recorded: the TUI gateway no longer fires `on_session_reset` when a session starts, its `/new` reset carries `old_session_id` and `new_session_id`, and its `on_session_finalize` carries `reason`.
+
 ## Answers to #362
 
 - **Does a `modify` reach the inline `todo_list` and `delegate_task`?** Yes, from source: every call, inline executors included, passes `_dispatch_authorized_once` (`agent/tool_executor.py:684-712`), which applies plugin `modify` hooks before any executor. Not captured: the plugin modifies only `terminal` commands and Kata MCP calls.

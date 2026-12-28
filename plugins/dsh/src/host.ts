@@ -116,7 +116,7 @@ const BESIDE = "-fresh";
 
 // A message the plugin adds to a step (`agent/pre-step`) or a result (`additionalContexts`): a dsh `UserMessage`, with the id
 // dsh's own `createUserMessage` would give it and a source kind of its own, which the plugin declares in dsh-llm's `MessageSourceMap`.
-declare module "@deepseek-ai/dsh-llm" {
+declare module "@deepseek-ai/dsh-llm/types" {
 	interface MessageSourceMap {
 		kata: { kind: "kata"; form: "notice"; summary: string };
 	}
