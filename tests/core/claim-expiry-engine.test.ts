@@ -465,9 +465,9 @@ test("a subagent of a session the lead left posts its report and writes nothing 
 test("a lapsed parent moved to another project stays lapsed, and the line follows its new ref", async () => {
   const { a, parent } = await onParent();
   await kata(["unassign", parent, "--json"]);
-  await kata(["projects", "create", "claim-moved", "--json"]);
-  const moved = await kata(["move", parent, "claim-moved", "--json"]);
-  const now = `claim-moved#${moved.issue.short_id}`;
+  await kata(["projects", "create", "v2moved1", "--json"]);
+  const moved = await kata(["move", parent, "v2moved1", "--json"]);
+  const now = `v2moved1#${moved.issue.short_id}`;
   const told = await view(a);
   expect(told).toContain(`kata claim ${now}`);
   const refused = await call(a, "append", { items: ["After the move"] });
