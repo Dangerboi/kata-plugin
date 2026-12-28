@@ -14,7 +14,7 @@ import { jobBoard, nextStart, settleJob, text, v2Tickets } from "./v2-tickets-ho
 
 // omp's /reload replaces the plugin's instance while the session and its subagents go on: the old one gets `session_shutdown` with
 // `reason: "reload"` (the same for `/reload keep`), the new one a plain `session_start` over the same session, from modules evaluated again.
-const { scratch, cwd, kata, show, issue, host, launched, sweptClaim } = v2Tickets();
+const { scratch, cwd, kata, show, issue, host, launched, closeRef, sweptClaim } = v2Tickets();
 
 type App = ReturnType<typeof host> & { parent: string };
 type Rows = ReturnType<typeof jobBoard>;
@@ -380,60 +380,6 @@ test("a shutdown still running when the next instance starts hands nothing over,
   await eventually(() => attention(app.parent), "needs-human");
 }, 60_000);
 
-test("a quit that reaches the replaced instance while its reload shutdown still runs ends the session", async () => {
-  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
-  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
-  await call(app, "queued", [{ name: "Parser", ref: a }]);
-  held.hold();
-  const busy = app.call({ op: "append", items: ["In flight"] });
-  await new Promise(resolve => setTimeout(resolve, 100));
-  const reloading = shutDown(app), quit = shutDown(app, "shutdown");
-  // Ended without an answer from Kata, so within the little time omp gives a quit.
-  await eventually(() => attention(app.parent), "needs-human");
-  held.release();
-  await Promise.all([busy, reloading, quit]);
-  expect(await attention(app.parent)).toBe("needs-human");
-}, 60_000);
-
-test("a quit that reaches the next instance before its session_start ends the session", async () => {
-  const { rows, app } = await planned("write the parser");
-  await shutDown(app);
-  const next = await successor(app, rows);
-  await shutDown(next, "shutdown");
-  await eventually(() => attention(app.parent), "needs-human");
-}, 60_000);
-
-test("a quit of the next instance ends the attention before Kata answers it", async () => {
-  const held = gate(), { rows, app, tickets: [a] } = await planned("write the parser");
-  await call(app, "queued", [{ name: "Parser", ref: a! }]);
-  await shutDown(app);
-  const next = await successor(app, rows, { before: held.before });
-  held.hold();
-  const quit = shutDown(next, "shutdown");
-  await eventually(() => attention(app.parent), "needs-human");
-  held.release();
-  await quit;
-}, 60_000);
-
-test("a quit while the next instance's session_start still reads its settings ends the session", async () => {
-  const { rows, app } = await planned("write the parser");
-  await shutDown(app);
-  const next = await successor(app, rows);
-  const read = Promise.withResolvers<Record<string, unknown>>();
-  let asked = false;
-  setPluginSettings(() => { asked = true; return read.promise; });
-  try {
-    const starting = next.event("session_start");
-    await eventually(async () => asked, true);
-    setPluginSettings(() => ({}));
-    await shutDown(next, "shutdown");
-    await eventually(() => attention(app.parent), "needs-human");
-    read.resolve({});
-    await starting;
-    expect(await attention(app.parent)).toBe("needs-human");
-  } finally { read.resolve({}); setPluginSettings(() => ({})); }
-}, 60_000);
-
 test("two /reloads in a row and a quit leave what one instance would", async () => {
   const { rows, app, tickets: [a, b] } = await planned("write the parser", "write the printer");
   const parser = await spawn(app, rows, "Parser", a!);
@@ -779,18 +725,6 @@ test("a quit while a start is held is not undone by the reload shutdown giving u
   await eventually(() => attention(other), "needs-human");
 }, 60_000);
 
-test("the instance a /reload starts after a quit starts nothing", async () => {
-  const { rows, app } = await planned("write the parser");
-  await shutDown(app);
-  await shutDown(app, "shutdown");
-  await eventually(() => attention(app.parent), "needs-human");
-  const calls: string[][] = [];
-  const next = await successor(app, rows, { before: async args => { calls.push(args); return undefined; } });
-  await start(next);
-  expect(calls).toEqual([]);
-  expect(bus.leadDelegates(app.sid!)).toBeUndefined();
-}, 60_000);
-
 test("a quit while the next instance makes a handed-over claim step catches nothing up afterwards", async () => {
   const held = gate(), rows = jobBoard(), a = await issue("write the parser");
   const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
@@ -904,27 +838,6 @@ test("a subagent that ends before the next instance has bound writes only its re
   expect((await show(ticket)).issue.metadata).toEqual(before);
 }), 60_000);
 
-test("a quit that gets in ahead of the reload's shutdown ends the session, and the next instance starts nothing", async () => {
-  const held = gate(), rows = jobBoard(), a = await issue("write the parser");
-  const app = await lead(rows, [`v2test#${a}: write the parser`, "Wire it up"], { before: held.before });
-  await app.call({ op: "start", task: "Wire it up" });
-  // The session that holds the item it started; a graceful end gives it up.
-  const holder = async () => (await show(app.parent)).children.find((c: any) => c.title === "Wire it up").metadata["todo.session"];
-  expect(await holder()).toBe(app.sid);
-  held.hold();
-  // The quit's own end waits behind a todo call that is at Kata; omp shuts the instance down for the reload after it.
-  const busy = app.call({ op: "append", items: ["In flight"] });
-  await new Promise(resolve => setTimeout(resolve, 100));
-  const quit = shutDown(app, "shutdown"), reloading = shutDown(app);
-  const calls: string[][] = [];
-  const next = await successor(app, rows, { entries: structuredClone(app.entries), before: async args => { calls.push(args); return undefined; } });
-  await start(next);
-  held.release();
-  await Promise.all([busy, quit, reloading]);
-  expect(calls).toEqual([]);
-  expect(await holder()).toBeUndefined();
-}, 60_000);
-
 test("a wake whose job failed in the gap without any text is recorded as failed", async () => {
   const { rows, app, tickets: [a] } = await planned("write the parser");
   const parser = await spawn(app, rows, "Parser", a!);
@@ -1011,3 +924,54 @@ test("a claim whose result was still being read at a /new keeps the session it w
   await next.call({ op: "init", items: ["write the parser"] });
   expect((await show(ticket)).children ?? []).toHaveLength(0);
 }, 60_000);
+
+// The orders omp can produce of the reload's shutdown of the replaced instance (A), a quit and the next instance's (B) `session_start`. omp starts B only
+// after it sent A the reload, and sends the quit to whichever instance it holds. `quitTo` A: B is sent its start all the same, and does nothing.
+type Events = { reload(): Promise<unknown>; quit(to: "A" | "B"): Promise<unknown>; start(): Promise<unknown> };
+const ORDERS: { name: string; quitTo: "A" | "B"; run(on: Events): Promise<Promise<unknown>[]> }[] = [
+  { name: "quit, reload, start", quitTo: "A", run: async on => [on.quit("A"), on.reload(), on.start()] },
+  { name: "reload, quit while it runs, start", quitTo: "A", run: async on => [on.reload(), on.quit("A"), on.start()] },
+  { name: "reload that ended or gave up, quit, start", quitTo: "A", run: async on => { await quickShutdown(on.reload); return [on.quit("A"), on.start()]; } },
+  { name: "reload, quit of B, start", quitTo: "B", run: async on => [on.reload(), on.quit("B"), on.start()] },
+  { name: "reload, start, quit while it runs", quitTo: "B", run: async on => [on.reload(), on.start(), on.quit("B")] },
+  { name: "reload, start that returned, quit", quitTo: "B", run: async on => { const reloading = on.reload(); await on.start(); return [reloading, on.quit("B")]; } },
+];
+
+// `done`: every task is closed, so the end's audit closes the automatic parent; otherwise the end gives the started task up.
+for (const { name, quitTo, run } of ORDERS) for (const slow of [true, false]) for (const done of [false, true])
+  test(`${name}, Kata ${slow ? "held" : "free"}: ${done ? "the parent is audited" : "the started task is given up"} and the attention ended`, async () => {
+    const held = gate(), rows = jobBoard(), app = host({ snapshot: () => rows, before: held.before });
+    await app.event("session_start");
+    await app.bound();
+    const parent = await app.init(["Held", "Other"]);
+    const task = async (title: string) => (await show(parent)).children.find((c: any) => c.title === title);
+    expect((await task("Held")).metadata["todo.session"]).toBe(app.sid);
+    const claimed = await issue("Claimed ticket");
+    await kata(["claim", claimed, "--json"]);
+    await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${claimed}` }, isError: false, details: { exitCode: 0 } });
+    await eventually(() => attention(claimed), "ok");
+    if (done) for (const title of ["Held", "Other"]) await closeRef((await task(title)).qualified_id, "child done");
+    const calls: string[][] = [];
+    const next = await successor(app, rows, { entries: structuredClone(app.entries), before: async args => { calls.push(args); return held.before(args); } });
+    let busy: unknown;
+    if (slow) {
+      // A call of A's is at Kata, so whatever A queues from here on waits behind it.
+      held.hold();
+      busy = app.commands.get("kata").handler("refresh", app.ctx);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    try {
+      const events = await run({ reload: () => shutDown(app), quit: to => shutDown(to === "A" ? app : next, "shutdown"), start: () => next.event("session_start") });
+      // The attention ends without an answer from Kata, within the little time omp gives a quit.
+      await eventually(() => attention(claimed), "needs-human");
+      held.release();
+      await Promise.all([busy, ...events]);
+    } finally { held.release(); }
+    if (done) await eventually(async () => (await show(parent)).issue.status, "closed");
+    else await eventually(async () => (await task("Held")).metadata["todo.session"], undefined);
+    expect(await attention(claimed)).toBe("needs-human");
+    if (quitTo === "A") expect(calls).toEqual([]);
+    // B's own quit reaches Kata; it starts no attention.
+    if (name === "reload, quit of B, start") expect(calls.filter(startCall)).toEqual([]);
+    if (quitTo === "A") expect(bus.leadDelegates(app.sid!)).toBeUndefined();
+  }, 60_000);
