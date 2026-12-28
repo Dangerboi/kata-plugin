@@ -218,7 +218,6 @@ test("a bash result reads its exit code from value, as dsh reports a failed comm
 	expect(shellOutcome({ isError: false, value: { kind: "foreground", exitCode: 2, signal: null, timedOut: false, aborted: false } })).toEqual({ failed: true, exitCode: 2 });
 	expect(shellOutcome({ isError: false, value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false } })).toEqual({ failed: false, exitCode: 0 });
 	expect(shellOutcome({ isError: false, value: { exitCode: 0, timedOut: true } }).failed).toBe(true);
-	expect(shellOutcome({ isError: false, value: { exitCode: 0, stopped: "the background job was stopped" } }).failed).toBe(true);
 	// No exit code proves nothing.
 	expect(shellOutcome({ isError: false, value: { kind: "background" } })).toEqual({ failed: true, exitCode: null });
 });

@@ -31,7 +31,6 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Plans
 
 - A ticket item whose ticket was closed while it waited on a pull request no longer waits on that pull request again when it is reopened and blocked for another reason.
-- A shell command you stop in dsh no longer counts as successful when it still exits 0, so a Kata change it was making is not taken as done.
 
 ## [0.9.0] - 2026-12-27
 
