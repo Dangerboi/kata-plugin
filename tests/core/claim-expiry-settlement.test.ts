@@ -52,11 +52,22 @@ test("with claims keeping their expiry a detached end carries the deadline guard
 
 test("a close a lapse dropped stays dropped when the saved state still names its project's old name", async () => {
   const dropped = new Set<string>();
-  const settlement = settlementOver({ droppedCloses: { drop: id => { dropped.add(id); }, wasDropped: id => dropped.has(id) } });
+  const settlement = settlementOver({ droppedCloses: { drop: id => { dropped.add(id); }, undrop: id => { dropped.delete(id); }, wasDropped: id => dropped.has(id) } });
   settlement.pendTicketClose("oldname#abc1", { key: "close-key", message: "Done.", evidence: [], comment: "" }, store.cwd);
   const saved = structuredClone(settlement.snapshot());
   settlement.renamePlan(ref => ref.replace("oldname#", "newname#"));
   expect(settlement.dropLapsed("newname#abc1").dropped).toBe(true);
   settlement.restore(saved, { arm: false });
   expect(settlement.snapshot().pendingCloses).toBeUndefined();
+});
+
+test("a ticket close asked for again after a lapse dropped it survives a restart", () => {
+  const dropped = new Set<string>();
+  const settlement = settlementOver({ droppedCloses: { drop: id => { dropped.add(id); }, undrop: id => { dropped.delete(id); }, wasDropped: id => dropped.has(id) } });
+  const close = { key: "close-key", message: "Done.", evidence: [], comment: "" };
+  settlement.pendTicketClose("p#abc1", close, store.cwd);
+  expect(settlement.dropLapsed("p#abc1").dropped).toBe(true);
+  settlement.pendTicketClose("p#abc1", close, store.cwd);
+  settlement.restore(structuredClone(settlement.snapshot()), { arm: false });
+  expect(settlement.snapshot().pendingCloses?.length).toBe(1);
 });

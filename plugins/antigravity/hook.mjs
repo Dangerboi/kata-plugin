@@ -7021,10 +7021,12 @@ function createIssueGuard(deps) {
     return known;
   }
   const keepsExpiry = () => switchValue(setting("KATA_KEEP_CLAIM_EXPIRY")) === true;
-  const noteFreed = (ref, issue, me) => {
-    if (!issue.owner && issue.metadata?.[META.timedBy] === me)
+  function noteOwner(ref, issue, me) {
+    if (issue.owner)
+      claims.noteOwned(ref);
+    else if (issue.metadata?.[META.timedBy] === me)
       claims.noteFreed(ref);
-  };
+  }
   const past = (at) => !!at && !(Date.parse(at) > deps.now());
   const find = (ref) => claims.find(ref);
   function keep(key, mark, old) {
@@ -7035,19 +7037,21 @@ function createIssueGuard(deps) {
       claims.set(key, mark);
   }
   function released(ref, closed = false) {
-    const key = keepsExpiry() ? claims.release(ref) : undefined;
+    const key = !keepsExpiry() ? undefined : closed ? claims.release(ref) : claims.letGo(ref, deps.now());
     if (key)
       deps.over(key, closed ? "closed" : "released");
   }
-  function observe(ref, issue, me) {
+  function observe(ref, issue, me, asked) {
     if (!keepsExpiry())
       return;
     for (const claim of deps.delegates().takeClaims(ref))
       claims.saw(claim);
-    const ttl = claims.takeTtl(ref);
+    const claim = claims.seenOf(ref), ttl = claim?.ttl;
     const mine = issue.owner === me, expires = mine ? issue.assignment_expires_on ?? undefined : undefined;
     const found = find(ref), key = isQualifiedRef(ref) ? ref : found?.[0] ?? ref;
     const mark = { ...found?.[1] };
+    if (claim && (!!expires && !!mark.expires && mark.expires !== expires || asked !== undefined && claim.at <= asked))
+      claims.forgetSeen(ref);
     if (issue.status === "closed") {
       if (!found)
         return;
@@ -7074,6 +7078,7 @@ function createIssueGuard(deps) {
       const again = !!mark.lapsed;
       if (again || relapsed) {
         delete mark.lapsed;
+        delete mark.told;
         mark.stale = true;
       }
       if (expires) {
@@ -7094,7 +7099,7 @@ function createIssueGuard(deps) {
       if (again)
         deps.over(key, "claimed");
       if (dropping)
-        deps.lapsed(key, { held: true, waited: prWait(mark.dropped), closed: false });
+        deps.lapsed(key, { held: true, waited: prWait(mark.dropped), closed: false, ...unknown ? { unknown: true } : {} });
       return;
     }
     if (mark.lapsed) {
@@ -7117,8 +7122,9 @@ function createIssueGuard(deps) {
   async function lapsedBy(job, ref, cwd, issue, timeout) {
     if (!keepsExpiry() || !find(ref) && !issue?.assignment_expires_on && !issue?.metadata?.[META.timedBy])
       return;
-    let read = issue;
+    let read = issue, asked;
     if (!read) {
+      asked = deps.now();
       try {
         read = (await kata.show(job, ref, cwd, timeout === undefined ? undefined : { timeout })).issue;
       } catch (error) {
@@ -7129,8 +7135,8 @@ function createIssueGuard(deps) {
       }
     }
     const me = await actor(job, cwd, ref);
-    noteFreed(ref, read, me);
-    return observe(ref, read, me);
+    noteOwner(ref, read, me);
+    return observe(ref, read, me, asked);
   }
   const gone = async (job, ref, cwd, issue, timeout) => !!await lapsedBy(job, ref, cwd, issue, timeout);
   async function refuseGone(job, ref, cwd, timeout) {
@@ -7152,18 +7158,18 @@ function createIssueGuard(deps) {
   async function reclaim(job, ref, cwd, bare) {
     if (!keepsExpiry())
       return;
-    const { issue } = await kata.show(job, ref, cwd);
+    const asked = deps.now(), { issue } = await kata.show(job, ref, cwd);
     if (issue.status !== "open")
       return;
     const me = await actor(job, cwd, ref);
-    if (!observe(ref, issue, me))
+    if (!observe(ref, issue, me, asked))
       return;
     if (issue.owner && issue.owner !== me)
       return { owner: issue.owner };
     await kata.run(job, ["claim", ref, ...issue.owner ? [] : ["--if-unowned"]], cwd, { unguarded: true, ...bare ? { bare: true } : {} });
     claims.claimedHere(ref);
-    const now = (await kata.show(job, ref, cwd)).issue;
-    if (observe(ref, now, me))
+    const again = deps.now(), now = (await kata.show(job, ref, cwd)).issue;
+    if (observe(ref, now, me, again))
       return now.owner && now.owner !== me ? { owner: now.owner } : undefined;
     await recoverClaim(job, ref, cwd, now);
     return { claimed: true };
@@ -7202,7 +7208,7 @@ function createIssueGuard(deps) {
     if (!keepsExpiry() || issue.owner && issue.owner !== me)
       return false;
     const by = issue.metadata?.[META.timedBy], stale = !!find(ref)?.[1].stale, reclaimed = claims.reclaimed(ref);
-    return (stale || typeof by === "string" && (by !== me || sweepMarked(issue) || reclaimed)) && !deps.delegates().liveOn(issue, (stale || reclaimed) && (by === undefined || by === me));
+    return (stale || typeof by === "string" && (by !== me || sweepMarked(issue) || !!reclaimed)) && !deps.delegates().liveOn(issue, (stale || !!reclaimed?.own) && (by === undefined || by === me));
   }
   async function claimMarks(job, ref, cwd, issue, me, teammate, stamp) {
     if (!keepsExpiry() || issue.status !== "open" || issue.owner !== me)
@@ -7277,14 +7283,15 @@ function createIssueGuard(deps) {
     return teammateOf(issue) ? `${issue.owner}/${teammateOf(issue)}` : issue.owner;
   }
   async function owned(job, ref, cwd, { mayClaim = false, allowClosed = false, revision, who, known, silent = false } = {}) {
-    const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
+    const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job), asked = deps.now();
     const [shown, currentActor] = await Promise.all([known ?? kata.show(job, ref, cwd).then((out) => out.issue), actor(job, cwd, ref)]);
     let issue = shown;
     if (keepsExpiry()) {
-      if (known && find(ref))
+      const reread = known && find(ref) ? deps.now() : undefined;
+      if (reread !== undefined)
         issue = (await kata.show(job, ref, cwd)).issue;
-      noteFreed(ref, issue, currentActor);
-      const refused = find(ref) || issue.assignment_expires_on ? observe(ref, issue, currentActor) : undefined;
+      noteOwner(ref, issue, currentActor);
+      const refused = find(ref) || issue.assignment_expires_on ? observe(ref, issue, currentActor, reread ?? (known ? undefined : asked)) : undefined;
       if (refused)
         throw refused;
     }
@@ -7352,12 +7359,13 @@ function createIssueGuard(deps) {
     return issue;
   }
   async function dropExpiry(job, ref, cwd, shown) {
+    const asked = shown ? undefined : deps.now();
     let issue = shown ?? (await kata.show(job, ref, cwd)).issue;
     if (keepsExpiry()) {
       if (!find(ref) && !issue.assignment_expires_on)
         return issue;
       const me = await actor(job, cwd, ref), session = deps.session();
-      const refused = observe(ref, issue, me);
+      const refused = observe(ref, issue, me, asked);
       if (refused)
         throw refused;
       return claimMarks(job, ref, cwd, issue, me, parentRef(ref, session.parent) ? "" : session.teammate, true);
@@ -8272,6 +8280,7 @@ function createDelegates(env) {
       issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
     r.ref = ref;
     r.state = "assigned";
+    env.guard.started?.(ref);
     r.takes = (r.takes ?? 0) + 1;
     r.reportedOn = undefined;
     await unmark(job, r);
@@ -10605,7 +10614,9 @@ function createSettlement(deps) {
         dropTask(ref);
     },
     pendTicketClose(ref, request, cwd) {
-      pendingCloses.set(ref, { ...request, cwd });
+      const pending = { ...request, cwd };
+      deps.droppedCloses?.undrop(ticketId(ref, pending));
+      pendingCloses.set(ref, pending);
       failures.delete(ticketKey(ref));
     },
     addAutoParent(binding) {
@@ -13402,8 +13413,8 @@ function settleSaved(records, key, entry, how) {
 var entries = (saved, fits) => Array.isArray(saved) ? saved.filter((e) => Array.isArray(e) && typeof e[0] === "string" && fits(e[1])) : [];
 var strings = (saved) => Array.isArray(saved) ? saved.filter((s) => typeof s === "string") : [];
 function createClaimLedger(changed) {
-  const marks = new Map, seen = new Map, freed = new Map, setBack = new Set, dropped = new Set;
-  let adopted = false;
+  const marks = new Map, seen = new Map, freed = new Map, releasedAt = new Map, setBack = new Set, dropped = new Set;
+  let adopted;
   const lookup = (map, ref) => {
     for (const entry of map)
       if (sameRef(entry[0], ref))
@@ -13421,6 +13432,7 @@ function createClaimLedger(changed) {
     marks.clear();
     seen.clear();
     freed.clear();
+    releasedAt.clear();
     setBack.clear();
     dropped.clear();
   }
@@ -13431,12 +13443,32 @@ function createClaimLedger(changed) {
     for (const claim of Array.isArray(saved?.seen) ? saved.seen : [])
       if (typeof claim?.ref === "string" && typeof claim.at === "number")
         seen.set(claim.ref, { ...claim });
-    for (const [ref, claimed] of entries(saved?.freed, (value) => typeof value === "boolean"))
-      freed.set(ref, claimed);
+    for (const [ref, entry] of entries(saved?.freed, isRecord))
+      freed.set(ref, { ...entry });
+    for (const [ref, at] of entries(saved?.released, (value) => typeof value === "number"))
+      releasedAt.set(ref, at);
     for (const ref of strings(saved?.setBack))
       setBack.add(ref);
     for (const id of strings(saved?.dropped))
       dropped.add(id);
+  }
+  function release(ref) {
+    forget(seen, ref);
+    if (setBack.delete(ref))
+      changed();
+    return forget(marks, ref);
+  }
+  function saved() {
+    if (!marks.size && !seen.size && !freed.size && !releasedAt.size && !setBack.size && !dropped.size)
+      return;
+    return structuredClone({
+      ...marks.size ? { marks: [...marks] } : {},
+      ...seen.size ? { seen: [...seen.values()] } : {},
+      ...freed.size ? { freed: [...freed] } : {},
+      ...releasedAt.size ? { released: [...releasedAt] } : {},
+      ...setBack.size ? { setBack: [...setBack] } : {},
+      ...dropped.size ? { dropped: [...dropped] } : {}
+    });
   }
   return {
     find: (ref) => lookup(marks, ref),
@@ -13455,12 +13487,16 @@ function createClaimLedger(changed) {
       if (JSON.stringify(had) !== JSON.stringify(mark))
         changed();
     },
-    release(ref) {
-      forget(seen, ref);
-      if (setBack.delete(ref))
-        changed();
-      return forget(marks, ref);
+    release,
+    letGo(ref, at) {
+      releasedAt.set(ref, at);
+      const key = release(ref);
+      if (key)
+        freed.set(key, { own: true });
+      changed();
+      return key;
     },
+    releasedSince: (ref, at) => (lookup(releasedAt, ref)?.[1] ?? -Infinity) >= at,
     saw(claim) {
       const found = lookup(seen, claim.ref);
       if (found && found[1].at > claim.at)
@@ -13470,27 +13506,29 @@ function createClaimLedger(changed) {
       seen.set(claim.ref, claim);
       changed();
     },
-    takeTtl(ref) {
-      const found = lookup(seen, ref);
-      if (!found)
-        return;
-      seen.delete(found[0]);
-      changed();
-      return found[1].ttl;
+    seenOf: (ref) => lookup(seen, ref)?.[1],
+    forgetSeen(ref) {
+      forget(seen, ref);
     },
     noteFreed(ref) {
-      if (freed.get(ref) !== false) {
-        freed.set(ref, false);
+      const had = freed.get(ref);
+      if (had && !had.claimed)
+        return;
+      freed.set(ref, had?.own ? { own: true } : {});
+      changed();
+    },
+    noteOwned(ref) {
+      if (freed.get(ref)?.claimed === undefined && freed.delete(ref))
         changed();
-      }
     },
     claimedHere(ref) {
-      if (freed.get(ref) === false) {
-        freed.set(ref, true);
+      const had = freed.get(ref);
+      if (had && !had.claimed) {
+        freed.set(ref, { ...had, claimed: true });
         changed();
       }
     },
-    reclaimed: (ref) => freed.get(ref) === true,
+    reclaimed: (ref) => freed.get(ref)?.claimed ? freed.get(ref) : undefined,
     unfree(ref) {
       if (freed.delete(ref))
         changed();
@@ -13512,16 +13550,17 @@ function createClaimLedger(changed) {
         changed();
     },
     drop(id) {
-      if (!dropped.has(id)) {
-        dropped.add(id);
+      const key = digest(id);
+      if (!dropped.has(key)) {
+        dropped.add(key);
         changed();
       }
     },
     undrop(id) {
-      if (dropped.delete(id))
+      if (dropped.delete(digest(id)))
         changed();
     },
-    wasDropped: (id) => dropped.has(id),
+    wasDropped: (id) => dropped.has(digest(id)),
     rename(moved) {
       const renamed = [];
       const rekey = (map, value, note) => {
@@ -13536,32 +13575,24 @@ function createClaimLedger(changed) {
       };
       rekey(marks, (mark) => mark, (from, to) => renamed.push([from, to]));
       rekey(seen, (claim, ref) => ({ ...claim, ref }));
-      rekey(freed, (claimed) => claimed);
+      rekey(freed, (entry) => entry);
+      rekey(releasedAt, (at) => at);
       const steps = [...setBack];
       setBack.clear();
       for (const ref of steps)
         setBack.add(moved(ref));
       return renamed;
     },
-    saved() {
-      if (!marks.size && !seen.size && !freed.size && !setBack.size && !dropped.size)
-        return;
-      return structuredClone({
-        ...marks.size ? { marks: [...marks] } : {},
-        ...seen.size ? { seen: [...seen.values()] } : {},
-        ...freed.size ? { freed: [...freed] } : {},
-        ...setBack.size ? { setBack: [...setBack] } : {},
-        ...dropped.size ? { dropped: [...dropped] } : {}
-      });
+    saved,
+    hand: (session) => ({ ...saved(), session: session ?? adopted }),
+    restore(snapshot, session) {
+      if (adopted === undefined || adopted !== session)
+        load(snapshot);
+      adopted = undefined;
     },
-    restore(saved) {
-      if (!adopted)
-        load(saved);
-      adopted = false;
-    },
-    adopt(saved) {
-      load(saved);
-      adopted = true;
+    adopt(handed) {
+      load(handed);
+      adopted = handed?.session;
     },
     clear
   };
@@ -14567,7 +14598,19 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const uiOf = (ctx) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
   const state = newState(path.resolve(platform.cwd()));
   let mem = newMemory(), touched = newShell();
-  const claims = createClaimLedger(() => saveSoon());
+  let claimsSaving = false;
+  const claims = createClaimLedger(() => {
+    if (claimsSaving)
+      return;
+    claimsSaving = true;
+    serial(async (job) => {
+      claimsSaving = false;
+      persist(job);
+    }).catch((error) => {
+      claimsSaving = false;
+      debug(error);
+    });
+  });
   let queue = Promise.resolve(), queuedJobs = 0;
   const claimSteps = new Set;
   const waitingBackground = [];
@@ -14805,7 +14848,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     ...options.workflow ? { workflow: options.workflow } : {},
     leadCore,
     isLead: (ctx) => main(ctx) && sessionIdOf(ctx) === currentId,
-    guard: { actor, owned, gone: issues.gone, keepsExpiry: issues.keepsExpiry, work, clearExpiryFlag, endReview, close: (job, args, cwd) => settlement.close(job, args, cwd) },
+    guard: { actor, owned, gone: issues.gone, keepsExpiry: issues.keepsExpiry, started: (ref) => claims.started(ref), work, clearExpiryFlag, endReview, close: (job, args, cwd) => settlement.close(job, args, cwd) },
     notices: {
       tell: (key, line, lead, keep = false) => {
         if (!lead || lead === currentId)
@@ -16034,7 +16077,7 @@ ${task.content}` : task.ref || task.content;
     if (!issues.keepsExpiry())
       claims.clear();
     else if (isNew && main(ctx))
-      claims.restore(saved.claims);
+      claims.restore(saved.claims, id);
     for (const name of saved.names)
       mem.names.add(name);
     if (isNew && !source && main(ctx))
@@ -16080,7 +16123,7 @@ ${task.content}` : task.ref || task.content;
     if (isNew && main(ctx)) {
       for (const [ref, mark] of claims.marks())
         if (mark.lapsed)
-          claimLapsed(ref, { held: false, waited: !!mark.dropped, closed: false }, true);
+          claimLapsed(ref, { held: false, waited: !!mark.dropped, closed: false }, !!mark.told);
     }
     state.plan.tasks = withNamed(state.plan.tasks);
     state.deletedParent = saved.deletedParent;
@@ -17166,14 +17209,19 @@ ${task.content}` : task.ref || task.content;
       debug(error);
     }
   }
-  function claimLapsed(ref, { held, waited, closed }, owedOnly = false) {
+  function claimLapsed(ref, { held, waited, closed, unknown }, owedOnly = false) {
+    const mark = currentId !== undefined ? claims.find(ref) : undefined;
+    if (mark?.[1].lapsed && !mark[1].told)
+      claims.set(mark[0], { ...mark[1], told: true });
     const { dropped, ticket } = settlement.dropLapsed(ref);
     mem.deferredDone.delete(ref);
     let parked = 0;
     if (!closed) {
-      for (const task of state.plan.tasks)
-        if (!task.ticket && sameRef(task.ref, ref))
-          claims.heldBack(task.ref, true, true);
+      if (!unknown) {
+        for (const task of state.plan.tasks)
+          if (!task.ticket && sameRef(task.ref, ref))
+            claims.heldBack(task.ref, true, true);
+      }
       const item = ticket && state.named.find((t) => t.ref === ticket.done?.item);
       if (item?.status === "completed")
         reopenItem(item);
@@ -19339,22 +19387,29 @@ ${planText}` : planText;
     }
     const seen = [...shellCalls, ...mcpCalls(ctx, event).map(({ call }) => call)];
     const quoted = quotes(seen);
+    const waiting = issues.keepsExpiry() && main(ctx) && event.claimsTaken === undefined ? { event, session: origin } : undefined;
+    if (waiting)
+      claimSteps.add(waiting);
     await learnRefs(seen.flatMap((call) => {
       const target = call.kind === "close" ? call.closes : call.target;
       return target ? [qualify(target, call.project)] : [];
-    }), ctx.cwd, event.deadline);
+    }), ctx.cwd, event.deadline).finally(() => {
+      if (waiting)
+        claimSteps.delete(waiting);
+    });
     if (session !== currentId)
       return;
     const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
-    const taken = !!event.claimsTaken;
+    const taken = event.claimsTaken !== undefined;
     const ended = releaseObserved(ctx, event, calls, invocation?.command, taken);
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
     const pendingPins = [];
     const within = (cap) => untilDeadline(cap, event.deadline);
-    if (issues.keepsExpiry() && !taken) {
+    const claimedAt = event.claimsTaken ?? now();
+    if (issues.keepsExpiry() && !taken && !host.superseded?.()) {
       noteClaims(event, calls, claimed, ended);
-      event.claimsTaken = true;
+      event.claimsTaken = claimedAt;
     }
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
@@ -19518,7 +19573,7 @@ ${planText}` : planText;
           }
         } else if (found.takesNext && checkIn && await notOurs(ref))
           return discardNote();
-        if (claiming && (pinning || found.takesNext) && !ended(ref))
+        if (claiming && (pinning || found.takesNext) && !ended(ref) && !claims.releasedSince(target, claimedAt))
           issues.claimed(target, found.proven || !!found.takesNext, asked);
         if (!adopts)
           return;
@@ -20095,7 +20150,7 @@ ${planText}` : planText;
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
-      timedClaims: () => claims.saved(),
+      timedClaims: () => claims.hand(currentId),
       adoptTimedClaims: (saved) => claims.adopt(saved),
       async restore(ctx) {
         see(ctx);

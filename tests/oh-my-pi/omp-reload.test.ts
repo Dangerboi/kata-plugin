@@ -888,9 +888,9 @@ test("a subagent that ends before the next instance has bound writes only its re
   await kata(["claim", ticket, "--ttl", "1h", "--json"]);
   const app = await lead(rows, [`v2test#${ticket}: write the parser`, "Wire it up"]);
   const parser = await spawn(app, rows, "Parser", ticket);
+  await shutDown(app);
   await sweptClaim(ticket);
   const before = (await show(ticket)).issue.metadata;
-  await shutDown(app);
   const next = await successor(app, rows);
   // The settings are read between the take-over and the bind: the subagent ends while they are awaited.
   const settings = Promise.withResolvers<object>();
@@ -899,7 +899,8 @@ test("a subagent that ends before the next instance has bound writes only its re
   await finish(next, rows, parser, "Half of the parser is written.");
   settings.resolve({});
   await starting;
-  await new Promise(resolve => setTimeout(resolve, 500));
+  // Behind the subagent's exit in the queue, and the first result the lead gets: it is told of the lapse the exit found before the bind.
+  expect(await viewed(next)).toMatch(lapsed);
   expect((await show(ticket)).issue.metadata).toEqual(before);
 }), 60_000);
 

@@ -66,7 +66,7 @@ interface SettlementDeps {
 	// Whether the timed claim of `ref` lapsed (see `IssueGuard.gone`): nothing owed under it is carried out.
 	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
 	// Where the closes a lapse dropped are remembered (see `Settlement.restore`).
-	droppedCloses?: { drop(id: string): void; wasDropped(id: string): boolean };
+	droppedCloses?: { drop(id: string): void; undrop(id: string): void; wasDropped(id: string): boolean };
 }
 
 interface Settlement {
@@ -540,7 +540,12 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		},
 		owesRemoval: ref => retries.get(ref)?.change.remove === true,
 		cancelRemoval(ref) { if (retries.get(ref)?.change.remove === true) dropTask(ref); },
-		pendTicketClose(ref, request, cwd) { pendingCloses.set(ref, { ...request, cwd }); failures.delete(ticketKey(ref)); },
+		pendTicketClose(ref, request, cwd) {
+			const pending = { ...request, cwd };
+			// Asked for again, a close a lapse dropped is a new one.
+			deps.droppedCloses?.undrop(ticketId(ref, pending));
+			pendingCloses.set(ref, pending); failures.delete(ticketKey(ref));
+		},
 		addAutoParent(binding) { autoParents.set(binding.parent, binding); parentDone.delete(binding.parent); },
 		dropAutoParent(parent) { autoParents.delete(parent); },
 		dropPlan(parent) {

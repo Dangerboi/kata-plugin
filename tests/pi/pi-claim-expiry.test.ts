@@ -63,6 +63,21 @@ test("a lead that releases its ticket and claims it again leaves its running chi
   expect(after.metadata.teammate).toBe(held.teammate);
 });
 
+test("a new session takes back the ticket that a crashed lead's child held", async () => {
+  const { ticket } = await timedLead();
+  const working = await child(ticket);
+  await working.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await sweptClaim(ticket);
+  for (const key of ["KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_PI_PARENT"]) delete process.env[key];
+  const next = await host(); await next.event("session_start", { reason: "startup" });
+  await next.init([`${ticket}: ${STEP}`]);
+  const started = await next.call({ op: "start", task: STEP });
+  expect(JSON.stringify(started.content)).not.toContain("delegate");
+  const after = await assignmentOf(ticket);
+  expect(after.metadata["pi.subagent_id"]).toBeUndefined();
+  expect(after.owner).toBe("pi-builder");
+});
+
 test("a child started on a ticket whose claim lapsed does not claim it", async () => {
   const { ticket } = await timedLead();
   await sweptClaim(ticket);

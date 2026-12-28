@@ -143,6 +143,8 @@ interface GuardPort {
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
 	keepsExpiry?(): boolean;
+	// A delegate is assigned `ref`: a step a lapse held back is being worked again.
+	started?(ref: string): void;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
@@ -918,6 +920,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.followUp || sweepMarked(issue)) issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
+		env.guard.started?.(ref);
 		r.takes = (r.takes ?? 0) + 1;
 		// A switch away while the agent had no item yet noted a parent for its report (`leave`): it has its item now.
 		r.reportedOn = undefined;

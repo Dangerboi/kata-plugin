@@ -782,3 +782,80 @@ test("a lapsed step stays pending after it is claimed again, until it is started
   await ok(a, "start", { task: "Lapsing step" });
   expect(await view(a)).toContain("[/] Lapsing step");
 });
+
+async function lapsingStep() {
+  const a = lead();
+  const parent = await a.plan(["Lapsing step", "Other step"]);
+  const ref = await childRef(parent, "Lapsing step");
+  await claim(ref);
+  await ok(a, "start", { task: "Lapsing step" });
+  return { a, ref };
+}
+
+test("a step whose renewal cannot be told from a lapse stays in progress", async () => {
+  const { a, ref } = await lapsingStep();
+  // Renewed from a terminal: the plugin sees no claim, so only what was owed goes.
+  await kata(["claim", ref, "--ttl", "5h", "--json"]);
+  fault.skew = PAST;
+  fault.throttled = args => args[0] === "close" && args[1] === ref;
+  await call(a, "done", { task: "Lapsing step", ...proof });
+  expect(await view(a)).toContain("[/] Lapsing step");
+});
+
+test("a lapsed step claimed again and handed to a subagent is in progress again", async () => {
+  const { a, ref } = await lapsingStep();
+  fault.skew = PAST;
+  await ok(a, "start", { task: "Other step" });
+  fault.skew = undefined;
+  await shellClaim(a, ref);
+  await a.view();
+  await a.delegates.apply(a.started("worker", 'Work "Lapsing step"'));
+  expect(a.delegates.agent("worker")!.ref).toBe(ref);
+  expect(await view(a)).toContain("[/] Lapsing step");
+});
+
+test("a ledger handed over for one session is not used by another", async () => {
+  const { a } = await onTicket();
+  const b = lead();
+  b.core.session.adoptTimedClaims(a.core.session.timedClaims());
+  await b.core.session.start(b.ctx);
+  expect(b.core.session.timedClaims()?.marks).toBeUndefined();
+});
+
+test("a release still waiting for project names at a /reload is replayed by the next instance", async () => {
+  const { a, ticket } = await onTicket();
+  expect((await run(["unassign", ticket], cwd)).code).toBe(0);
+  const hold = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  let held = false;
+  fault.holding = async args => { if (args[0] === "projects" && !held) { held = true; reached.resolve(); await hold.promise; } };
+  const releasing = a.core.tools.result(a.ctx, { shell: { command: `kata close pr#abcd --done; kata unassign ${ticket}`, cwd }, content: "", isError: false, details: { exitCode: 0 } });
+  await reached.promise;
+  const handed = a.core.session.timedClaims(), events = a.core.tools.unfinished(a.id).map(event => ({ ...event }));
+  const b = lead({ entries: a.entries, id: a.id });
+  b.core.session.adoptTimedClaims(handed);
+  await b.core.session.start(b.ctx, undefined);
+  for (const event of events) await b.core.tools.result(b.ctx, event);
+  expect(await view(b)).not.toContain("expired");
+  hold.resolve();
+  await releasing;
+});
+
+test("a bare-id claim released before its step ran makes no mark", async () => {
+  const ticket = await ticketRef("Claimed by its short id"), short = ticket.split("#")[1]!;
+  const a = lead();
+  await a.view();
+  const hold = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  let held = false;
+  fault.holding = async args => { if (args[0] === "show" && !held) { held = true; reached.resolve(); await hold.promise; } };
+  const busy = a.core.todo.apply(a.ctx, "init" as never, { items: [`${await ticketRef("Planned ticket")}: Busy step`] });
+  await reached.promise;
+  const result = (command: string) => a.core.tools.result(a.ctx, { shell: { command, cwd }, content: "", isError: false, details: { exitCode: 0 } });
+  await claim(ticket);
+  await result(`kata claim ${short} --ttl 1h`);
+  await kata(["unassign", ticket, "--json"]);
+  await result(`kata unassign ${short}`);
+  hold.resolve();
+  await busy;
+  await a.core.tools.idle(5000);
+  expect(await view(a)).not.toContain("expired");
+});

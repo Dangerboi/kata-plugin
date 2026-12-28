@@ -47,7 +47,7 @@ interface RefLearningEngine {
 // claim or close, but an earlier `cd` may have left it: a test run is recorded without a folder.
 export type ToolResult = { shell?: { command: string; cwd?: string; cwdAssumed?: boolean; background?: boolean }; mcp?: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown;
 	// Set by the core once the claim ledger holds what the result says, for the next instance of a /reload that replays it.
-	claimsTaken?: true;
+	claimsTaken?: number;
 	// When the host's event must be answered (epoch ms, the core's clock): every wait of the result, the adopting claim and close bounds and the pin wait, ends by it. A host with no deadline keeps each wait's own bound.
 	deadline?: number };
 export type MoreRefs = () => Promise<Known | undefined> | Known | undefined;

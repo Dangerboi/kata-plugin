@@ -12,7 +12,7 @@ const REF = "proj#abc1", ME = "worker-a";
 function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefined as string | undefined } = {}) {
 	const issues = new Map<string, any>([[REF, { uid: "u1", short_id: "abc1", qualified_id: REF, title: "T", status: "open", owner: ME, revision: 1, assignment_expires_on: LATER, ...issue, metadata: { teammate: "mate-a", ...issue.metadata } }]]);
 	const clock = { now: NOW }, claims = createClaimLedger(() => {}), calls: string[][] = [], lapsed: ({ ref: string } & Lapse)[] = [], timeouts: (number | undefined)[] = [];
-	const down = { read: false }, live = { subagent: false, claimed: undefined as number | undefined }, ended: LapseEnd[] = [];
+	const down = { read: false, during: undefined as (() => void) | undefined }, live = { subagent: false, claimed: undefined as number | undefined }, ended: LapseEnd[] = [];
 	const run = async (_job: unknown, args: string[]) => {
 		calls.push(args);
 		if (args[0] === "status") return JSON.stringify({ actor: ME });
@@ -28,7 +28,7 @@ function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefine
 	};
 	const guard = createIssueGuard({
 		namespace: "omp", exec: async () => ({ code: 0, stdout: "" }), path: { resolve: (...parts) => parts.join("/") }, debug: () => {}, now: () => clock.now,
-		kata: { run, fresh: (job: unknown) => job, show: async (_job: unknown, ref: string, _cwd?: string, options?: { timeout?: number }) => { timeouts.push(options?.timeout); if (down.read) throw new Error("daemon down"); calls.push(["show", ref]); if (!issues.has(ref)) throw new KataError("issue not found", { exit: 4, code: "issue_not_found" }); return { issue: structuredClone(issues.get(ref)) }; } } as never,
+		kata: { run, fresh: (job: unknown) => job, show: async (_job: unknown, ref: string, _cwd?: string, options?: { timeout?: number }) => { timeouts.push(options?.timeout); if (down.read) throw new Error("daemon down"); calls.push(["show", ref]); if (!issues.has(ref)) throw new KataError("issue not found", { exit: 4, code: "issue_not_found" }); const shown = structuredClone(issues.get(ref)); down.during?.(); down.during = undefined; return { issue: shown }; } } as never,
 		setting: name => name === "KATA_KEEP_CLAIM_EXPIRY" ? option : name === "KATA_AUTHOR" ? ME : undefined,
 		session: () => ({ id: "s1", down: false, parent, ownSessions: ["s1"], teammate: "mate-a" }),
 		isLead: () => true, hinted: () => {}, dropped: () => {}, retryTakeover: "",
@@ -325,6 +325,33 @@ test("an own release seen unowned leaves another session's later claim alone unt
 	expect(w.writes()).toEqual([]);
 });
 
+test("what was seen freed ends once a read shows the issue held again", async () => {
+	const w = world({ owner: undefined, assignment_expires_on: undefined, metadata: { ...LEFT, [META.timedBy]: ME } });
+	await w.guard.gone(w.job, REF, "/w", structuredClone(w.issues.get(REF)));
+	w.set({ owner: ME, assignment_expires_on: LATER });
+	await w.guard.gone(w.job, REF, "/w", structuredClone(w.issues.get(REF)));
+	w.guard.claimed(REF, true);
+	await expect(w.take(true)).rejects.toThrow("delegate");
+	expect(w.writes()).toEqual([]);
+});
+
+test("a read under way when a claim was made leaves its TTL to the read that shows it", async () => {
+	const w = world();
+	await w.take();
+	w.down.during = () => { w.clock.now += 1; w.guard.claimed(REF, true, 3 * 3600); w.set({ assignment_expires_on: RENEWED }); };
+	await w.take();
+	w.clock.now = Date.parse(LATER) + 1;
+	await w.take();
+	expect(w.lapsed).toEqual([]);
+});
+
+test("the ledger saves a dropped close by its digest, not by what it held", () => {
+	const claims = createClaimLedger(() => {});
+	claims.drop("held\0abc1\0the whole close message");
+	expect(claims.wasDropped("held\0abc1\0the whole close message")).toBe(true);
+	expect(JSON.stringify(claims.saved())).not.toContain("close message");
+});
+
 // With no claim seen, a renewal in time first read after the old deadline cannot be told from a lapse and a new claim.
 test("a renewal first read after the old deadline drops what was owed under the claim", async () => {
 	const w = world();
@@ -332,7 +359,7 @@ test("a renewal first read after the old deadline drops what was owed under the 
 	w.set({ assignment_expires_on: RENEWED });
 	w.clock.now = Date.parse(LATER) + 1;
 	await w.take();
-	expect(w.lapsed).toEqual([{ ref: REF, held: true, waited: false, closed: false }]);
+	expect(w.lapsed).toEqual([{ ref: REF, held: true, waited: false, closed: false, unknown: true }]);
 });
 
 test("a step nobody owns is not started under a lapsed parent", async () => {
