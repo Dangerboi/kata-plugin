@@ -406,18 +406,17 @@ export function createAttention(deps: AttentionDeps) {
 			return current;
 		},
 
-		// A session left, when the bind of `session` has not replaced it yet: no hand-over of `session` takes it, so it ends here.
-		endOthers(session: string): (job: Job) => Promise<void> {
+		// A session left, when the bind of `session` has not replaced it yet: no hand-over of `session` takes it, so it ends here, with detached ends.
+		// A fork (`forkOf`) keeps the plan: its hand-over takes what the source attends.
+		endOthers(session: string, forkOf?: string) {
 			const left = current;
-			if (!left || left.id === session) return async () => {};
+			if (!left || left.id === session || left.id === forkOf) return;
 			current = undefined;
 			left.closed = true;
 			withdrawMarker(left);
-			if (deps.detached) {
-				detach(left);
-				if (!left.starting.size) return async () => {};
-			}
-			return async job => { await run(job, "end", left); await endAttended(job, left); };
+			detach(left);
+			// A ref whose start is on its way ends after it, outside the queue, which the next instance cuts off.
+			for (const ref of left.starting.keys()) void left.sent.get(ref)?.then(() => { left.starting.delete(ref); detach(left); });
 		},
 
 		takeOver(session: KeptAttention) {

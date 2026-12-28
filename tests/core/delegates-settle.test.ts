@@ -403,6 +403,29 @@ test("a delegate that ends while a use waits to take its follow-up's marks off s
   expect((record as any).exited).toBe("completed");
 });
 
+test("a next use waits only so long for a follow-up's marks to come off", async () => {
+  const text = "Build the slow-marks widget", name = "slow-marks";
+  const a = lead(); const parent = await a.plan([text]);
+  await childRef(parent, text);
+  await worked(a, name, text, "I need an answer first.");
+  await a.delegates.apply(a.started(name, text));
+  const record = a.store.get(name)!;
+  const held = holdKata();
+  fault.holding = held.before;
+  const busy = a.delegates.apply(a.started("slow-marks-other", "Look around the repository"));
+  await held.entered;
+  const tool = a.delegates.apply({ type: "ranTool", id: name });
+  const usual = LIMITS.unmarkWaitMs;
+  (LIMITS as { unmarkWaitMs: number }).unmarkWaitMs = 200;
+  const use = a.delegates.retryAssignment(record, { wake: false }).then(() => "went on");
+  const first = await Promise.race([use, Bun.sleep(3000).then(() => "held")]);
+  (LIMITS as { unmarkWaitMs: number }).unmarkWaitMs = usual;
+  held.release();
+  await Promise.all([busy, tool, use]);
+  fault.holding = undefined;
+  expect(first).toBe("went on");
+});
+
 // Asking again with the text already there writes nothing in Kata, so only the plugin's own note of it can keep the question.
 // The third point asks with the message alone: a flag set again after its write landed is a write of its own.
 for (const [when, slug, key, value, at] of [

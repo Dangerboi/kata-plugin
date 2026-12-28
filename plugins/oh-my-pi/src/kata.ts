@@ -54,9 +54,16 @@ type Unreported = { lead?: string; label: string; model?: string; level?: string
 type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[]; started: Set<number>; ids?: Map<string, number> };
 const EFFORTS = new Set(["lo", "med", "hi"]);
 // What an instance a /reload replaces leaves for the next one: the attention the session attends, the task calls whose spawns may not have started and what they reserve,
-// the tool results whose claim step it has not finished (`claims`), and the settings it read. `takenBy` is set by the instance that goes on with the session, or ends it;
-// from then on `from` hands nothing over, and once it is another instance, changes nothing. `ended`: the session ended during the reload, so the next instance starts nothing.
-type HandOver = { at: number; from: symbol; takenBy?: symbol; stale?: true; ended?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
+// the tool results whose claim step it has not finished (`claims`), and the settings it read.
+type HandOver = { at: number; stale?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
+// Where a session stands between the instances of one process, on the bus. Without an entry it is the running instance's. Once another instance has it (`by`), the one a reload shut down
+// hands nothing over and changes nothing.
+type SessionState =
+	| { kind: "handed"; by: symbol; handOver: HandOver }
+	// `handOver`: what was handed over, until the start of `by` has taken the attention: a quit before that ends it from there.
+	| { kind: "taken"; by: symbol; handOver?: HandOver }
+	// Final for `by`: it starts and reloads nothing more. `startDue`: the time of a reload whose next instance is still to be sent `session_start`, which starts nothing.
+	| { kind: "ended"; by: symbol; startDue?: number };
 // omp starts the next instance within the reload. One left longer had no successor (the plugin was removed or turned off): a later start of the plugin takes only its attention, to end it with the session.
 const HANDOVER_MS = 120_000;
 // How long a take-over's session start waits for the bind before it compares the session with omp's subagents (with an explicit ref the core's own wait for attention applies).
@@ -80,13 +87,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const settings = resolveSettings(() => stored);
 	const debug = debugTo(settings.debugFile, nodePlatform.appendFile);
 	const main = (ctx: any) => kindOf(ctx) === "main";
-	// This instance, among those of one process; and what it left when a /reload shut it down.
+	// This instance, among those of one process; and the session a /reload shut it down for.
 	const instance = Symbol("kata-omp");
-	let handed: HandOver | undefined;
-	// The hand-over this instance is taking up, until its start has taken the attention: a quit before that ends it from here.
-	let adopting: HandOver | undefined;
-	let quitting = false;
-	const superseded = () => !!handed?.takenBy && handed.takenBy !== instance;
+	let reloaded: string | undefined;
+	const stateOf = (id: string | undefined) => bus.sessionState(id) as SessionState | undefined;
+	const superseded = () => reloaded !== undefined && stateOf(reloaded)?.by !== instance;
+	// An end another instance saw, with no start due to this one, is of an earlier run of the session.
+	const sessionOver = (id: string | undefined) => { const state = stateOf(id); return state?.kind === "ended" && state.by === instance; };
 	const sessionKeyOf = (ctx: { cwd: string; sessionManager?: { getSessionFile?(): string | undefined } } | undefined): string | undefined => {
 		const file = ctx?.sessionManager?.getSessionFile?.();
 		return file ? sessionKey(file, ctx!.cwd) : undefined;
@@ -619,6 +626,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	function runAfter(file: string, since: number): { text?: string; outcome?: DelegateOutcome } | undefined {
 		for (const message of lastMessages(file, debug)) {
 			if (message.at === undefined || message.at <= since) return undefined;
+			// A message not answered yet: a run is going, whatever the turn before it ended with.
+			if (message.role === "user") return {};
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			const call = [...message.content].reverse().find((part: any) => part?.type === "toolCall" && part.name === "yield") as { arguments?: unknown } | undefined;
 			const given = call && yieldText(call.arguments);
@@ -644,9 +653,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// Goes on with a session an earlier instance handed over. Synchronous, before anything this instance hears is acted on.
-	function takeOver(replaced: HandOver): ToolResult[] {
-		replaced.takenBy = instance;
-		adopting = replaced;
+	function takeOver(replaced: HandOver, from: symbol): ToolResult[] {
 		// What may have gone unheard: the report of every run going on now, whatever the replaced instance heard of it.
 		bus.oweReports();
 		for (const [call, spawns] of replaced.taskCalls) taskCalls.set(call, spawns);
@@ -654,7 +661,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		callsLead = replaced.callsLead;
 		// A spawn that started holds its item itself: only the others are reserved again.
 		core.delegates.restorePending(replaced.pending.map(pending => ({ ...pending, texts: pending.texts.map((text, i) => replaced.taskCalls.get(pending.call)?.started.has(i) ? "" : text) })), Number.POSITIVE_INFINITY);
-		bus.moveLeads(replaced.from, core.delegates, leadRefsNow, instance);
+		bus.moveLeads(from, core.delegates, leadRefsNow, instance);
 		return replaced.claims();
 	}
 
@@ -665,7 +672,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!lead) return;
 		await core.delegates.replay();
 		// A quit meanwhile has ended the session.
-		if (quitting) return;
+		if (sessionOver(lead)) return;
 		const snapshot = ctx.getAsyncJobSnapshot?.();
 		const file: string | undefined = ctx.sessionManager?.getSessionFile?.();
 		const own = file?.endsWith(".jsonl") ? file.slice(0, -".jsonl".length) : undefined;
@@ -703,11 +710,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				const job = running.find(job => of(job) && (exitedAt === undefined || job.startTime > exitedAt));
 				const done = exitedAt === undefined || job ? undefined : settled.find(job => of(job) && job.startTime > exitedAt);
 				const run = exitedAt === undefined || job ? undefined : runAfter(key, exitedAt);
-				if (!job && (done ? !run?.text : !run)) continue;
+				if (!job && !done && !run) continue;
 				const next = start({ id, sessionFile: key, index: 0 }, job?.startTime ?? exitedAt!);
 				if (!next) continue;
-				if (done) end(next, OUTCOME[done.status]!, run!.text);
-				else if (!job && run!.outcome) end(next, run!.outcome, run!.text);
+				// How the run ended, omp's job first; its text, if it left any, second.
+				const outcome = done ? OUTCOME[done.status] : run?.outcome;
+				if (outcome) end(next, outcome, run?.text);
 				else bus.owe(key);
 				continue;
 			}
@@ -727,12 +735,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// What an earlier instance left for the lead session. Left too long, it is marked stale: only its attention is taken up, to end with this session.
-	function handOverOf(id: string | undefined): HandOver | undefined {
-		const found = bus.takeReload(id) as HandOver | undefined;
-		if (!found || Date.now() - found.at <= HANDOVER_MS) return found;
-		if (found.ended) return undefined;
-		bus.forgetLead(id!);
-		return { ...found, stale: true };
+	function aged(id: string, handOver: HandOver): HandOver {
+		if (Date.now() - handOver.at <= HANDOVER_MS) return handOver;
+		bus.forgetLead(id);
+		return { ...handOver, stale: true };
 	}
 	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id between its lifecycle start and exit. Several: no record. None (no lifecycle start seen, e.g. records restored on resume): the live lead's own record with the id.
 	function runningRecord(id: string, file?: unknown) {
@@ -864,9 +870,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		unwatch ??= watchBackend(offWatcher);
 		const backend = await kataBackend();
 		// A quit during the reads above has ended the session.
-		if (quitting) return;
+		if (sessionOver(id)) return;
 		// `start` takes the attention before it waits for anything, so a quit from then on finds it in the core.
-		const start = () => { adopting = undefined; return core.session.start(ctx, { resumed: !fresh, attended, wait }); };
+		const start = () => {
+			const state = stateOf(id);
+			if (state?.kind === "taken") delete state.handOver;
+			return core.session.start(ctx, { resumed: !fresh, attended, wait });
+		};
 		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start, startup: () => startup, ui: () => ctx.ui, debug });
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
@@ -875,23 +885,26 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp names no reason on `session_start`: a /reload is known by what the instance it replaced left (see `session_shutdown`).
 	// Registered without `on`: after a reload the job sync waits for the session to be bound.
 	pi.on("session_start", async (_event: any, ctx: any) => {
-		const replaced = main(ctx) ? handOverOf(sessionId(ctx)) : undefined;
-		// A quit during the reload has ended the session: omp starts this instance all the same.
-		if (main(ctx) && (quitting || replaced?.ended)) { quitting = true; return; }
+		const id = main(ctx) ? sessionId(ctx) : undefined, state = stateOf(id);
+		// The session ended during the reload that started this instance: omp sends it `session_start` all the same.
+		if (state?.kind === "ended" && state.startDue !== undefined && Date.now() - state.startDue <= HANDOVER_MS) bus.setSessionState(id, { kind: "ended", by: instance });
+		if (sessionOver(id)) return;
 		see(ctx);
+		const replaced = state?.kind === "handed" ? aged(id!, state.handOver) : undefined;
+		bus.setSessionState(id, replaced ? { kind: "taken", by: instance, handOver: replaced } : undefined);
 		if (!replaced || replaced.stale) {
 			await syncJobs(ctx);
 			left.prune(sessionId(ctx));
 			return begin(ctx, true, !hasConversation(ctx.sessionManager?.getBranch?.() ?? []), replaced?.attended);
 		}
-		const calls = [...replaced.taskCalls], claims = takeOver(replaced);
+		const calls = [...replaced.taskCalls], claims = takeOver(replaced, state!.by);
 		await begin(ctx, false, false, replaced.attended, TAKEOVER_BIND_MS);
 		// A claim step the replaced instance had queued and not finished is this one's to make.
 		for (const event of claims) {
-			if (quitting) return;
+			if (sessionOver(id)) return;
 			await core.tools.result(ctx, event);
 		}
-		if (quitting) return;
+		if (sessionOver(id)) return;
 		await catchUp(ctx, calls);
 	});
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
@@ -899,6 +912,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
 		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); awaiting.clear(); }
+		// A switch starts the session: what an earlier run of it left on the bus is past.
+		if (main(ctx) && !sessionOver(sessionId(ctx))) bus.setSessionState(sessionId(ctx), undefined);
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
@@ -967,27 +982,27 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return;
 		}
 		// omp 19.8.15+ /reload (`reason: "reload"`) replaces this instance while the session and its subagents go on: nothing is ended, and the next instance takes over what is left here.
-		const id = sessionId(ctx);
-		const reloading = event?.reason === "reload";
-		if (reloading) {
-			const left: HandOver = handed = { at: Date.now(), from: instance, stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), taskCalls, awaiting, callsLead };
-			if (id) bus.leaveForReload(id, left);
+		const id = sessionId(ctx), state = stateOf(id);
+		if (event?.reason === "reload") {
+			// A quit got here first (omp prepares a reload before it shuts the instance down): the session is over, and the next instance is told so.
+			if (sessionOver(id)) { bus.setSessionState(id, { kind: "ended", by: instance, startDue: Date.now() }); return; }
+			const handOver: HandOver = { at: Date.now(), stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), taskCalls, awaiting, callsLead };
+			const handed: SessionState = { kind: "handed", by: instance, handOver };
+			reloaded = id;
+			bus.setSessionState(id, handed);
 			// The job sync is the next instance's: what it would queue here may never start.
-			try { await core.session.shutdown(ctx, { kind: "reload", session: id, taken: () => !!left.takenBy, keepAttention: attended => { left.attended = attended; } }); }
+			try { await core.session.shutdown(ctx, { kind: "reload", session: id, taken: () => stateOf(id) !== handed, keepAttention: attended => { handOver.attended = attended; } }); }
 			finally { unwatch?.(); unwatch = undefined; replay.forget(ctx); }
 			return;
 		}
 		// A quit before a take-over was through (the next instance has not started, or the replaced one is shut down a second time): the attention is taken and ended
 		// at once, since omp gives a quit little time; nothing is caught up first.
-		quitting = true;
-		const unclaimed = handOverOf(id), untaken = unclaimed ?? adopting;
-		if (unclaimed) {
-			unclaimed.takenBy = instance;
-			stored = unclaimed.stored;
-			bus.oweReports();
-			// This instance was shut down for a reload, and omp still starts the next one: left again, to say that the session is over.
-			if (unclaimed === handed) { unclaimed.ended = true; bus.leaveForReload(id!, unclaimed); }
-		}
+		const left = state?.kind === "handed" || state?.kind === "taken" ? state.handOver : undefined;
+		const untaken = left && aged(id!, left);
+		// From the replaced instance, omp still starts the next one: a quit sent twice keeps that.
+		const startDue = state?.kind === "handed" ? state.handOver.at : state?.kind === "ended" ? state.startDue : undefined;
+		bus.setSessionState(id, { kind: "ended", by: instance, startDue });
+		if (untaken && state?.kind === "handed") { stored = untaken.stored; bus.oweReports(); }
 		const shutdown = core.session.shutdown(ctx, untaken ? { kind: "end", handedOver: { attended: untaken.attended } } : undefined);
 		try { await syncJobs(ctx); }
 		finally {
