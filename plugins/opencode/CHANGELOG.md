@@ -15,6 +15,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A subagent's Kata MCP claim, close and other issue writes, and the lead's own with the `teammate` setting, carry the teammate from the first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
 
+### Fixed
+
+#### Plans
+
+- A ticket item whose ticket was closed while it waited on a pull request no longer waits on that pull request again when it is reopened and blocked for another reason.
+
 ## [3.5.0] - 2026-12-27
 
 ### Added

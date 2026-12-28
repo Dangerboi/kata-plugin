@@ -39,7 +39,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml } from "./kata-toml";
-import { closedWithStepsLine, stepItemsLine, stepsLines, stepsLocalLine, stepsRetryTakeover, stepsStoppedLine, STEPS_IN_SHELL, stepsTakeoverLine, stepsVersionLine, tickRefusedLine, stalledHoldMark, mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, TOOL_GONE_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, reservedLine, reservedStartLine, DOCBANK_PATH_HINT, docbankProblem, docbankRaceLine, ticketClosedLine, closedAs, notOpenLine, notBlockedLine, itemNotCreatedLine, reopenedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls, refAndRow, completedWhileDownLine, BODY_NOT_KEPT, unreachableViewLine, refLeavesOpenLine, unreadClaimLine, openSubissuesLine, type Lookalike, deletedItemLine, deletedTicketLine, remadeItemLine, movedLeftFailedLine, oldProjectMoveLine, phaseStaysLine } from "./wording";
+import { closedWithStepsLine, stepItemsLine, stepsLines, stepsLocalLine, stepsRetryTakeover, stepsStoppedLine, STEPS_IN_SHELL, stepsTakeoverLine, stepsVersionLine, tickRefusedLine, stalledHoldMark, mergedUnconfirmedLine, closedParentLine, spawnParentClosedAdvice, delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, OWN_TITLE_ADVICE, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, TOOL_GONE_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, keptClaimLine, movedClaimLine, unmovedClaimLine, fixedClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, reservedLine, reservedStartLine, DOCBANK_PATH_HINT, docbankProblem, docbankRaceLine, ticketClosedLine, closedAs, notOpenLine, notBlockedLine, itemNotCreatedLine, reopenedLine, unresolvableRefLine, noProjectLine, spawnTicketLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, otherPhaseLine, misnamedTaskLine, planChildTicketLine, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage, inboxAgain, notStartedLine, nothingStartedLine, closeDroppedLine, doneRefusedLine, NOTHING_CHANGED, closeReport, closeRefusedLine, ticketDelayedLine, ticketStaysOpenLine, keptQualifiedParentLine, BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, mergeHold, mergedNotClosedLine, stayedOpenLine, bulkWaitingLine, phaseOrderUnsavedLine, closeFailedLine, notTriedLine, PLAN_NOT_MADE, ticketDroppedLine, linkRefusedLine, linkWaitingLine, expiryDroppedLine, badPrUrlLine, closedPrLine, mergedWaitingLine, recordedClosedPrLine, recordedMergedPrLine, unwaitedComment, mergedCloseUrls, refAndRow, completedWhileDownLine, BODY_NOT_KEPT, unreachableViewLine, refLeavesOpenLine, unreadClaimLine, openSubissuesLine, type Lookalike, deletedItemLine, deletedTicketLine, goneTicketLine, remadeItemLine, movedLeftFailedLine, oldProjectMoveLine, phaseStaysLine } from "./wording";
 import { isHandBackAttention, isStrandedAttention } from "./delegate-text";
 import { createPlanOps, givenBody, itemKey, needsParent, sessionTitle, TICKET, type Candidate, type Created, type PlanOps, type PlanParams, type LookalikeFilter } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -256,6 +256,9 @@ const answeredClaims = (text: string, quoted: boolean): { ref: string; short: st
 	if (!named) return [];
 	return [{ ref: typeof issue!.qualified_id !== "string" && typeof issue!.uid === "string" ? issue!.uid : named, short: shortIdOf(named) }];
 });
+
+// A call that names an item which left the plan with its deleted ticket.
+class ItemGone extends Error {}
 
 // A delegate's store lists no records: its lead's core owes, saves and settles them, and the delegate writes its own record through the lead's.
 function delegateHost(host: CoreHost, id: string): CoreHost {
@@ -659,7 +662,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function closeNamed(ticket: string, shown: KataIssue, paired = state.plan.tasks.some(t => !t.ticket && sameRef(t.ref, ticket))) {
 		for (const task of state.named) {
 			if (task.ticket !== ticket || (paired && task.status === "blocked")) continue;
-			if (OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+			if (OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; task.pr = undefined; task.prs = undefined; task.prState = undefined; }
 			else if (task.status !== "completed") continue;
 			delete task.reopened;
 			task.shut = true;
@@ -731,6 +734,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A ticket the mirror left open has nothing stale until a person closes it, so it is read once after its last item leaves open, then settled (`state.tidied`) until an item opens again.
 	// Ticket reads that failed, for any reason: a stop reminder's read is good only when this stays put. `refused`: the tickets the last read Kata would not show.
 	let failedReads = 0, unanswered = 0, refused: string[] = [];
+	// The items that left this process's plan because their ticket was deleted, by ticket: a later op naming one says so.
+	const goneItems = new WeakMap<Memory, Map<string, Task[]>>();
+	const goneList = () => [...goneItems.get(mem)?.values() ?? []].flat();
+	const goneNamed = async (job: Job, name: string): Promise<Task | undefined> => (await namedBy(job, name, goneList()))[0];
 	async function followTickets(job: Job, cwd: string, children: KataIssue[] = [], done = new Set<string>()): Promise<boolean> {
 		let answered = true;
 		refused = [];
@@ -740,6 +747,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const read = await kata.show(job, ticket, cwd);
 				const shown: KataIssue = read.issue;
 				mem.ticketClosed.set(ticket, shown.status === "closed");
+				goneItems.get(mem)?.delete(ticket);
 				const url = webUrl(read.web_url);
 				await learnActor(job, cwd, ticket, [shown]);
 				const owner = delegates.holds(ticket) ? undefined : issues.elsewhere(shown, ticket, true);
@@ -771,6 +779,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (isKataCode(error, "issue_not_found")) {
 					state.named = state.named.filter(t => !held.includes(t));
 					state.plan.tasks = state.plan.tasks.filter(t => !held.includes(t));
+					if (held.length) goneItems.set(mem, (goneItems.get(mem) ?? new Map<string, Task[]>()).set(ticket, held));
 					const open = held.find(t => OPEN.has(t.status));
 					if (open) tellLead(`deleted:${ticket}`, deletedTicketLine(open.content, ticket));
 				} else {
@@ -2897,26 +2906,27 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (open.length === 1) return open;
 		}
 		if (found.length) throw new Error(noTaskLine(true, name, found));
+		const gone = await goneNamed(job, name);
+		if (gone) throw new ItemGone(goneTicketLine(gone.content, gone.ticket!));
 		const needle = spaced(name), words = needle.split(" ").filter(word => word.length > 2);
 		const close = state.plan.tasks.filter(t => { const title = spaced(t.content); return title.includes(needle) || needle.includes(title) || words.some(word => title.split(" ").includes(word)); });
 		throw new Error(noTaskLine(false, name, close.length ? close : state.plan.tasks));
 	}
 
 	// `/todo block`'s argument is `[task] [-- reason]`. All of it that names an item is the task; else it is cut at a ` -- `, the first whose head names one.
-	async function splitReason(job: Job, arg: string): Promise<{ task?: string; reason?: string }> {
-		if ((await namedBy(job, arg)).length) return { task: arg };
+	async function splitReason(job: Job, arg: string, tasks?: readonly Task[]): Promise<{ task?: string; reason?: string }> {
+		if ((await namedBy(job, arg, tasks)).length) return { task: arg };
 		let first: { task?: string; reason?: string } | undefined;
 		for (const cut of arg.matchAll(/(?:^|\s+)--(?=\s|$)/g)) {
 			const split = { task: arg.slice(0, cut.index) || undefined, reason: arg.slice(cut.index + cut[0].length).trim() || undefined };
-			if (split.task && (await namedBy(job, split.task)).length) return split;
+			if (split.task && (await namedBy(job, split.task, tasks)).length) return split;
 			first ??= split;
 		}
 		return first ?? { task: arg };
 	}
 
 	// Every plan item `name` stands for: by its ref or its ticket's, by its whole title, or by a form the plugin prints for it.
-	async function namedBy(job: Job, name: string): Promise<Task[]> {
-		const tasks = state.plan.tasks;
+	async function namedBy(job: Job, name: string, tasks: readonly Task[] = state.plan.tasks): Promise<Task[]> {
 		const byRef = (t: Task, ref: string) => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref));
 		const printed = (t: Task) => [t.content, listedName(t), withRef(t)];
 		const verbatim = tasks.some(t => printed(t).includes(name));
@@ -3509,7 +3519,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A done with nothing open to close changes nothing, so it starts nothing.
 		let finishing = false;
 		let children = await load(job, cwd);
-		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent)) throw new Error(noPlanYetLine(wording));
+		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent)) {
+			// `/todo block` still carries its reason in `task` here.
+			const name = op === "block" && call.reasonInTask && params.task ? (await splitReason(job, params.task, goneList())).task : params.task;
+			const gone = op !== "append" && name ? await goneNamed(job, name) : undefined;
+			throw gone ? new ItemGone(goneTicketLine(gone.content, gone.ticket!)) : new Error(noPlanYetLine(wording));
+		}
 		// Refused before anything changes: one proof does not cover a phase's tasks whose PRs are still open. Somebody else's wait is passed over below.
 		if (op === "done" && !params.task && params.phase) {
 			const waiting = state.plan.tasks.filter(t => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t) && !t.owner && !delegatedTask(t) && (params.takeover || !t.holder));
@@ -3924,8 +3939,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// Read before the reload below, which may tidy.
 				const unchanged = kata.changes() === changes;
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
-				// Having no plan yet is no failed read.
-				if (messageOf(err) !== noPlanYetLine(wording) && (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent)) state.plan.error = messageOf(err);
+				// Having no plan yet, or naming an item whose ticket was deleted, is no failed read.
+				if (!(err instanceof ItemGone) && messageOf(err) !== noPlanYetLine(wording) && (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent)) state.plan.error = messageOf(err);
 				// Kata may have applied part of a batch. A failed reload marks the
 				// cached tasks unavailable instead of presenting them as current.
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);

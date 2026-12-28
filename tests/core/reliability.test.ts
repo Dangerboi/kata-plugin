@@ -1481,3 +1481,59 @@ test("an owed close of a ticket deleted meanwhile is given up, told and no longe
     expect(result.failed, result.text).toBeUndefined();
   }
 });
+// The open list as Kata returns it when it holds every open issue of the project; earlier tests leave more than one page.
+const completeList = async (args: string[]) => {
+  if (args[0] !== "list" || args[args.indexOf("--status") + 1] !== "open") return;
+  const out = await run(args);
+  return { ...out, stdout: JSON.stringify({ ...JSON.parse(out.stdout), truncated: false }) };
+};
+const GONE = "was deleted in Kata, so the item is no longer in the plan";
+async function expectGone(a: ReturnType<typeof app>, item: string, more: object[] = []) {
+  for (const call of [{ op: "drop", task: item, message: "The ticket is gone." }, { op: "rm", task: item, message: "The ticket is gone." }, { ...done, task: item }, { op: "start", task: item },
+    { op: "block", task: item, message: "Waiting." }, { op: "unblock", task: item }, ...more]) {
+    const result = await a.call(call);
+    expect(result.failed, result.text).toBe("error");
+    expect(result.text).toContain(GONE);
+    expect(result.text).not.toContain("No todo plan yet");
+  }
+  expect((await a.core.todo.command(a.ctx, `block ${item} -- waiting`)).text).toContain(GONE);
+}
+
+test("an owed close of a ticket deleted meanwhile is told when its done item leaves, a later op says the ticket is gone, and init starts over", async () => {
+  const ticket = await issue("Deleted while owed, complete list");
+  const closes = throttled();
+  const a = app({ before: async (args: string[]) => await completeList(args) ?? closes.before(args) });
+  const item = `reliability-test#${ticket}: finish it`;
+  await init(a, [item]);
+  await a.call({ ...done, task: item });
+  await deleteIssue(`reliability-test#${ticket}`);
+  const texts: string[] = [];
+  for (let i = 0; i < 4; i++) texts.push((await a.call({ op: "view" })).text);
+  expect(texts.join("\n")).toContain("could not be posted");
+  expect(a.entries.filter(e => e.customType === snapshotEntry("omp")).at(-1).data.pendingCloses).toBeUndefined();
+  expect(tasksOf(await a.call({ op: "view" }))).toEqual([]);
+  // With no plan left these answer before the step ops ask Kata's version.
+  await expectGone(a, item, [{ op: "step", task: item, items: ["One"] }, { op: "tick", task: item, items: ["One"] }]);
+  expect((await a.call({ op: "view" })).text).not.toContain(GONE);
+  const fresh = await a.call({ op: "init", items: ["Fresh"] });
+  expect(fresh.failed, fresh.text).toBeUndefined();
+  expect(tasksOf(fresh).map(t => t.content)).toEqual(["Fresh"]);
+});
+
+test("a done item with nothing owed leaves silently with its deleted ticket, and naming it beside other items says why it is gone", async () => {
+  const ticket = await issue("Deleted after its close");
+  const a = app({ before: completeList });
+  const item = `reliability-test#${ticket}: finish it`, second = `reliability-test#${ticket}: and this`;
+  await init(a, [item, second, "Other work"]);
+  // A dropped item never closes its ticket, so the done one leaves it open and owes nothing.
+  expect((await a.call({ ...done, task: item })).failed).toBeUndefined();
+  expect((await a.call({ op: "drop", task: second, message: "Not needed." })).failed).toBeUndefined();
+  expect((await issueOf(`reliability-test#${ticket}`)).status).toBe("open");
+  await deleteIssue(`reliability-test#${ticket}`);
+  const view = await a.call({ op: "view" });
+  expect(tasksOf(view).map(t => t.content)).toEqual(["Other work"]);
+  expect(view.text).not.toContain("was deleted");
+  await expectGone(a, item);
+  await expectGone(a, second);
+  expect(tasksOf(await a.call({ op: "view" })).map(t => t.content)).toEqual(["Other work"]);
+});

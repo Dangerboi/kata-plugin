@@ -158,6 +158,23 @@ test("a ticket item ticked before its ticket closed is open again, marked reopen
   expect(await row()).toMatchObject({ status: "pending", reopened: "completed" });
 });
 
+test("a ticket item blocked on PRs that the list then completes keeps none of them", async () => {
+  const { core, ctx } = session();
+  const made = await kata(["create", title("Ticket completed while parked"), "--json"]);
+  const ref = `${PROJECT}#${made.issue.short_id}`, item = `${ref}: ship it`;
+  const urls = ["https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"];
+  const row = async () => planOf(await core.todo.apply(ctx, "view", {}, { force: true }))[0];
+  const saved = () => [...ctx.sessionManager.getBranch()].reverse().find(entry => entry.data?.named).data.named[0];
+  await core.todo.mirror(ctx, list({ [item]: "pending" }));
+  expect((await core.todo.apply(ctx, "block", { task: item, reason: "review", evidence: urls.map(url => `pr:${url}`) })).failed).toBeFalsy();
+  await text(["meta", "set", ref, "work.pr_state", "closed"]);
+  await row();
+  expect(saved()).toMatchObject({ status: "blocked", pr: urls[0], prs: urls, prState: "closed" });
+  await core.todo.mirror(ctx, list({ [item]: "completed" }));
+  expect(await row()).toMatchObject({ status: "completed", pr: undefined, prs: undefined });
+  expect(saved().prState).toBeUndefined();
+});
+
 test("an issue reopened under a list that still shows its item done or dropped is told once, and again when reopened again", async () => {
   const { core, ctx } = session();
   const [done, dropped, theirs] = [title("Parse"), title("Docs"), title("Ship")];

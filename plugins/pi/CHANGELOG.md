@@ -15,6 +15,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A child's Kata MCP claim, close and other issue writes carry its teammate once the plugin has bound the child. Before, they went as written until the plugin had read Kata's version. A tool that pi lists without a `teammate` field is still left alone.
 
+### Fixed
+
+#### Plans
+
+- A `todo` op that names an item which left the plan because its ticket was deleted says so. Before, it answered "No todo plan yet" or that there is no such task.
+
 ## [4.6.0] - 2026-12-27
 
 ### Added

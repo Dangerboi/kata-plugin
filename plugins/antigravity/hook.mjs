@@ -2404,6 +2404,7 @@ var leftHeldLine = (content, ref, by, dropped) => `"${content}" (${ref}) stays o
 var reopenedLine = (content, ref, list, dropped, dropAgain = "remove it from the list") => `"${content}" (${ref}) was reopened in Kata, but ${list} still shows it ${dropped ? `dropped. Send it as in progress to work it, or ${dropAgain} to close it again.` : `done. Send it as still open, finish it and ${closeCommand(ref)}, then mark it done.`}`;
 var deletedItemLine = (content, ref) => `"${content}" (${ref}) was deleted in Kata and left the plan. \`kata restore ${ref}\` brings it back; adding the title again makes a new issue.`;
 var deletedTicketLine = (content, ticket) => `"${content}": ticket ${ticket} was deleted in Kata, so the item left the plan. \`kata restore ${ticket}\` brings the ticket back.`;
+var goneTicketLine = (content, ticket) => `"${content}": ticket ${ticket} was deleted in Kata, so the item is no longer in the plan. \`kata restore ${ticket}\` brings the ticket back. Nothing changed.`;
 var remadeItemLine = (content, ref, deleted) => `"${content}" got a new issue, ${ref}: its earlier one was deleted (\`kata restore ${deleted}\` brings that back).`;
 var renamedInKataLine = (from, to, ref, anothers = false) => `"${from}" is "${to}" in Kata now (${ref})${anothers ? `, the title of another step: keep listing it as "${from}"` : ": the list may take that title"}.`;
 var sameIssueLine = (from, to, ref) => `"${from}" and "${to}" are one issue in Kata (${ref}): list it once, as "${to}", and word a different step differently.`;
@@ -11433,6 +11434,9 @@ function createNativeMirror(e) {
       }
       task.status = "completed";
       task.blocker = undefined;
+      task.pr = undefined;
+      task.prs = undefined;
+      task.prState = undefined;
     }
     delete task.reopened;
     memory().flagged.add(flag);
@@ -13877,6 +13881,9 @@ var answeredClaims = (text, quoted) => text.split(`
     return [];
   return [{ ref: typeof issue.qualified_id !== "string" && typeof issue.uid === "string" ? issue.uid : named, short: shortIdOf(named) }];
 });
+
+class ItemGone extends Error {
+}
 function delegateHost(host, id) {
   const lead = host.delegateStore;
   return {
@@ -14428,6 +14435,9 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
       if (OPEN.has(task.status)) {
         task.status = closedTaskStatus(shown.closed_reason);
         task.blocker = undefined;
+        task.pr = undefined;
+        task.prs = undefined;
+        task.prState = undefined;
       } else if (task.status !== "completed")
         continue;
       delete task.reopened;
@@ -14505,6 +14515,9 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     return delegates.tidyClosed(job, ref, cwd, issue, { by: "lead", teammate: ownTeammate(), sessions: state.ownSessions });
   }
   let failedReads = 0, unanswered = 0, refused = [];
+  const goneItems = new WeakMap;
+  const goneList = () => [...goneItems.get(mem)?.values() ?? []].flat();
+  const goneNamed = async (job, name) => (await namedBy(job, name, goneList()))[0];
   async function followTickets(job, cwd, children = [], done = new Set) {
     let answered = true;
     refused = [];
@@ -14514,6 +14527,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         const read = await kata.show(job, ticket, cwd);
         const shown = read.issue;
         mem.ticketClosed.set(ticket, shown.status === "closed");
+        goneItems.get(mem)?.delete(ticket);
         const url = webUrl(read.web_url);
         await learnActor(job, cwd, ticket, [shown]);
         const owner = delegates.holds(ticket) ? undefined : issues.elsewhere(shown, ticket, true);
@@ -14565,6 +14579,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
         if (isKataCode(error, "issue_not_found")) {
           state.named = state.named.filter((t) => !held.includes(t));
           state.plan.tasks = state.plan.tasks.filter((t) => !held.includes(t));
+          if (held.length)
+            goneItems.set(mem, (goneItems.get(mem) ?? new Map).set(ticket, held));
           const open = held.find((t) => OPEN.has(t.status));
           if (open)
             tellLead(`deleted:${ticket}`, deletedTicketLine(open.content, ticket));
@@ -16950,6 +16966,9 @@ ${task.content}` : task.ref || task.content;
     }
     if (found.length)
       throw new Error(noTaskLine(true, name, found));
+    const gone = await goneNamed(job, name);
+    if (gone)
+      throw new ItemGone(goneTicketLine(gone.content, gone.ticket));
     const needle = spaced(name), words = needle.split(" ").filter((word) => word.length > 2);
     const close = state.plan.tasks.filter((t) => {
       const title = spaced(t.content);
@@ -16957,20 +16976,19 @@ ${task.content}` : task.ref || task.content;
     });
     throw new Error(noTaskLine(false, name, close.length ? close : state.plan.tasks));
   }
-  async function splitReason(job, arg) {
-    if ((await namedBy(job, arg)).length)
+  async function splitReason(job, arg, tasks) {
+    if ((await namedBy(job, arg, tasks)).length)
       return { task: arg };
     let first;
     for (const cut of arg.matchAll(/(?:^|\s+)--(?=\s|$)/g)) {
       const split = { task: arg.slice(0, cut.index) || undefined, reason: arg.slice(cut.index + cut[0].length).trim() || undefined };
-      if (split.task && (await namedBy(job, split.task)).length)
+      if (split.task && (await namedBy(job, split.task, tasks)).length)
         return split;
       first ??= split;
     }
     return first ?? { task: arg };
   }
-  async function namedBy(job, name) {
-    const tasks = state.plan.tasks;
+  async function namedBy(job, name, tasks = state.plan.tasks) {
     const byRef = (t, ref) => hasRef(t.ref, ref) || t.ticket !== undefined && hasRef(t.ticket, ref);
     const printed = (t) => [t.content, listedName(t), withRef(t)];
     const verbatim = tasks.some((t) => printed(t).includes(name));
@@ -17657,8 +17675,11 @@ ${view}` : view;
     const closedBefore = mem.closes;
     let finishing = false;
     let children = await load(job, cwd);
-    if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent))
-      throw new Error(noPlanYetLine(wording));
+    if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && mem.endedParent)) {
+      const name = op === "block" && call.reasonInTask && params.task ? (await splitReason(job, params.task, goneList())).task : params.task;
+      const gone = op !== "append" && name ? await goneNamed(job, name) : undefined;
+      throw gone ? new ItemGone(goneTicketLine(gone.content, gone.ticket)) : new Error(noPlanYetLine(wording));
+    }
     if (op === "done" && !params.task && params.phase) {
       const waiting = state.plan.tasks.filter((t) => t.phase === params.phase && OPEN.has(t.status) && waitsOnPr(t) && !t.owner && !delegatedTask(t) && (params.takeover || !t.holder));
       if (waiting.length)
@@ -18123,7 +18144,7 @@ ${planText}` : planText;
         return withNotice(deletionNotice(params.op === "init"), planText, [...option, ...call.lines, ...owed, ...notices.map(noticeLine), ...queued]);
       } catch (err) {
         const unchanged = kata.changes() === changes;
-        if (messageOf(err) !== noPlanYetLine(wording) && (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent))
+        if (!(err instanceof ItemGone) && messageOf(err) !== noPlanYetLine(wording) && (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent))
           state.plan.error = messageOf(err);
         if (state.plan.parent || state.named.length)
           await load(job, state.plan.workspace).catch(debug);

@@ -15,6 +15,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
 
+### Fixed
+
+#### Plans
+
+- A `todo` op that names an item which left the plan because its ticket was deleted says so. Before, it answered "No todo plan yet" or that there is no such task.
+
 ## [3.14.0] - 2026-12-27
 
 ### Added
