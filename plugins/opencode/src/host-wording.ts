@@ -13,7 +13,7 @@ export const WORDING: ToolWording = {
 	retryTakeover: "send the list again with takeover: true",
 	takeOverFirst: "send the list with takeover: true",
 	list: "the todowrite list",
-	// A claim the agent runs in its shell does not reach the plugin here.
+	// The `parent-unowned` line does not tell the agent to claim the parent here, though its shell claims do reach the plugin (`shell-route.ts`).
 	feedsClaims: false,
 	// todowrite takes `ref` and `workspace` only on a session's first call, so the way out of a shared ticket, or of a plan in another project, is a fresh session.
 	planUnder: ticket => `start a session whose first todowrite passes ref ${ticket}`,

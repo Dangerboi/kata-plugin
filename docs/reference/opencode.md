@@ -2,7 +2,7 @@
 type: Reference
 title: OpenCode plugin settings and behavior
 description: Reference for the OpenCode Kata plugin, covering settings, the todowrite tool and plan section, delegates, shell handling, the /kata command, Kata refs in repository content and session settling.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T19:50:27Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 ---
 
 # OpenCode reference
@@ -37,6 +37,7 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 | `defaultProject` | shared | none | `KATA_DEFAULT_PROJECT` | option | Existing Kata project that collects the plans of folders without a project; issues carry a label naming the repo. |
 | `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false` or `no` (or the JSON `false`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); either source turning it off wins. `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
+|  | shared | off | `KATA_KEEP_CLAIM_EXPIRY` | — | `on`, `1`, `true` or `yes` in the server's environment keeps the deadline of a claim made with `kata claim --ttl`. Once it has passed, the plugin writes nothing to the ticket but a subagent's report until the ticket is claimed again ([how it works](../how-to/work-a-ready-queue.md#keep-the-deadline-of-a-timed-claim)). Off, the plugin removes the deadline. No option. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |

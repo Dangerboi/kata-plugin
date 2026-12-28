@@ -139,6 +139,7 @@ interface NoticePort {
 interface GuardPort {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
+	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	endReview(job: Job, ref: string, issue: KataIssue, cwd: string, ask?: boolean): Promise<KataIssue>;
@@ -1266,16 +1267,16 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// there, the issue is closed) leaves the key unused, so the same comment goes again plain; an outage is not a refusal and is thrown
 	// for the settle's retry. `replied` is the target a reply landed on.
 	const REPLY_REFUSED = ["comment_not_found", "duplicate_reply", "issue_closed"];
-	async function commentOrReply(job: Job, ref: string, cwd: string, args: string[], target: string | undefined, input?: string, evenClosed = false): Promise<{ out: string; replied?: string; closed?: true }> {
+	async function commentOrReply(job: Job, ref: string, cwd: string, args: string[], target: string | undefined, input?: string, evenClosed = false, report = false): Promise<{ out: string; replied?: string; closed?: true }> {
 		if (target) {
-			try { return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input }), replied: target }; }
+			try { return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input, unguarded: report }), replied: target }; }
 			catch (error) {
 				// An issue closed since it was read takes nothing more: no plain comment stands in for the reply.
 				if (!evenClosed && isKataCode(error, "issue_closed")) return { out: "{}", closed: true };
 				if (!REPLY_REFUSED.some(code => isKataCode(error, code))) throw error;
 			}
 		}
-		return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input }) };
+		return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input, unguarded: report }) };
 	}
 	const replyTarget = (r: DelegateRecord, ref: string) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
 
@@ -1305,7 +1306,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let posted: { out: string; replied?: string; closed?: true } | undefined;
 		try {
 			posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...(long ? ["--body-stdin"] : ["--body", body])], reply ? after : undefined,
-				long ? body : undefined, !!entry);
+				long ? body : undefined, !!entry, true);
 		// Kata already holds a comment under this key with another body: a first post cut short by a host that exited mid-write. It
 		// stays what was posted; refusing every retry would leave the record owed for good.
 		} catch (error) { if (!isKataCode(error, "idempotency_mismatch")) throw error; }
@@ -1457,6 +1458,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some(c => ownComment(c, r.teammate));
 		// Earlier turns' answers go first, each by itself, whatever becomes of this run's report.
 		await postEntries(job, r);
+		// The lead's timed claim lapsed: the report goes on the issue as a comment, and nothing else does, a rollback included.
+		if (await env.guard.gone?.(job, ref, cwd, issue)) {
+			if (r.ranTool || r.followUp || answer(r)) await postOnce(job, r, ref, cwd, shown, exited);
+			return settled();
+		}
 		// Closed: the delegate holding the issue returns it to the lead. A failed or cut-off assignment leaves its report as a comment.
 		if (issue.status === "closed") {
 			env.plan.patchItem(ref, issue);

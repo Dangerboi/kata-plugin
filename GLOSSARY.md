@@ -2,7 +2,7 @@
 type: Reference
 title: kata-plugin glossary
 description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-24T01:30:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 ---
 
 # kata-plugin
@@ -68,6 +68,10 @@ A lead session giving up the plan tasks it holds when it ends: it shuts down, or
 **Take over**:
 A lead session making itself the holder of a plan task another session holds, on explicit request, with a comment naming both sessions.
 _Avoid_: steal, reclaim
+
+**Lapsed claim**:
+With `KATA_KEEP_CLAIM_EXPIRY` on, a claim with a deadline that the session held and has lost: the deadline passed, or the issue has another owner or none. The plugin writes nothing to the issue but a delegate's report until it is claimed again.
+_Avoid_: stale claim, dead claim
 
 **Report**:
 A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on the plan parent when it was untracked (on the issue of the blocked item it named, when it named one), or on the targets a refused pi child named. A delegate whose assignment failed leaves it on its item, or on the plan parent when it was never bound to one.

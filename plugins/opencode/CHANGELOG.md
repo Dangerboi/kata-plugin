@@ -4,6 +4,16 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- `KATA_KEEP_CLAIM_EXPIRY=on` in the server's environment keeps the deadline of a claim made with `kata claim --ttl` or `kata next --claim --ttl` (Kata 0.29.0), so the ticket of a session that crashed returns to the queue by itself. It is off by default: the plugin then removes the deadline, as before. It is a variable only, with no plugin option. Thanks to @salmonumbrella ([#887](https://github.com/Dangerboi/kata-plugin/issues/887)).
+  - The agent renews the claim itself, with `kata claim <ref> --ttl <time>`.
+  - After the deadline, or once another actor owns the ticket, `todowrite` changes to the ticket are refused and the agent is told once to claim it again.
+  - A close that was still pending is dropped. After a new claim the agent asks for it again.
+  - Plan tasks under the ticket that the session's actor owns go on, and a subagent's report is still posted on the ticket.
+
 ### Changed
 
 #### Requirements

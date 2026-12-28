@@ -3,10 +3,11 @@
 import { kataWait, LIMITS } from "./limits";
 import { isKataCode, type Job, type Kata } from "./kata-cli";
 import { isHandBackAttention, isPluginAttention } from "./delegate-text";
-import { CLAIM_EXPIRED, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
+import { CLAIM_EXPIRED, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, waitRecord, type KataIssue, type OwnedOptions } from "./model";
+import { switchValue } from "./platform";
 import type { CoreEnvName, Exec } from "./platform";
 import { isQualifiedRef, projectOf, sameRef } from "./refs";
-import { handBackQuestionComment, ownership } from "./wording";
+import { claimLapsedRefusal, handBackQuestionComment, ownership } from "./wording";
 
 export class OwnershipRefused extends Error {
 	constructor(readonly why: string, readonly advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
@@ -14,6 +15,34 @@ export class OwnershipRefused extends Error {
 
 // A refusal because the issue is held by one of this actor's other sessions or by a delegate: the claim is the actor's, and there is nothing for this session to keep.
 export class HoldRefused extends OwnershipRefused {}
+
+// The claim of the issue was timed and this session no longer holds it: nothing is written there, and only a new claim of the worker's brings it back.
+export class LapsedRefused extends OwnershipRefused {
+	constructor(ref: string) { super(claimLapsedRefusal(ref)); }
+}
+
+// What a session keeps of a timed claim it takes on, under `KATA_KEEP_CLAIM_EXPIRY`. `held`: it has a deadline, the last one seen in `expires`
+// (absent until a read shows it). `lapsed`: it expired or changed hands, and that was acted on. `stale`: held again, and what the earlier claim left
+// on the issue is still to come off. `wait`: the plugin's wait record on the issue while it was held.
+export type TimedClaim = { held?: true; expires?: string; lapsed?: true; stale?: true; wait?: string };
+
+const LINK_FLAGS: ReadonlySet<string | undefined> = new Set(["--parent", "--blocked-by", "--blocks", "--remove-blocked-by", "--remove-blocks", "--related"]);
+const after = (args: readonly string[], flags: ReadonlySet<string | undefined>) => args.filter((_, i) => flags.has(args[i - 1]));
+// The issues a Kata call writes to; none for a read.
+function writtenRefs(args: readonly string[]): (string | undefined)[] {
+	const [verb, sub] = args;
+	switch (verb) {
+		case "comment": case "claim": case "unassign": case "assign": case "close": case "reopen": case "notify": return [sub];
+		case "label": case "meta": return sub === "add" || sub === "rm" || sub === "set" || sub === "unset" ? [args[2]] : [];
+		case "checklist": return sub === "show" ? [] : [args[2]];
+		case "edit": return [sub, ...after(args, LINK_FLAGS)];
+		case "create": return after(args, LINK_FLAGS);
+		case "docbank": return args[2] === "link" ? [args[3]] : [];
+		case "agent-hook": return sub === "attention-native" ? after(args, new Set(["--ref"])) : [];
+		default: return [];
+	}
+}
+const prWait = (wait: string | undefined) => { const record = wait === undefined ? undefined : waitRecord({ [META.wait]: wait }); return !!record && record.kind !== "block"; };
 
 interface GuardSession {
 	id: string | undefined;
@@ -42,6 +71,15 @@ interface IssueGuardDeps {
 	// The plugin removed `ref`'s claim expiry.
 	dropped(ref: string): void;
 	retryTakeover: string;
+	// The session's timed claims, by ref, and what tells that they changed.
+	timed(): Map<string, TimedClaim>;
+	saved(): void;
+	// A timed claim of `ref` lapsed. `held`: it is claimed again already, so only what was owed under the earlier claim goes. `waited`: a PR wait is among it.
+	lapsed(ref: string, held: boolean, waited: boolean): void;
+	// A lapsed claim of `ref` is held again.
+	reclaimed(ref: string): void;
+	// Ends the wait an earlier claim left on an issue claimed again.
+	resumed(job: Job, ref: string, cwd: string, issue: KataIssue, wait: string): Promise<KataIssue>;
 	delegates(): {
 		heldBy(metadata: KataIssue["metadata"]): boolean;
 		holds(ref: string): boolean;
@@ -69,6 +107,19 @@ export interface IssueGuard {
 	confirmed(session: string | undefined): string | undefined;
 	// Who else holds an open issue, as `owned` reads it: another actor, or a teammate of this actor this session may not take over from. Nothing until Kata named the actor.
 	elsewhere(issue: KataIssue, ref: string, ticket?: boolean): string | undefined;
+	// Whether `KATA_KEEP_CLAIM_EXPIRY` is on. Everything below does nothing while it is off.
+	keepsExpiry(): boolean;
+	// The worker ran a claim with a TTL: the claim is timed, whatever the first read of it then shows.
+	claimed(ref: string): void;
+	// The user's own `/todo ref` or takeover claims a lapsed issue again: an unowned one, or this actor's past its deadline. Another actor's stays
+	// refused, and a claim that fails rejects and leaves the lapse. `bare`: a plan parent, claimed without a teammate.
+	reclaim(job: Job, ref: string, cwd: string, bare: boolean): Promise<void>;
+	// Whether the timed claim of `ref` lapsed, by `issue` or a read of this operation. A read that fails rejects: it is no lapse.
+	gone(job: Job, ref: string, cwd: string, issue?: KataIssue): Promise<boolean>;
+	// Whether the PR wait on `ref` was left by a claim that has since lapsed, so no merge may close on it.
+	waitDropped(job: Job, ref: string, cwd: string): Promise<boolean>;
+	// Refuses a Kata write to an issue whose timed claim lapsed (see `KataEnv.guard`).
+	guardWrite(job: Job, args: readonly string[], cwd: string): Promise<void>;
 }
 
 export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
@@ -121,6 +172,115 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		return known;
 	}
 
+	const keepsExpiry = () => switchValue(setting("KATA_KEEP_CLAIM_EXPIRY")) === true;
+	const past = (at: string | null | undefined) => !!at && !(Date.parse(at) > deps.now());
+	function find(ref: string): [string, TimedClaim] | undefined {
+		for (const entry of deps.timed()) if (sameRef(entry[0], ref)) return entry;
+	}
+	function keep(key: string, mark: TimedClaim, old: [string, TimedClaim] | undefined): void {
+		const marks = deps.timed(), kept = mark.held || mark.stale;
+		if (old && (!kept || old[0] !== key)) marks.delete(old[0]);
+		if (kept) marks.set(key, mark);
+		if (kept ? JSON.stringify(old?.[1]) !== JSON.stringify(mark) : !!old) deps.saved();
+	}
+
+	// Takes in what a successful read shows of a timed claim, and answers whether it lapsed: another owner, none, or a deadline that is past.
+	function observe(ref: string, issue: KataIssue, me: string, claiming = false): boolean {
+		if (!keepsExpiry()) return false;
+		const mine = issue.owner === me, expires = issue.assignment_expires_on;
+		if (mine && issue.status === "closed") return false;
+		const held = mine && !past(expires), found = find(ref);
+		if (!found && !(mine && expires)) return false;
+		const mark: TimedClaim = { ...found?.[1] }, told = !!mark.lapsed;
+		const wait = typeof issue.metadata?.[META.wait] === "string" ? issue.metadata[META.wait] as string : undefined;
+		// Expired since it was last seen and claimed again since: what was owed under it is dropped all the same. A renewal that was in time reads
+		// the same here: only the project's whole event log tells them apart, so it too drops what was owed.
+		const unseen = held && !!mark.held && past(mark.expires) && mark.expires !== expires;
+		const lapses = !told && (unseen || (!held && (!!mark.held || mine)));
+		if (lapses) {
+			mark.lapsed = true;
+			if (mine && !held) mark.wait ??= wait;
+		}
+		if (held) {
+			if (mark.lapsed) { delete mark.lapsed; mark.stale = true; deps.reclaimed(found?.[0] ?? ref); }
+			if (expires) { mark.held = true; mark.expires = expires; }
+			else { delete mark.held; delete mark.expires; }
+			if (!mark.stale) { if (wait === undefined) delete mark.wait; else mark.wait = wait; }
+		} else if (mark.lapsed) mark.held = true;
+		const key = isQualifiedRef(ref) ? ref : found?.[0] ?? ref;
+		keep(key, mark, found);
+		if (lapses) deps.lapsed(key, held || claiming, prWait(mark.wait));
+		return !!mark.lapsed;
+	}
+
+	async function gone(job: Job, ref: string, cwd: string, issue?: KataIssue): Promise<boolean> {
+		if (!keepsExpiry() || (!find(ref) && !issue?.assignment_expires_on)) return false;
+		const read = issue ?? (await kata.show(job, ref, cwd)).issue;
+		return observe(ref, read, await actor(job, cwd, ref));
+	}
+
+	function claimed(ref: string): void {
+		if (keepsExpiry() && !find(ref)) keep(ref, { held: true }, undefined);
+	}
+
+	async function reclaim(job: Job, ref: string, cwd: string, bare: boolean): Promise<void> {
+		if (!keepsExpiry()) return;
+		const { issue } = await kata.show(job, ref, cwd);
+		if (issue.status !== "open") return;
+		const me = await actor(job, cwd, ref);
+		if (!observe(ref, issue, me, true) || (issue.owner && issue.owner !== me)) return;
+		await kata.run(job, ["claim", ref, ...(issue.owner ? [] : ["--if-unowned"])], cwd, { unguarded: true, ...(bare ? { bare: true } : {}) });
+		observe(ref, (await kata.show(job, ref, cwd)).issue, me, true);
+	}
+
+	async function waitDropped(job: Job, ref: string, cwd: string): Promise<boolean> {
+		if (!keepsExpiry() || !find(ref)) return false;
+		const { issue } = await kata.show(job, ref, cwd);
+		if (await gone(job, ref, cwd, issue)) return true;
+		const mark = find(ref)?.[1];
+		return !!mark?.stale && prWait(mark.wait) && issue.metadata?.[META.wait] === mark.wait;
+	}
+
+	async function guardWrite(job: Job, args: readonly string[], cwd: string): Promise<void> {
+		if (!keepsExpiry() || !deps.timed().size) return;
+		for (const ref of writtenRefs(args)) {
+			if (!ref || !find(ref)) continue;
+			if (await gone(job, ref, cwd)) throw new LapsedRefused(ref);
+			// The wait this session writes itself is one a lapse drops.
+			const found = args[0] === "meta" && args[1] === "set" && args[3] === META.wait ? find(ref) : undefined;
+			if (found) keep(found[0], { ...found[1], wait: JSON.parse(args[4]!) as string }, found);
+		}
+	}
+
+	// What an earlier claim left on an issue this actor holds now: one this session took on again, or one another actor marked timed and lost.
+	// Its teammate, subagent and session marks say nothing of who works it any more.
+	function leftOver(ref: string, issue: KataIssue, me: string): boolean {
+		if (!keepsExpiry() || (issue.owner && issue.owner !== me)) return false;
+		const by = issue.metadata?.[META.timedBy];
+		return !!find(ref)?.[1].stale || (typeof by === "string" && by !== me);
+	}
+
+	// Takes the left over marks off, and marks a timed claim with its actor so that the next holder can tell its marks are left over.
+	async function claimMarks(job: Job, ref: string, cwd: string, issue: KataIssue, me: string, teammate: string, stamp: boolean): Promise<KataIssue> {
+		if (!keepsExpiry() || issue.status !== "open" || issue.owner !== me) return issue;
+		const left = leftOver(ref, issue, me);
+		if (left) {
+			if (teammateOf(issue) && teammateOf(issue) !== teammate) issue = await work(job, ref, META.teammate, teammate || undefined, cwd, issue);
+			for (const key of Object.keys(issue.metadata ?? {})) if (key.endsWith(".subagent_id")) issue = await work(job, ref, key, undefined, cwd, issue);
+			const marker = issue.metadata?.[SESSION_KEY];
+			if (typeof marker === "string" && !deps.session().ownSessions.includes(marker)) issue = await work(job, ref, SESSION_KEY, undefined, cwd, issue);
+			const found = find(ref);
+			if (found?.[1].stale) {
+				if (prWait(found[1].wait)) issue = await deps.resumed(job, ref, cwd, issue, found[1].wait!);
+				const { stale: _stale, wait: _wait, ...rest } = find(ref)?.[1] ?? {};
+				keep(found[0], rest, find(ref));
+			}
+		}
+		const timed = !!issue.assignment_expires_on;
+		if (timed ? left || stamp : left) issue = await work(job, ref, META.timedBy, timed ? me : undefined, cwd, issue);
+		return issue;
+	}
+
 	// Any intervening assignment or metadata change invalidates the revision, including after close.
 	async function work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue> {
 		const meta = expected.metadata ?? {};
@@ -152,6 +312,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const session = deps.session(), me = confirmed.get(session.id);
 		if (!me || issue.status !== "open" || !issue.owner || deps.delegates().heldBy(issue.metadata)) return;
 		if (issue.owner !== me) return issue.owner;
+		if (leftOver(ref, issue, me)) return;
 		if (!ticket && heldBySession(issue, session.ownSessions)) return;
 		const parental = parentRef(ref, session.parent);
 		if (sameTeammate(issue, { parental, teammate: parental ? "" : session.teammate, implicit: !!session.implicitTeammate, takeover: false, ticket })) return;
@@ -163,14 +324,20 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
 		const [shown, currentActor] = await Promise.all([known ?? kata.show(job, ref, cwd).then(out => out.issue), actor(job, cwd, ref)]);
 		let issue: KataIssue = shown;
+		if (keepsExpiry()) {
+			// A row carries no deadline set since it was read: a timed claim is judged on a read of this operation.
+			if (known && find(ref)) issue = (await kata.show(job, ref, cwd)).issue;
+			if ((find(ref) || issue.assignment_expires_on) && observe(ref, issue, currentActor)) throw new LapsedRefused(ref);
+		}
+		const left = () => leftOver(ref, issue, currentActor);
 		if (revision !== undefined && issue.revision !== revision) throw new OwnershipRefused(ownership.changed(ref));
-		if (!who?.delegate && lead && delegates.heldBy(issue.metadata)) {
+		if (!who?.delegate && lead && delegates.heldBy(issue.metadata) && !left()) {
 			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new HoldRefused(ownership.delegated(ref));
 			await delegates.returnClosed(job, ref, cwd, issue, session.teammate);
 			issue = (await kata.show(job, ref, cwd)).issue;
 		}
 		// An issue another actor owns is theirs whatever session mark it still carries: no takeover of that session gets past them.
-		const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead && !(issue.owner && issue.owner !== currentActor) ? heldBySession(issue, session.ownSessions) : undefined;
+		const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead && !(issue.owner && issue.owner !== currentActor) && !left() ? heldBySession(issue, session.ownSessions) : undefined;
 		if (holder) throw new HoldRefused(...ownership.held(ref, holder, deps.retryTakeover));
 		const parental = lead && !who?.delegate && (!!who?.parent || parentRef(ref, session.parent));
 		const teammate = parental ? "" : who?.teammate ?? session.teammate;
@@ -179,7 +346,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate;
 		const implicitLead = !who?.delegate && (!!who?.implicit || (!!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate)));
-		const fits = (i: KataIssue) => sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
+		const fits = (i: KataIssue) => leftOver(ref, i, currentActor) || sameTeammate(i, { parental, teammate, implicit: implicitLead, takeover: !!who?.takeover, ticket: !!who?.ticket });
 		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.
 		const hint = async (i: KataIssue) => {
 			// A ticket Kata cannot qualify is not recorded (a bare entry could not be removed by its qualified ref), so the hint is then given without the claim being protected from adoption.
@@ -194,6 +361,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate, otherOwner(issue, advice)), advice);
 		}
 		const claimedNow = !issue.owner && mayClaim === true;
+		// The next worker may take a lapsed parent's unowned steps: none is started under it.
+		if (claimedNow && !parental && !who?.ticket && session.parent && typeof issue.metadata?.[META.phase] === "string" && await gone(job, session.parent, cwd)) throw new LapsedRefused(session.parent);
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd, parental ? { bare: true } : undefined);
 			issue = (await kata.show(job, ref, cwd)).issue;
@@ -201,12 +370,13 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			if (teammate && !teammateOf(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		}
 		const unclaimed = mayClaim === "check" && !issue.owner;
-		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
+		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata) && !left();
 		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || !fits(issue))) || heldNow) {
 			const advice = pageAssigned(issue) && !heldNow ? await hint(issue) : "";
 			throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate, otherOwner(issue, advice)), advice);
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
+		if (lead && !who?.delegate) issue = await claimMarks(job, ref, cwd, issue, currentActor, teammate, mayClaim === true);
 		if (mayClaim === true && !parental && teammate && forAnyTeammate(issue, !!who?.ticket)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		// An item another session of the actor left (its marks released, so no live hold) is this session's from now on: it takes the teammate over. Only a teammate the host defaulted is taken over; a user's stays.
 		if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue, !!who?.takeover) && teammateOf(issue) && teammateOf(issue) !== teammate) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
@@ -219,6 +389,13 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// agent's own `kata claim` of it, through the hook, on hosts that feed it; a ticket, by its next claim.
 	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
 		let issue = shown ?? (await kata.show(job, ref, cwd)).issue;
+		// The deadline stays: the claim is only taken in, and marked.
+		if (keepsExpiry()) {
+			if (!find(ref) && !issue.assignment_expires_on) return issue;
+			const me = await actor(job, cwd, ref), session = deps.session();
+			if (observe(ref, issue, me)) throw new LapsedRefused(ref);
+			return claimMarks(job, ref, cwd, issue, me, parentRef(ref, session.parent) ? "" : session.teammate, true);
+		}
 		if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on) return issue;
 		const insideMargin = () => !(Date.parse(issue.assignment_expires_on!) - deps.now() >= LIMITS.claimDropMarginMs);
 		if (insideMargin()) return issue;
@@ -295,6 +472,6 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 
 	return {
 		actor, whoami, work, markReview, flagForReview, endReview, owned, dropExpiry, recoverClaim, clearExpiryFlag, localActor,
-		confirmed: id => confirmed.get(id), elsewhere,
+		confirmed: id => confirmed.get(id), elsewhere, keepsExpiry, claimed, reclaim, gone, waitDropped, guardWrite,
 	};
 }

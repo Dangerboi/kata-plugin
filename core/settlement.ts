@@ -3,8 +3,9 @@ import { digest, editedSince, endedParentAttention, EVIDENCE, evidenceArgs, evid
 import { type Status } from "./status";
 import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
+import { LapsedRefused } from "./issue-guard";
 import { LIMITS } from "./limits";
-import { projectOf, qualifiedRef } from "./refs";
+import { projectOf, qualifiedRef, sameRef } from "./refs";
 import { endedEmptyParent, endedParentComment } from "./wording";
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
@@ -61,6 +62,8 @@ interface SettlementDeps {
 	debug(error: unknown): void;
 	// The session this core runs now.
 	session(): string | undefined;
+	// Whether the timed claim of `ref` lapsed (see `IssueGuard.gone`): nothing owed under it is carried out.
+	gone?(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<boolean>;
 }
 
 interface Settlement {
@@ -70,6 +73,8 @@ interface Settlement {
 	close(job: Job, args: string[], cwd: string): Promise<string>;
 	pendTaskClose(task: Task, to: Status, change: Change, cwd: string, parent?: string): string;
 	cancelTaskClose(ref: string): void;
+	// Drops every close still owed for `ref`, held ones included, with nothing written: its claim lapsed. `ticket`: the ticket close that was among them.
+	dropLapsed(ref: string): { dropped: boolean; ticket?: PendingClose };
 	hasTaskClose(ref: string): boolean;
 	// A pending close of `ref` our own writes moved by at most `bumps` revisions (a link write bumps both ends)
 	// is guarded by `revision` from now on. A larger move is someone else's change, and the drain still drops the close.
@@ -197,7 +202,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	// The last one gives it up: a `drop` that throws leaves the close owed and its count, so the next failure drops it again.
 	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void | Promise<void>, record?: HeldClose) {
 		debug(error);
-		if (isUnusable(error)) return;
+		if (isUnusable(error) || error instanceof LapsedRefused) return;
 		const count = ((record ? record.failures : failures.get(key)) ?? 0) + 1;
 		if (count < MAX_FAILURES) {
 			if (record) record.failures = count; else failures.set(key, count);
@@ -225,6 +230,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			if (pending.at > clock() || (pending.parent && refusedParents.has(pending.parent)) || deps.reserved(pending.task)) continue;
 			try {
 				const current: KataIssue = (await kata.show(job, ref, pending.cwd)).issue;
+				if (await deps.gone?.(job, ref, pending.cwd, current)) { dropTask(ref); continue; }
+				// Seen claimed again after an unseen expiry: the close went with the old claim.
+				if (retries.get(ref) !== pending) continue;
 				const edited = editedSince(current, pending.task.contentRevision);
 				if (edited || pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) {
 					dropTask(ref);
@@ -251,6 +259,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
+				if (await deps.gone?.(job, ticket, pending.cwd, view.issue)) { forgetTicket(ticket); continue; }
+				if (pendingCloses.get(ticket) !== pending) continue;
 				const reopened = deps.itemsOpen(ticket), edited = editedSince(view.issue, pending.contentRevision);
 				const closed = view.issue.status !== "open";
 				if (closed || reopened || edited) {
@@ -276,7 +286,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	async function drainHeld(job: Job) {
 		for (const [ref, held] of deps.held.entries()) {
 			try {
-				const review = deps.held.review(await kata.show(job, ref, held.cwd), ref, held);
+				const view = await kata.show(job, ref, held.cwd);
+				if (await deps.gone?.(job, ref, held.cwd, view.issue)) { deps.held.cancel(ref); continue; }
+				if (!deps.held.has(ref)) continue;
+				const review = deps.held.review(view, ref, held);
 				if (review.kind === "wait") continue;
 				if (review.kind === "ready") {
 					if (backingOff(ref)) continue;
@@ -335,6 +348,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (running && !ending) return;
 				initial = await kata.show(job, parent, workspace);
 				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); throttled.delete(parent); continue; }
+				if (await deps.gone?.(job, parent, workspace, initial.issue)) { parentDone.add(parent); continue; }
 				const children = initial.children ?? [];
 				// The session ends with tasks open, delegates still running or not: they die with it, so the parent is marked for a person.
 				const open = children.filter(c => c.status !== "closed");
@@ -500,6 +514,13 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			return `Closing "${task.content}" is deferred under Kata's sibling throttle. It remains open, and the plugin retries until the throttle window clears.`;
 		},
 		cancelTaskClose: dropTask,
+		dropLapsed(ref) {
+			let dropped = false, ticket: PendingClose | undefined;
+			for (const key of retries.keys()) if (sameRef(key, ref)) { dropTask(key); dropped = true; }
+			for (const [key, pending] of pendingCloses) if (sameRef(key, ref)) { forgetTicket(key); ticket = pending; dropped = true; }
+			for (const [key] of deps.held.entries()) if (sameRef(key, ref)) { deps.held.cancel(key); dropped = true; }
+			return { dropped, ...(ticket ? { ticket } : {}) };
+		},
 		hasTaskClose: ref => retries.has(ref),
 		rebaseTaskClose(ref, revision, bumps) {
 			const pending = retries.get(ref);

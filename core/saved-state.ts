@@ -8,26 +8,27 @@ import { isRecord, OPEN } from "./status";
 import type { SavedNative } from "./native-mirror";
 import type { SavedParent } from "./plan-parent";
 import type { SettlementSnapshot } from "./settlement";
+import type { TimedClaim } from "./issue-guard";
 
 // The name of an entry a host saves for the core under `namespace`: `io.kata.<namespace>.<kind>`.
 export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
-export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; unqualified?: { ref: string; workspace: string; tries?: number; hinted?: true; ttl?: true }[]; hinted?: string[]; linkNotes?: string[]; native?: SavedNative; teammate?: string; inboxName?: string; moved?: string; names?: string[]; swept?: string[] };
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; unqualified?: { ref: string; workspace: string; tries?: number; hinted?: true; ttl?: true }[]; hinted?: string[]; linkNotes?: string[]; native?: SavedNative; teammate?: string; inboxName?: string; moved?: string; names?: string[]; swept?: string[]; timed?: [string, TimedClaim][] };
 // How many project names a session saves: the latest ones.
 const SAVED_NAMES = 100;
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number; hinted?: true; ttl?: true }[]; hinted?: readonly string[]; linkNotes?: readonly string[]; native?: Snapshot["native"]; teammate?: string; inboxName?: string; moved?: string; names?: readonly string[]; listed?: ReadonlySet<string>; swept?: readonly string[] };
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number; hinted?: true; ttl?: true }[]; hinted?: readonly string[]; linkNotes?: readonly string[]; native?: Snapshot["native"]; teammate?: string; inboxName?: string; moved?: string; names?: readonly string[]; listed?: ReadonlySet<string>; swept?: readonly string[]; timed?: readonly (readonly [string, TimedClaim])[] };
 // A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it. A finished item's checklist is shown nowhere.
 const saved = ({ url: _url, steps, ...task }: Task): Task => steps && OPEN.has(task.status) ? { ...task, steps } : task;
-export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, linkNotes, native, teammate, inboxName, moved, names, listed, swept }: SnapshotParts): Snapshot {
+export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, linkNotes, native, teammate, inboxName, moved, names, listed, swept, timed }: SnapshotParts): Snapshot {
 	// The cap cuts from the start: the names Kata no longer lists, which only the saved list can tell, go last.
 	const kept = names && [...names].sort((a, b) => Number(!listed?.has(a)) - Number(!listed?.has(b))).slice(-SAVED_NAMES);
 	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
 		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket).map(saved) }), ...settlement,
 		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
 		...(named.length ? { named: structuredClone(named.map(saved)) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
-		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(unqualified?.length ? { unqualified: structuredClone([...unqualified]) } : {}), ...(hinted?.length ? { hinted: [...hinted] } : {}), ...(linkNotes?.length ? { linkNotes: [...linkNotes] } : {}), ...(native ? { native } : {}), ...(teammate ? { teammate } : {}), ...(inboxName ? { inboxName } : {}), ...(moved ? { moved } : {}), ...(kept?.length ? { names: kept } : {}), ...(swept?.length ? { swept: [...swept] } : {}) };
+		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(unqualified?.length ? { unqualified: structuredClone([...unqualified]) } : {}), ...(hinted?.length ? { hinted: [...hinted] } : {}), ...(linkNotes?.length ? { linkNotes: [...linkNotes] } : {}), ...(native ? { native } : {}), ...(teammate ? { teammate } : {}), ...(inboxName ? { inboxName } : {}), ...(moved ? { moved } : {}), ...(kept?.length ? { names: kept } : {}), ...(swept?.length ? { swept: [...swept] } : {}), ...(timed?.length ? { timed: structuredClone(timed) as [string, TimedClaim][] } : {}) };
 }
 export function decodeSnapshot(snapshot: Snapshot | undefined) {
 	return {
@@ -45,6 +46,7 @@ export function decodeSnapshot(snapshot: Snapshot | undefined) {
 		hinted: Array.isArray(snapshot?.hinted) ? snapshot.hinted.filter((h: unknown): h is string => typeof h === "string" && !!h) : [],
 		names: Array.isArray(snapshot?.names) ? snapshot.names.filter((n: unknown): n is string => typeof n === "string" && !!n) : [],
 		linkNotes: Array.isArray(snapshot?.linkNotes) ? snapshot.linkNotes.filter((n: unknown): n is string => typeof n === "string") : [],
+		timed: Array.isArray(snapshot?.timed) ? structuredClone(snapshot.timed.filter(t => Array.isArray(t) && typeof t[0] === "string" && isRecord(t[1]))) : [],
 		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
 		parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined,
 	};
@@ -133,7 +135,7 @@ export const holdsWork = (snapshot: Partial<Snapshot> | undefined, owing = false
 
 // What a session that may come back needs even with nothing open or owed: a parent somebody named, and the finished items a list sent again repeats.
 export const resumesWork = (snapshot: Partial<Snapshot> | undefined): boolean =>
-	(!!snapshot?.plan?.parent && !snapshot.plan.auto) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => !OPEN.has(task.status));
+	(!!snapshot?.plan?.parent && !snapshot.plan.auto) || !!snapshot?.timed?.length || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => !OPEN.has(task.status));
 
 // The snapshot of the session whose entries `branch` holds. A fork (`source`: told by the host, and only for a lead) with none of its own takes the newest one on the branch:
 // a fork of a fork holds the entries of an earlier ancestor, not of its direct source.

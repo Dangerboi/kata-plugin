@@ -37,6 +37,12 @@ export function createLeadNotices() {
 			return true;
 		},
 		untell(key: string): void { told.delete(key); },
+		// Takes back the queued lines whose key starts with `prefix`: what they say no longer holds. Whether any was queued.
+		unqueue(prefix: string): boolean {
+			const before = queue.length;
+			queue = queue.filter(n => !n.key.startsWith(prefix));
+			return queue.length < before;
+		},
 		told(key: string): void {
 			queue = queue.filter(n => n.key !== key);
 			told.delete(key); told.add(key);

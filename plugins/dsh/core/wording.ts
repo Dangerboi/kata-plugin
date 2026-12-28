@@ -723,6 +723,10 @@ export const stalledHoldMark = (children: readonly string[], block: boolean) => 
 export const stalledHoldLine = (label: string, ref: string, children: readonly string[], block: boolean) => `Kata: Workflow ${label} ended, and the close of ${ref} is still held for ${children.join(", ")}, which no agent closed: close ${children.length === 1 ? "it" : "them"} and the plugin runs that close${block ? `, or block ${ref} to take it up` : ""}.`;
 
 // Why Kata work on an issue is refused before anything is written (see `OwnershipRefused`).
+// A timed claim the session held that expired or changed hands: the one line that says so, and the refusal of a change to its issue.
+export const claimLapsedLine = (ref: string, dropped: boolean) => `Your claim of ${ref} expired or was taken. Claim it again (kata claim ${shellRef(ref)} --ttl 1h) before changing it.${dropped ? " Its pending close was dropped: ask to close it again after that." : ""}`;
+export const closeLapsedLine = (ref: string) => `Your claim of ${ref} had expired before you claimed it again: its pending close was dropped. Ask to close it again.`;
+export const claimLapsedRefusal = (ref: string) => `Your claim of ${ref} expired or was taken: claim it again (kata claim ${shellRef(ref)} --ttl 1h)`;
 export const ownership = {
 	changed: (ref: string) => `Kata issue ${ref} changed since the task was selected`,
 	delegated: (ref: string) => `Kata issue ${ref} belongs to a delegate`,
