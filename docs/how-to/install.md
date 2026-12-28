@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-27T20:25:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-28T19:09:31Z" }
 ---
 
 # Install
@@ -257,7 +257,7 @@ Needs the dsh version in [Compatibility](#compatibility). Install the npm packag
 dsh plugin --profile <profile> add @dangerboi/kata-dsh
 ```
 
-To update, add the newest release over it with `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; dsh loads it at its next start. pnpm installs a version only once it is a day old (its `minimumReleaseAge` default), so in the first day after a release `@latest` leaves the installed version in place without a word; name the version instead (`add @dangerboi/kata-dsh@<version>`). `dsh plugin --profile <profile> remove @dangerboi/kata-dsh` removes the package and its bundle layer.
+To update, add the newest release over it with `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; dsh loads it at its next start. pnpm installs a version only once it is a day old (its `minimumReleaseAge` default). In the first day after a release, name the version instead (`add @dangerboi/kata-dsh@<version>`): `@latest` leaves the installed version in place without a word, and a first install without a version gets the release before, which dsh refuses when it is newer than that release supports. `dsh plugin --profile <profile> remove @dangerboi/kata-dsh` removes the package and its bundle layer.
 
 To run a checkout instead, build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder, which the profile links:
 
