@@ -13,7 +13,7 @@ import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
 import { registerKataCommand } from "../core/kata-command";
-import { exportedTranscript, headerOf, sessionKey } from "./session-file";
+import { exportedTranscript, headerOf, lastMessages, sessionKey } from "./session-file";
 import { meetsMinimum } from "../core/kata-cli";
 import { debugTo, waitAtMost } from "../core/platform";
 import { PLUGIN_VERSION } from "../core/version";
@@ -30,7 +30,8 @@ import { effortEnabled, selectedBackend, watchBackend } from "./backend-setting"
 import { promptReplay } from "./prompt-replay";
 import { guardedCall, nativeChange } from "./todo-call";
 import * as bus from "./worker-bus";
-import type { DelegateOutcome } from "../core/delegate-record";
+import type { DelegateOutcome, StoredDelegate } from "../core/delegate-record";
+import type { KeptAttention } from "../core/attention";
 
 const BACKEND_ID = "kata";
 // The first omp that asks a todo backend's `apply`; an older one never refuses the lead's todo calls (see `oldNotice`).
@@ -48,6 +49,18 @@ type SpawnInfo = { label: string; work: string; effort?: string };
 type Unreported = { lead?: string; label: string; model?: string; level?: string; open?: boolean; ended?: boolean };
 type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[] };
 const EFFORTS = new Set(["lo", "med", "hi"]);
+// What an instance a /reload replaces leaves for the next: the attention the session attends, and the task calls whose spawns may not have started.
+type Reload = { attended?: KeptAttention; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
+
+// A yield's report, or undefined for none. A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string
+// or null (strict-mode providers) type is terminal.
+function yieldText(args: any): string | undefined {
+	if (Array.isArray(args?.type) && args.type.length > 0) return undefined;
+	// Data wins: backends fill the optional `error` with "" or a placeholder beside real data.
+	const { data, error } = args ?? {};
+	return data !== undefined && data !== null ? (typeof data === "string" ? data : JSON.stringify(data, null, 2))
+		: typeof error === "string" && error.trim() ? `Failed: ${error.trim()}` : undefined;
+}
 
 type Kind = "main" | "sub" | "none";
 const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
@@ -128,7 +141,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
 	// `bus.ends` holds the rule for every path below (see there); the live session is the one the lead's main instance published, so a same-thread subagent instance decides as the lead does.
 	// A reused job id is a new job: the row is told apart by its start time.
-	async function syncJobs(ctx: any) {
+	// `reloaded`: the run may have ended while no instance of the plugin listened, so its report is read from its session file before the exit.
+	async function syncJobs(ctx: any, reloaded = false) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
 		const live = bus.liveLead(), running: any[] = snapshot.running ?? [], records = bus.records.allInLifecycle().filter(record => main(ctx) || describe(record).leadSessionId === leadOf(ctx)?.id);
@@ -141,6 +155,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (r.agentId !== record.id) return false;
 			const owners = bus.jobOwners(r), lead = describe(record as any).leadSessionId;
 			return !owners || owners.has(lead);
+		};
+		const recover = (record: StoredDelegate) => {
+			if (!reloaded) return;
+			const { id, sessionId: file } = describe(record);
+			const text = lastReport(file);
+			if (text) void core.delegates.apply({ type: "reported", id, text, record });
 		};
 		// Record ids already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
 		const handled = new Set<string>();
@@ -162,6 +182,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				const outcomes = ended.map((j: any) => OUTCOME[j.status]!), shared = outcomes.every((o: DelegateOutcome) => o === outcomes[0]) ? outcomes[0]! : "ended";
 				for (const record of named) {
 					bus.exited(record.id, describe(record).sessionId);
+					recover(record);
 					void core.delegates.apply({ type: "exited", id: record.id, outcome: shared, record });
 				}
 				continue;
@@ -172,6 +193,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				if (running.some(r => holds(r, job, record))) continue;
 				handled.add(record.id);
 				bus.exited(record.id, describe(record).sessionId);
+				recover(record);
 				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
 				continue;
 			}
@@ -183,6 +205,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (!own || !bus.ends(job, own, live) || running.some(r => holds(r, job, own))) continue;
 			handled.add(own.id);
 			bus.noteRowExit(describe(own).sessionId, bus.jobKey(job));
+			recover(own);
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
 		if (main(ctx)) { bus.pruneLive(); }
@@ -411,14 +434,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id, payload.sessionFile); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
-		// A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string
-		// or null (strict-mode providers) type is terminal.
-		else if (type === "tool_execution_start" && event.toolName === "yield" && !(Array.isArray(event.args?.type) && event.args.type.length > 0)) {
-			// Data wins: backends fill the optional `error` with "" or a placeholder beside real data.
-			const { data, error } = event.args ?? {};
-			text = data !== undefined && data !== null ? (typeof data === "string" ? data : JSON.stringify(data, null, 2))
-				: typeof error === "string" && error.trim() ? `Failed: ${error.trim()}` : undefined;
-		}
+		else if (type === "tool_execution_start" && event.toolName === "yield") text = yieldText(event.args);
 		if (!text?.trim() || !seen || typeof payload.id !== "string") return;
 		const record = runningRecord(payload.id, payload.sessionFile);
 		if (record) void leadOf(seen)?.delegates?.apply({ type: "reported", id: payload.id, text, record });
@@ -562,6 +578,16 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
+	// The report `task:subagent:event` would have carried last, from the session file: an assistant turn's yield, else its text.
+	function lastReport(file: string): string | undefined {
+		for (const message of lastMessages(file, debug)) {
+			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+			const call = [...message.content].reverse().find((part: any) => part?.type === "toolCall" && part.name === "yield") as { arguments?: unknown } | undefined;
+			const text = (call && yieldText(call.arguments)) ?? textOf(message.content);
+			if (text?.trim()) return text;
+		}
+		return undefined;
+	}
 	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id between its lifecycle start and exit. Several: no record. None (no lifecycle start seen, e.g. records restored on resume): the live lead's own record with the id.
 	function runningRecord(id: string, file?: unknown) {
 		const found = bus.records.inLifecycle(id, typeof file === "string" && file ? sessionKey(file, seen?.cwd) : undefined);
@@ -681,7 +707,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	});
 
 	// `fresh`: the host says the session starts empty (a `/new`); omp's `session_start` names no reason, so the process's first session is fresh only while it holds no conversation.
-	async function begin(ctx: any, startup = false, fresh = false) {
+	async function begin(ctx: any, startup = false, fresh = false, attended?: KeptAttention) {
 		if (main(ctx)) { cards.clear(); replay.forget(ctx); }
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
@@ -689,12 +715,27 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (id) registerLead(id);
 		unwatch ??= watchBackend(offWatcher);
 		const backend = await kataBackend();
-		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx, { resumed: !fresh }), startup: () => startup, ui: () => ctx.ui, debug });
+		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx, { resumed: !fresh, attended }), startup: () => startup, ui: () => ctx.ui, debug });
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
 	}
 
-	on("session_start", (_event, ctx) => { left.prune(sessionId(ctx)); return begin(ctx, true, !hasConversation(ctx.sessionManager?.getBranch?.() ?? [])); });
+	// omp names no reason on `session_start`: a /reload is known by what the instance it replaced left (see `session_shutdown`).
+	// Registered without `on`: after a reload the job sync waits for the session to be bound.
+	pi.on("session_start", async (_event: any, ctx: any) => {
+		see(ctx);
+		const replaced = main(ctx) ? bus.takeReload(sessionId(ctx)) as Reload | undefined : undefined;
+		if (!replaced) {
+			await syncJobs(ctx);
+			left.prune(sessionId(ctx));
+			return begin(ctx, true, !hasConversation(ctx.sessionManager?.getBranch?.() ?? []));
+		}
+		for (const [call, spawns] of replaced.taskCalls) taskCalls.set(call, spawns);
+		for (const [key, spawn] of replaced.awaiting) awaiting.set(key, spawn);
+		callsLead = replaced.callsLead;
+		await begin(ctx, false, false, replaced.attended);
+		await syncJobs(ctx, true);
+	});
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
@@ -756,7 +797,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	on("agent_end", (_event, ctx) => { if (main(ctx)) asides.turnEnded(); });
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
 	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget: it is registered without `on`, which would run the sync first.
-	pi.on("session_shutdown", async (_event: any, ctx: any) => {
+	pi.on("session_shutdown", async (event: any, ctx: any) => {
 		// A quit during a `/new` still under way has `switching` set, which only `see` reads: the session is published here anyway, so the sync below judges its delegates as the live lead's.
 		see(ctx);
 		// A quit after a vetoed switch has the session unpublished: the sync below still judges its delegates as the live lead's.
@@ -767,15 +808,18 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			replay.forget(ctx);
 			return;
 		}
-		const shutdown = core.session.shutdown(ctx);
+		// omp 19.8.15+ /reload (`reason: "reload"`) replaces this instance while the session and its subagents go on: nothing is ended, and the next instance takes over what is left here.
+		const id = sessionId(ctx);
+		const kept: Reload | undefined = event?.reason === "reload" ? { taskCalls, awaiting, callsLead } : undefined;
+		if (kept && id) bus.leaveForReload(id, kept);
+		const shutdown = core.session.shutdown(ctx, kept ? { kind: "reload", keepAttention: attended => { kept.attended = attended; } } : undefined);
 		try { await syncJobs(ctx); }
 		finally {
 			try { await shutdown; } finally {
 				unwatch?.();
 				unwatch = undefined;
 				replay.forget(ctx);
-				const id = sessionId(ctx);
-				if (id) bus.releaseLead(id);
+				if (id && !kept) bus.releaseLead(id);
 			}
 		}
 	});
