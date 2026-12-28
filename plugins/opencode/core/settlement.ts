@@ -153,13 +153,16 @@ function proofArgs(items: any[]): string[] {
 	return evidenceArgs(values);
 }
 
+// The issue's part of a ref, which a rename of its project leaves alone: what was dropped is still known in a point saved before it.
+const shortRef = (ref: string) => ref.slice(ref.lastIndexOf("#") + 1);
+export const heldId = (ref: string, held: HeldClose) => `held\0${shortRef(ref)}\0${JSON.stringify([held.args.map(arg => arg === ref ? shortRef(ref) : arg), held.mark, held.holder])}`;
+
 export function createSettlement(deps: SettlementDeps): Settlement {
 	const { namespace, kata, owned, clock, debug } = deps;
 	const autoParents = new Map<string, Binding>();
 	// What tells one owed close from a later one of the same ref.
-	const taskId = (ref: string, pending: TaskClose) => `task\0${ref}\0${pending.task.revision}\0${pending.at}`;
-	const ticketId = (ref: string, pending: PendingClose) => `ticket\0${ref}\0${pending.key}`;
-	const heldId = (ref: string, held: HeldClose) => `held\0${ref}\0${JSON.stringify([held.args, held.mark, held.holder])}`;
+	const taskId = (ref: string, pending: TaskClose) => `task\0${shortRef(ref)}\0${pending.task.revision}\0${pending.at}`;
+	const ticketId = (ref: string, pending: PendingClose) => `ticket\0${shortRef(ref)}\0${pending.key}`;
 	const retries = new Map<string, TaskClose>();
 	const pendingCloses = new Map<string, PendingClose>();
 	const failures = new Map<string, number>();

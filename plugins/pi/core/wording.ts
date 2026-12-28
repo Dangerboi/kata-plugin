@@ -728,8 +728,10 @@ export const stalledHoldLine = (label: string, ref: string, children: readonly s
 export const claimLapsedLine = (ref: string, dropped: boolean) => `Your claim of ${ref} expired or was taken. Claim it again (kata claim ${shellRef(ref)} --ttl 1h) before changing it.${dropped ? " Its pending close was dropped: ask to close it again after that." : ""}`;
 export const closeLapsedLine = (ref: string) => `Your claim of ${ref} had expired before you claimed it again: its pending close was dropped. Ask to close it again.`;
 export const closedLapsedLine = (ref: string) => `Your claim of ${ref} expired or was taken, and the issue is closed now: its pending close was dropped.`;
+export const releasedLapsedLine = (ref: string) => `Your claim of ${ref} had expired: its pending close was dropped.`;
 export const claimedAgainLine = (ref: string) => `Claimed ${ref} again.`;
 export const claimTakenLine = (ref: string, owner: string) => `${ref} is owned by ${owner}: it was not claimed.`;
+export const claimClosedRefusal = (ref: string) => `Your claim of ${ref} expired or was taken, and the issue is closed now`;
 export const claimLapsedRefusal = (ref: string) => `Your claim of ${ref} expired or was taken: claim it again (kata claim ${shellRef(ref)} --ttl 1h)`;
 export const ownership = {
 	changed: (ref: string) => `Kata issue ${ref} changed since the task was selected`,

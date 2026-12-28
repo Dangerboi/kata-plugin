@@ -49,3 +49,14 @@ test("with claims keeping their expiry a detached end carries the deadline guard
     expect(guards.map(guard => guard?.deadline)).toEqual([keeps ? true : undefined]);
   }
 });
+
+test("a close a lapse dropped stays dropped when the saved state still names its project's old name", async () => {
+  const dropped = new Set<string>();
+  const settlement = settlementOver({ droppedCloses: () => dropped });
+  settlement.pendTicketClose("oldname#abc1", { key: "close-key", message: "Done.", evidence: [], comment: "" }, store.cwd);
+  const saved = structuredClone(settlement.snapshot());
+  settlement.renamePlan(ref => ref.replace("oldname#", "newname#"));
+  expect(settlement.dropLapsed("newname#abc1").dropped).toBe(true);
+  settlement.restore(saved, { arm: false });
+  expect(settlement.snapshot().pendingCloses).toBeUndefined();
+});

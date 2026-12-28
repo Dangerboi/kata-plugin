@@ -1,6 +1,6 @@
 import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
-import { asksTtl, EXTENDED_VERBS, MCP_WRITES, mcpVerb, schemaDeclaresTeammate, type McpVerb } from "./mcp";
+import { asksTtl, ttlSecondsOf, EXTENDED_VERBS, MCP_WRITES, mcpVerb, schemaDeclaresTeammate, type McpVerb } from "./mcp";
 import { isRefValue, projectOf, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, isReserved, loneCommand, oneOf, provenSegments, quote, type ShellWord } from "./shell-lex";
 
@@ -26,6 +26,15 @@ export function shellOptions(words: ShellWord[]) {
 	}
 	const value = (key: string) => { const pair = options.get(key); return pair?.[1]?.value ?? pair?.[0]?.value.slice(key.length + 1); };
 	return { options, occurrences, args, value };
+}
+
+// The seconds of a Go duration, as `--ttl` takes it (`90s`, `1h30m`, `1.5h`); undefined for one the shell still has to expand, or none.
+const UNIT_SECONDS: Record<string, number> = { h: 3600, m: 60, s: 1, ms: 1e-3, us: 1e-6, "µs": 1e-6, "μs": 1e-6, ns: 1e-9 };
+const DURATION_PART = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|h|m|s)/g;
+function durationSeconds(text: string | undefined): number | undefined {
+	const duration = text?.trim().replace(/^\+/, "");
+	if (!duration || duration.replace(DURATION_PART, "")) return;
+	return [...duration.matchAll(DURATION_PART)].reduce((sum, [, n, unit]) => sum + Number(n) * UNIT_SECONDS[unit!]!, 0);
 }
 
 // `--dry-run`, or its hidden alias `--dry`: the call changes nothing. Off for every value Go's `strconv.ParseBool` reads as false.
@@ -69,7 +78,7 @@ export function callRefs(words: ShellWord[], names: Iterable<string> = []): stri
 // `projects`: the call makes, renames or merges a project.
 // `flagged`: what a `meta set` of `work.attention` or its message writes; empty for a `meta unset`.
 // `word`: what a claim named before its output told the ref (`kata claim "$ref"`).
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; released?: string; reply?: string; projects?: true; ttl?: boolean; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined; released?: string; reply?: string; projects?: true; ttl?: boolean; /** The seconds of `ttl`, when the command spells them. */ ttlSeconds?: number; /** `next --claim`: Kata chose the issue, so only the output names it. */ takesNext?: true; flagged?: { ref: string; key: "attention" | "message"; value: string }; word?: string };
 
 // A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -272,6 +281,7 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 				target: verb === "claim" ? first : attention ? second : undefined, closes: kind === "close" && !isDryRun(parsed) ? first : undefined, released: kind === "unassign" || kind === "assign" ? first : undefined, reply: kind === "comment" ? parsed.value("--reply") : undefined,
 				folder: folderOf(invocation, parsed, cwd),
 				ttl: kind === "claim" && parsed.options.has("--ttl"),
+				...(kind === "claim" && parsed.options.has("--ttl") ? { ttlSeconds: durationSeconds(parsed.value("--ttl")) } : {}),
 			};
 		});
 		return { calls, lone: loneCommand(command) };
@@ -399,15 +409,15 @@ export function kataShell({ basename, executable, vars, names }: { basename: (pa
 	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`. omp runs the builtin wherever a command
 	// word stands, so assignments, `!`, `time`, `command` and reserved words (`if`, `for`, `{`, `(`) in front do not hide it; `env`, `nohup`, `exec` and `timeout` start a program, which does not find it. `words`: every
 	// word the command could name the issue by (operands, `--ref`, `ref` of `-j` JSON); empty behind `@FILE`, whose content is not read.
-	function mcpCommands(command: string): { verb: McpVerb; words: string[]; proven: boolean; ttl: boolean }[] {
-		const found: { verb: McpVerb; words: string[]; proven: boolean; ttl: boolean }[] = [];
+	function mcpCommands(command: string): { verb: McpVerb; words: string[]; proven: boolean; ttl: boolean; ttlSeconds?: number }[] {
+		const found: { verb: McpVerb; words: string[]; proven: boolean; ttl: boolean; ttlSeconds?: number }[] = [];
 		for (const { words, context, proven } of provenSegments(command)) {
 			const verb = builtinVerb(words, context.index);
 			if (!verb) continue;
 			const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter(arg => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
-			let ttl = parsed.options.has("--ttl-seconds");
-			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); ttl ||= asksTtl(input); } catch { /* not JSON */ } }
-			found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven, ttl });
+			let ttl = parsed.options.has("--ttl-seconds"), ttlSeconds = Number(parsed.value("--ttl-seconds")) || undefined;
+			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); ttl ||= asksTtl(input); ttlSeconds ??= ttlSecondsOf(input); } catch { /* not JSON */ } }
+			found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven, ttl, ...(ttlSeconds === undefined ? {} : { ttlSeconds }) });
 		}
 		return found;
 	}

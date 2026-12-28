@@ -230,13 +230,9 @@ for (const [why, lapse] of lapses) test(`once ${why}, a child with its own owner
   await expectRefused(a, ticket, "append", { items: ["Late step"] });
 });
 
-test("a close pending on a lapsed claim is dropped: the ticket stays open until the worker claims it and asks again", async () => {
-  const ticket = await ticketRef("Pending close");
-  const ITEM = "Implement parser module", item = `${ticket}: ${ITEM}`, TEXT = `Work "${ITEM}"`;
-  const a = worker();
-  await ok(a, "init", { items: [item] });
-  const see = await claim(ticket);
-  await see(a);
+/** The lead's done on its ticket item while a child issue of a second agent is open: the ticket's close stays pending. Answers that child. */
+async function pendingClose(a: Lead, ticket: string, item: string, TEXT: string): Promise<string> {
+  const ITEM = item.slice(ticket.length + 2);
   // Two agents of one run name the item: the first holds the ticket, the second gets a child issue under it, which stays open.
   for (const id of ["w1", "w2"]) {
     await a.delegates.check([TEXT], `${id}-call`, { run: "wf_lapse" });
@@ -257,6 +253,17 @@ test("a close pending on a lapsed claim is dropped: the ticket stays open until 
   expect(planOf(held).phases[0]!.tasks[0]!.status).toBe("completed");
   expect((await show(ticket)).issue.status).toBe("open");
   expect((await show(child)).issue.status).toBe("open");
+  return child;
+}
+
+test("a close pending on a lapsed claim is dropped: the ticket stays open until the worker claims it and asks again", async () => {
+  const ticket = await ticketRef("Pending close");
+  const ITEM = "Implement parser module", item = `${ticket}: ${ITEM}`, TEXT = `Work "${ITEM}"`;
+  const a = worker();
+  await ok(a, "init", { items: [item] });
+  const see = await claim(ticket);
+  await see(a);
+  const child = await pendingClose(a, ticket, item, TEXT);
 
   await sweptClaim(ticket);
   await kata(["claim", ticket, "--if-unowned", "--json"], undefined, NEXT);
@@ -289,6 +296,33 @@ test("a close pending on a lapsed claim is dropped: the ticket stays open until 
   expect((await done(b, item)).failed).toBeFalsy();
   await idle(b);
   expect((await show(ticket)).issue.status).toBe("closed");
+});
+
+// The worker's one long command outlasts its claim: the sweep frees the ticket, the next worker has its turn, and the worker claims it again
+// without having read its plan in between.
+test("claimed again after another worker's turn and before the plan is read, a ticket stays open though its close was pending", async () => {
+  const ticket = await ticketRef("Claimed after another's turn");
+  const ITEM = "Implement parser module", item = `${ticket}: ${ITEM}`, TEXT = `Work "${ITEM}"`;
+  const a = worker();
+  await ok(a, "init", { items: [item] });
+  const see = await claim(ticket);
+  await see(a);
+  const child = await pendingClose(a, ticket, item, TEXT);
+
+  await sweptClaim(ticket);
+  await kata(["claim", ticket, "--if-unowned", "--json"], undefined, NEXT);
+  const added = (await kata(["create", "Found by the next worker", "--parent", ticket, "--force-new", "--json"], undefined, NEXT)).issue.short_id;
+  await kata(["close", added, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"], undefined, NEXT);
+  await kata(["unassign", ticket, "--json"], undefined, NEXT);
+  await closeByDelegate(child, "mate-w2");
+
+  const again = await claim(ticket, "1h");
+  await again(a);
+  const results = [await a.view(), await a.view()];
+  await a.core.session.settle(a.ctx);
+  await idle(a);
+  expect((await show(ticket)).issue.status, "the pending close was carried out").toBe("open");
+  expect(results.map(result => result.text).join("\n")).toContain("pending close was dropped");
 });
 
 test("claimed again before anybody else took it, the work goes on", async () => {

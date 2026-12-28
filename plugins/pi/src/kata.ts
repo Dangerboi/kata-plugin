@@ -266,7 +266,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { settings, pluginVersion: PLUGIN_VERSION, wording: PI_WORDING, delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
+	}, { settings, pluginVersion: PLUGIN_VERSION, wording: PI_WORDING, delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent], childrenUnlisted: true },
 		sessionInbox: () => role.kind === "main" && !shared });
 
 	const piChild = createPiChild({ namespace: NAMESPACE, core, sessionName: () => pi.getSessionName(), chosenTeammate: () => platform.env.get("KATA_TEAMMATE"), debug });

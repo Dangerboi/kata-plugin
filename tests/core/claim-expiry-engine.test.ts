@@ -608,3 +608,116 @@ test("a worker restarted under its own name gets back the ticket its subagent he
   expect(metadata["omp.subagent_id"]).toBeUndefined();
   expect(metadata.teammate).toBe("lead-mate");
 });
+
+test("a subagent that ends after the next worker closed its ticket posts its report and nothing else, though the plan was read in between", async () => {
+  const { a, ticket } = await onTicket();
+  await a.delegates.apply(a.started("worker", 'Work "Timed step"'));
+  expect(a.delegates.agent("worker")!.ref).toBe(ticket);
+  await a.delegates.apply({ type: "ranTool", id: "worker" });
+  await kata(["claim", ticket, "--force", "--as", "actor-b", "--json"]);
+  await kata(["close", ticket, "--wontfix", "--message", "Closed by the next worker, which took the ticket over from the session under test.", "--as", "actor-b", "--json"]);
+  await a.view();
+  const before = await written(ticket);
+  await a.delegates.apply({ type: "reported", id: "worker", text: "Done on my side." });
+  await a.delegates.apply({ type: "exited", id: "worker", outcome: "completed" });
+  await a.view();
+  await a.core.tools.idle(5000);
+  expect((await issueOf(ticket)).metadata).toEqual(before.issue.metadata);
+  expect((await reportsOf(ticket)).length).toBe(1);
+});
+
+test("a claim and a release in one command is no lapse", async () => {
+  const { a, ticket } = await onTicket();
+  await kata(["claim", ticket, "--ttl", "5m", "--json"]);
+  const out = await run(["unassign", ticket, "--agent"], cwd);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ticket} --ttl 5m && kata unassign ${ticket}`, cwd }, content: `OK claim ${ticket}\n${out.stdout}`, isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  expect(await view(a)).not.toContain("Claim it again");
+});
+
+test("a PR wait a lapse dropped does not come back with an earlier point of the session", async () => {
+  const { a, ticket } = await onTicket();
+  await ok(a, "block", { task: "Timed step", evidence: ["pr:https://github.com/o/r/pull/1"] });
+  const earlier = a.entries.length;
+  fault.skew = PAST;
+  await a.view();
+  fault.skew = undefined;
+  await claim(ticket, "5h");
+  await a.view();
+  expect((await issueOf(ticket)).metadata["todo.wait"]).toBeUndefined();
+  a.entries.length = earlier;
+  await a.core.session.tree(a.ctx);
+  const text = await view(a);
+  expect(text).toContain(`[ ] ${ticket}: Timed step`);
+  expect((await issueOf(ticket)).metadata["todo.wait"]).toBeUndefined();
+});
+
+test("a deleted ticket that had a timed claim does not block a step that cites it", async () => {
+  const { a, ticket } = await onTicket();
+  await deleteIssue(ticket);
+  await ok(a, "append", { items: [`Follow up on ${ticket}`] });
+});
+
+test("a lapsed step set back beside other work stays pending on the next read", async () => {
+  const a = lead();
+  const parent = await a.plan(["Lapsing step", "Other step"]);
+  const ref = await childRef(parent, "Lapsing step");
+  await claim(ref);
+  await ok(a, "start", { task: "Lapsing step" });
+  fault.skew = PAST;
+  await ok(a, "start", { task: "Other step" });
+  const text = await view(a);
+  expect(text).toContain("[ ] Lapsing step");
+});
+
+test("the line about a dropped close does not say the issue is closed once the worker released it", async () => {
+  const { a, ticket } = await closeOwed();
+  fault.throttled = undefined;
+  fault.skew = PAST;
+  // The drain finds the lapse with nobody there to read its line.
+  await a.core.session.settle(a.ctx);
+  await a.core.tools.idle(5000);
+  await shell(a, `kata unassign ${ticket}`, ["unassign", ticket]);
+  const text = await view(a);
+  expect(text).toContain("pending close was dropped");
+  expect(text).not.toContain("closed now");
+});
+
+test("with the option turned off, a resumed session saves nothing of the timed claims", async () => {
+  const { a } = await onTicket();
+  expect(latestSnapshot(a.entries)!.timed).toBeTruthy();
+  delete process.env.KATA_KEEP_CLAIM_EXPIRY;
+  const b = await resume(a);
+  await b.view();
+  expect(latestSnapshot(b.entries)).not.toHaveProperty("timed");
+});
+
+test("a close held again after a lapse dropped it survives a return to that point of the session", async () => {
+  const a = lead();
+  const item = "Shared work", text = `Work "${item}"`;
+  await a.plan([item, "Lead step"]);
+  for (const id of ["w1", "w2"]) {
+    await a.delegates.check([text], `${id}-call`, { run: "wf_held" });
+    await a.delegates.apply(a.started(id, text, { call: `${id}-call`, run: "wf_held" }));
+  }
+  const ref = a.delegates.agent("w1")!.ref!;
+  for (const id of ["w2", "w1"]) {
+    await a.delegates.apply({ type: "ranTool", id });
+    await a.delegates.apply({ type: "reported", id, text: `${id} finished.` });
+    await a.delegates.apply({ type: "exited", id, outcome: "completed" });
+  }
+  await a.view();
+  await claim(ref);
+  await ok(a, "done", { task: item, ...proof });
+  expect(latestSnapshot(a.entries)!.held?.length).toBe(1);
+  fault.skew = PAST;
+  await a.view();
+  expect(latestSnapshot(a.entries)!.held).toBeUndefined();
+  fault.skew = undefined;
+  await claim(ref, "5h");
+  await ok(a, "done", { task: item, ...proof });
+  expect(latestSnapshot(a.entries)!.held?.length).toBe(1);
+  await a.core.session.tree(a.ctx);
+  await a.view();
+  expect(latestSnapshot(a.entries)!.held?.length).toBe(1);
+});

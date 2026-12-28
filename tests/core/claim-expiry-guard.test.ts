@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createIssueGuard, LapsedRefused, type Lapse, type TimedClaim } from "../../core/issue-guard";
+import { createIssueGuard, LapsedRefused, type Lapse, type LapseEnd, type TimedClaim } from "../../core/issue-guard";
+import { KataError } from "../../core/kata-cli";
 import { CLAIM_EXPIRED, META, ownedBy, type KataIssue } from "../../core/model";
 
 // The rules of `KATA_KEEP_CLAIM_EXPIRY` in the ownership check itself, over an issue a stub Kata shows and writes, with a clock the test moves.
@@ -10,7 +11,7 @@ const REF = "proj#abc1", ME = "worker-a";
 function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefined as string | undefined } = {}) {
 	const issues = new Map<string, any>([[REF, { uid: "u1", short_id: "abc1", qualified_id: REF, title: "T", status: "open", owner: ME, revision: 1, assignment_expires_on: LATER, ...issue, metadata: { teammate: "mate-a", ...issue.metadata } }]]);
 	const clock = { now: NOW }, marks = new Map<string, TimedClaim>(), calls: string[][] = [], lapsed: ({ ref: string } & Lapse)[] = [], timeouts: (number | undefined)[] = [];
-	const down = { read: false }, live = { subagent: false, claimed: false };
+	const down = { read: false }, live = { subagent: false, claimed: undefined as number | undefined }, ended: LapseEnd[] = [];
 	const run = async (_job: unknown, args: string[]) => {
 		calls.push(args);
 		if (args[0] === "status") return JSON.stringify({ actor: ME });
@@ -26,12 +27,12 @@ function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefine
 	};
 	const guard = createIssueGuard({
 		namespace: "omp", exec: async () => ({ code: 0, stdout: "" }), path: { resolve: (...parts) => parts.join("/") }, debug: () => {}, now: () => clock.now,
-		kata: { run, fresh: (job: unknown) => job, show: async (_job: unknown, ref: string, _cwd?: string, options?: { timeout?: number }) => { timeouts.push(options?.timeout); if (down.read) throw new Error("daemon down"); calls.push(["show", ref]); return { issue: structuredClone(issues.get(ref)) }; } } as never,
+		kata: { run, fresh: (job: unknown) => job, show: async (_job: unknown, ref: string, _cwd?: string, options?: { timeout?: number }) => { timeouts.push(options?.timeout); if (down.read) throw new Error("daemon down"); calls.push(["show", ref]); if (!issues.has(ref)) throw new KataError("issue not found", { exit: 4, code: "issue_not_found" }); return { issue: structuredClone(issues.get(ref)) }; } } as never,
 		setting: name => name === "KATA_KEEP_CLAIM_EXPIRY" ? option : name === "KATA_AUTHOR" ? ME : undefined,
 		session: () => ({ id: "s1", down: false, parent, ownSessions: ["s1"], teammate: "mate-a" }),
 		isLead: () => true, hinted: () => {}, dropped: () => {}, retryTakeover: "",
-		delegates: () => ({ heldBy: metadata => !!metadata?.["omp.subagent_id"], holds: () => false, returnClosed: async () => {}, renewed: () => {}, liveOn: () => live.subagent, claimSeen: () => { const seen = live.claimed; live.claimed = false; return seen; } }),
-		timed: () => marks, saved: () => {}, over: () => {}, lapsed: (ref, lapse) => lapsed.push({ ref, ...lapse }),
+		delegates: () => ({ heldBy: metadata => !!metadata?.["omp.subagent_id"], holds: () => false, returnClosed: async () => {}, renewed: () => {}, liveOn: () => live.subagent, claimSeen: () => { const seen = live.claimed; live.claimed = undefined; return seen; } }),
+		timed: () => marks, saved: () => {}, over: (_ref, how) => ended.push(how), lapsed: (ref, lapse) => lapsed.push({ ref, ...lapse }),
 		resumed: async (_job, _ref, _cwd, shown) => { calls.push(["resumed"]); return shown; },
 	});
 	// `whoami` answers nothing, so the actor is the author setting's.
@@ -39,20 +40,25 @@ function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefine
 	const set = (change: Record<string, unknown>, ref = REF) => Object.assign(issues.get(ref), change);
 	const writes = () => calls.filter(args => args[0] !== "show" && args[0] !== "status");
 	const take = (mayClaim: boolean | "check" = "check", ref = REF) => guard.owned(job, ref, "/w", { mayClaim });
-	return { guard, job, issues, clock, marks, calls, lapsed, down, live, timeouts, set, writes, take };
+	return { guard, job, issues, clock, marks, calls, lapsed, ended, down, live, timeouts, set, writes, take };
 }
 // Every state of a mark against every read and every other event (the table of `TimedClaim`). An entry is the state after it, then what it
 // found lapsed: `!` a lapse, `~` what was owed dropped though the claim is held, `x` closed by another.
+// A claim of three hours that shows the later deadline was made before the first one; a claim of one hour, after it.
+const HOURS_3 = 3 * 3600, HOUR = 3600;
 const STATES: Record<string, TimedClaim | undefined> = {
 	none: undefined,
-	claimed: { held: true, seen: true },
+	claimed: { held: true, ttl: HOURS_3 },
 	held: { held: true, expires: LATER },
-	renewing: { held: true, expires: LATER, seen: true },
+	renewing: { held: true, expires: LATER, ttl: HOURS_3 },
+	reclaiming: { held: true, expires: LATER, ttl: HOUR },
 	lapsed: { held: true, lapsed: true },
 	retaken: { held: true, expires: LATER, stale: true },
 	retakenUntimed: { stale: true },
 };
-const OPEN_READS: Record<string, Partial<KataIssue>> = {
+const SWEPT = { [META.attention]: "needs-human", [META.attentionMsg]: CLAIM_EXPIRED };
+// `deleted`: Kata has no such issue.
+const OPEN_READS: Record<string, Partial<KataIssue> | "deleted"> = {
 	untimed: { assignment_expires_on: undefined },
 	same: {},
 	renewed: { assignment_expires_on: RENEWED },
@@ -63,17 +69,22 @@ const OPEN_READS: Record<string, Partial<KataIssue>> = {
 	closedOther: { status: "closed", owner: "worker-b", assignment_expires_on: undefined },
 	// Read only after the first deadline, with another one.
 	late: { assignment_expires_on: RENEWED },
+	// Another deadline, with what shows that the claim was lost in between: the sweep's flag, or another actor's timed claim.
+	swept: { assignment_expires_on: RENEWED, metadata: SWEPT },
+	marked: { assignment_expires_on: RENEWED, metadata: { [META.timedBy]: "worker-b" } },
+	deleted: "deleted",
 };
 const EVENTS = ["proven claim", "unproven claim", "release"] as const;
-//                       untimed    same       renewed    past       other      unowned    closedOwn closedOther late         proven     unproven   release
+//                       untimed    same       renewed    past       other      unowned    closedOwn closedOther late         swept        marked       deleted proven     unproven   release
 const TABLE: Record<string, string[]> = {
-	none:           ["none",    "held",    "held",    "lapsed!", "none",    "none",    "none",   "none",     "held",      "held",    "none",    "none"],
-	claimed:        ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "held",    "held",    "none"],
-	held:           ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held~",     "held",    "held",    "none"],
-	renewing:       ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "held",    "held",    "none"],
-	lapsed:         ["retaken", "retaken", "retaken", "lapsed",  "lapsed",  "lapsed",  "none",   "none",     "retaken",   "lapsed",  "lapsed",  "none"],
-	retaken:        ["retaken", "retaken", "retaken", "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "retaken~",  "retaken", "retaken", "none"],
-	retakenUntimed: ["retaken", "retaken", "retaken", "lapsed!", "none",    "none",    "none",   "none",     "retaken",   "retaken", "retaken", "none"],
+	none:           ["none",    "held",    "held",    "lapsed!", "none",    "none",    "none",   "none",     "held",      "held",      "held",      "none", "held",    "none",    "none"],
+	claimed:        ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "held",      "held",      "none", "held",    "held",    "none"],
+	held:           ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held~",     "retaken~",  "retaken~",  "none", "held",    "held",    "none"],
+	renewing:       ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "retaken~",  "retaken~",  "none", "held",    "held",    "none"],
+	reclaiming:     ["none",    "held",    "retaken~", "lapsed!", "lapsed!", "lapsed!", "none",  "nonex",    "retaken~",  "retaken~",  "retaken~",  "none", "held",    "held",    "none"],
+	lapsed:         ["retaken", "retaken", "retaken", "lapsed",  "lapsed",  "lapsed",  "none",   "none",     "retaken",   "retaken",   "retaken",   "none", "lapsed",  "lapsed",  "none"],
+	retaken:        ["retaken", "retaken", "retaken", "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "retaken~",  "retaken~",  "retaken~",  "none", "retaken", "retaken", "none"],
+	retakenUntimed: ["retaken", "retaken", "retaken", "lapsed!", "none",    "none",    "none",   "none",     "retaken",   "retaken",   "retaken",   "none", "retaken", "retaken", "none"],
 };
 const stateOf = (mark: TimedClaim | undefined) => !mark ? "none" : mark.lapsed ? "lapsed" : mark.stale ? "retaken" : mark.held ? "held" : "other";
 
@@ -84,12 +95,14 @@ test("every state of a mark moves as the table says, on every read and event", a
 	for (const [state, mark] of Object.entries(STATES)) {
 		got[state] = [];
 		for (const column of columns) {
-			const w = world(OPEN_READS[column]);
+			const read = OPEN_READS[column];
+			const w = world(read === "deleted" ? {} : read);
 			if (mark) w.marks.set(REF, { ...mark });
 			if (column === "late") w.clock.now = Date.parse(LATER) + 1;
-			if (column === "proven claim") w.guard.claimed(REF, true);
-			else if (column === "unproven claim") w.guard.claimed(REF, false);
+			if (column === "proven claim") w.guard.claimed(REF, true, HOUR);
+			else if (column === "unproven claim") w.guard.claimed(REF, false, HOUR);
 			else if (column === "release") w.guard.released(REF);
+			else if (read === "deleted") { w.issues.delete(REF); expect(await w.guard.gone(w.job, REF, "/w")).toBe(false); }
 			else await w.guard.gone(w.job, REF, "/w", structuredClone(w.issues.get(REF)));
 			const [lapse] = w.lapsed;
 			got[state]!.push(stateOf(w.marks.get(REF)) + (!lapse ? "" : lapse.closed ? "x" : lapse.held ? "~" : "!"));
@@ -97,6 +110,22 @@ test("every state of a mark moves as the table says, on every read and event", a
 	}
 	expect(got).toEqual(TABLE);
 });
+
+test("an issue another actor closed is refused as closed, with no claim asked for", async () => {
+	const w = world();
+	await w.take();
+	w.set({ status: "closed", owner: "worker-b", assignment_expires_on: undefined });
+	const refusals: unknown[] = [await w.guard.guardWrite(w.job, ["comment", REF], "/w").catch(error => String(error))];
+	w.marks.set(REF, { held: true, expires: LATER });
+	refusals.push(await w.take().catch(error => String(error)));
+	for (const refused of refusals) {
+		expect(refused).toContain("the issue is closed now");
+		expect(refused).not.toContain("kata claim");
+	}
+});
+
+// The dead worker left its teammate, its subagent's marks and its session on the ticket.
+const LEFT = { [META.timedBy]: "worker-dead", teammate: "mate-dead", "omp.subagent_id": "s-dead", "todo.session": "dead-session", [META.phase]: "P" };
 
 const lapses: [string, (set: (change: Record<string, unknown>) => void, clock: { now: number }) => void][] = [
 	["another actor owns it", set => set({ owner: "worker-b" })],
@@ -144,7 +173,7 @@ test("a renewed deadline replaces the saved one, and a claim made permanent lose
 test("a claim with a TTL first seen after the sweep or another owner is not adopted", async () => {
 	for (const change of [{ owner: undefined, assignment_expires_on: undefined }, { owner: "worker-b" }]) {
 		const w = world(change);
-		w.guard.claimed(REF, true);
+		w.guard.claimed(REF, true, 3600);
 		await expect(w.take(true)).rejects.toThrow(LapsedRefused);
 		expect(w.writes()).toEqual([]);
 	}
@@ -185,7 +214,7 @@ test("a delegate's claim makes the next deadline its own, so nothing owed is dro
 	await w.take();
 	w.set({ assignment_expires_on: RENEWED });
 	w.clock.now = Date.parse(LATER) + 1;
-	w.live.claimed = true;
+	w.live.claimed = 3 * 3600;
 	await w.take();
 	expect(w.lapsed).toEqual([]);
 });
@@ -200,12 +229,13 @@ test("a close or release the plugin writes ends the claim once it landed, and th
 		expect(w.marks.size).toBe(1);
 		landed!();
 		expect(w.marks.size).toBe(0);
+		expect(w.ended).toEqual([args[0] === "close" ? "closed" : "released"]);
 	}
 });
 
 test("with the option off the deadline is dropped as before, with no mark, no refusal and no read of its own", async () => {
 	const w = world({}, { option: "" });
-	w.guard.claimed(REF, true);
+	w.guard.claimed(REF, true, 3600);
 	w.guard.released(REF);
 	await w.guard.guardWrite(w.job, ["comment", REF], "/w");
 	expect(await w.guard.gone(w.job, REF, "/w", structuredClone(w.issues.get(REF)))).toBe(false);
@@ -224,9 +254,6 @@ test("with the option on adopting a claim keeps its deadline and names the actor
 	expect(w.issues.get(REF).metadata[META.timedBy]).toBe(ME);
 	expect(w.issues.get(REF).assignment_expires_on).toBe(LATER);
 });
-
-// The dead worker left its teammate, its subagent's marks and its session on the ticket.
-const LEFT = { [META.timedBy]: "worker-dead", teammate: "mate-dead", "omp.subagent_id": "s-dead", "todo.session": "dead-session", [META.phase]: "P" };
 
 test("the next worker takes over what another actor's timed claim left on the issue", async () => {
 	for (const owner of [ME, undefined]) {
@@ -252,6 +279,7 @@ test("this actor's own marks are replaced after the sweep or a release, and stan
 	const released = world({ owner: undefined, assignment_expires_on: undefined, metadata: { ...mine } });
 	await released.guard.gone(released.job, REF, "/w", structuredClone(released.issues.get(REF)));
 	released.set({ owner: ME, assignment_expires_on: LATER });
+	released.guard.claimed(REF, true, 3600);
 	await released.take(true);
 	for (const w of [swept, released]) {
 		expect(w.issues.get(REF).metadata.teammate).toBe("mate-a");
@@ -285,7 +313,15 @@ test("the user's claim of a lapsed issue takes this actor's expired claim, never
 	expect(w.writes()).toEqual([]);
 });
 
-// Kata shows no claim time, so a renewal in time first read after the old deadline cannot be told from a lapse and a new claim.
+test("an own release seen unowned leaves another session's later claim alone until this one claims it", async () => {
+	const w = world({ owner: undefined, assignment_expires_on: undefined, metadata: { ...LEFT, [META.timedBy]: ME } });
+	await w.guard.gone(w.job, REF, "/w", structuredClone(w.issues.get(REF)));
+	w.set({ owner: ME, assignment_expires_on: LATER });
+	await expect(w.take(true)).rejects.toThrow("delegate");
+	expect(w.writes()).toEqual([]);
+});
+
+// With no claim seen, a renewal in time first read after the old deadline cannot be told from a lapse and a new claim.
 test("a renewal first read after the old deadline drops what was owed under the claim", async () => {
 	const w = world();
 	await w.take();
@@ -310,4 +346,15 @@ test("a detached end with a deadline guard does not follow once the deadline pas
 	expect(ownedBy({ owner: ME, assignment_expires_on: "2000-01-01T00:00:00Z" }, guard)).toBe(false);
 	expect(ownedBy({ owner: ME, assignment_expires_on: "2999-01-01T00:00:00Z" }, guard)).toBe(true);
 	expect(ownedBy({ owner: ME }, guard)).toBe(true);
+});
+
+test("a claim made after the deadline drops what was owed, though the plugin saw it", async () => {
+	const w = world();
+	await w.take();
+	w.clock.now = Date.parse(LATER) + 1;
+	w.set({ assignment_expires_on: RENEWED });
+	// Two hours asked for and a deadline at 15:00: made at 13:00, when the first one ended.
+	w.guard.claimed(REF, true, 2 * 3600);
+	await w.take();
+	expect(w.lapsed).toEqual([{ ref: REF, held: true, waited: false, closed: false }]);
 });

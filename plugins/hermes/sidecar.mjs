@@ -2140,8 +2140,10 @@ var stalledHoldMark = (children, block) => ` — close held for ${children.join(
 var claimLapsedLine = (ref, dropped) => `Your claim of ${ref} expired or was taken. Claim it again (kata claim ${shellRef(ref)} --ttl 1h) before changing it.${dropped ? " Its pending close was dropped: ask to close it again after that." : ""}`;
 var closeLapsedLine = (ref) => `Your claim of ${ref} had expired before you claimed it again: its pending close was dropped. Ask to close it again.`;
 var closedLapsedLine = (ref) => `Your claim of ${ref} expired or was taken, and the issue is closed now: its pending close was dropped.`;
+var releasedLapsedLine = (ref) => `Your claim of ${ref} had expired: its pending close was dropped.`;
 var claimedAgainLine = (ref) => `Claimed ${ref} again.`;
 var claimTakenLine = (ref, owner) => `${ref} is owned by ${owner}: it was not claimed.`;
+var claimClosedRefusal = (ref) => `Your claim of ${ref} expired or was taken, and the issue is closed now`;
 var claimLapsedRefusal = (ref) => `Your claim of ${ref} expired or was taken: claim it again (kata claim ${shellRef(ref)} --ttl 1h)`;
 var ownership = {
   changed: (ref) => `Kata issue ${ref} changed since the task was selected`,
@@ -2712,6 +2714,7 @@ function mcpBlocks(verb, text) {
   });
 }
 var asksTtl = (input) => isRecord(input) && input.ttl_seconds != null;
+var ttlSecondsOf = (input) => isRecord(input) && typeof input.ttl_seconds === "number" ? input.ttl_seconds : undefined;
 function mcpToolCommands(details) {
   const record = isRecord(details) ? details.toolCommands : undefined;
   if (!Array.isArray(record))
@@ -2719,7 +2722,7 @@ function mcpToolCommands(details) {
   return record.flatMap((entry) => {
     const verb = isRecord(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
     const ref = verb && isRecord(entry) && isRecord(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
-    return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args) }] : [];
+    return verb ? [{ verb, ref, ttl: isRecord(entry) && asksTtl(entry.args), ...isRecord(entry) && ttlSecondsOf(entry.args) !== undefined ? { ttlSeconds: ttlSecondsOf(entry.args) } : {} }] : [];
   });
 }
 
@@ -3491,6 +3494,14 @@ function shellOptions(words) {
   };
   return { options, occurrences, args, value };
 }
+var UNIT_SECONDS = { h: 3600, m: 60, s: 1, ms: 0.001, us: 0.000001, "µs": 0.000001, "μs": 0.000001, ns: 1e-9 };
+var DURATION_PART = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|h|m|s)/g;
+function durationSeconds(text) {
+  const duration = text?.trim().replace(/^\+/, "");
+  if (!duration || duration.replace(DURATION_PART, ""))
+    return;
+  return [...duration.matchAll(DURATION_PART)].reduce((sum, [, n, unit]) => sum + Number(n) * UNIT_SECONDS[unit], 0);
+}
 var DRY_FLAGS = new Set(["--dry-run", "--dry"]);
 var flagOn = ({ options, value }, flag) => options.has(flag) && !/^(?:0|f|F|false|FALSE|False)$/.test(value(flag));
 var claimsNext = (parsed) => parsed.args[0] === "next" && flagOn(parsed, "--claim");
@@ -3763,7 +3774,8 @@ function kataShell({ basename, executable, vars, names }) {
         released: kind === "unassign" || kind === "assign" ? first : undefined,
         reply: kind === "comment" ? parsed.value("--reply") : undefined,
         folder: folderOf(invocation, parsed, cwd),
-        ttl: kind === "claim" && parsed.options.has("--ttl")
+        ttl: kind === "claim" && parsed.options.has("--ttl"),
+        ...kind === "claim" && parsed.options.has("--ttl") ? { ttlSeconds: durationSeconds(parsed.value("--ttl")) } : {}
       };
     });
     return { calls, lone: loneCommand(command) };
@@ -3928,16 +3940,17 @@ function kataShell({ basename, executable, vars, names }) {
       if (!verb)
         continue;
       const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter((arg) => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
-      let ttl = parsed.options.has("--ttl-seconds");
+      let ttl = parsed.options.has("--ttl-seconds"), ttlSeconds = Number(parsed.value("--ttl-seconds")) || undefined;
       for (const word of rest) {
         try {
           const input = JSON.parse(word.value);
           if (typeof input?.ref === "string")
             named.push(input.ref);
           ttl ||= asksTtl(input);
+          ttlSeconds ??= ttlSecondsOf(input);
         } catch {}
       }
-      found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven, ttl });
+      found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven, ttl, ...ttlSeconds === undefined ? {} : { ttlSeconds } });
     }
     return found;
   }
@@ -4172,23 +4185,23 @@ function createRefLearning(e) {
     if (verb) {
       const outcome = mcpOutcome(verb, event);
       if (outcome)
-        found.push({ outcome, proven: true, ttl: asksTtl(event.input) });
+        found.push({ outcome, proven: true, ttl: asksTtl(event.input), ttlSeconds: ttlSecondsOf(event.input) });
     } else if (command !== undefined) {
       const text = textOf(event.content), used = new Set;
       const ran = mcpToolCommands(event.details);
       const blocks = new Map;
-      for (const named of ran ? ran.map((call) => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true, ttl: call.ttl })) : shell.mcpCommands(command)) {
+      for (const named of ran ? ran.map((call) => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true, ttl: call.ttl, ttlSeconds: call.ttlSeconds })) : shell.mcpCommands(command)) {
         let printed = blocks.get(named.verb);
         if (!printed)
           blocks.set(named.verb, printed = mcpBlocks(named.verb, text));
         const outcome = printed.find((block) => !used.has(block) && (!named.words.length || !block.issue || named.words.some((word) => sameRef(word, block.issue))));
         if (outcome) {
           used.add(outcome);
-          found.push({ outcome, proven: named.proven, ttl: named.ttl });
+          found.push({ outcome, proven: named.proven, ttl: named.ttl, ttlSeconds: named.ttlSeconds });
         }
       }
     }
-    return found.map(({ outcome, proven, ttl }) => ({
+    return found.map(({ outcome, proven, ttl, ttlSeconds }) => ({
       outcome,
       call: {
         kind: outcome.verb,
@@ -4199,7 +4212,8 @@ function createRefLearning(e) {
         as: false,
         target: outcome.verb === "claim" ? outcome.issue : undefined,
         closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined,
-        ttl: outcome.verb === "claim" && !!ttl
+        ttl: outcome.verb === "claim" && !!ttl,
+        ...outcome.verb === "claim" && ttlSeconds !== undefined ? { ttlSeconds } : {}
       }
     }));
   }
@@ -7046,8 +7060,8 @@ class HoldRefused extends OwnershipRefused {
 }
 
 class LapsedRefused extends OwnershipRefused {
-  constructor(ref) {
-    super(claimLapsedRefusal(ref));
+  constructor(ref, closed = false) {
+    super(closed ? claimClosedRefusal(ref) : claimLapsedRefusal(ref));
   }
 }
 var claimLost = (issue, me, now) => issue.owner !== me || !!issue.assignment_expires_on && !(Date.parse(issue.assignment_expires_on) > now);
@@ -7137,10 +7151,14 @@ function createIssueGuard(deps) {
     return known;
   }
   const keepsExpiry = () => switchValue(setting("KATA_KEEP_CLAIM_EXPIRY")) === true;
-  const freed = new Set;
+  const freed = new Map;
   const noteFreed = (ref, issue, me) => {
     if (!issue.owner && issue.metadata?.[META.timedBy] === me)
-      freed.add(ref);
+      freed.set(ref, false);
+  };
+  const claimedHere = (ref) => {
+    if (freed.has(ref))
+      freed.set(ref, true);
   };
   const past = (at) => !!at && !(Date.parse(at) > deps.now());
   function find(ref) {
@@ -7157,42 +7175,49 @@ function createIssueGuard(deps) {
     if (kept ? JSON.stringify(old?.[1]) !== JSON.stringify(mark) : !!old)
       deps.saved();
   }
-  function released(ref) {
+  function released(ref, closed = false) {
     const found = keepsExpiry() ? find(ref) : undefined;
     if (!found)
       return;
     keep(found[0], {}, found);
-    deps.over(found[0], false);
+    deps.over(found[0], closed ? "closed" : "released");
   }
   function observe(ref, issue, me) {
     if (!keepsExpiry())
-      return false;
+      return;
     const mine = issue.owner === me, expires = mine ? issue.assignment_expires_on ?? undefined : undefined;
     const found = find(ref), key = isQualifiedRef(ref) ? ref : found?.[0] ?? ref;
     const mark = { ...found?.[1] };
     if (issue.status === "closed") {
       if (!found)
-        return false;
+        return;
       const lost = !mine && !!mark.held && !mark.lapsed;
       keep(found[0], {}, found);
-      deps.over(found[0], false);
-      if (lost)
-        deps.lapsed(key, { held: false, waited: prWait(mark.wait), closed: true });
-      return lost;
+      deps.over(found[0], "closed");
+      if (!lost)
+        return;
+      deps.lapsed(key, { held: false, waited: prWait(mark.wait), closed: true });
+      return new LapsedRefused(ref, true);
     }
     if (!found && !expires)
-      return false;
+      return;
     const wait = typeof issue.metadata?.[META.wait] === "string" ? issue.metadata[META.wait] : undefined;
     if (mine && !past(expires)) {
-      const moved = !mark.lapsed && !!mark.held && past(mark.expires) && mark.expires !== expires;
-      const renewed = !!mark.expires && mark.expires !== expires && (deps.delegates().claimSeen(ref) || !!mark.seen);
-      const unseen = moved && !renewed;
+      let relapsed = false, unknown = false;
+      if (!mark.lapsed && mark.held && mark.expires && mark.expires !== expires) {
+        const ttl = deps.delegates().claimSeen(ref) ?? mark.ttl;
+        const madeAt = typeof ttl === "number" && expires ? Date.parse(expires) - ttl * 1000 : undefined;
+        const renewed = madeAt !== undefined && madeAt < Date.parse(mark.expires);
+        const by = issue.metadata?.[META.timedBy];
+        relapsed = typeof by === "string" && by !== me || sweepMarked(issue) || madeAt !== undefined && !renewed;
+        unknown = !relapsed && !renewed && past(mark.expires);
+      }
       const again = !!mark.lapsed;
-      if (again) {
+      if (again || relapsed) {
         delete mark.lapsed;
         mark.stale = true;
       }
-      delete mark.seen;
+      delete mark.ttl;
       if (expires) {
         mark.held = true;
         mark.expires = expires;
@@ -7200,7 +7225,8 @@ function createIssueGuard(deps) {
         delete mark.held;
         delete mark.expires;
       }
-      if (unseen && prWait(mark.wait))
+      const dropping = relapsed || unknown;
+      if (dropping && prWait(mark.wait))
         mark.dropped = mark.wait;
       if (wait === undefined || wait === mark.dropped)
         delete mark.wait;
@@ -7208,19 +7234,19 @@ function createIssueGuard(deps) {
         mark.wait = wait;
       keep(key, mark, found);
       if (again)
-        deps.over(key, true);
-      if (unseen)
+        deps.over(key, "claimed");
+      if (dropping)
         deps.lapsed(key, { held: true, waited: prWait(mark.dropped), closed: false });
-      return false;
+      return;
     }
-    delete mark.seen;
+    delete mark.ttl;
     if (mark.lapsed) {
       keep(key, { ...mark, held: true }, found);
-      return true;
+      return new LapsedRefused(ref);
     }
     if (found && !mark.held && !expires) {
       keep(found[0], {}, found);
-      return false;
+      return;
     }
     const waited = mine ? mark.wait ?? wait : mark.wait;
     if (prWait(waited))
@@ -7229,24 +7255,44 @@ function createIssueGuard(deps) {
     delete mark.stale;
     keep(key, { ...mark, lapsed: true, held: true }, found);
     deps.lapsed(key, { held: false, waited: prWait(waited), closed: false });
-    return true;
+    return new LapsedRefused(ref);
   }
-  async function gone(job, ref, cwd, issue, timeout) {
+  async function lapsedBy(job, ref, cwd, issue, timeout) {
     if (!keepsExpiry() || !find(ref) && !issue?.assignment_expires_on && !issue?.metadata?.[META.timedBy])
-      return false;
-    const read = issue ?? (await kata.show(job, ref, cwd, timeout === undefined ? undefined : { timeout })).issue;
+      return;
+    let read = issue;
+    if (!read) {
+      try {
+        read = (await kata.show(job, ref, cwd, timeout === undefined ? undefined : { timeout })).issue;
+      } catch (error) {
+        if (!isKataCode(error, "issue_not_found"))
+          throw error;
+        released(ref);
+        return;
+      }
+    }
     const me = await actor(job, cwd, ref);
     noteFreed(ref, read, me);
     return observe(ref, read, me);
   }
-  function claimed(ref, proven) {
+  const gone = async (job, ref, cwd, issue, timeout) => !!await lapsedBy(job, ref, cwd, issue, timeout);
+  async function refuseGone(job, ref, cwd, timeout) {
+    const refused = await lapsedBy(job, ref, cwd, undefined, timeout);
+    if (refused)
+      throw refused;
+  }
+  function claimed(ref, proven, ttl) {
     if (!keepsExpiry())
+      return;
+    if (proven)
+      claimedHere(ref);
+    if (!ttl)
       return;
     const found = find(ref);
     if (found)
-      keep(found[0], { ...found[1], seen: true }, found);
+      keep(found[0], { ...found[1], ttl }, found);
     else if (proven)
-      keep(ref, { held: true, seen: true }, undefined);
+      keep(ref, { held: true, ttl }, undefined);
   }
   async function reclaim(job, ref, cwd, bare) {
     if (!keepsExpiry())
@@ -7260,12 +7306,14 @@ function createIssueGuard(deps) {
     if (issue.owner && issue.owner !== me)
       return { owner: issue.owner };
     await kata.run(job, ["claim", ref, ...issue.owner ? [] : ["--if-unowned"]], cwd, { unguarded: true, ...bare ? { bare: true } : {} });
+    claimedHere(ref);
     const now = (await kata.show(job, ref, cwd)).issue;
     if (observe(ref, now, me))
       return now.owner && now.owner !== me ? { owner: now.owner } : undefined;
     await recoverClaim(job, ref, cwd, now);
     return { claimed: true };
   }
+  const lapsed = (ref) => keepsExpiry() && !!find(ref)?.[1].lapsed;
   async function waitDropped(job, ref, cwd) {
     if (!keepsExpiry() || !find(ref))
       return false;
@@ -7282,11 +7330,10 @@ function createIssueGuard(deps) {
     if (!written.length)
       return;
     for (const ref of written)
-      if (await gone(job, ref, cwd, undefined, timeout))
-        throw new LapsedRefused(ref);
+      await refuseGone(job, ref, cwd, timeout);
     const [verb, sub, ref] = args;
     if (verb === "close" || verb === "unassign" || verb === "assign")
-      return () => released(sub);
+      return () => released(sub, verb === "close");
     if (verb === "meta" && args[3] === META.wait)
       return () => {
         const found = find(ref);
@@ -7299,8 +7346,8 @@ function createIssueGuard(deps) {
   function leftOver(ref, issue, me) {
     if (!keepsExpiry() || issue.owner && issue.owner !== me)
       return false;
-    const by = issue.metadata?.[META.timedBy];
-    return (!!find(ref)?.[1].stale || typeof by === "string" && (by !== me || sweepMarked(issue) || freed.has(ref))) && !deps.delegates().liveOn(issue);
+    const by = issue.metadata?.[META.timedBy], stale = !!find(ref)?.[1].stale;
+    return (stale || typeof by === "string" && (by !== me || sweepMarked(issue) || freed.get(ref) === true)) && !deps.delegates().liveOn(issue, stale && (by === undefined || by === me));
   }
   async function claimMarks(job, ref, cwd, issue, me, teammate, stamp) {
     if (!keepsExpiry() || issue.status !== "open" || issue.owner !== me)
@@ -7382,8 +7429,9 @@ function createIssueGuard(deps) {
       if (known && find(ref))
         issue = (await kata.show(job, ref, cwd)).issue;
       noteFreed(ref, issue, currentActor);
-      if ((find(ref) || issue.assignment_expires_on) && observe(ref, issue, currentActor))
-        throw new LapsedRefused(ref);
+      const refused = find(ref) || issue.assignment_expires_on ? observe(ref, issue, currentActor) : undefined;
+      if (refused)
+        throw refused;
     }
     const left = () => leftOver(ref, issue, currentActor);
     if (revision !== undefined && issue.revision !== revision)
@@ -7419,10 +7467,11 @@ function createIssueGuard(deps) {
       throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate, otherOwner(issue, advice)), advice);
     }
     const claimedNow = !issue.owner && mayClaim === true;
-    if (!issue.owner && mayClaim && !parental && !who?.ticket && session.parent && typeof issue.metadata?.[META.phase] === "string" && await gone(job, session.parent, cwd))
-      throw new LapsedRefused(session.parent);
+    if (!issue.owner && mayClaim && !parental && !who?.ticket && session.parent && typeof issue.metadata?.[META.phase] === "string")
+      await refuseGone(job, session.parent, cwd);
     if (claimedNow) {
       await kata.run(job, ["claim", ref, "--if-unowned"], cwd, parental ? { bare: true } : undefined);
+      claimedHere(ref);
       issue = (await kata.show(job, ref, cwd)).issue;
       if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || issue.owner !== currentActor)
         throw new OwnershipRefused(ownership.lost(ref, currentActor));
@@ -7453,8 +7502,9 @@ function createIssueGuard(deps) {
       if (!find(ref) && !issue.assignment_expires_on)
         return issue;
       const me = await actor(job, cwd, ref), session = deps.session();
-      if (observe(ref, issue, me))
-        throw new LapsedRefused(ref);
+      const refused = observe(ref, issue, me);
+      if (refused)
+        throw refused;
       return claimMarks(job, ref, cwd, issue, me, parentRef(ref, session.parent) ? "" : session.teammate, true);
     }
     if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on)
@@ -7551,6 +7601,8 @@ function createIssueGuard(deps) {
     released,
     reclaim,
     gone,
+    refuseGone,
+    lapsed,
     waitDropped,
     guardWrite
   };
@@ -8321,6 +8373,8 @@ function createDelegates(env) {
     const before = r.restore ?? (born ? { claimed: false, meta: { [META.status]: "pending" } } : capture(issue, shown.labels));
     if (born && r.archiveId && issue.metadata?.[keyArchive] === r.archiveId)
       r.archived = { ref, id: r.archiveId };
+    if (env.unlistedChild?.() && env.guard.keepsExpiry?.() && !issue.owner && issue.metadata?.[META.timedBy] === await env.guard.actor(job, cwd))
+      throw new LapsedRefused(ref);
     const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.guard.actor(job, cwd);
     const restoreBefore = r.restore;
     r.restore = before;
@@ -8913,7 +8967,12 @@ ${text}`;
     const found = r.finding ? mine.findIndex((c) => c.uid === r.finding.uid) : -1;
     const unanswered = issue.status === "closed" && !kept(r) && r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && !mine.slice(found + 1).some((c) => ownComment(c, r.teammate));
     await postEntries(job, r);
-    const left = !!r.timed && env.guard.keepsExpiry?.() && claimLost(issue, await env.guard.actor(job, cwd, ref), env.clock());
+    const closed = issue.status === "closed";
+    let left = false;
+    if (env.guard.keepsExpiry?.() && (r.timed || closed && issue.metadata?.[META.timedBy] !== undefined)) {
+      const actor = await env.guard.actor(job, cwd, ref);
+      left = closed ? issue.owner !== actor : claimLost(issue, actor, env.clock());
+    }
     if (!(idles(r) && r.state === "assigned" && exited === "completed" && issue.status === "open" && holding(r, issue)) && (left || await env.guard.gone?.(job, ref, cwd, issue))) {
       if (r.ranTool || r.followUp || answer(r))
         await postOnce(job, r, ref, cwd, shown, exited);
@@ -9754,24 +9813,29 @@ ${text}`;
       env.store.put(r);
     },
     recordOf: (ctx) => env.store.of(ctx),
-    liveOn: (issue) => [...env.store.records(), ...env.store.left?.() ?? []].some((r) => !FINAL.has(r.state) && holding(r, issue)),
+    liveOn(issue, ownLapse) {
+      const holders = [...env.store.records(), ...env.store.left?.() ?? []].filter((r) => holding(r, issue));
+      if (holders.some((r) => !FINAL.has(r.state)))
+        return true;
+      return ownLapse && !!env.host.childrenUnlisted && !holders.length && [keySubagent, ...env.host.alsoHeldBy ?? []].some((key) => !!issue.metadata?.[key]);
+    },
     claimSeen(ref) {
-      let seen = false;
+      let seen;
       for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
-        const rest = r.claimed?.filter((claimed) => !sameRef(claimed, ref));
-        if (!rest || rest.length === r.claimed.length)
+        const claim = r.claimed?.find((claimed) => sameRef(claimed.ref, ref));
+        if (!claim)
           continue;
-        r.claimed = rest;
+        r.claimed = r.claimed.filter((claimed) => claimed !== claim);
         env.store.put(r);
-        seen = true;
+        seen = claim.ttl;
       }
       return seen;
     },
-    sawClaim(ctx, ref) {
+    sawClaim(ctx, ref, ttl) {
       const r = env.store.of(ctx);
       if (!r)
         return;
-      r.claimed = [...r.claimed?.filter((claimed) => !sameRef(claimed, ref)) ?? [], ref];
+      r.claimed = [...r.claimed?.filter((claimed) => !sameRef(claimed.ref, ref)) ?? [], { ref, ttl }];
       env.store.put(r);
       env.store.flagSet?.(r);
     },
@@ -10077,7 +10141,9 @@ function createHeldCloses(deps) {
         else
           args.push(request.args[i]);
       }
-      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.teammate ? { teammate: request.teammate } : {}, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd, ...request.cleared ? { cleared: request.cleared } : {} });
+      const close = { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.teammate ? { teammate: request.teammate } : {}, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd, ...request.cleared ? { cleared: request.cleared } : {} };
+      holds.set(ref, close);
+      deps.asked?.(ref, close);
     },
     has: (ref) => holds.has(ref),
     heldBy: (ref) => holds.get(ref)?.holder,
@@ -10173,12 +10239,13 @@ function proofArgs(items) {
   }
   return evidenceArgs(values);
 }
+var shortRef = (ref) => ref.slice(ref.lastIndexOf("#") + 1);
+var heldId = (ref, held) => `held\x00${shortRef(ref)}\x00${JSON.stringify([held.args.map((arg) => arg === ref ? shortRef(ref) : arg), held.mark, held.holder])}`;
 function createSettlement(deps) {
   const { namespace, kata, owned, clock, debug } = deps;
   const autoParents = new Map;
-  const taskId = (ref, pending) => `task\x00${ref}\x00${pending.task.revision}\x00${pending.at}`;
-  const ticketId = (ref, pending) => `ticket\x00${ref}\x00${pending.key}`;
-  const heldId = (ref, held) => `held\x00${ref}\x00${JSON.stringify([held.args, held.mark, held.holder])}`;
+  const taskId = (ref, pending) => `task\x00${shortRef(ref)}\x00${pending.task.revision}\x00${pending.at}`;
+  const ticketId = (ref, pending) => `ticket\x00${shortRef(ref)}\x00${pending.key}`;
   const retries = new Map;
   const pendingCloses = new Map;
   const failures = new Map;
@@ -14537,7 +14604,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     timed: () => mem.timed,
     saved: () => saveSoon(),
     lapsed: (ref, lapse) => claimLapsed(ref, lapse),
-    over: (ref, claimed) => lapseOver(ref, claimed),
+    over: (ref, how) => lapseOver(ref, how),
     resumed: (job, ref, cwd, issue) => endLapsedWait(job, ref, cwd, issue),
     dropped: (ref) => {
       for (const claimed of mem.ttlClaims)
@@ -14640,7 +14707,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     ...options.workflow ? { workflow: options.workflow } : {},
     agentHolds: (ref) => delegates.holds(ref),
     flag: (job, ref, cwd, key, body) => flagForReview(job, { ref }, key, body, cwd),
-    tell: (key, line) => tellLead(key, line, undefined, { keep: true, repeat: true })
+    tell: (key, line) => tellLead(key, line, undefined, { keep: true, repeat: true }),
+    asked: (ref, close) => mem.droppedCloses.delete(heldId(ref, close))
   });
   const settlement = createSettlement({
     namespace,
@@ -14689,6 +14757,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     cwd: workingDir,
     teammate: ownTeammate,
     teammateImplicit: () => implicitTeammate() !== undefined,
+    unlistedChild: () => !!options.delegateHost?.childrenUnlisted && host.isMain?.(undefined) === false,
     ...options.workflow ? { workflow: options.workflow } : {},
     leadCore,
     isLead: (ctx) => main(ctx) && sessionIdOf(ctx) === currentId,
@@ -15384,6 +15453,9 @@ ${task.content}` : task.ref || task.content;
       await tidyChildren(job, children, state.plan.parent, cwd, done);
       await rewaitChildren(job, children, state.plan.parent, cwd);
       state.plan.tasks = byPhase(withNamed(planTasks(children, state.plan.parent)), loadedPhases);
+      for (const task of state.plan.tasks)
+        if (!task.ticket && task.status === "in_progress" && issues.lapsed(task.ref))
+          task.status = "pending";
       noteAppeared();
       tellRecordedStates(job);
       delete state.plan.error;
@@ -15911,7 +15983,9 @@ ${task.content}` : task.ref || task.content;
       state.leadTeammate = (isNew ? undefined : priorTeammate) ?? saved.teammate ?? (prefix && !setting("KATA_INBOX_USER") ? sessionName(prefix, platform.path, ctx.cwd, id) : options.hostTeammate);
     }
     mem.planned ||= saved.planned;
-    if (isNew && main(ctx))
+    if (!issues.keepsExpiry())
+      mem.timed.clear();
+    else if (isNew && main(ctx))
       for (const [ref, mark] of saved.timed)
         mem.timed.set(ref, mark);
     for (const name of saved.names)
@@ -15935,6 +16009,11 @@ ${task.content}` : task.ref || task.content;
     const stayDropped = settlement.restore(snapshot && !source ? snapshot : undefined, { arm: !restoreOnly });
     if (isNew && !source && id && main(ctx)) {
       const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch));
+      if (!issues.keepsExpiry())
+        for (const record of restored) {
+          delete record.timed;
+          delete record.claimed;
+        }
       delegates.restore(restored, job, live, host.ends?.(id));
       if (restored.length)
         verdicts.arm();
@@ -15948,6 +16027,9 @@ ${task.content}` : task.ref || task.content;
       if (item?.status === "completed")
         reopenItem(item);
     }
+    for (const item of state.named)
+      if (item.pr && mem.droppedCloses.has(droppedWaitId(item)))
+        reopenItem(item);
     state.plan.tasks = withNamed(state.plan.tasks);
     state.deletedParent = saved.deletedParent;
     if (main(ctx) && options.mirror)
@@ -16979,8 +17061,7 @@ ${task.content}` : task.ref || task.content;
         settlement.pendTicketClose(ticket, { ...request, ...parked ? { cleared: parked } : {} }, cwd);
         if (parked)
           await restoreAttention(job, ticket, cwd, parked);
-        if (await issues.gone(job, ticket, cwd))
-          throw new LapsedRefused(ticket);
+        await issues.refuseGone(job, ticket, cwd);
         mem.deferredDone.set(ticket, mem.stopOps);
         return ticketDelayedLine(task.content, ticket);
       }
@@ -16993,8 +17074,7 @@ ${task.content}` : task.ref || task.content;
         settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...parked ? { cleared: parked } : {} }, cwd);
       if (parked)
         await restoreAttention(job, ticket, cwd, parked);
-      if (await issues.gone(job, ticket, cwd))
-        throw new LapsedRefused(ticket);
+      await issues.refuseGone(job, ticket, cwd);
       const why = ticketBlockedByChildrenLine(ticket, open.length);
       if (outside.length)
         await note(job, task, "done", comment, cwd);
@@ -17041,8 +17121,10 @@ ${task.content}` : task.ref || task.content;
         reopenItem(item);
       if (waited) {
         for (const task of state.named)
-          if (task.ticket && sameRef(task.ticket, ref) && task.pr)
+          if (task.ticket && sameRef(task.ticket, ref) && task.pr) {
+            mem.droppedCloses.add(droppedWaitId(task));
             reopenItem(task);
+          }
       }
     }
     const lost = dropped || waited;
@@ -17061,11 +17143,14 @@ ${task.content}` : task.ref || task.content;
     plan.unflag(item);
     state.tidied.delete(item.ticket);
   }
-  function lapseOver(ref, claimed) {
+  function lapseOver(ref, how) {
     mem.lead.unqueue(`claim-lapsed:${ref}:`);
-    if (mem.lead.unqueue(`claim-lapsed-close:${ref}:`))
-      tellLead(`claim-lapsed-close:${ref}`, claimed ? closeLapsedLine(ref) : closedLapsedLine(ref), undefined, { keep: true, repeat: true });
+    if (!mem.lead.unqueue(`claim-lapsed-close:${ref}:`))
+      return;
+    const line = how === "claimed" ? closeLapsedLine(ref) : how === "closed" ? closedLapsedLine(ref) : releasedLapsedLine(ref);
+    tellLead(`claim-lapsed-close:${ref}`, line, undefined, { keep: true, repeat: true });
   }
+  const droppedWaitId = (item) => `wait\x00${item.ref}\x00${item.again ?? item.at ?? 0}`;
   async function endLapsedWait(job, ref, cwd, issue) {
     issue = await plan.endWait(job, ref, cwd, issue);
     return work(job, ref, META.status, "pending", cwd, issue);
@@ -17772,8 +17857,8 @@ ${task.content}` : task.ref || task.content;
     return issue.status === "closed" ? state.plan.parent : undefined;
   }
   async function refuseLapsedParent(job, parent, cwd) {
-    if (parent && !state.plan.local && await issues.gone(job, parent, cwd))
-      throw new LapsedRefused(parent);
+    if (parent && !state.plan.local)
+      await issues.refuseGone(job, parent, cwd);
   }
   async function reopenForChild(job) {
     if (await closedExplicitParent(job))
@@ -18989,8 +19074,8 @@ ${planText}` : planText;
     }
     if (issues.keepsExpiry() && !main(ctx) && event.shell && !event.isError && !event.details?.exitCode) {
       for (const call of shell.call(event.shell.command, event.shell.cwd || ctx.cwd).calls)
-        if (call.kind === "claim" && call.target && !call.as)
-          delegates.sawClaim(ctx, qualify(call.target, call.project));
+        if (call.kind === "claim" && call.ttl && call.target && !call.as)
+          delegates.sawClaim(ctx, qualify(call.target, call.project), call.ttlSeconds ?? true);
     }
     await learn(ctx, event);
   }
@@ -19123,25 +19208,29 @@ ${planText}` : planText;
     return transcript?.agent === namespace && transcript.session_id === session && (!teammate || teammate === ownTeammate());
   }
   function releaseObserved(ctx, event, calls, command) {
-    if (!issues.keepsExpiry() || !main(ctx))
-      return;
-    const claimed = (ref, from) => calls.slice(from).some((call) => call.kind === "claim" && !!call.target && sameRef(qualify(call.target, call.project), ref));
-    for (const [at, call] of calls.entries()) {
-      if (!call.released || !call.proven || call.as)
-        continue;
-      const ref = qualify(call.released, call.project);
-      if (!claimed(ref, at + 1))
+    const ended = [];
+    if (issues.keepsExpiry() && main(ctx)) {
+      const claimed = (ref, from) => calls.slice(from).some((call) => call.kind === "claim" && !!call.target && sameRef(qualify(call.target, call.project), ref));
+      for (const [at, call] of calls.entries()) {
+        if (!call.released || !call.proven || call.as)
+          continue;
+        const ref = qualify(call.released, call.project);
+        if (!claimed(ref, at + 1))
+          ended.push(ref);
+      }
+      const releases = (verb) => verb === "unassign" || verb === "assign";
+      const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
+      if (event.mcp && releases(mcpVerb(event.mcp)) && typeof input === "string")
+        ended.push(input);
+      else if (command !== undefined) {
+        for (const named of shell.mcpCommands(command))
+          if (named.proven && releases(named.verb) && named.words[0])
+            ended.push(named.words[0]);
+      }
+      for (const ref of ended)
         issues.released(ref);
     }
-    const releases = (verb) => verb === "unassign" || verb === "assign";
-    const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
-    if (event.mcp && releases(mcpVerb(event.mcp)) && typeof input === "string")
-      issues.released(input);
-    else if (command !== undefined) {
-      for (const named of shell.mcpCommands(command))
-        if (named.proven && releases(named.verb) && named.words[0])
-          issues.released(named.words[0]);
-    }
+    return (ref) => ended.some((other) => sameRef(other, ref));
   }
   async function observeToolResult(event, ctx) {
     if (leadCore)
@@ -19184,7 +19273,7 @@ ${planText}` : planText;
     if (session !== currentId)
       return;
     const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
-    releaseObserved(ctx, event, calls, invocation?.command);
+    const ended = releaseObserved(ctx, event, calls, invocation?.command);
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const closes = calls.flatMap((call) => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
     const pendingPins = [];
@@ -19192,7 +19281,7 @@ ${planText}` : planText;
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
-        issues.released(ref);
+        issues.released(ref, true);
         if (workspace && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
           if (isRefValue(ref, names().earlier) && !isPlanTask(ref))
             labelLead(ref, ctx);
@@ -19252,8 +19341,9 @@ ${planText}` : planText;
       const ttl = claiming && isRef && !!found.ttl;
       if (ttl)
         mem.ttlClaims.add(ref);
-      if (claiming && isRef && !pinning && !found.takesNext)
-        issues.claimed(ref, ttl && (found.proven || claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found && !c.call.takesNext))));
+      const asked = ttl ? found.ttlSeconds ?? true : undefined;
+      if (claiming && isRef && !pinning && !found.takesNext && issues.keepsExpiry() && !ended(ref))
+        issues.claimed(ref, found.proven || claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found && !c.call.takesNext)), asked);
       const savedHinted = pinning && !!found.proven && isRef && hintedRef(ref);
       const savedEntry = savedHinted ? { ref, workspace, hinted: true, ...ttl ? { ttl: true } : {} } : undefined;
       if (savedEntry) {
@@ -19350,8 +19440,8 @@ ${planText}` : planText;
           }
         } else if (found.takesNext && checkIn && await notOurs(ref))
           return discardNote();
-        if (claiming && (pinning || found.takesNext))
-          issues.claimed(target, ttl && (found.proven || !!found.takesNext));
+        if (claiming && (pinning || found.takesNext) && !ended(ref))
+          issues.claimed(target, found.proven || !!found.takesNext, asked);
         if (!adopts)
           return;
         let moves = false, kept;

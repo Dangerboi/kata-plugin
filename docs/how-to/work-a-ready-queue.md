@@ -37,6 +37,6 @@ Some work goes on:
 - Steps under the ticket that the session's actor owns can still be worked and closed.
 - A subagent that was working the ticket still gets its report posted there as a comment. The ticket is not handed back or marked for review.
 
-To resume, run `kata claim <ref> --ttl 1h`. Then read the ticket's steps again, since another worker may have changed them, and ask again for a close that was dropped. A new claim does not bring that close back. If another worker owns the ticket, leave it to them. Resuming the session with `KATA_REF`, or starting a subagent on the ticket, does not claim it again.
+To resume, run `kata claim <ref> --ttl 1h`. Then read the ticket's steps again, since another worker may have changed them, and ask again for a close that was dropped. A new claim does not bring that close back, also one made after the deadline but before the plugin noticed it. If another worker owns the ticket, leave it to them. Resuming the session with `KATA_REF`, or starting a subagent on the ticket, does not claim it again.
 
 On oh-my-pi, pi and Claude Code, the user's `/todo takeover <task>` on its ticket item or `/todo ref <ref>` claims the ticket again while nobody else owns it. That claim sets no deadline, so prefer `kata claim <ref> --ttl 1h`. A `takeover` the agent passes itself is refused.
