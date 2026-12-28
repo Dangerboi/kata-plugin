@@ -62,7 +62,7 @@ type SessionState =
 	| { kind: "handed"; by: symbol; handOver: HandOver }
 	// `handOver`: what was handed over, until the start of `by` has taken the attention: a quit before that ends it from there.
 	| { kind: "taken"; by: symbol; handOver?: HandOver }
-	// Final for `by`: it starts and reloads nothing more. `startDue`: the time of a reload whose next instance is still to be sent `session_start`, which starts nothing.
+	// Final for `by`: it starts and reloads nothing more, and keeps the end while it works on it. `startDue`: the time of a reload whose next instance is still to be sent `session_start`, which starts nothing.
 	| { kind: "ended"; by: symbol; startDue?: number };
 // omp starts the next instance within the reload. One left longer had no successor (the plugin was removed or turned off): a later start of the plugin takes only its attention, to end it with the session.
 const HANDOVER_MS = 120_000;
@@ -886,8 +886,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// Registered without `on`: after a reload the job sync waits for the session to be bound.
 	pi.on("session_start", async (_event: any, ctx: any) => {
 		const id = main(ctx) ? sessionId(ctx) : undefined, state = stateOf(id);
-		// The session ended during the reload that started this instance: omp sends it `session_start` all the same.
-		if (state?.kind === "ended" && state.startDue !== undefined && Date.now() - state.startDue <= HANDOVER_MS) bus.setSessionState(id, { kind: "ended", by: instance });
+		// The session ended during the reload that started this instance: omp sends it `session_start` all the same. It does nothing, and uses the start up;
+		// the end stays with the instance that saw it, which may still be at work on it.
+		if (state?.kind === "ended" && state.startDue !== undefined && Date.now() - state.startDue <= HANDOVER_MS) { bus.setSessionState(id, { kind: "ended", by: state.by }); return; }
 		if (sessionOver(id)) return;
 		see(ctx);
 		const replaced = state?.kind === "handed" ? aged(id!, state.handOver) : undefined;
@@ -1002,6 +1003,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// From the replaced instance, omp still starts the next one: a quit sent twice keeps that.
 		const startDue = state?.kind === "handed" ? state.handOver.at : state?.kind === "ended" ? state.startDue : undefined;
 		bus.setSessionState(id, { kind: "ended", by: instance, startDue });
+		// Shut down for a reload, and the quit came before another instance took the session up: it is this one's again, to end.
+		if (state?.kind === "handed" && state.by === instance) reloaded = undefined;
 		if (untaken && state?.kind === "handed") { stored = untaken.stored; bus.oweReports(); }
 		const shutdown = core.session.shutdown(ctx, untaken ? { kind: "end", handedOver: { attended: untaken.attended } } : undefined);
 		try { await syncJobs(ctx); }
