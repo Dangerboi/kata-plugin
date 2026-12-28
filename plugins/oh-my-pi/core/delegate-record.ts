@@ -168,6 +168,8 @@ export interface DelegateRecord {
 	doneTickets?: { ref: string; content: string; delegateTold?: true; leadTold?: true }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
 	followUp?: boolean;
+	// The marks a follow-up's first tool takes off are still to be taken off.
+	unmarkDue?: boolean;
 	// The plan parent its report went on, from the first post on (an untracked delegate only); a later run's report goes on it too.
 	reportedOn?: { ref: string; workspace: string };
 	// The issue of the blocked item its task named, which it did not take: its first report goes there, not on the plan parent, and becomes `reportedOn`.

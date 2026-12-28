@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { daemonWhoami, MESSAGE, finishes, inboxChildren, unique, until, poll } from "../support/kata-fixture";
+import { daemonWhoami, MESSAGE, finishes, inboxChildren, unique, until, poll, withBound } from "../support/kata-fixture";
 import { internalFailure } from "../support/kata-errors";
 import { kataWrapper } from "../support/kata-wrapper";
 import { dshHost } from "./dsh-host";
 import * as dsh from "../../plugins/dsh/src/kata";
 import { createKataExec, shellOutcome } from "../../plugins/dsh/src/host";
 import { quote } from "../../core/shell-lex";
+import { LIMITS } from "../../plugins/dsh/core/limits";
 import { settingsOver } from "../support/core-settings";
 import { listOfCall } from "../../plugins/dsh/src/todo";
 import { dshFixture, PROJECT, AUTHOR, todos } from "./dsh-fixture";
@@ -58,7 +59,7 @@ test("the package dsh installs loads under Node from its built entry", () => {
 	expect(readFileSync(`${out}/kata.js`, "utf8")).not.toMatch(/(?:from|import|require)\s*\(?\s*["']@deepseek-ai\//);
 });
 
-test("apply registers /kata with an input hint and the contract as a system-prompt section", async () => {
+test("apply registers /kata with an input hint and the contract as a system-prompt section", () => withBound(LIMITS, 10_000, async () => {
 	const { host, id } = await startLead();
 	expect(host.commands.get("kata")?.input?.hint).toBe("status | inbox | refresh");
 	expect(host.sections.map(section => section.name)).toEqual(["kata:contract"]);
@@ -81,7 +82,7 @@ test("apply registers /kata with an input hint and the contract as a system-prom
 	expect((await disabled.host.runCommand(disabled.id, "kata", "status")).text).toContain("live inbox off");
 	expect(disabled.host.system(disabled.id)).toStartWith("Your todo_write list is mirrored into Kata");
 	expect(disabled.host.system(disabled.id)).not.toContain("kata quickstart");
-});
+}));
 
 test("a command registration failure does not prevent the plugin from loading", async () => {
 	const host = dshHost({ cwd, config: { executable: wrapper } });
@@ -457,7 +458,7 @@ test("a plan parent nobody owns is told with the claim command", async () => {
 	expect((await host.callTool(id, "todo_write", todos(["Under it", "pending"]))).text).toContain(`run \`kata claim ${ref}\` to own it`);
 });
 
-test("a lead without todo_write gets neither the plan nor the reminder, both once a preset offers it, in program mode too, and the plan when the lookup fails", async () => {
+test("a lead without todo_write gets neither the plan nor the reminder, both once a preset offers it, in program mode too, and the plan when the lookup fails", () => withBound(LIMITS, 10_000, async () => {
 	const { host, id } = await startLead({ liveInbox: false });
 	await host.callTool(id, "todo_write", todos(["Work it cannot reach", "pending"]));
 	await host.compact(id);
@@ -473,7 +474,7 @@ test("a lead without todo_write gets neither the plan nor the reminder, both onc
 	await host.compact(id);
 	host.ctx.tools.get = () => { throw new Error("the selected tool registry is unavailable"); };
 	expect((await host.step(id)).join("\n")).toContain("Work it cannot reach");
-});
+}));
 
 test("an ask decision still guards a write containing the current Kata ref", async () => {
 	const { host, id } = await startLead();
@@ -503,7 +504,8 @@ test("live inbox requests wake an idle lead through followup", async () => {
 	expect(await until(() => inboxChildren(cwd).length === 0)).toBe(true);
 });
 
-test("with the live inbox off a request enters the conversation once, and its withdrawal once", async () => {
+// A step waits `boundMs` for the inbox read and leaves a slower one to a later step: a loaded machine must not cut it short.
+test("with the live inbox off a request enters the conversation once, and its withdrawal once", () => withBound(LIMITS, 10_000, async () => {
 	const address = `${AUTHOR}/dsh-per-step`;
 	process.env.KATA_INBOX_USER = address;
 	const { host, id } = await startLead({ liveInbox: false });
@@ -517,9 +519,9 @@ test("with the live inbox off a request enters the conversation once, and its wi
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 	expect(await step()).toContain("empty now");
 	expect(await step()).toBe("");
-});
+}));
 
-test("a resumed conversation is not told a standing request again, and is told it was withdrawn meanwhile", async () => {
+test("a resumed conversation is not told a standing request again, and is told it was withdrawn meanwhile", () => withBound(LIMITS, 10_000, async () => {
 	const address = `${AUTHOR}/dsh-resumed`;
 	process.env.KATA_INBOX_USER = address;
 	const storage = new Map<string, Map<string, unknown>>();
@@ -542,7 +544,7 @@ test("a resumed conversation is not told a standing request again, and is told i
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 	const third = await resume(second);
 	expect((await third.step(id)).join("\n")).toContain("empty now");
-});
+}));
 
 // A stub Kata for the start-line tests: `version --json` says what it is told, anything else fails with no output.
 function stubKata(name: string, version: string): string {
@@ -653,7 +655,7 @@ function slowKata(name: string, seconds: number) {
 	return { executable: behind.path, slow: () => behind.slow(seconds * 1000), fast: () => behind.slow(undefined) };
 }
 
-test("a lead stopping with open work is reminded in what todo_write can do, but not while its answer asks the user something", async () => {
+test("a lead stopping with open work is reminded in what todo_write can do, but not while its answer asks the user something", () => withBound(LIMITS, 10_000, async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Add todo export", "in_progress"]));
 	await host.says(id, "**Which format?**");
@@ -668,7 +670,7 @@ test("a lead stopping with open work is reminded in what todo_write can do, but 
 	expect(text).not.toMatch(/todo (op=|done|drop|append|rm|init|start|view)/);
 	expect(text).toContain("--wontfix --message");
 	expect(text).toContain("keep the remaining items in the list");
-});
+}));
 
 test("a Kata call still running when the plugin's teardown ends is killed, not left to its timeout", async () => {
 	const hanging = path.join(store.scratch, "dsh-hang-forever.sh");

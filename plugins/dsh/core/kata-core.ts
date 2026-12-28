@@ -77,6 +77,8 @@ interface CoreHost {
 	getSessionName?(): string | undefined;
 	// Whether the context is the main session's. Default: a context with an `agent` is a delegate's (the convention of `hostContext`).
 	isMain?(ctx: any): boolean;
+	// Another instance of the host has taken this one's session over: queued work is left to it, and nothing is handed over any more.
+	superseded?(): boolean;
 	allowUI?(ctx: any): boolean;
 	delegateStore: DelegateStore;
 	// Present: the main session follows its session inbox live (the host spawns the event stream and delivers each request as an aside).
@@ -312,7 +314,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const state = newState(path.resolve(platform.cwd()));
 	let mem = newMemory(), touched = newShell();
 	let queue: Promise<unknown> = Promise.resolve(), queuedJobs = 0;
-	const waitingBackground: { ctx: HostContext | undefined; run: (job: Job) => Promise<void> }[] = [];
+	const claimSteps = new Set<{ event: ToolResult; session: string | undefined }>();
+	const waitingBackground: { ctx: HostContext | undefined; run: (job: Job) => Promise<void>; reject(error: unknown): void }[] = [];
 	let warnedFor: string | undefined;
 	let startupChecked = false;
 	let currentId: string | undefined;
@@ -557,10 +560,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB, background = false): Promise<T> {
 		const joined = within.batch?.open ? within.batch : undefined;
 		if (background && !joined) return new Promise<T>((resolve, reject) => {
-			waitingBackground.push({ ctx: within.ctx, run: job => fn(job).then(resolve, reject) });
+			waitingBackground.push({ ctx: within.ctx, run: job => fn(job).then(resolve, reject), reject });
 			startBackground();
 		});
-		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
+		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => {
+			if (host.superseded?.()) throw new Error("another instance took this session over");
+			return kata.operation({ ctx: within.ctx }, fn);
+		});
 		const settled = run.catch(() => undefined);
 		if (joined) joined.tail = settled;
 		else {
@@ -571,7 +577,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 	function startBackground(): void {
 		const next = queuedJobs ? undefined : waitingBackground.shift();
-		if (next) void serial(next.run, { ...NO_JOB, ctx: next.ctx });
+		if (next) void serial(next.run, { ...NO_JOB, ctx: next.ctx }).catch(next.reject);
 	}
 	// Run by what must not overtake the background jobs (a session switch, the session's end, `idle`), inside its own job.
 	async function runBackground(job: Job): Promise<void> {
@@ -4539,7 +4545,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!pinning && !adopts && !(found.takesNext && note && checkIn)) continue;
 			const queuedFor = currentId, memory = mem;
 			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
-			const step = serial(job => stepOf(job).finally(() => { if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
+			const unfinished = { event, session: sid(ctx) };
+			claimSteps.add(unfinished);
+			const step = serial(job => stepOf(job).finally(() => { claimSteps.delete(unfinished); if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
 			const stepOf = async (job: Job): Promise<void> => {
 				if (queuedFor !== currentId) return;
 				let target = ref;
@@ -4854,15 +4862,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// Left for the fork before the bounded work: pi starts the fork's instance once this shutdown returns or times out.
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
 		if (forking && reason.kind === "fork") reason.leave(forking);
-		const handOver = (last?: boolean) => { const kept = main(ctx) && reason.keepAttention ? attention.handOver(last) : undefined; if (kept) reason.keepAttention!(kept); };
+		const handedOver = main(ctx) && reason.kind === "end" ? reason.handedOver : undefined;
+		if (handedOver?.attended) attention.takeOver(handedOver.attended);
+		const endLeft = main(ctx) && reason.kind === "reload" && reason.session !== undefined ? attention.endOthers(reason.session) : undefined;
+		const handOver = (last?: boolean) => { const kept = main(ctx) && reason.keepAttention && !(reason.kind === "reload" && reason.taken?.()) ? attention.handOver(last) : undefined; if (kept) reason.keepAttention!(kept); };
 		handOver();
 		attention.detachStarted();
 		if (reason.kind === "reload" && reason.quiet) return;
 		await bounded((async () => {
 			await serial(async job => {
 				await runBackground(job);
+				await endLeft?.(job);
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
+				if (handedOver) await bind(job, ctx).catch(debug);
 				if (main(ctx)) await parentReady(job, ctx);
 				const ends = main(ctx) && reason.kind === "end";
 				let ending: Leaving | undefined;
@@ -5104,6 +5117,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				});
 				return lead();
 			},
+			unfinished: session => [...new Set([...claimSteps].filter(step => step.session === session).map(step => step.event))],
 			async result(ctx, event) {
 				see(ctx);
 				await observeToolResult(event, ctx);

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CHANNEL } from "../../plugins/oh-my-pi/src/worker-bus";
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -290,7 +291,7 @@ test("a delegate on a worker thread that runs a tool before its assignment reach
   // The lead's assignment write is held, so the worker's copy has no record yet when its delegate runs a tool. The worker's tool call waits for the
   // record, and its report reaches the lead only once the assignment has landed: the hold is lifted once the worker's delegate has started. The race is between two threads and real Kata processes, which fake timers cannot order.
   const sessionFile = `${scratch}/delegate-worker.jsonl`, id = "Worker.Delegate";
-  const channel = new BroadcastChannel("kata-plugin:omp-delegates:1"), up = new BroadcastChannel("omp-worker-delegate:started");
+  const channel = new BroadcastChannel(CHANNEL), up = new BroadcastChannel("omp-worker-delegate:started");
   const { promise: reported, resolve: heard } = Promise.withResolvers<void>();
   channel.onmessage = event => { if (event.data?.kind === "ranTool" && event.data.id === id) heard(); };
   const held = holdKata(args => touches(args, OMP_KEYS.subagent));

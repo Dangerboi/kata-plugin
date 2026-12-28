@@ -6,7 +6,7 @@
 // a plan task with a `kata close` bash call before `todo done`. Assertions read the
 // store, or the tool results a request carried, never a todo result's details.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,8 @@ export type Session = Store & {
 	/** Waits until the persisted session file contains `saved`, SIGKILLs omp (no shutdown hook runs) and resumes that same session in a new process (`--resume <file>`). Needs `persist`. */
 	restart(saved: string): Promise<void>;
 	kata(args: string[], env?: NodeJS.ProcessEnv): string;
+	/** The folder omp and its subagents run in. */
+	work: string;
 };
 
 export type Scenario = {
@@ -56,6 +58,8 @@ export type Scenario = {
 	livePrompt?: (vars: Record<string, string>) => string;
 	/** Interactive scenarios: drive one long-lived omp session (RPC) prompt by prompt. Runs before `check`. */
 	drive?(session: Session): Promise<Check[]>;
+	/** Runs inside a `/reload`, after the old extension instances stopped listening and before the plugin's new one loads: the smoke provider is loaded ahead of the plugin and awaits it in its factory. */
+	reloadGap?(events: { on(channel: string, handler: (payload: any) => void): unknown }): Promise<void>;
 	/** Keeps the session file on disk (omp's `--no-session` is dropped); RPC `fork` needs one. */
 	persist?: boolean;
 	/** omp settings for this run, in config.yml form, appended to the driver's own `todo.backend: kata` in the `--config` overlay. */
@@ -80,6 +84,17 @@ const REMIND = "[smoke:remind]";
 const WORKER = "[smoke:worker]";
 const CUT = "[smoke:cut]";
 const IDLE = "[smoke:idle]";
+const SLOW = "[smoke:slow]";
+// The `reload` scenario's plan: the first two delegates outlive the reload, the third ends inside it. Each waits in bash for its gate file.
+const RELOAD = [
+	{ item: "Reload survivor one", agent: "ReloadOne", gate: "gate-one" },
+	{ item: "Reload survivor two", agent: "ReloadTwo", gate: "gate-two" },
+	{ item: "Reload gap finisher", agent: "ReloadGap", gate: "gate-gap" },
+];
+const reloadReport = (item: string) => `${item}: finished after its slow step.`;
+const reloadTaskOf = (ctx: TurnContext) => RELOAD.find(task => ctx.texts.some(text => text.includes(task.item)))!;
+// Written inside the reload gap: the third delegate's end status, empty when it never ended.
+const GAP_SEEN = "gap-seen";
 const RESUMED = "[smoke:resumed] Welcome back; look at the plan.";
 const RESUME_HAND_BACK = "Resume hand back item";
 const RESUME_ROLL_BACK = "Resume roll back item";
@@ -621,6 +636,85 @@ export const SCENARIOS: Scenario[] = [{
 		];
 	},
 }];
+
+SCENARIOS.push({
+	name: "reload",
+	scripts: {
+		[MAIN]: [
+			[{ tool: "todo", args: { op: "init", list: [{ phase: "Reload", items: RELOAD.map(t => t.item) }] } }],
+			[{ tool: "task", args: { context: "Smoke reload work: nothing to change.", tasks: RELOAD.map(t => ({ name: t.agent, agent: "task", task: `${SLOW} ${t.item}`, solutionSpace: "one fix: nothing to change" })) } }],
+			["The work is delegated."],
+		],
+		[SLOW]: [
+			ctx => [{ tool: "bash", args: { command: `for i in $(seq 600); do [ -e ${reloadTaskOf(ctx).gate} ] && exit 0; sleep 0.2; done; exit 1` } }],
+			closeAssigned,
+			// The delegate's report. It is also what the last turn answers to omp's reminders to yield.
+			ctx => [reloadReport(reloadTaskOf(ctx).item)],
+		],
+	},
+	async reloadGap(events) {
+		// The second reload has no gap of its own to fill.
+		if (existsSync(GAP_SEEN)) return;
+		const ended = Promise.withResolvers<string>();
+		events.on("task:subagent:lifecycle", payload => {
+			if (payload?.id === RELOAD[2].agent && payload.status !== "started") ended.resolve(payload.status);
+		});
+		writeFileSync(RELOAD[2].gate, "");
+		const status = await Promise.race([ended.promise, sleep(60_000, "")]);
+		// omp settles the delegate's async job right after this event; the plugin's new instance reads that job.
+		await sleep(2000);
+		writeFileSync(GAP_SEEN, status);
+	},
+	async drive(session) {
+		const [one, two, gap] = RELOAD;
+		const find = (issues: Issue[], title: string) => issues.find(i => i.title === title);
+		const reports = (i: Issue | undefined, item: string) => eventsOf(i, "issue.commented").filter(e => String(e.payload?.body).includes(reloadReport(item))).length;
+		await session.prompt(`${MAIN} plan the work and delegate it`);
+		const held = await waitFor(async () => {
+			const issues = await session.issues();
+			return RELOAD.every(t => find(issues, t.item)?.metadata[OMP.subagent] === t.agent)
+				// Each delegate's model answered with its slow step.
+				&& session.requests().filter(r => r.agent === SLOW).length >= RELOAD.length;
+		}, 30_000, 250);
+		await sleep(1000);
+		await session.prompt("/reload");
+		const seen = path.join(session.work, GAP_SEEN);
+		await waitFor(() => existsSync(seen), 70_000);
+		await waitFor(async () => reports(find(await session.issues(), gap.item), gap.item) > 0, 15_000, 250);
+		await session.prompt("/reload keep");
+		// What a new instance settles in the background is written by now.
+		await sleep(3000);
+		const after = await session.issues();
+		const parent = after.find(i => i.metadata[OMP.auto] === true);
+		const survivors = [one, two].map(t => ({ ...t, issue: find(after, t.item) }));
+		for (const t of [one, two]) writeFileSync(path.join(session.work, t.gate), "");
+		await waitFor(async () => {
+			const issues = await session.issues();
+			return [one, two].every(t => find(issues, t.item)?.status === "closed" && reports(find(issues, t.item), t.item) > 0);
+		}, 30_000, 250);
+		// Time for a second copy of a report to show.
+		await sleep(2000);
+		const done = await session.issues();
+		const gapStatus = existsSync(seen) ? readFileSync(seen, "utf8") : "no /reload ran";
+		const flagged = [...survivors.map(t => t.issue), find(after, gap.item), parent].filter(i => !i || i.metadata[META.attention] === "needs-human" || labelled(i));
+		return [
+			{ name: "before the /reload all three delegates held their tasks, each inside its slow step", ok: held, detail: `${session.requests().filter(r => r.agent === SLOW).length} delegate requests` },
+			{ name: "the third delegate ended inside the reload, while no instance of the plugin listened", ok: gapStatus === "completed", detail: gapStatus },
+			{ name: "after a /reload and a /reload keep both running delegates' tasks are still theirs and in progress, not aborted", ok: survivors.every(t => t.issue?.status === "open" && t.issue.metadata[META.status] === "in_progress" && t.issue.metadata[OMP.subagent] === t.agent && t.issue.metadata[OMP.status] === "running"), detail: JSON.stringify(survivors.map(t => [t.item, t.issue?.status, t.issue?.metadata])) },
+			{ name: "neither reload flagged a task nor the plan parent (no needs-human, no needs-review)", ok: !!parent && flagged.length === 0, detail: JSON.stringify(flagged.map(i => [i?.title, i?.metadata])) },
+			{ name: "each delegate's report is on its task exactly once", ok: RELOAD.every(t => reports(find(done, t.item), t.item) === 1), detail: JSON.stringify(RELOAD.map(t => [t.item, reports(find(done, t.item), t.item), eventsOf(find(done, t.item), "issue.commented").map(e => e.payload?.body)])) },
+		];
+	},
+	async check(store) {
+		const issues = await store.issues();
+		const parent = issues.find(i => i.metadata[OMP.auto] === true);
+		return [
+			{ name: "every delegate's task is closed with its evidence", ok: RELOAD.every(t => { const i = issues.find(x => x.title === t.item); return i?.status === "closed" && closeEvidence(i).some(hasRecorded); }), detail: issues.map(i => `${i.title}:${i.status}`).join(", ") },
+			{ name: "session shutdown closed the automatic parent", ok: parent?.status === "closed", detail: `${parent?.status} ${JSON.stringify(parent?.metadata)}` },
+			{ name: "no stray issue", ok: issues.length === RELOAD.length + 1, detail: `${issues.length} issues` },
+		];
+	},
+});
 
 // Delegates are assigned one after another, so with slow Kata calls the last one's first prompt waits for all fourteen assignments.
 const workers = SCENARIOS.find(s => s.name === "workers")!;

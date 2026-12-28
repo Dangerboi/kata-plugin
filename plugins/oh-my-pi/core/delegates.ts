@@ -1189,6 +1189,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// A follow-up takes the marks off once it has done new work (run a tool): one that runs nothing leaves them as they are.
 	async function unmark(job: Job, r: DelegateRecord, run = r.toolRun ?? r.runNo ?? 0) {
+		r.unmarkDue = undefined;
 		if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref) return;
 		try {
 			// Only a flag left before the run that used the tool is taken off: one set since that run began stays.
@@ -1990,7 +1991,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Read before the event is noted, which can clear `itemDue`.
 		const behind = !!known?.itemDue && assigning.has(known);
 		const r = note(job, event, known);
-		if (r && firstTool && r.followUp) return env.serial(queued => unmark(queued, r, event.runNo), job).catch(env.debug);
+		// `unmarkDue` stays on the record while the write is only queued: a host that replaces its instance has it redone (`retryAssignment`).
+		if (r && firstTool && r.followUp) { r.unmarkDue = true; return env.serial(queued => unmark(queued, r, event.runNo), job).catch(env.debug); }
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
 		if (event.type === "archived") return env.serial(queued => writeArchive(queued, r), job).catch(env.debug);
 		if (event.type === "nextUse") {
@@ -2278,7 +2280,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
 			let r = resolve(delegate);
-			const run = r && beginRun(r);
+			// Numbered before the wait below: a run that ends meanwhile stays ended.
+			const owing = r, run = r && beginRun(r);
+			if (!wake && owing?.unmarkDue) await env.serial(job => unmark(job, owing), within).catch(env.debug);
 			// A tool use of an agent whose item is still to be made is only noted: it is told nothing of the item, so nothing holds its tool, also
 			// not the retry of a create that failed.
 			const pending = !!r && (assigning.has(r) || waking.has(r));

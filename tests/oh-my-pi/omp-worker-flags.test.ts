@@ -1,11 +1,12 @@
 import { BroadcastChannel } from "node:worker_threads";
+import { CHANNEL } from "../../plugins/oh-my-pi/src/worker-bus";
 import { expect, test } from "bun:test";
 import { withWorker } from "./omp-worker-stop";
 
 test("a delegate on a worker thread sends the lead its flag when it sets it, and not again with a later save", async () => {
   const id = `flags-${crypto.randomUUID()}`, kinds: string[] = [];
   const news = Promise.withResolvers<void>();
-  const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
+  const channel = new BroadcastChannel(CHANNEL);
   channel.onmessage = (event: unknown) => {
     const { data } = event as { data: { id?: string; kind: string } };
     if (data.id !== id) return;

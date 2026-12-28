@@ -1,4 +1,4 @@
-// The delegate records and lead Delegates of one omp process: instances on a thread share this module's state (omp rebinds extension factories in one module graph), keyed by a delegate's session file since agent names can collide.
+// The delegate records and lead Delegates of one omp process, keyed by a delegate's session file since agent names can collide. The state is the thread's (see shared.ts): instances on it may come from different copies of this module.
 // omp loads a separate copy on worker threads, so the records stay on the main thread; a worker's copy asks it over the channel (omp's event bus does not cross threads) and keeps the answer in its own map.
 
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
@@ -6,21 +6,65 @@ import { describe, type DelegateOutcome, type StoredDelegate } from "../core/del
 import { LIMITS } from "../core/limits";
 import type { Known } from "../core/ref-learning";
 import type { HostDelegates } from "../core/core-api";
+import { shared, STATE_VERSION } from "./shared";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
 export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet">;
 
 export const onWorker = !isMainThread;
+// One channel per state version: a copy of another version neither hears a question nor answers it.
+export const CHANNEL = `kata-plugin:omp-delegates:state-${STATE_VERSION}`;
 
-const recordsBySession = new Map<string, StoredDelegate>();
-const leads = new Map<string, DelegateEvents>();
+const state = shared("bus", () => {
+	const channel = new BroadcastChannel(CHANNEL);
+	channel.unref();
+	return {
+		channel,
+		recordsBySession: new Map<string, StoredDelegate>(),
+		leads: new Map<string, DelegateEvents>(),
+		startedJobs: new Map<string, Set<string>>(),
+		rowExits: new Map<string, Set<string>>(),
+		liveSession: undefined as string | undefined,
+		lastLive: undefined as string | undefined,
+		// When each lead session last became live.
+		liveSince: new Map<string, number>(),
+		// Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
+		inLifecycleKeys: new Map<string, Map<string, number>>(),
+		// Per delegate id, the time each record first had a lifecycle start; kept across exits.
+		firstStartKeys: new Map<string, Map<string, number>>(),
+		// Per delegate id, the outcomes of lifecycle exits that came without a session file while several records with the id were between their start and exit: each belongs to one of those records, none can be told which.
+		unplacedExits: new Map<string, DelegateOutcome[]>(),
+		// Per delegate id, the time each record last had a lifecycle exit. omp registers a run's async job before the run's lifecycle exit, so a job that started before this time is of an earlier run.
+		exitedKeys: new Map<string, Map<string, number>>(),
+		// The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
+		leadRefs: new Map<string, () => Known | undefined>(),
+		/** Leads whose session shut down while a delegate was still unfinished. */
+		shutDown: new Set<string>(),
+		/** What the instance a /reload replaces leaves for the one that takes over its lead session. */
+		reloads: new Map<string, unknown>(),
+		/** The hook of the main thread's plugin instance: it hears every record put there, to keep the ones of a lead session that was left (see left-state.ts). */
+		onPut: undefined as ((record: StoredDelegate) => void) | undefined,
+		/** State kept beside the bus that a fresh process starts without, by owner. */
+		resets: new Map<string, () => void>(),
+		arrivals: new Map<string, (() => void)[]>(),
+		/** Which instance registered each lead. */
+		leadOwners: new Map<string, symbol>(),
+		/** Records, by session key, whose run was going when an instance handed over: its report may have gone unheard. */
+		owed: new Set<string>(),
+		// A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
+		requestCount: 0,
+		awaitingAnswer: new Map<string, (record: StoredDelegate | undefined) => void>(),
+		awaitingRefs: new Map<string, (known?: Known) => void>(),
+		latestQuestion: new Map<string, Promise<void>>(),
+	};
+});
+const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, reloads, resets, arrivals, leadOwners, owed, awaitingAnswer, awaitingRefs, latestQuestion } = state;
 /** The async-job fields `ends` and `jobOwners` read. */
 export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
 // Per lead session, the identities of the jobs its own task calls returned (`details.async.jobId` and `jobIds`), oldest first. A job is its id plus its start time: omp hands an id out again once no registered job holds it,
 // so the id alone does not say whose row it is. Only job ids, never progress ids (agent names). Each identity is read from omp's job snapshot when the call's result arrives, so an id the call returned but omp never registered is not kept.
 // Kept here, beside the records, because every instance on the thread (the lead's and its subagents') reads it when it syncs the job rows, and a row has no session of its own.
-const startedJobs = new Map<string, Set<string>>();
 /** A job's identity: its id and start time. */
 export const jobKey = (job: EndingJob) => `${String(job.id)}@${String(job.startTime)}`;
 /**
@@ -47,7 +91,6 @@ export function jobOwners(job: EndingJob): Set<string> | undefined {
 	return found.size ? found : undefined;
 }
 // Per record (its session key), the job rows (job id and start time: omp reuses an id for a later job) that already took an exit from it through the fallback lookup, so a row that stays listed exits a record at most once. Cleared with the record.
-const rowExits = new Map<string, Set<string>>();
 /** At most this many row ids are held per record, the oldest dropped first: a record meets as many distinct rows as it has runs, and omp lists few settled rows. */
 const MAX_ROW_EXITS = 16;
 export const rowExited = (key: string, row: string) => rowExits.get(key)?.has(row) === true;
@@ -90,34 +133,25 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 	return true;
 }
 /** The lead session omp has live, published by the lead's main instance (`publishLive`) so subagent instances on the thread decide a job's end as the lead does. */
-let liveSession: string | undefined;
-export const liveLead = (): string | undefined => liveSession;
+export const liveLead = (): string | undefined => state.liveSession;
 /** `undefined` while a switch is under way (omp has cancelled the old session's jobs, the new session is not yet published): no record is the live lead's, so a cancelled job ends none. Publishing the session again after it was cleared does not move its live-since time. */
-export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== lastLive) { liveSince.set(id, Date.now()); lastLive = id; } liveSession = id; };
-let lastLive: string | undefined;
+export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== state.lastLive) { liveSince.set(id, Date.now()); state.lastLive = id; } state.liveSession = id; };
 /** A switch, entry fork or branch, or `/btw` that cancels the session's jobs begins: the jobs omp cancels next, whether or not the switch completes, are the attempt's, so a cancelled job that started before now is skipped by `ends`. Only a session omp has live is stamped. */
 export const markLeaving = (id: string | undefined) => { if (id !== undefined) liveSince.set(id, Date.now()); };
 /** Forgets the live-since time of a session that is neither live, nor the last one published (a switch may be about to republish it), nor the lead of a record. */
 export function pruneLive() {
 	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));
-	for (const session of liveSince.keys()) if (session !== liveSession && session !== lastLive && !held.has(session)) liveSince.delete(session);
+	for (const session of liveSince.keys()) if (session !== state.liveSession && session !== state.lastLive && !held.has(session)) liveSince.delete(session);
 }
-// When each lead session last became live.
-const liveSince = new Map<string, number>();
-// Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
-const inLifecycleKeys = new Map<string, Map<string, number>>();
-// Per delegate id, the time each record first had a lifecycle start; kept across exits.
-const firstStartKeys = new Map<string, Map<string, number>>();
-export function started(id: string, key: string) {
+/** `at`: when the run began, for one caught up after the fact. */
+export function started(id: string, key: string, at = Date.now()) {
 	const firsts = firstStartKeys.get(id) ?? new Map<string, number>();
 	// Held exits were counted against the runs known before this start. A revival of a record already known changes that count, so none is kept: a lost hold leaves records unended for the job path, a kept one could end a running record.
 	// A first start under a new key cannot be the record whose exit was held, so the hold stays.
-	if (firsts.has(key)) unplacedExits.delete(id); else firsts.set(key, Date.now());
+	if (firsts.has(key)) unplacedExits.delete(id); else firsts.set(key, at);
 	firstStartKeys.set(id, firsts);
-	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys);
+	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, at); inLifecycleKeys.set(id, keys);
 }
-// Per delegate id, the outcomes of lifecycle exits that came without a session file while several records with the id were between their start and exit: each belongs to one of those records, none can be told which.
-const unplacedExits = new Map<string, DelegateOutcome[]>();
 export const noteUnplacedExit = (id: string, outcome: DelegateOutcome) => { unplacedExits.set(id, [...(unplacedExits.get(id) ?? []), outcome]); };
 /**
  * The records whose lifecycle exit has come though no exit could be placed on one of them: once as many exits without a session file were seen as records with the id are still between start and exit
@@ -132,8 +166,6 @@ export function settleUnplacedExits(id: string): { records: StoredDelegate[]; ou
 	unplacedExits.delete(id);
 	return { records, outcome: outcomes.every(o => o === outcomes[0]) ? outcomes[0]! : "ended" };
 }
-// Per delegate id, the time each record last had a lifecycle exit. omp registers a run's async job before the run's lifecycle exit, so a job that started before this time is of an earlier run.
-const exitedKeys = new Map<string, Map<string, number>>();
 /** `keepHeld` is for the lifecycle exit itself, whose held file-less siblings still count; any other end of a record (job paths, records dropped) drops the held exits, one of which may have been that record's. */
 export function exited(id: string, key: string, { keepHeld = false }: { keepHeld?: boolean } = {}) {
 	if (!keepHeld) unplacedExits.delete(id);
@@ -150,6 +182,7 @@ export function exited(id: string, key: string, { keepHeld = false }: { keepHeld
 }
 const dropRecord = (key: string, record: StoredDelegate) => {
 	recordsBySession.delete(key);
+	owed.delete(key);
 	rowExits.delete(key);
 	exited(record.id, key);
 	const stamps = exitedKeys.get(record.id);
@@ -159,9 +192,6 @@ const dropRecord = (key: string, record: StoredDelegate) => {
 	firsts?.delete(key);
 	if (!firsts?.size) firstStartKeys.delete(record.id);
 };
-// The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
-const leadRefs = new Map<string, () => Known | undefined>();
-
 type Wire =
 	| { kind: "nextUse"; req: string; key: string; id: string }
 	| { kind: "record"; req: string; record?: StoredDelegate }
@@ -170,12 +200,8 @@ type Wire =
 	| { kind: "ranTool"; key: string; id: string }
 	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string; delegateTold?: true }[] }
 	| { kind: "leftFlag"; key: string; id: string; flag: { ref: string; attention?: string; message?: string } };
-const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
-channel.unref();
 
-/** The hook of the main thread's plugin instance: it hears every record put there, to keep the ones of a lead session that was left (see left-state.ts). */
-let onPut: ((record: StoredDelegate) => void) | undefined;
-export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined) => { onPut = hook; };
+export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined) => { state.onPut = hook; };
 
 const recordsInLifecycle = (id: string): StoredDelegate[] => [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
 
@@ -200,7 +226,7 @@ export const records = {
 	put(record: StoredDelegate) {
 		const { sessionId } = describe(record);
 		recordsBySession.set(sessionId, record);
-		if (isMainThread) onPut?.(record);
+		if (isMainThread) state.onPut?.(record);
 		for (const arrived of arrivals.get(sessionId) ?? []) arrived();
 		arrivals.delete(sessionId);
 		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
@@ -215,21 +241,43 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
-const resets = new Set<() => void>();
+export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; reloads.clear(); leadOwners.clear(); owed.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
 /** Registers state kept beside the bus that a fresh process starts without. */
-export const onReset = (reset: () => void) => { resets.add(reset); };
+export const onReset = (owner: string, reset: () => void) => { resets.set(owner, reset); };
+export const leaveForReload = (lead: string, kept: unknown) => { reloads.set(lead, kept); };
+/** What the instance replaced by a /reload left for `lead`, taken once. */
+export function takeReload(lead: string | undefined): unknown {
+	const kept = lead === undefined ? undefined : reloads.get(lead);
+	if (lead !== undefined) reloads.delete(lead);
+	return kept;
+}
 
-export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined) {
+export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined, owner: symbol) {
 	leads.set(id, delegates);
+	leadOwners.set(id, owner);
 	leadRefs.set(id, refs);
 	shutDown.delete(id);
 }
-/** Leads whose session shut down while a delegate was still unfinished. */
-const shutDown = new Set<string>();
+/** The leads the replaced instance `from` registered, a session it had left included, answer to the one that took over. */
+export function moveLeads(from: symbol, delegates: DelegateEvents, refs: () => Known | undefined, to: symbol) {
+	for (const [id, owner] of leadOwners) if (owner === from) { leads.set(id, delegates); leadRefs.set(id, refs); leadOwners.set(id, to); }
+}
+/** Every record between its lifecycle start and exit may end its run unheard. */
+export function oweReports() { for (const record of records.allInLifecycle()) owed.add(describe(record).sessionId); }
+/** The run under `key` began while no instance listened. */
+export const owe = (key: string) => { owed.add(key); };
+/** Whether the report of the record under `key` is still to be read from its session file; asking, or hearing a report, settles it. */
+export const takeOwed = (key: string): boolean => owed.delete(key);
+export const isOwed = (key: string): boolean => owed.has(key);
+/** Forgets a lead's records, for a hand-over nobody took in time: the session's saved state is then all there is. */
+export function forgetLead(id: string) {
+	for (const [key, record] of recordsBySession) if (describe(record).leadSessionId === id) dropRecord(key, record);
+}
 /** Whether the lead's session shut down and it stays registered only for a delegate still unfinished. */
 export const hasShutDown = (id: string): boolean => shutDown.has(id);
 export const leadDelegates = (id: string): DelegateEvents | undefined => leads.get(id);
+
+const dropLead = (id: string) => { leads.delete(id); leadRefs.delete(id); leadOwners.delete(id); shutDown.delete(id); };
 
 /** Drops a lead's finished records once its session shuts down, and the lead itself when no record of it is left. */
 export function releaseLead(id: string) {
@@ -239,7 +287,7 @@ export function releaseLead(id: string) {
 		if (leadSessionId !== id) continue;
 		if (settled) dropRecord(key, record); else kept = true;
 	}
-	if (!kept) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); } else shutDown.add(id);
+	if (!kept) dropLead(id); else shutDown.add(id);
 }
 
 /** Drops the finished records of every lead but `current`, and a lead that has shut down and is left with none; a live lead stays registered. */
@@ -250,10 +298,9 @@ export function releaseOthers(current: string) {
 		if (leadSessionId === current) continue;
 		if (settled) { dropRecord(key, record); purged.add(leadSessionId); } else held.add(leadSessionId);
 	}
-	for (const id of purged) if (!held.has(id) && shutDown.has(id)) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); }
+	for (const id of purged) if (!held.has(id) && shutDown.has(id)) dropLead(id);
 }
 
-const arrivals = new Map<string, (() => void)[]>();
 function recordArrival(key: string): Promise<void> {
 	return new Promise(resolve => {
 		const arrived = () => { clearTimeout(timer); resolve(); };
@@ -289,12 +336,6 @@ async function answerWorker(message: Wire) {
 	if (message.kind === "nextUse") channel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies Wire);
 }
 
-let requestCount = 0;
-// A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
-const awaitingAnswer = new Map<string, (record: StoredDelegate | undefined) => void>();
-const awaitingRefs = new Map<string, (known?: Known) => void>();
-const latestQuestion = new Map<string, Promise<void>>();
-
 /** Starts answering on this thread: the main thread's copy answers workers' questions (a failure goes to `debug`; the worker's wait ends on its own), a worker's copy receives the answers. */
 export function joinBus(debug: (error: unknown) => void) {
 	channel.onmessage = (event: { data: unknown }) => {
@@ -312,7 +353,7 @@ export function nextUse(key: string, id: string): Promise<void> | undefined {
 		const record = recordsBySession.get(key);
 		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(record, { wake: false }) : undefined;
 	}
-	const req = `${threadId}:${++requestCount}`;
+	const req = `${threadId}:${++state.requestCount}`;
 	const answered = new Promise<void>(resolve => {
 		const timer = setTimeout(resolve, LIMITS.workerAnswerMs);
 		timer.unref?.();
@@ -341,7 +382,7 @@ export async function ranTool(record: StoredDelegate): Promise<void> {
 
 /** A worker's copy knows only its delegate's own issue; the lead's refs and learned projects come from the main thread. Nothing when it does not answer in time. */
 export function askRefs(key: string): Promise<Known | undefined> {
-	const req = `${threadId}:${++requestCount}`;
+	const req = `${threadId}:${++state.requestCount}`;
 	return new Promise(resolve => {
 		const timer = setTimeout(() => { awaitingRefs.delete(req); resolve(undefined); }, LIMITS.workerRefsMs);
 		timer.unref?.();

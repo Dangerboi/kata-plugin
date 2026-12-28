@@ -1,7 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { finishes, unique, until, poll } from "../support/kata-fixture";
+import { finishes, unique, until, poll, withBound } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { dshHost, savedLeads, type DshHost } from "./dsh-host";
 import { quote } from "../../core/shell-lex";
@@ -95,7 +95,7 @@ const sweeping = async (storage: Map<string, Map<string, unknown>>, behind = wra
 	await finish(host);
 };
 
-test("startup removes ended records past their keep time, five of them, and however old never one that work keeps", async () => {
+test("startup removes ended records past their keep time, five of them, and however old never one that work keeps", () => withBound(LIMITS, 10_000, async () => {
 	const { storage, resumable: [open] } = await leftBehind({ resumable: 1 });
 	const ended = async (config: Record<string, unknown>, work: (host: DshHost, id: string) => Promise<unknown>) => {
 		const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false, ...config }, storage });
@@ -136,7 +136,7 @@ test("startup removes ended records past their keep time, five of them, and howe
 		await finish(host);
 	} finally { setSystemTime(); }
 	expect([open, adopted, local, told].map(id => records.has(id))).toEqual([true, true, true, false]);
-});
+}));
 
 test("startup finishes the hand-backs owed beyond resumable-only leads", async () => {
 	const { storage, resumable: [open], tasks } = await leftBehind({ resumable: 1, owing: 1 });
@@ -376,7 +376,7 @@ test("a plugin that loads again under live sessions takes them up and does not e
 	expect(parent.status).toBe("open");
 });
 
-for (const [kind, origin] of [["a session that took another's place after a rewind", "rewind"], ["a fork of an older dsh that names its source", "none"]] as const) test(`${kind} is a lead, at its start, when the plugin loads again and when it is resumed`, async () => {
+for (const [kind, origin] of [["a session that took another's place after a rewind", "rewind"], ["a fork of an older dsh that names its source", "none"]] as const) test(`${kind} is a lead, at its start, when the plugin loads again and when it is resumed`, () => withBound(LIMITS, 10_000, async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
 	const rewound = `rewind-${unique()}`;
@@ -399,9 +399,9 @@ for (const [kind, origin] of [["a session that took another's place after a rewi
 	await third.start(dsh);
 	await third.createFrom(rewound, first.id, origin, "resume");
 	expect((await third.step(rewound)).join("\n")).toContain("Planned after the rewind");
-});
+}));
 
-test("a side conversation is neither a lead nor a subagent, also when the plugin loads again under it", async () => {
+test("a side conversation is neither a lead nor a subagent, also when the plugin loads again under it", () => withBound(LIMITS, 10_000, async () => {
 	const { host, id } = await startLead({ liveInbox: false });
 	const side = `side-${unique()}`;
 	await host.createFrom(side, id, "side");
@@ -415,7 +415,7 @@ test("a side conversation is neither a lead nor a subagent, also when the plugin
 	expect(await until(() => second.system(id).includes("kata quickstart"))).toBe(true);
 	expect(await second.runCommand(side, "kata", "status")).toEqual({ kind: "success", text: MAIN_ONLY });
 	expect((await second.callTool(side, "bash", { command: "kata comment abcd --body x", description: "c" })).denied).toBeUndefined();
-});
+}));
 
 test("a plugin that loads again takes up the running subagents of a live lead", async () => {
 	const storage = new Map<string, Map<string, unknown>>();

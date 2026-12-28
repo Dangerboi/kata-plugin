@@ -408,7 +408,23 @@ export function createAttention(deps: AttentionDeps) {
 			return current;
 		},
 
+		// A session left, when the bind of `session` has not replaced it yet: no hand-over of `session` takes it, so it ends here.
+		endOthers(session: string): (job: Job) => Promise<void> {
+			const left = current;
+			if (!left || left.id === session) return async () => {};
+			current = undefined;
+			left.closed = true;
+			withdrawMarker(left);
+			if (deps.detached) {
+				detach(left);
+				if (!left.starting.size) return async () => {};
+			}
+			return async job => { await run(job, "end", left); await endAttended(job, left); };
+		},
+
 		takeOver(session: KeptAttention) {
+			// An instance that handed the session over and was never followed takes it back.
+			leaving = stopped = false;
 			current = session;
 			if (session.marker) markers.set(session.attended, session.marker);
 		},

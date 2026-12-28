@@ -25,7 +25,10 @@ export type Lead = { parent?: string; workspace: string; label?: string; settled
 // `keepAttention`: the host goes on in a new instance of the plugin in this process (pi's /reload and /fork), so no attention ends:
 // what the session attends is handed to it, for that instance's start (`StartOptions.attended`) to end when it ends. It may be called twice in one shutdown, the
 // second time when the shutdown stops waiting for the queued work; the last call counts, and this instance attends nothing after it.
-export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean }) & { keepAttention?(kept: KeptAttention): void };
+// `handedOver`: an end of a session an earlier instance handed over and no start took up: what that attended ends here, and this instance binds the session to end it.
+// `taken`: another end or instance has taken the session up since this reload began, so it hands nothing over any more.
+// `session` (of `reload`): the session being reloaded. What is attended for another one is not handed over: it ends.
+export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> }; handedOver?: { attended?: KeptAttention } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean; session?: string; taken?(): boolean }) & { keepAttention?(kept: KeptAttention): void };
 export type Leaving = { session: string; workspace: string; parent: string; refs: string[] };
 export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string; sessionName?: string };
 // The plan as todo results and the widget hand it to the host. `ref` is the task's issue or named ticket.
@@ -151,6 +154,8 @@ export interface ToolsApi {
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 	call(ctx: HostContext, call?: { startsChild?: boolean }): Promise<Lead>;
 	result(ctx: HostContext, event: ToolResult): Promise<Lead>;
+	// The results whose claim step is still queued or running, for a host that replaces its instance to give to `result` again.
+	unfinished(session: string | undefined): ToolResult[];
 	// Waits (at most `ms`) until every Kata job queued so far has finished (the adoption of a claim or the tidy of a close that `result` left running past its short bound) and the background work started so far has ended: label commands, verdict, contract and inbox reads, the parked-PR sweep.
 	// For a host whose hook is a process of its own, which saves what the core wrote and ends.
 	idle(ms: number): Promise<void>;
