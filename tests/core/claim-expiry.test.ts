@@ -305,9 +305,14 @@ test("claimed again after another worker's turn and before the plan is read, a t
   const ITEM = "Implement parser module", item = `${ticket}: ${ITEM}`, TEXT = `Work "${ITEM}"`;
   const a = worker();
   await ok(a, "init", { items: [item] });
+  // The first claim was made three hours ago: the plugin's clock and every deadline it reads are that much earlier until then.
+  const AGO = 3 * HOUR;
+  fault.skew = -AGO;
+  fault.rewrite = (_args, out) => ({ ...out, stdout: out.stdout.replace(/(assignment_expires_on"?[:=]\s*"?)(\d{4}-[\d:.T-]+Z)/g, (_all: string, field: string, at: string) => field + new Date(Date.parse(at) - AGO).toISOString()) });
   const see = await claim(ticket);
   await see(a);
   const child = await pendingClose(a, ticket, item, TEXT);
+  fault.skew = fault.rewrite = undefined;
 
   await sweptClaim(ticket);
   await kata(["claim", ticket, "--if-unowned", "--json"], undefined, NEXT);

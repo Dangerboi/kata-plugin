@@ -52,7 +52,7 @@ test("with claims keeping their expiry a detached end carries the deadline guard
 
 test("a close a lapse dropped stays dropped when the saved state still names its project's old name", async () => {
   const dropped = new Set<string>();
-  const settlement = settlementOver({ droppedCloses: () => dropped });
+  const settlement = settlementOver({ droppedCloses: { drop: id => { dropped.add(id); }, wasDropped: id => dropped.has(id) } });
   settlement.pendTicketClose("oldname#abc1", { key: "close-key", message: "Done.", evidence: [], comment: "" }, store.cwd);
   const saved = structuredClone(settlement.snapshot());
   settlement.renamePlan(ref => ref.replace("oldname#", "newname#"));

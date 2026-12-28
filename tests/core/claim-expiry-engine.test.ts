@@ -1,6 +1,6 @@
 import type { DelegateRecord } from "../../core/delegate-record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { META } from "../../core/model";
+import { CLAIM_EXPIRED, META } from "../../core/model";
 import { EVIDENCE, MESSAGE } from "../support/kata-fixture";
 import { memoryDelegateStore } from "../support/kata-fixture";
 import { recordStore } from "../../core/delegates";
@@ -41,7 +41,7 @@ async function onTicket() {
 test("a timed claim keeps its deadline and is saved, and once it is past every change to its ticket is refused and told once", async () => {
   const { a, ticket } = await onTicket();
   expect((await issueOf(ticket)).assignment_expires_on).toBeTruthy();
-  expect(latestSnapshot(a.entries)!.timed!.map(([ref]) => ref)).toContain(ticket);
+  expect(latestSnapshot(a.entries)!.claims!.marks!.map(([ref]) => ref)).toContain(ticket);
   const before = await written(ticket);
   fault.skew = PAST;
   const told = lapsedLines((await a.view()).text);
@@ -207,7 +207,7 @@ test("with the option off the same claim loses its deadline and nothing new is s
   const issue = await issueOf(ticket);
   expect(issue.assignment_expires_on).toBeUndefined();
   expect(issue.metadata[META.timedBy]).toBeUndefined();
-  expect(latestSnapshot(a.entries)).not.toHaveProperty("timed");
+  expect(latestSnapshot(a.entries)).not.toHaveProperty("claims");
 });
 
 const view = async (a: Lead) => (await a.view()).text as string;
@@ -556,7 +556,7 @@ test("a claim by short id or through a shell variable is followed like any other
     await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${spell(ticket)} --ttl 1h --json`, cwd }, content: JSON.stringify(JSON.parse(out.stdout)), isError: false, details: { exitCode: 0 } });
     await a.core.tools.idle(5000);
     await a.view();
-    expect(latestSnapshot(a.entries)?.timed?.map(([ref]) => ref), word).toContain(ticket);
+    expect(latestSnapshot(a.entries)?.claims?.marks?.map(([ref]) => ref), word).toContain(ticket);
   }
 });
 
@@ -685,11 +685,11 @@ test("the line about a dropped close does not say the issue is closed once the w
 
 test("with the option turned off, a resumed session saves nothing of the timed claims", async () => {
   const { a } = await onTicket();
-  expect(latestSnapshot(a.entries)!.timed).toBeTruthy();
+  expect(latestSnapshot(a.entries)!.claims).toBeTruthy();
   delete process.env.KATA_KEEP_CLAIM_EXPIRY;
   const b = await resume(a);
   await b.view();
-  expect(latestSnapshot(b.entries)).not.toHaveProperty("timed");
+  expect(latestSnapshot(b.entries)).not.toHaveProperty("claims");
 });
 
 test("a close held again after a lapse dropped it survives a return to that point of the session", async () => {
@@ -720,4 +720,65 @@ test("a close held again after a lapse dropped it survives a return to that poin
   await a.core.session.tree(a.ctx);
   await a.view();
   expect(latestSnapshot(a.entries)!.held?.length).toBe(1);
+});
+
+test("a subagent's earlier claim does not judge the lead's later renewal", async () => {
+  const ticket = await ticketRef("Untimed at first");
+  await kata(["claim", ticket, "--json"]);
+  await kata(["meta", "set", ticket, "teammate", "lead-mate", "--json"]);
+  const a = lead();
+  await ok(a, "init", { items: [`${ticket}: Timed step`, "Other step"] });
+  await ok(a, "start", { task: "Timed step" });
+  await a.delegates.apply(a.started("renewer", "Look around the repository"));
+  expect((await run(["claim", ticket, "--ttl", "30m"], cwd)).code).toBe(0);
+  await a.delegate("renewer").shell(`kata claim ${ticket} --ttl 30m`);
+  await a.view();
+  await ok(a, "done", { task: "Other step", ...proof });
+  fault.throttled = args => args[0] === "close" && args[1] === ticket;
+  await call(a, "done", { task: "Timed step", ...proof });
+  await shellClaim(a, ticket, "2h");
+  const text = await view(a);
+  expect(text).not.toContain("expired");
+  expect(latestSnapshot(a.entries)!.pendingCloses?.length).toBe(1);
+});
+
+test("a close a lapse dropped stays dropped when a restarted process returns to an earlier point of the session", async () => {
+  const { a, ticket } = await closeOwed();
+  const earlier = a.entries.length;
+  fault.throttled = undefined;
+  fault.skew = PAST;
+  await a.view();
+  const b = await resume(a);
+  b.entries.length = earlier;
+  await b.core.session.tree(b.ctx);
+  expect(await view(b)).toContain(`[ ] ${ticket}: Timed step`);
+});
+
+test("a renewal made in time stands although the sweep's flag is still on the ticket", async () => {
+  const { a, ticket } = await closeOwed();
+  // As a claim the plugin never saw leaves it: the flag of an earlier sweep, on a ticket held again.
+  await kata(["meta", "set", ticket, META.attention, "needs-human", "--json"]);
+  await kata(["meta", "set", ticket, META.attentionMsg, CLAIM_EXPIRED, "--json"]);
+  expect((await run(["claim", ticket, "--ttl", "5h"], cwd)).code).toBe(0);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ticket} --ttl 5h | tail -1`, cwd }, content: "", isError: false, details: { exitCode: 0 } });
+  await a.core.tools.idle(5000);
+  fault.skew = PAST;
+  expect(await view(a)).not.toContain("expired");
+  expect(latestSnapshot(a.entries)!.pendingCloses?.length).toBe(1);
+});
+
+test("a lapsed step stays pending after it is claimed again, until it is started", async () => {
+  const a = lead();
+  const parent = await a.plan(["Lapsing step", "Other step"]);
+  const ref = await childRef(parent, "Lapsing step");
+  await claim(ref);
+  await ok(a, "start", { task: "Lapsing step" });
+  fault.skew = PAST;
+  await ok(a, "start", { task: "Other step" });
+  fault.skew = undefined;
+  await shellClaim(a, ref);
+  await a.view();
+  expect(await view(a)).toContain("[ ] Lapsing step");
+  await ok(a, "start", { task: "Lapsing step" });
+  expect(await view(a)).toContain("[/] Lapsing step");
 });

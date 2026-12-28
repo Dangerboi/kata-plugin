@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createIssueGuard, LapsedRefused, type Lapse, type LapseEnd, type TimedClaim } from "../../core/issue-guard";
+import { createClaimLedger, type TimedClaim } from "../../core/claim-ledger";
+import { createIssueGuard, LapsedRefused, type Lapse, type LapseEnd } from "../../core/issue-guard";
 import { KataError } from "../../core/kata-cli";
 import { CLAIM_EXPIRED, META, ownedBy, type KataIssue } from "../../core/model";
 
@@ -10,7 +11,7 @@ const REF = "proj#abc1", ME = "worker-a";
 
 function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefined as string | undefined } = {}) {
 	const issues = new Map<string, any>([[REF, { uid: "u1", short_id: "abc1", qualified_id: REF, title: "T", status: "open", owner: ME, revision: 1, assignment_expires_on: LATER, ...issue, metadata: { teammate: "mate-a", ...issue.metadata } }]]);
-	const clock = { now: NOW }, marks = new Map<string, TimedClaim>(), calls: string[][] = [], lapsed: ({ ref: string } & Lapse)[] = [], timeouts: (number | undefined)[] = [];
+	const clock = { now: NOW }, claims = createClaimLedger(() => {}), calls: string[][] = [], lapsed: ({ ref: string } & Lapse)[] = [], timeouts: (number | undefined)[] = [];
 	const down = { read: false }, live = { subagent: false, claimed: undefined as number | undefined }, ended: LapseEnd[] = [];
 	const run = async (_job: unknown, args: string[]) => {
 		calls.push(args);
@@ -31,8 +32,8 @@ function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefine
 		setting: name => name === "KATA_KEEP_CLAIM_EXPIRY" ? option : name === "KATA_AUTHOR" ? ME : undefined,
 		session: () => ({ id: "s1", down: false, parent, ownSessions: ["s1"], teammate: "mate-a" }),
 		isLead: () => true, hinted: () => {}, dropped: () => {}, retryTakeover: "",
-		delegates: () => ({ heldBy: metadata => !!metadata?.["omp.subagent_id"], holds: () => false, returnClosed: async () => {}, renewed: () => {}, liveOn: () => live.subagent, claimSeen: () => { const seen = live.claimed; live.claimed = undefined; return seen; } }),
-		timed: () => marks, saved: () => {}, over: (_ref, how) => ended.push(how), lapsed: (ref, lapse) => lapsed.push({ ref, ...lapse }),
+		delegates: () => ({ heldBy: metadata => !!metadata?.["omp.subagent_id"], holds: () => false, returnClosed: async () => {}, renewed: () => {}, liveOn: () => live.subagent, takeClaims: ref => { const ttl = live.claimed; live.claimed = undefined; return ttl ? [{ ref, ttl, at: clock.now }] : []; } }),
+		claims, over: (_ref, how) => ended.push(how), lapsed: (ref, lapse) => lapsed.push({ ref, ...lapse }),
 		resumed: async (_job, _ref, _cwd, shown) => { calls.push(["resumed"]); return shown; },
 	});
 	// `whoami` answers nothing, so the actor is the author setting's.
@@ -40,7 +41,7 @@ function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefine
 	const set = (change: Record<string, unknown>, ref = REF) => Object.assign(issues.get(ref), change);
 	const writes = () => calls.filter(args => args[0] !== "show" && args[0] !== "status");
 	const take = (mayClaim: boolean | "check" = "check", ref = REF) => guard.owned(job, ref, "/w", { mayClaim });
-	return { guard, job, issues, clock, marks, calls, lapsed, ended, down, live, timeouts, set, writes, take };
+	return { guard, job, issues, clock, claims, calls, lapsed, ended, down, live, timeouts, set, writes, take };
 }
 // Every state of a mark against every read and every other event (the table of `TimedClaim`). An entry is the state after it, then what it
 // found lapsed: `!` a lapse, `~` what was owed dropped though the claim is held, `x` closed by another.
@@ -48,14 +49,16 @@ function world(issue: Partial<KataIssue> = {}, { option = "1", parent = undefine
 const HOURS_3 = 3 * 3600, HOUR = 3600;
 const STATES: Record<string, TimedClaim | undefined> = {
 	none: undefined,
-	claimed: { held: true, ttl: HOURS_3 },
+	claimed: { held: true },
 	held: { held: true, expires: LATER },
-	renewing: { held: true, expires: LATER, ttl: HOURS_3 },
-	reclaiming: { held: true, expires: LATER, ttl: HOUR },
+	renewing: { held: true, expires: LATER },
+	reclaiming: { held: true, expires: LATER },
 	lapsed: { held: true, lapsed: true },
 	retaken: { held: true, expires: LATER, stale: true },
 	retakenUntimed: { stale: true },
 };
+// The states with a claim seen since the last read, and its TTL.
+const SEEN: Record<string, number> = { claimed: HOURS_3, renewing: HOURS_3, reclaiming: HOUR };
 const SWEPT = { [META.attention]: "needs-human", [META.attentionMsg]: CLAIM_EXPIRED };
 // `deleted`: Kata has no such issue.
 const OPEN_READS: Record<string, Partial<KataIssue> | "deleted"> = {
@@ -80,7 +83,7 @@ const TABLE: Record<string, string[]> = {
 	none:           ["none",    "held",    "held",    "lapsed!", "none",    "none",    "none",   "none",     "held",      "held",      "held",      "none", "held",    "none",    "none"],
 	claimed:        ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "held",      "held",      "none", "held",    "held",    "none"],
 	held:           ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held~",     "retaken~",  "retaken~",  "none", "held",    "held",    "none"],
-	renewing:       ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "retaken~",  "retaken~",  "none", "held",    "held",    "none"],
+	renewing:       ["none",    "held",    "held",    "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "held",      "held",      "retaken~",  "none", "held",    "held",    "none"],
 	reclaiming:     ["none",    "held",    "retaken~", "lapsed!", "lapsed!", "lapsed!", "none",  "nonex",    "retaken~",  "retaken~",  "retaken~",  "none", "held",    "held",    "none"],
 	lapsed:         ["retaken", "retaken", "retaken", "lapsed",  "lapsed",  "lapsed",  "none",   "none",     "retaken",   "retaken",   "retaken",   "none", "lapsed",  "lapsed",  "none"],
 	retaken:        ["retaken", "retaken", "retaken", "lapsed!", "lapsed!", "lapsed!", "none",   "nonex",    "retaken~",  "retaken~",  "retaken~",  "none", "retaken", "retaken", "none"],
@@ -97,7 +100,8 @@ test("every state of a mark moves as the table says, on every read and event", a
 		for (const column of columns) {
 			const read = OPEN_READS[column];
 			const w = world(read === "deleted" ? {} : read);
-			if (mark) w.marks.set(REF, { ...mark });
+			if (mark) w.claims.set(REF, { ...mark });
+			if (SEEN[state]) w.claims.saw({ ref: REF, ttl: SEEN[state], at: NOW });
 			if (column === "late") w.clock.now = Date.parse(LATER) + 1;
 			if (column === "proven claim") w.guard.claimed(REF, true, HOUR);
 			else if (column === "unproven claim") w.guard.claimed(REF, false, HOUR);
@@ -105,7 +109,7 @@ test("every state of a mark moves as the table says, on every read and event", a
 			else if (read === "deleted") { w.issues.delete(REF); expect(await w.guard.gone(w.job, REF, "/w")).toBe(false); }
 			else await w.guard.gone(w.job, REF, "/w", structuredClone(w.issues.get(REF)));
 			const [lapse] = w.lapsed;
-			got[state]!.push(stateOf(w.marks.get(REF)) + (!lapse ? "" : lapse.closed ? "x" : lapse.held ? "~" : "!"));
+			got[state]!.push(stateOf(w.claims.find(REF)?.[1]) + (!lapse ? "" : lapse.closed ? "x" : lapse.held ? "~" : "!"));
 		}
 	}
 	expect(got).toEqual(TABLE);
@@ -116,7 +120,7 @@ test("an issue another actor closed is refused as closed, with no claim asked fo
 	await w.take();
 	w.set({ status: "closed", owner: "worker-b", assignment_expires_on: undefined });
 	const refusals: unknown[] = [await w.guard.guardWrite(w.job, ["comment", REF], "/w").catch(error => String(error))];
-	w.marks.set(REF, { held: true, expires: LATER });
+	w.claims.set(REF, { held: true, expires: LATER });
 	refusals.push(await w.take().catch(error => String(error)));
 	for (const refused of refusals) {
 		expect(refused).toContain("the issue is closed now");
@@ -135,7 +139,7 @@ const lapses: [string, (set: (change: Record<string, unknown>) => void, clock: {
 for (const [name, lapse] of lapses) test(`a timed claim is lapsed once ${name}: refused, never claimed back, told once`, async () => {
 	const w = world();
 	await w.take();
-	expect(w.marks.get(REF)).toEqual({ held: true, expires: LATER });
+	expect(w.claims.find(REF)?.[1]).toEqual({ held: true, expires: LATER });
 	w.calls.length = 0;
 	lapse(w.set, w.clock);
 	for (const mayClaim of [true, "check"] as const) await expect(w.take(mayClaim)).rejects.toThrow(/claim it again \(kata claim proj#abc1 --ttl 1h\)/);
@@ -150,7 +154,7 @@ test("a claim of the worker's own brings a lapsed issue back, and the next lapse
 	await expect(w.take()).rejects.toThrow(LapsedRefused);
 	w.set({ assignment_expires_on: RENEWED });
 	await w.take();
-	expect(w.marks.get(REF)).toEqual({ held: true, expires: RENEWED });
+	expect(w.claims.find(REF)?.[1]).toEqual({ held: true, expires: RENEWED });
 	w.set({ owner: "worker-b" });
 	await expect(w.take()).rejects.toThrow(LapsedRefused);
 	expect(w.lapsed.length).toBe(2);
@@ -161,10 +165,10 @@ test("a renewed deadline replaces the saved one, and a claim made permanent lose
 	await w.take();
 	w.set({ assignment_expires_on: RENEWED });
 	await w.take();
-	expect(w.marks.get(REF)).toEqual({ held: true, expires: RENEWED });
+	expect(w.claims.find(REF)?.[1]).toEqual({ held: true, expires: RENEWED });
 	w.set({ assignment_expires_on: undefined });
 	await w.take();
-	expect(w.marks.size).toBe(0);
+	expect(w.claims.size).toBe(0);
 	w.clock.now = Date.parse(RENEWED);
 	await w.take();
 	expect(w.lapsed).toEqual([]);
@@ -185,7 +189,7 @@ test("a read that fails is no lapse", async () => {
 	w.clock.now = Date.parse(LATER);
 	w.down.read = true;
 	await expect(w.guard.guardWrite(w.job, ["comment", REF, "--body", "x"], "/w")).rejects.toThrow("daemon down");
-	expect(w.marks.get(REF)).toEqual({ held: true, expires: LATER });
+	expect(w.claims.find(REF)?.[1]).toEqual({ held: true, expires: LATER });
 	expect(w.lapsed).toEqual([]);
 });
 
@@ -204,7 +208,7 @@ test("every kind of write to a lapsed issue is refused before it is sent, a link
 test("a delegate still running keeps its marks when the lead's claim is taken again", async () => {
 	const w = world({ metadata: { "omp.subagent_id": "s-live", teammate: "mate-s" } });
 	w.live.subagent = true;
-	w.marks.set(REF, { held: true, lapsed: true });
+	w.claims.set(REF, { held: true, lapsed: true });
 	await w.guard.dropExpiry(w.job, REF, "/w");
 	expect(w.issues.get(REF).metadata).toMatchObject({ "omp.subagent_id": "s-live", teammate: "mate-s" });
 });
@@ -226,9 +230,9 @@ test("a close or release the plugin writes ends the claim once it landed, and th
 		w.timeouts.length = 0;
 		const landed = await w.guard.guardWrite(w.job, args, "/w", 1500);
 		expect(w.timeouts).toEqual([1500]);
-		expect(w.marks.size).toBe(1);
+		expect(w.claims.size).toBe(1);
 		landed!();
-		expect(w.marks.size).toBe(0);
+		expect(w.claims.size).toBe(0);
 		expect(w.ended).toEqual([args[0] === "close" ? "closed" : "released"]);
 	}
 });
@@ -244,7 +248,7 @@ test("with the option off the deadline is dropped as before, with no mark, no re
 	await w.take(true);
 	expect(w.writes().map(args => args[0])).toContain("assign");
 	expect(w.writes().flat()).not.toContain(META.timedBy);
-	expect(w.marks.size).toBe(0);
+	expect(w.claims.size).toBe(0);
 });
 
 test("with the option on adopting a claim keeps its deadline and names the actor that holds it timed", async () => {

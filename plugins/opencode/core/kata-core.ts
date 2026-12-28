@@ -20,6 +20,7 @@ import { citedEvidence } from "./cited-tests";
 import { localProjects, type LocalFolder, refName } from "./local-project";
 import { ChildrenHeld, ClosePending, ConfirmationRequired, type Kept, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata, type SavedClaim } from "./engine-state";
 import { savedClaimNext, settleSaved } from "./saved-claims";
+import { createClaimLedger } from "./claim-ledger";
 import { createIssueGuard, HoldRefused, LapsedRefused, OwnershipRefused, type Lapse, type LapseEnd } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
@@ -313,6 +314,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const uiOf = (ctx: HostContext | undefined) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
 	const state = newState(path.resolve(platform.cwd()));
 	let mem = newMemory(), touched = newShell();
+	// Beside `mem`, not in it: a ledger taken over from the instance before a /reload is here before the first bind.
+	const claims = createClaimLedger(() => saveSoon());
 	let queue: Promise<unknown> = Promise.resolve(), queuedJobs = 0;
 	const claimSteps = new Set<{ event: ToolResult; session: string | undefined }>();
 	const waitingBackground: { ctx: HostContext | undefined; run: (job: Job) => Promise<void>; reject(error: unknown): void }[] = [];
@@ -369,7 +372,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const issues = createIssueGuard({ namespace, kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover,
 		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: isDefaultName }),
 		isLead: isLeadCall, delegates: () => delegates, hinted: ref => noteHint(ref),
-		timed: () => mem.timed, saved: () => saveSoon(), lapsed: (ref, lapse) => claimLapsed(ref, lapse), over: (ref, how) => lapseOver(ref, how), resumed: (job, ref, cwd, issue) => endLapsedWait(job, ref, cwd, issue),
+		claims, lapsed: (ref, lapse) => claimLapsed(ref, lapse), over: (ref, how) => lapseOver(ref, how), resumed: (job, ref, cwd, issue) => endLapsedWait(job, ref, cwd, issue),
 		dropped: ref => { for (const claimed of mem.ttlClaims) if (sameRef(claimed, ref)) { mem.ttlClaims.delete(claimed); mem.unexpired.add(ref); } } });
 	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, endReview } = issues;
 	// The project names this core knows: what its own reads of Kata listed, and the projects its plan holds.
@@ -401,12 +404,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		flag: (job, ref, cwd, key, body) => flagForReview(job, { ref }, key, body, cwd),
 		tell: (key, line) => tellLead(key, line, undefined, { keep: true, repeat: true }),
 		// Asked for again, a close a lapse dropped is a new one.
-		asked: (ref, close) => mem.droppedCloses.delete(heldId(ref, close)),
+		asked: (ref, close) => claims.undrop(heldId(ref, close)),
 	});
 	const settlement = createSettlement({
 		namespace, kata, owned, work, held,
 		gone: issues.gone,
-		droppedCloses: () => mem.droppedCloses,
+		droppedCloses: claims,
 		releaseToClose: (...args) => plan.releaseToClose(...args),
 		clock: now,
 		session: () => currentId,
@@ -517,7 +520,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned, teammate: state.leadTeammate,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state) || owesWork(r)), lead: mem.lead.saved(), swept: mem.swept, verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], hinted: [...mem.hinted], linkNotes: [...mem.linkNotes], native: savedNative(state.native), inboxName: mem.inboxName, moved: mem.moved,
-		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList), listed: kata.names().listed, timed: [...mem.timed] });
+		names: [...new Set([...mem.names, ...kata.names().earlier])].filter(asksList), listed: kata.names().listed, claims: claims.saved() });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -1028,7 +1031,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			await rewaitChildren(job, children, state.plan.parent, cwd);
 			state.plan.tasks = byPhase(withNamed(planTasks(children, state.plan.parent)), loadedPhases);
 			// Kata still says in progress of a step nothing may be written to any more: it is not being worked on.
-			for (const task of state.plan.tasks) if (!task.ticket && task.status === "in_progress" && issues.lapsed(task.ref)) task.status = "pending";
+			// Nor once claimed again, until it is started.
+			for (const task of state.plan.tasks) if (!task.ticket && claims.heldBack(task.ref, task.status === "in_progress", issues.lapsed(task.ref))) task.status = "pending";
 			noteAppeared();
 			tellRecordedStates(job);
 			delete state.plan.error;
@@ -1457,7 +1461,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		restoredOnly = false;
 		currentId = id;
 		const forkedFlags = mem.flagged;
-		if (isNew && main(ctx)) { if (previous !== undefined) delegates.carry(mem.timed); host.switched?.(ctx); newSession(); mem = newMemory(); signals.derived = undefined; if (previous !== undefined) ledger.reset(); }
+		if (isNew && main(ctx)) { if (previous !== undefined) delegates.carry(claims.marks().map(([ref]) => ref)); host.switched?.(ctx); newSession(); mem = newMemory(); signals.derived = undefined; if (previous !== undefined) ledger.reset(); }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
 		state.finished = finishedWritten(branch, namespace, id);
@@ -1484,8 +1488,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		mem.planned ||= saved.planned;
 		// A fork takes the timed claims too: it works on what its source held.
 		// With claims not keeping their expiry, what an earlier run saved of them is dropped here.
-		if (!issues.keepsExpiry()) mem.timed.clear();
-		else if (isNew && main(ctx)) for (const [ref, mark] of saved.timed) mem.timed.set(ref, mark);
+		if (!issues.keepsExpiry()) claims.clear();
+		else if (isNew && main(ctx)) claims.restore(saved.claims);
 		for (const name of saved.names) mem.names.add(name);
 		// A fork derives an address of its own.
 		if (isNew && !source && main(ctx)) mem.inboxName = saved.inboxName;
@@ -1504,7 +1508,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
 		// An earlier list shows the item done whose close a lapse has dropped since.
 		for (const { done } of stayDropped) { const item = state.named.find(t => t.ref === done?.item); if (item?.status === "completed") reopenItem(item); }
-		for (const item of state.named) if (item.pr && mem.droppedCloses.has(droppedWaitId(item))) reopenItem(item);
+		for (const item of state.named) if (item.pr && claims.wasDropped(droppedWaitId(item))) reopenItem(item);
+		// A subagent's event may have found a lapse before this bind read what was owed (after a /reload): that is dropped now.
+		if (isNew && main(ctx)) for (const [ref, mark] of claims.marks()) if (mark.lapsed) claimLapsed(ref, { held: false, waited: !!mark.dropped, closed: false }, true);
 		state.plan.tasks = withNamed(state.plan.tasks);
 		// A deletion noticed without a todo result (shutdown, a drain, a pi launch) is still reported after a resume.
 		state.deletedParent = saved.deletedParent;
@@ -2002,6 +2008,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	async function mark(job: Job, ref: string, task: Task, from: Status, to: "in_progress" | "pending" | "blocked", change: Change, cwd: string, decision: KataIssue): Promise<KataIssue> {
+		if (to === "in_progress") claims.started(ref);
 		// A started or blocked plan task is this session's: another session's lead may not rework it without a takeover.
 		const session = markingSession(job);
 		if (session && !task.ticket && WORKING.has(to)) { decision = await work(job, ref, SESSION_KEY, session, cwd, decision); task.marked = true; }
@@ -2477,21 +2484,26 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// The claim of `ref` lapsed (see `IssueGuard.gone`): what was owed under it goes, with nothing written, and its items are open again.
-	function claimLapsed(ref: string, { held, waited, closed }: Lapse): void {
+	// `owedOnly`: the lapse was judged before, so it is told only if this finds something still owed.
+	function claimLapsed(ref: string, { held, waited, closed }: Lapse, owedOnly = false): void {
 		const { dropped, ticket } = settlement.dropLapsed(ref);
 		mem.deferredDone.delete(ref);
+		let parked = 0;
 		if (!closed) {
+			// A step it was working stays set back also once it is claimed again.
+			for (const task of state.plan.tasks) if (!task.ticket && sameRef(task.ref, ref)) claims.heldBack(task.ref, true, true);
 			const item = ticket && state.named.find(t => t.ref === ticket.done?.item);
 			if (item?.status === "completed") reopenItem(item);
 			// An item parked on a PR would have its wait written again from the item itself.
 			if (waited) for (const task of state.named) if (task.ticket && sameRef(task.ticket, ref) && task.pr) {
 				// A point of the session before this shows the item parked still; it is opened again there too.
-				mem.droppedCloses.add(droppedWaitId(task));
+				claims.drop(droppedWaitId(task));
 				reopenItem(task);
+				parked++;
 			}
 		}
-		const lost = dropped || waited;
-		if ((held || closed) && !lost) return;
+		const lost = dropped || (owedOnly ? parked > 0 : waited);
+		if ((held || closed || owedOnly) && !lost) return;
 		const line = closed ? closedLapsedLine(ref) : held ? closeLapsedLine(ref) : claimLapsedLine(ref, lost);
 		tellLead(`claim-lapsed${lost ? "-close" : ""}:${ref}`, line, undefined, { keep: true, repeat: true });
 	}
@@ -2517,15 +2529,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		issue = await plan.endWait(job, ref, cwd, issue);
 		return work(job, ref, META.status, "pending", cwd, issue);
 	}
-	// An issue's ref changed: its mark and the lines queued about it follow.
+	// An issue's ref changed: its ledger entries and the lines queued about it follow.
 	function moveTimed(moved: (ref: string) => string): void {
-		const entries = [...mem.timed];
-		mem.timed.clear();
-		for (const [ref, mark] of entries) {
-			const now = moved(ref);
-			mem.timed.set(now, mark);
-			if (now !== ref) mem.lead.rename(ref, now);
-		}
+		for (const [from, to] of claims.rename(moved)) mem.lead.rename(from, to);
 	}
 
 	// An owed ticket close that will not be made (see settlement.ts): the done comment it was to carry goes on the ticket now, and the item opens again
@@ -4401,7 +4407,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// The worker's own release or assignment of an issue ends its timed claim, so the next read is no lapse. One a later call of the same
 	// command claims again stays. Kata's MCP tools for these print no issue, so their ref is read from the call. Answers whether the command
 	// ended the claim of a ref, so that an earlier claim in it marks nothing.
-	function releaseObserved(ctx: HostContext, event: ToolResult, calls: readonly KataCall[], command: string | undefined): (ref: string) => boolean {
+	function releaseObserved(ctx: HostContext, event: ToolResult, calls: readonly KataCall[], command: string | undefined, taken: boolean): (ref: string) => boolean {
 		const ended: string[] = [];
 		if (issues.keepsExpiry() && main(ctx)) {
 			const claimed = (ref: string, from: number) => calls.slice(from).some(call => call.kind === "claim" && !!call.target && sameRef(qualify(call.target, call.project), ref));
@@ -4414,9 +4420,25 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const input = event.input && typeof event.input === "object" ? (event.input as { ref?: unknown }).ref : undefined;
 			if (event.mcp && releases(mcpVerb(event.mcp)) && typeof input === "string") ended.push(input);
 			else if (command !== undefined) for (const named of shell.mcpCommands(command)) if (named.proven && releases(named.verb) && named.words[0]) ended.push(named.words[0]);
-			for (const ref of ended) issues.released(ref);
+			if (!taken) for (const ref of ended) issues.released(ref);
 		}
 		return ref => ended.some(other => sameRef(other, ref));
+	}
+
+	// What a result's proven closes and its claims say of the timed claims, in command order. A bare id Kata has still to resolve, and what
+	// `next --claim` names, are left to the claim step.
+	function noteClaims(event: ToolResult, calls: readonly KataCall[], claimed: readonly { call: KataCall; ref: string; folder: string | undefined }[], ended: (ref: string) => boolean): void {
+		const text = textOf(event.content), exit = event.details && "exitCode" in event.details ? event.details.exitCode : 0;
+		for (const call of calls) {
+			if (call.kind === "close" && call.closes && call.proven && !call.as) { issues.released(qualify(call.closes, call.project), true); continue; }
+			const claim = claimed.find(c => c.call === call);
+			if (!claim || call.takesNext) continue;
+			const { ref, folder } = claim;
+			if (!(SHORT_ID_ONLY.test(ref) ? !folder : isRefValue(ref, names().earlier)) || ended(ref)) continue;
+			const landed = claimLanded(text, { ref, folder }, claimed.filter(c => c.call !== call && !c.call.takesNext));
+			if (!call.proven && !landed && (CLAIM_ERROR.test(text) || exit !== 0)) continue;
+			issues.claimed(ref, call.proven || landed, call.ttl ? call.ttlSeconds ?? true : undefined);
+		}
 	}
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
@@ -4460,17 +4482,23 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await learnRefs(seen.flatMap(call => { const target = call.kind === "close" ? call.closes : call.target; return target ? [qualify(target, call.project)] : []; }), ctx.cwd, event.deadline);
 		if (session !== currentId) return;
 		const calls = readClaimWords(seen, textOf(event.content), quoted, ctx);
-		const ended = releaseObserved(ctx, event, calls, invocation?.command);
+		// A result a /reload replays for its claim step: the ledger it took over already holds what the result said.
+		const taken = !!event.claimsTaken;
+		const ended = releaseObserved(ctx, event, calls, invocation?.command, taken);
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
 		const closes = calls.flatMap(call => call.kind === "close" && call.closes && !call.as ? [{ call, ref: qualify(call.closes, call.project), folder: callFolder(call) }] : []);
 		const pendingPins: Promise<unknown>[] = [];
 		// Each wait of this result ends by the host's deadline, whatever its own bound says.
 		const within = (cap: number) => untilDeadline(cap, event.deadline);
+		// The ledger takes the whole result in before anything of it is waited for: a /reload hands the ledger over as it then stands.
+		if (issues.keepsExpiry() && !taken) {
+			noteClaims(event, calls, claimed, ended);
+			event.claimsTaken = true;
+		}
 		for (const found of calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
-				issues.released(ref, true);
 				if (workspace && (isRefValue(ref, names().earlier) || SHORT_ID_ONLY.test(ref))) {
 					// A qualified ref is labelled without waiting for Kata; a bare id needs the ref Kata resolves it to.
 					if (isRefValue(ref, names().earlier) && !isPlanTask(ref)) labelLead(ref, ctx);
@@ -4528,7 +4556,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (ttl) mem.ttlClaims.add(ref);
 			// What a bare id or `next --claim` names is taken in by the step, once Kata has said it is this actor's.
 			const asked = ttl ? found.ttlSeconds ?? true : undefined;
-			if (claiming && isRef && !pinning && !found.takesNext && issues.keepsExpiry() && !ended(ref)) issues.claimed(ref, found.proven || claimLanded(text, { ref, folder: workspace }, claimed.filter(c => c.call !== found && !c.call.takesNext)), asked);
 			// A hinted bare id has no note: its claim is saved as one record before any wait, so a hook that ends first still leaves the keep step to the next.
 			const savedHinted = pinning && !!found.proven && isRef && hintedRef(ref);
 			const savedEntry: SavedClaim | undefined = savedHinted ? { ref, workspace: workspace!, hinted: true, ...ttl ? { ttl: true as const } : {} } : undefined;
@@ -4986,6 +5013,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
 			},
+			timedClaims: () => claims.saved(),
+			adoptTimedClaims: saved => claims.adopt(saved),
 			async restore(ctx) {
 				see(ctx);
 				await serial(job => bind(job, ctx, { restoreOnly: true }));

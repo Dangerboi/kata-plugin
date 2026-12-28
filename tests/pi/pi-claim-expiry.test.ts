@@ -47,6 +47,22 @@ test("a lead that claims its lapsed ticket again leaves its running child's mark
   expect(after.metadata.teammate).toBe(held.teammate);
 });
 
+test("a lead that releases its ticket and claims it again leaves its running child's marks on it", async () => {
+  const { lead, ticket, claim } = await timedLead();
+  const working = await child(ticket);
+  await working.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  const held = (await assignmentOf(ticket)).metadata;
+  const out = await run(["unassign", ticket, "--agent"], cwd);
+  expect(out.code, out.stderr).toBe(0);
+  await lead.event("tool_result", { toolName: "bash", toolCallId: "release", input: { command: `kata unassign ${ticket} --agent` }, content: [{ type: "text", text: out.stdout }], isError: false });
+  await lead.command("");
+  await claim();
+  await lead.command("");
+  const after = await assignmentOf(ticket);
+  expect(after.metadata["pi.subagent_id"]).toBe(working.sid);
+  expect(after.metadata.teammate).toBe(held.teammate);
+});
+
 test("a child started on a ticket whose claim lapsed does not claim it", async () => {
   const { ticket } = await timedLead();
   await sweptClaim(ticket);

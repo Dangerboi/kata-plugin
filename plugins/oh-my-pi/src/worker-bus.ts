@@ -2,6 +2,7 @@
 // omp loads a separate copy on worker threads, so the records stay on the main thread; a worker's copy asks it over the channel (omp's event bus does not cross threads) and keeps the answer in its own map.
 
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
+import type { SeenClaim } from "../core/claim-ledger";
 import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
 import type { Known } from "../core/ref-learning";
@@ -9,7 +10,7 @@ import type { HostDelegates } from "../core/core-api";
 import { shared, STATE_VERSION } from "./shared";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
-export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet">;
+export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed">;
 
 export const onWorker = !isMainThread;
 // One channel per state version: a copy of another version neither hears a question nor answers it.
@@ -199,7 +200,8 @@ type Wire =
 	| { kind: "refsAnswer"; req: string; known?: Known }
 	| { kind: "ranTool"; key: string; id: string }
 	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string; delegateTold?: true }[] }
-	| { kind: "leftFlag"; key: string; id: string; flag: { ref: string; attention?: string; message?: string } };
+	| { kind: "leftFlag"; key: string; id: string; flag: { ref: string; attention?: string; message?: string } }
+	| { kind: "claimed"; key: string; id: string; claim: SeenClaim };
 
 export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined) => { state.onPut = hook; };
 
@@ -233,9 +235,10 @@ export const records = {
 		const { left } = describe(record);
 		if (!isMainThread && left.length) channel.postMessage({ kind: "doneTickets", key: sessionId, id: record.id, doneTickets: left } satisfies Wire);
 	},
-	/** A worker sends the lead the flag its delegate just set. Only then: the lead takes an arriving flag as the question asked again. */
-	flagSet(record: StoredDelegate) {
+	/** A worker sends the lead the flag its delegate just set, or the `claim` it made. A flag only then: the lead takes an arriving flag as the question asked again. */
+	flagSet(record: StoredDelegate, claim?: SeenClaim) {
 		const { sessionId, flag } = describe(record);
+		if (claim) { if (!isMainThread) channel.postMessage({ kind: "claimed", key: sessionId, id: record.id, claim } satisfies Wire); return; }
 		if (!isMainThread && flag) channel.postMessage({ kind: "leftFlag", key: sessionId, id: record.id, flag } satisfies Wire);
 	},
 };
@@ -324,6 +327,10 @@ async function answerWorker(message: Wire) {
 	const lead = leads.get(describe(record).leadSessionId);
 	if (message.kind === "doneTickets") {
 		for (const ticket of message.doneTickets) lead?.noteLeftTicket(record, ticket.ref, ticket.content, ticket.delegateTold);
+		return;
+	}
+	if (message.kind === "claimed") {
+		lead?.noteClaimed(record, message.claim);
 		return;
 	}
 	if (message.kind === "leftFlag") {

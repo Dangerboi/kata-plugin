@@ -1,5 +1,6 @@
 // omp-kata: the adapter between oh-my-pi's extension API and the Kata core. What it does is described in docs/reference/oh-my-pi.md.
 
+import type { SavedClaims } from "../core/claim-ledger";
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
@@ -56,7 +57,7 @@ const EFFORTS = new Set(["lo", "med", "hi"]);
 // What an instance a /reload replaces leaves for the next one: the attention the session attends, the task calls whose spawns may not have started and what they reserve,
 // the tool results whose claim step it has not finished (`claims`), and the settings it read. `takenBy` is set by the instance that goes on with the session, or ends it;
 // from then on `from` hands nothing over, and once it is another instance, changes nothing. `ended`: the session ended during the reload, so the next instance starts nothing.
-type HandOver = { at: number; from: symbol; takenBy?: symbol; stale?: true; ended?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
+type HandOver = { at: number; from: symbol; takenBy?: symbol; stale?: true; ended?: true; attended?: KeptAttention; stored: StoredSettings; pending: PendingSpawn[]; claims(): ToolResult[]; marks(): SavedClaims | undefined; taskCalls: Map<string, TaskCall>; awaiting: Map<string, Unreported>; callsLead: string | undefined };
 // omp starts the next instance within the reload. One left longer had no successor (the plugin was removed or turned off): a later start of the plugin takes only its attention, to end it with the session.
 const HANDOVER_MS = 120_000;
 // How long a take-over's session start waits for the bind before it compares the session with omp's subagents (with an explicit ref the core's own wait for attention applies).
@@ -647,6 +648,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	function takeOver(replaced: HandOver): ToolResult[] {
 		replaced.takenBy = instance;
 		adopting = replaced;
+		core.session.adoptTimedClaims(replaced.marks());
 		// What may have gone unheard: the report of every run going on now, whatever the replaced instance heard of it.
 		bus.oweReports();
 		for (const [call, spawns] of replaced.taskCalls) taskCalls.set(call, spawns);
@@ -970,7 +972,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const id = sessionId(ctx);
 		const reloading = event?.reason === "reload";
 		if (reloading) {
-			const left: HandOver = handed = { at: Date.now(), from: instance, stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), taskCalls, awaiting, callsLead };
+			const left: HandOver = handed = { at: Date.now(), from: instance, stored, pending: core.delegates.pending(), claims: () => core.tools.unfinished(id), marks: () => core.session.timedClaims(), taskCalls, awaiting, callsLead };
 			if (id) bus.leaveForReload(id, left);
 			// The job sync is the next instance's: what it would queue here may never start.
 			try { await core.session.shutdown(ctx, { kind: "reload", session: id, taken: () => !!left.takenBy, keepAttention: attended => { left.attended = attended; } }); }
@@ -984,6 +986,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (unclaimed) {
 			unclaimed.takenBy = instance;
 			stored = unclaimed.stored;
+			core.session.adoptTimedClaims(unclaimed.marks());
 			bus.oweReports();
 			// This instance was shut down for a reload, and omp still starts the next one: left again, to say that the session is over.
 			if (unclaimed === handed) { unclaimed.ended = true; bus.leaveForReload(id!, unclaimed); }

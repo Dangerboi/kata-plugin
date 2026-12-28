@@ -1,5 +1,6 @@
 // Generated from core/delegates.ts; edit there.
-import { claimLost, LapsedRefused, type ClaimTtl, type TimedClaim } from "./issue-guard";
+import type { ClaimTtl, SeenClaim } from "./claim-ledger";
+import { claimLost, LapsedRefused } from "./issue-guard";
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, owesWork, type StoredDelegate, type Entry, type DelegateOutcome, type DelegateRecord, type DelegateState, type RawEnd, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { CLAIM_EXPIRED, clip, closedTaskStatus, delegateKeys, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, opensAsPrWait, ownPrWait, reviewLabelArgs, revisionOf, sessionParentKeys, sweepMarked, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, handedBackOf, SESSION_ENDED, mergeWaiting, oursToChange, standingQuestion, wroteMarks, renameRefs } from "./model";
@@ -82,8 +83,9 @@ export interface DelegateStore {
 	records(lead?: string): DelegateRecord[];
 	get(id: string): DelegateRecord | undefined;
 	put(record: DelegateRecord): void;
-	// A flag the record's own run set was just noted on it and put (see `noteFlagSet`): for a host whose lead reads another copy.
-	flagSet?(record: DelegateRecord): void;
+	// A flag the record's own run set was just noted on it and put (see `noteFlagSet`), or `claim` it made (see `noteClaimed`): for a host
+	// whose lead reads another copy.
+	flagSet?(record: DelegateRecord, claim?: SeenClaim): void;
 	of(ctx: any): DelegateRecord | undefined;
 	// The records of lead sessions the process left while their delegates ran, for a host that keeps them: their exits settle too.
 	left?(): DelegateRecord[];
@@ -413,15 +415,18 @@ export interface Delegates {
 	leadToldLeft(id: string, ref: string): boolean;
 	// `entry`: the object `leftTickets` gave; a deferred mark passes it so a record or ticket replaced since is left alone.
 	markLeadToldLeft(id: string, ref: string, told?: boolean, entry?: object): void;
-	// Whether a delegate still running, here or in a session left, has its marks on this issue. `ownLapse`: this session's own claim of it
-	// lapsed; a host whose lead lists no running child then counts a subagent's marks as a running one's until that child's end is listed.
-	liveOn(issue: KataIssue, ownLapse: boolean): boolean;
-	// The TTL of a delegate's claim of `ref` since this was last asked.
-	claimSeen(ref: string): ClaimTtl | undefined;
+	// Whether a delegate still running, here or in a session left, has its marks on this issue. `ownGap`: this session's own claim of it
+	// lapsed or was released; a host whose lead lists no running child then counts a subagent's marks as a running one's until that child's
+	// end is listed.
+	liveOn(issue: KataIssue, ownGap: boolean): boolean;
+	// The claims of `ref` the delegates made since this was last asked.
+	takeClaims(ref: string): SeenClaim[];
 	// The delegate running in `ctx` claimed `ref` in its own shell with a TTL.
 	sawClaim(ctx: unknown, ref: string, ttl: ClaimTtl): void;
-	// The lead's session is left: each unfinished record keeps the mark of its issue.
-	carry(marks: ReadonlyMap<string, TimedClaim>): void;
+	// Keeps on `record` the claim its delegate made, for the lead's ledger to take: the later one of an issue.
+	noteClaimed(record: StoredDelegate, claim: SeenClaim): void;
+	// The lead's session is left: each unfinished record on an issue of `refs`, those it held by a timed claim, keeps that it did.
+	carry(refs: readonly string[]): void;
 	// The record of the delegate running in `ctx`, to hand back to the core (`noteLeftTicket`); a host that holds records by something other than id keeps the one it means.
 	recordOf(ctx: unknown): StoredDelegate | undefined;
 	// A delegate's own command set `work.attention` or its message on its issue.
@@ -520,6 +525,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const runName = (r: DelegateRecord) => r.run === undefined ? undefined : nameOf(r);
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
+	function noteClaimed(r: DelegateRecord, claim: SeenClaim): void {
+		r.claimed = [...r.claimed?.filter(other => !sameRef(other.ref, claim.ref)) ?? [], claim];
+		env.store.put(r);
+	}
 	const undecided = (r: DelegateRecord) => !r.exited && (r.state === "started" || r.state === "failed");
 	// Whether the issue is this record's: its subagent id, under its lead's session. A fork's delegate can reuse a source
 	// delegate's name, so the id alone is not enough; a session key not yet written (or already rolled back) does not disown it.
@@ -2192,34 +2201,35 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			env.store.put(r);
 		},
 		recordOf: ctx => env.store.of(ctx),
-		liveOn(issue, ownLapse) {
+		liveOn(issue, ownGap) {
 			const holders = [...env.store.records(), ...env.store.left?.() ?? []].filter(r => holding(r, issue));
 			if (holders.some(r => !FINAL.has(r.state))) return true;
-			return ownLapse && !!env.host.childrenUnlisted && !holders.length && [keySubagent, ...(env.host.alsoHeldBy ?? [])].some(key => !!issue.metadata?.[key]);
+			return ownGap && !!env.host.childrenUnlisted && !holders.length && [keySubagent, ...(env.host.alsoHeldBy ?? [])].some(key => !!issue.metadata?.[key]);
 		},
-		claimSeen(ref) {
-			let seen: ClaimTtl | undefined;
+		takeClaims(ref) {
+			const taken: SeenClaim[] = [];
 			for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
-				const claim = r.claimed?.find(claimed => sameRef(claimed.ref, ref));
-				if (!claim) continue;
-				r.claimed = r.claimed!.filter(claimed => claimed !== claim);
+				const claims = r.claimed?.filter(claim => sameRef(claim.ref, ref));
+				if (!claims?.length) continue;
+				r.claimed = r.claimed!.filter(claim => !claims.includes(claim));
 				env.store.put(r);
-				seen = claim.ttl;
+				taken.push(...claims);
 			}
-			return seen;
+			return taken;
 		},
 		sawClaim(ctx, ref, ttl) {
 			const r = env.store.of(ctx);
 			if (!r) return;
-			r.claimed = [...r.claimed?.filter(claimed => !sameRef(claimed.ref, ref)) ?? [], { ref, ttl }];
-			env.store.put(r);
-			env.store.flagSet?.(r);
+			const claim = { ref, ttl, at: env.clock() };
+			noteClaimed(r, claim);
+			env.store.flagSet?.(r, claim);
 		},
-		carry(marks) {
+		noteClaimed: (record, claim) => noteClaimed(record as DelegateRecord, claim),
+		carry(refs) {
 			for (const r of unfinished()) {
-				const ref = refOf(r), mark = ref === undefined ? undefined : [...marks].find(([marked]) => sameRef(marked, ref));
-				if (!mark) continue;
-				r.timed = { ...mark[1] };
+				const ref = refOf(r);
+				if (ref === undefined || !refs.some(marked => sameRef(marked, ref))) continue;
+				r.timed = true;
 				env.store.put(r);
 			}
 		},

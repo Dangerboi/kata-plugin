@@ -5,6 +5,7 @@ import { kataWait, LIMITS } from "./limits";
 import { isKataCode, type Job, type Kata } from "./kata-cli";
 import { isHandBackAttention, isPluginAttention } from "./delegate-text";
 import { CLAIM_EXPIRED, digest, forAnyTeammate, hasLabel, heldBySession, META, NEEDS_REVIEW, revisionOf, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, waitRecord, type KataIssue, type OwnedOptions } from "./model";
+import type { ClaimLedger, ClaimTtl, SeenClaim, TimedClaim } from "./claim-ledger";
 import { switchValue } from "./platform";
 import type { CoreEnvName, Exec } from "./platform";
 import { isQualifiedRef, projectOf, sameRef } from "./refs";
@@ -23,7 +24,8 @@ export class LapsedRefused extends OwnershipRefused {
 	constructor(ref: string, closed = false) { super(closed ? claimClosedRefusal(ref) : claimLapsedRefusal(ref)); }
 }
 
-// What a session keeps of a timed claim it takes on, under `KATA_KEEP_CLAIM_EXPIRY`. A mark is in one of four states; no mark is the fourth.
+// The states of the mark a session keeps in its claim ledger (see `./claim-ledger`) of a timed claim it takes on. A mark is in one of four
+// states; no mark is the fourth.
 // - held (`held`): it has a deadline, the last one seen in `expires`; a proven claim not read yet has none.
 // - lapsed (`lapsed`, `held`): it expired or changed hands, and that was acted on.
 // - retaken (`stale`): held again after a lapse, and what the dead claim left on the issue is still to come off. `held` while it has a deadline.
@@ -36,19 +38,14 @@ export class LapsedRefused extends OwnershipRefused {
 //   lapsed   retaken                         lapsed                          none
 //   retaken  retaken                         lapsed; not ours without a      none
 //                                            deadline: none
-// A held claim that "ours" shows with another deadline than the one saved was renewed, or lapsed and claimed again:
-// - lapsed (retaken, and what was owed under it is dropped): the issue names another actor's timed claim, or Kata's sweep flagged it, or the
-//   last claim seen since was made at or after the saved deadline (the new one less its TTL, both by Kata's clock).
+// A held claim that "ours" shows with another deadline than the one saved was renewed, or lapsed and claimed again. The last claim seen
+// since says when it was made (the new deadline less its TTL, both by Kata's clock):
+// - lapsed (retaken, and what was owed under it is dropped): that claim was made at or after the saved deadline; without one, Kata's sweep
+//   flagged the issue. Either way also when the issue names another actor's timed claim.
 // - renewed: that claim was made before the saved deadline.
-// - unknown: no claim seen says when. Once the saved deadline is past, what was owed is dropped, and nothing else.
-// Other events: a claim seen (`claimed`) makes a held mark when proven and keeps its TTL until the next read; a release or a close of the
-// worker's or the plugin's own, and a deleted issue, remove the mark; the marks coming off a retaken claim make it held or none (`claimMarks`);
-// a rename rekeys it.
-// `ttl`: of a claim seen since the last read, `true` when the command does not show the number. `wait`: the plugin's wait record on the issue
-// while held. `dropped`: a wait record whose merge may close nothing any more.
-export type ClaimTtl = number | true;
-export type TimedClaim = { held?: true; expires?: string; ttl?: ClaimTtl; lapsed?: true; stale?: true; wait?: string; dropped?: string };
-
+// - unknown: neither says. Once the saved deadline is past, what was owed is dropped, and nothing else.
+// Other events: a claim seen (`claimed`) makes a held mark when proven; a release or a close of the worker's or the plugin's own, and a
+// deleted issue, remove the mark; the marks coming off a retaken claim make it held or none (`claimMarks`); a rename rekeys it.
 // Whether an issue is out of `me`'s hands by what a claim with a deadline says: another owner, none, or a deadline that is past.
 export const claimLost = (issue: Pick<KataIssue, "owner" | "assignment_expires_on">, me: string, now: number): boolean =>
 	issue.owner !== me || (!!issue.assignment_expires_on && !(Date.parse(issue.assignment_expires_on) > now));
@@ -103,9 +100,7 @@ interface IssueGuardDeps {
 	// The plugin removed `ref`'s claim expiry.
 	dropped(ref: string): void;
 	retryTakeover: string;
-	// The session's timed claims, by ref, and what tells that they changed.
-	timed(): Map<string, TimedClaim>;
-	saved(): void;
+	claims: ClaimLedger;
 	// A timed claim of `ref` lapsed: what was owed under it goes.
 	lapsed(ref: string, lapse: Lapse): void;
 	// A lapse of `ref` is over: it is claimed again, the worker released it, or it is closed.
@@ -118,10 +113,10 @@ interface IssueGuardDeps {
 		returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, teammate: string): Promise<unknown>;
 		renewed(job: Job, ref: string, expiresOn: string): void;
 		// Whether a delegate the session still runs, or left running, has its marks on this issue. `ownLapse`: this session's own claim of it
-		// lapsed, so a host that lists no running child counts its marks as one's until that child's end shows it gone.
-		liveOn(issue: KataIssue, ownLapse: boolean): boolean;
-		// The TTL of a delegate's claim of `ref` since this was last asked.
-		claimSeen(ref: string): ClaimTtl | undefined;
+		// lapsed or was released, so a host that lists no running child counts its marks as one's until that child's end shows it gone.
+		liveOn(issue: KataIssue, ownGap: boolean): boolean;
+		// The claims of `ref` the delegates made since this was last asked.
+		takeClaims(ref: string): SeenClaim[];
 	};
 }
 
@@ -167,7 +162,7 @@ export interface IssueGuard {
 }
 
 export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
-	const { kata, setting } = deps;
+	const { kata, setting, claims } = deps;
 
 	// Kata's own order of the actor it falls back on.
 	const localActor = () => setting("KATA_AUTHOR") || setting("USER");
@@ -217,31 +212,26 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	const keepsExpiry = () => switchValue(setting("KATA_KEEP_CLAIM_EXPIRY")) === true;
-	// Issues a read showed nobody owning with a timed claim of this actor's behind it, and whether this session has claimed one since. Only then
-	// are its marks left over: without a claim of this session's, another session's of the same actor may be what holds it. Memory only.
-	const freed = new Map<string, boolean>();
-	const noteFreed = (ref: string, issue: KataIssue, me: string) => { if (!issue.owner && issue.metadata?.[META.timedBy] === me) freed.set(ref, false); };
-	const claimedHere = (ref: string) => { if (freed.has(ref)) freed.set(ref, true); };
+	// Only once this session has claimed an issue again after its release are its marks left over: without that, another session's of the same
+	// actor may be what holds it.
+	const noteFreed = (ref: string, issue: KataIssue, me: string) => { if (!issue.owner && issue.metadata?.[META.timedBy] === me) claims.noteFreed(ref); };
 	const past = (at: string | null | undefined) => !!at && !(Date.parse(at) > deps.now());
-	function find(ref: string): [string, TimedClaim] | undefined {
-		for (const entry of deps.timed()) if (sameRef(entry[0], ref)) return entry;
-	}
+	const find = (ref: string) => claims.find(ref);
 	function keep(key: string, mark: TimedClaim, old: [string, TimedClaim] | undefined): void {
-		const marks = deps.timed(), kept = mark.held || mark.stale || !!mark.dropped;
-		if (old && (!kept || old[0] !== key)) marks.delete(old[0]);
-		if (kept) marks.set(key, mark);
-		if (kept ? JSON.stringify(old?.[1]) !== JSON.stringify(mark) : !!old) deps.saved();
+		const kept = mark.held || mark.stale || !!mark.dropped;
+		if (old && (!kept || old[0] !== key)) claims.set(old[0], undefined);
+		if (kept) claims.set(key, mark);
 	}
 	function released(ref: string, closed = false): void {
-		const found = keepsExpiry() ? find(ref) : undefined;
-		if (!found) return;
-		keep(found[0], {}, found);
-		deps.over(found[0], closed ? "closed" : "released");
+		const key = keepsExpiry() ? claims.release(ref) : undefined;
+		if (key) deps.over(key, closed ? "closed" : "released");
 	}
 
 	// Takes in what a successful read shows of a timed claim by the table of `TimedClaim`, and answers the refusal of writes: it lapsed.
 	function observe(ref: string, issue: KataIssue, me: string): LapsedRefused | undefined {
 		if (!keepsExpiry()) return;
+		for (const claim of deps.delegates().takeClaims(ref)) claims.saw(claim);
+		const ttl = claims.takeTtl(ref);
 		const mine = issue.owner === me, expires = mine ? issue.assignment_expires_on ?? undefined : undefined;
 		const found = find(ref), key = isQualifiedRef(ref) ? ref : found?.[0] ?? ref;
 		const mark: TimedClaim = { ...found?.[1] };
@@ -249,7 +239,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			if (!found) return;
 			// Closed by somebody else while the claim was held: what is owed under it may not go on their issue.
 			const lost = !mine && !!mark.held && !mark.lapsed;
-			keep(found[0], {}, found);
+			claims.release(found[0]);
 			deps.over(found[0], "closed");
 			if (!lost) return;
 			deps.lapsed(key, { held: false, waited: prWait(mark.wait), closed: true });
@@ -260,16 +250,14 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		if (mine && !past(expires)) {
 			let relapsed = false, unknown = false;
 			if (!mark.lapsed && mark.held && mark.expires && mark.expires !== expires) {
-				const ttl = deps.delegates().claimSeen(ref) ?? mark.ttl;
 				const madeAt = typeof ttl === "number" && expires ? Date.parse(expires) - ttl * 1000 : undefined;
 				const renewed = madeAt !== undefined && madeAt < Date.parse(mark.expires);
 				const by = issue.metadata?.[META.timedBy];
-				relapsed = (typeof by === "string" && by !== me) || sweepMarked(issue) || (madeAt !== undefined && !renewed);
+				relapsed = (typeof by === "string" && by !== me) || (madeAt === undefined ? sweepMarked(issue) : !renewed);
 				unknown = !relapsed && !renewed && past(mark.expires);
 			}
 			const again = !!mark.lapsed;
 			if (again || relapsed) { delete mark.lapsed; mark.stale = true; }
-			delete mark.ttl;
 			if (expires) { mark.held = true; mark.expires = expires; }
 			else { delete mark.held; delete mark.expires; }
 			const dropping = relapsed || unknown;
@@ -280,7 +268,6 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			if (dropping) deps.lapsed(key, { held: true, waited: prWait(mark.dropped), closed: false });
 			return;
 		}
-		delete mark.ttl;
 		if (mark.lapsed) {
 			keep(key, { ...mark, held: true }, found);
 			return new LapsedRefused(ref);
@@ -323,11 +310,10 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 
 	function claimed(ref: string, proven: boolean, ttl?: ClaimTtl): void {
 		if (!keepsExpiry()) return;
-		if (proven) claimedHere(ref);
+		if (proven) claims.claimedHere(ref);
 		if (!ttl) return;
-		const found = find(ref);
-		if (found) keep(found[0], { ...found[1], ttl }, found);
-		else if (proven) keep(ref, { held: true, ttl }, undefined);
+		claims.saw({ ref, ttl, at: deps.now() });
+		if (proven && !find(ref)) keep(ref, { held: true }, undefined);
 	}
 
 	async function reclaim(job: Job, ref: string, cwd: string, bare: boolean): Promise<Reclaimed | undefined> {
@@ -338,7 +324,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		if (!observe(ref, issue, me)) return;
 		if (issue.owner && issue.owner !== me) return { owner: issue.owner };
 		await kata.run(job, ["claim", ref, ...(issue.owner ? [] : ["--if-unowned"])], cwd, { unguarded: true, ...(bare ? { bare: true } : {}) });
-		claimedHere(ref);
+		claims.claimedHere(ref);
 		const now = (await kata.show(job, ref, cwd)).issue;
 		if (observe(ref, now, me)) return now.owner && now.owner !== me ? { owner: now.owner } : undefined;
 		await recoverClaim(job, ref, cwd, now);
@@ -356,7 +342,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	async function guardWrite(job: Job, args: readonly string[], cwd: string, timeout?: number): Promise<(() => void) | undefined> {
-		if (!keepsExpiry() || !deps.timed().size) return;
+		if (!keepsExpiry() || !claims.size) return;
 		const written = writtenRefs(args).filter((ref): ref is string => !!ref && !!find(ref));
 		if (!written.length) return;
 		for (const ref of written) await refuseGone(job, ref, cwd, timeout);
@@ -377,8 +363,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	// same name cannot be told from a dead one. The marks of a delegate still running are not left over, whatever the claim went through.
 	function leftOver(ref: string, issue: KataIssue, me: string): boolean {
 		if (!keepsExpiry() || (issue.owner && issue.owner !== me)) return false;
-		const by = issue.metadata?.[META.timedBy], stale = !!find(ref)?.[1].stale;
-		return (stale || (typeof by === "string" && (by !== me || sweepMarked(issue) || freed.get(ref) === true))) && !deps.delegates().liveOn(issue, stale && (by === undefined || by === me));
+		const by = issue.metadata?.[META.timedBy], stale = !!find(ref)?.[1].stale, reclaimed = claims.reclaimed(ref);
+		return (stale || (typeof by === "string" && (by !== me || sweepMarked(issue) || reclaimed))) && !deps.delegates().liveOn(issue, (stale || reclaimed) && (by === undefined || by === me));
 	}
 
 	// Takes the left over marks off, ends a wait that was dropped, and marks a timed claim with its actor so that the next holder can tell
@@ -402,7 +388,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 				keep(now[0], !left && stale ? { ...rest, stale } : rest, now);
 			}
 		}
-		if (left) freed.delete(ref);
+		if (left) claims.unfree(ref);
 		const timed = !!issue.assignment_expires_on;
 		if (timed ? left || stamp : left) issue = await work(job, ref, META.timedBy, timed ? me : undefined, cwd, issue);
 		return issue;
@@ -494,7 +480,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		if (!issue.owner && mayClaim && !parental && !who?.ticket && session.parent && typeof issue.metadata?.[META.phase] === "string") await refuseGone(job, session.parent, cwd);
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd, parental ? { bare: true } : undefined);
-			claimedHere(ref);
+			claims.claimedHere(ref);
 			issue = (await kata.show(job, ref, cwd)).issue;
 			if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || issue.owner !== currentActor) throw new OwnershipRefused(ownership.lost(ref, currentActor));
 			if (teammate && !teammateOf(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);

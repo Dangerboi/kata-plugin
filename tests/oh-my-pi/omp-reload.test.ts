@@ -14,7 +14,7 @@ import { jobBoard, nextStart, settleJob, text, v2Tickets } from "./v2-tickets-ho
 
 // omp's /reload replaces the plugin's instance while the session and its subagents go on: the old one gets `session_shutdown` with
 // `reason: "reload"` (the same for `/reload keep`), the new one a plain `session_start` over the same session, from modules evaluated again.
-const { scratch, cwd, kata, show, issue, host, launched } = v2Tickets();
+const { scratch, cwd, kata, show, issue, host, launched, sweptClaim } = v2Tickets();
 
 type App = ReturnType<typeof host> & { parent: string };
 type Rows = ReturnType<typeof jobBoard>;
@@ -838,3 +838,71 @@ test("a quit while the next instance takes the reservations up again catches not
   await Promise.all([starting, quit]);
   expect(records.at(sessionKey(sessionFile, cwd))).toBeUndefined();
 }, 60_000);
+
+// `KATA_KEEP_CLAIM_EXPIRY`: what the plugin knows of a timed claim goes to the next instance as it stands, saved or not.
+async function keepingExpiry(body: () => Promise<void>) {
+  process.env.KATA_KEEP_CLAIM_EXPIRY = "1";
+  try { await body(); } finally { delete process.env.KATA_KEEP_CLAIM_EXPIRY; }
+}
+const lapsed = /claim of .* expired or was taken/;
+const viewed = async (app: ReturnType<typeof host>) => (await app.call({ op: "view" })).content.map((c: any) => c.text).join("\n") as string;
+const claimResult = (app: ReturnType<typeof host>, command: string) => app.event("tool_result", { toolName: "bash", input: { command }, isError: false, details: { exitCode: 0 } });
+
+// A lead with a ticket claimed with a TTL in its plan, and an instance busy with a Kata call, so that nothing queued behind it runs or saves.
+async function busyOverTimed(held: ReturnType<typeof gate>) {
+  const rows = jobBoard(), ticket = await issue("Timed ticket");
+  const app = await lead(rows, [`v2test#${ticket}: write the parser`, "Wire it up"], { before: held.before });
+  await kata(["claim", ticket, "--ttl", "1h", "--json"]);
+  await claimResult(app, `kata claim v2test#${ticket} --ttl 1h`);
+  await viewed(app);
+  held.hold();
+  const busy = app.commands.get("kata").handler("refresh", app.ctx);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  return { rows, ticket, app, busy };
+}
+async function reloadBusy(app: ReturnType<typeof host>, rows: Rows, held: ReturnType<typeof gate>, busy: unknown) {
+  const late = shutDown(app);
+  const next = await successor(app, rows, { entries: structuredClone(app.entries), before: held.before });
+  const starting = start(next);
+  held.release();
+  await Promise.all([busy, late, starting]);
+  return next;
+}
+
+test("a release not yet saved when the next instance takes over is no lapse there", () => keepingExpiry(async () => {
+  const held = gate(), { rows, ticket, app, busy } = await busyOverTimed(held);
+  await kata(["unassign", ticket, "--json"]);
+  await claimResult(app, `kata unassign v2test#${ticket}`);
+  const next = await reloadBusy(app, rows, held, busy);
+  expect(await viewed(next)).not.toMatch(lapsed);
+}), 60_000);
+
+test("a claim replayed after its release by the next instance stays released", () => keepingExpiry(async () => {
+  const held = gate(), { rows, ticket, app, busy } = await busyOverTimed(held);
+  await kata(["claim", ticket, "--ttl", "2h", "--json"]);
+  await claimResult(app, `kata claim v2test#${ticket} --ttl 2h`);
+  await kata(["unassign", ticket, "--json"]);
+  await claimResult(app, `kata unassign v2test#${ticket}`);
+  const next = await reloadBusy(app, rows, held, busy);
+  expect(await viewed(next)).not.toMatch(lapsed);
+}), 60_000);
+
+test("a subagent that ends before the next instance has bound writes only its report on a lapsed ticket", () => keepingExpiry(async () => {
+  const rows = jobBoard(), ticket = await issue("Timed ticket");
+  await kata(["claim", ticket, "--ttl", "1h", "--json"]);
+  const app = await lead(rows, [`v2test#${ticket}: write the parser`, "Wire it up"]);
+  const parser = await spawn(app, rows, "Parser", ticket);
+  await sweptClaim(ticket);
+  const before = (await show(ticket)).issue.metadata;
+  await shutDown(app);
+  const next = await successor(app, rows);
+  // The settings are read between the take-over and the bind: the subagent ends while they are awaited.
+  const settings = Promise.withResolvers<object>();
+  setPluginSettings(() => settings.promise);
+  const starting = start(next);
+  await finish(next, rows, parser, "Half of the parser is written.");
+  settings.resolve({});
+  await starting;
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect((await show(ticket)).issue.metadata).toEqual(before);
+}), 60_000);
