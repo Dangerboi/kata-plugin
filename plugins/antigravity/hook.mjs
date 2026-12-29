@@ -15845,6 +15845,12 @@ ${task.content}` : task.ref || task.content;
             await transition(job, task, "blocked", { reason }, cwd).catch(debug);
         }
       }
+      const reopened = local.some((t) => {
+        const task = OPEN.has(t.status) ? undefined : replayed(t);
+        return !!task && !task.ticket && OPEN.has(task.status);
+      });
+      if (order.length > 1 && reopened)
+        await load(job, cwd).then(() => relink(job, cwd)).catch(debug);
       for (const t of local) {
         const task = replayed(t);
         if (task)

@@ -104,3 +104,23 @@ test("todo view names the outage while Kata is unreachable, and not once it is b
   failing = false;
   expect((await app.call({ op: "view" })).content[0].text).not.toContain("unreachable");
 });
+
+type Row = { uid: string; title: string; status: string; metadata: Record<string, unknown>; blocked_by?: { uid: string }[] };
+// A step finished while Kata was down counts as done when the issues are made, and is open again once the replay has no close for it.
+for (const { name, proof, refuses } of [
+  { name: "was completed without evidence", proof: {}, refuses: false },
+  { name: "has a close Kata refuses", proof: { message, evidence }, refuses: true },
+]) test(`a later phase waits in Kata on a replayed step that ${name}`, async () => {
+  let offline = true;
+  const app = await host({ before: args => offline ? down() : refuses && args[0] === "close" ? { code: 1, stdout: "", stderr: "close refused" } : undefined });
+  await app.event("session_start", { reason: "startup" });
+  await app.call({ op: "init", list: [{ phase: "Verify", items: ["Validate package"] }, { phase: "Release", items: ["Publish package"] }] });
+  await app.call({ op: "done", task: "Validate package", ...proof });
+  offline = false;
+  const { parent } = (await app.call({ op: "view" })).details.kata;
+  const { children } = await show(parent);
+  const row = (title: string) => (children as Row[]).find(c => c.title === title)!;
+  expect(row("Validate package").metadata["todo.status"]).toBe("blocked");
+  expect(row("Publish package").metadata["todo.status"]).toBe("in_progress");
+  expect(row("Publish package").blocked_by?.map(b => b.uid)).toEqual([row("Validate package").uid]);
+});

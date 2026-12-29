@@ -1291,6 +1291,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					else await transition(job, task, "blocked", { reason }, cwd).catch(debug);
 				}
 			}
+			// A task finished in the local plan blocked nothing when the issues were made. One the replay left open does: the links are worked out again, from
+			// fresh rows, as the writes above moved the revisions they are guarded by.
+			const reopened = local.some(t => { const task = OPEN.has(t.status) ? undefined : replayed(t); return !!task && !task.ticket && OPEN.has(task.status); });
+			if (order.length > 1 && reopened) await load(job, cwd).then(() => relink(job, cwd)).catch(debug);
 			// Each task keeps the window it had in the local plan, whatever the replay did to it: what the shell ran while Kata was down still counts for it.
 			for (const t of local) {
 				const task = replayed(t);

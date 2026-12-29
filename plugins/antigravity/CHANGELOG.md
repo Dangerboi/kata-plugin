@@ -19,6 +19,12 @@
 - **Breaking:** the minimum Kata is 0.28.0 (was 0.25.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install antigravity`; an older Kata is refused with the upgrade message.
   - kata-antigravity 0.10.0 is the last version for an older Kata. To stay on it, check out the tag `antigravity-v0.10.0` and run `agy plugin install /path/to/kata-plugin/plugins/antigravity`.
 
+### Fixed
+
+#### Plans
+
+- After a plan made while Kata was unreachable is copied into Kata, a task of a later phase is blocked by an earlier task that was completed in the meantime and still needs its evidence, so `kata ready` lists it only once that one is closed. Before, the link came with the next change to the plan. Reported by @salmonumbrella ([#911](https://github.com/Dangerboi/kata-plugin/issues/911)).
+
 ## [0.10.0] - 2026-12-27
 
 ### Added
