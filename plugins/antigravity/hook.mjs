@@ -15802,8 +15802,12 @@ ${task.content}` : task.ref || task.content;
       const pool = [];
       const refs = new Map;
       const order = [...new Set(local.map((t) => t.phase))];
-      for (const t of plain)
+      for (const t of plain) {
         await create(job, { phase: t.phase, content: t.content, cwd, pool, order, status: t.status, since: t.at, made: (ref) => refs.set(t, ref) });
+        const made = pool.at(-1);
+        if (t.status === "completed" && proofProblem(t.proof ?? {}, taskTail2(made)))
+          made.status = "pending";
+      }
       for (const t of judged) {
         const ticket = tickets.get(itemKey(t));
         if (!ticket)

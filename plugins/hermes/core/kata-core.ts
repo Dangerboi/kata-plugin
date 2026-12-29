@@ -1257,12 +1257,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// With every step a ticket item no parent was made: the body has nowhere to go.
 			if (body && !state.plan.parent) tellLead(`replay-body:${digest(body)}`, BODY_NOT_KEPT, ctx);
 			else if (body && !(await kata.show(job, state.plan.parent!, cwd)).issue.body?.includes(sendable(body).trim())) await kata.run(job, ["comment", state.plan.parent!, "--idempotency-key", `${namespace}-plan-body:${digest(state.plan.parent!, body)}`, "--body", body], cwd);
-			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
+			// Only what the local plan holds blocks: a task completed with its proof, or dropped, while Kata was down is no open blocker.
 			const pool: Task[] = [];
 			// The issue made or found for each step: a finished one of the same title may sit beside it.
 			const refs = new Map<Task, string>();
 			const order = [...new Set(local.map(t => t.phase))];
-			for (const t of plain) await create(job, { phase: t.phase, content: t.content, cwd, pool, order, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
+			for (const t of plain) {
+				await create(job, { phase: t.phase, content: t.content, cwd, pool, order, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
+				// Completed without the proof its close needs, it is open again below, so it blocks the next phase like any open task.
+				const made = pool.at(-1)!;
+				if (t.status === "completed" && proofProblem(t.proof ?? {}, taskTail(made))) made.status = "pending";
+			}
 			for (const t of judged) {
 				const ticket = tickets.get(itemKey(t));
 				if (!ticket) continue;
@@ -1906,7 +1911,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return !under || !namesPlanParent(state.plan.parent, state.aliases, under);
 	}
 
-	// `pool`: the plan's tasks as the caller sees them; the new task joins it, so the next create of the same call (the plan is not reloaded between them) waits on it too.
+	// `pool`: the plan's tasks as the caller sees them; the new task joins it as its last entry, so the next create of the same call (the plan is not reloaded between them) waits on it too.
 	// `tickets`: the tickets the call plans as ticket items, whatever their order in it: an item citing one is no cite.
 	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; meta?: readonly (readonly [string, string | undefined])[]; owner?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[]; since?: number; order?: readonly string[] };
 	const metaArgs = (meta: NewTask["meta"] = []) => meta.flatMap(([key, value]) => value === undefined ? [] : ["--meta", `${key}=${value}`]);

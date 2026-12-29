@@ -114,6 +114,21 @@ test("a task completed while Kata was unreachable is replayed open, since the re
   expect(shown.children.find((c: any) => c.title === "Written offline").status).toBe("open");
 });
 
+type Row = { uid: string; title: string; status: string; blocked_by?: { uid: string }[] };
+test("a replay at the end of a turn, with no list change after it, links a later phase to the task completed while Kata was unreachable", async () => {
+  let down = true;
+  const app = host({ cwd: repo("phasereplay"), before: () => down ? daemonUnavailable() : undefined });
+  await app.event("session_start");
+  await app.call({ op: "init", list: [{ phase: "Verify", items: ["Validate package"] }, { phase: "Release", items: ["Publish package"] }] });
+  await app.call({ op: "done", task: "Validate package" });
+  down = false;
+  await app.event("session_stop", { messages: [] });
+  const { children } = await show(await parentOf("phasereplay", app));
+  const row = (title: string) => (children as Row[]).find(c => c.title === title)!;
+  expect(row("Validate package").status).toBe("open");
+  expect(row("Publish package").blocked_by?.map(b => b.uid)).toEqual([row("Validate package").uid]);
+});
+
 test("a replay that fails partway keeps the local plan and finishes on the next change", async () => {
   let down = true, flaky = false;
   const app = host({ cwd: repo("flakyreplay"), before: (a: string[]) => down ? daemonUnavailable()
