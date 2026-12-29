@@ -105,21 +105,23 @@ test("todo view names the outage while Kata is unreachable, and not once it is b
   expect((await app.call({ op: "view" })).content[0].text).not.toContain("unreachable");
 });
 
-type Row = { uid: string; title: string; blocked_by?: { uid: string }[] };
-// Links go to the nearest earlier phase with an open step: one completed offline is open again after the replay unless its evidence closes it.
-for (const { name, phases, proof, waitsOn } of [
-  { name: "a step completed without evidence", phases: ["Verify", "Release"], proof: {}, waitsOn: "Verify step" },
-  { name: "a step completed without evidence, not on the open phase before it", phases: ["Design", "Verify", "Release"], proof: {}, waitsOn: "Verify step" },
-  { name: "the open phase before a step closed with its evidence", phases: ["Design", "Verify", "Release"], proof: { message, evidence }, waitsOn: "Design step" },
+type Row = { uid: string; title: string; metadata: Record<string, unknown>; blocked_by?: { uid: string }[] };
+// Links go to the nearest earlier phase with an open step: one completed offline is open again after the replay unless its proof closes it.
+for (const { name, steps, proof, waitsOn, status } of [
+  { name: "a step completed without evidence, and stays in progress", steps: ["Verify", "Release"], proof: {}, waitsOn: "Verify", status: "in_progress" },
+  { name: "a step whose proof is too short to close it", steps: ["V", "Release"], proof: { message: "k", evidence: ["x"] }, waitsOn: "V", status: "in_progress" },
+  { name: "a step completed without evidence, not on the open phase before it", steps: ["Design", "Verify", "Release"], proof: {}, waitsOn: "Verify", status: "pending" },
+  { name: "the open phase before a step closed with its evidence", steps: ["Design", "Verify", "Release"], proof: { message, evidence }, waitsOn: "Design", status: "pending" },
 ]) test(`after an outage the last phase waits in Kata on ${name}`, async () => {
   let offline = true;
   const app = await host({ before: () => offline ? down() : undefined });
   await app.event("session_start", { reason: "startup" });
-  await app.call({ op: "init", list: phases.map(phase => ({ phase, items: [`${phase} step`] })) });
-  await app.call({ op: "done", task: "Verify step", ...proof });
+  await app.call({ op: "init", list: steps.map(step => ({ phase: `${step} phase`, items: [step] })) });
+  await app.call({ op: "done", task: steps.at(-2), ...proof });
   offline = false;
   const { parent } = (await app.call({ op: "view" })).details.kata;
   const children: Row[] = (await show(parent)).children;
   const row = (title: string) => children.find(c => c.title === title)!;
-  expect(row("Release step").blocked_by?.map(b => b.uid)).toEqual([row(waitsOn).uid]);
+  expect(row("Release").blocked_by?.map(b => b.uid)).toEqual([row(waitsOn).uid]);
+  expect(row("Release").metadata["todo.status"]).toBe(status);
 });
