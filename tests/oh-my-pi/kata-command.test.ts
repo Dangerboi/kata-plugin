@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { eventually, realKata, unique } from "../support/kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
+import { isRead } from "../../core/kata-cli";
 import { TRANSCRIPT_ENV } from "../../core/platform";
 import { daemonUnavailable } from "../support/kata-errors";
 
@@ -193,4 +194,25 @@ test("omp /kata refresh in a started session with no plan yet says it refreshed"
   await app.event("session_start");
   await app.command("refresh");
   expect(app.notices.at(-1)).toEqual(["Kata plan refreshed.", "info"]);
+});
+
+test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows by label and changes nothing in Kata", async () => {
+	const label = `ready-${unique()}`.toLowerCase();
+	const create = async (title: string, ...flags: string[]) => (await kata(["create", title, "--force-new", "--label", label, ...flags, "--json"])).issue.short_id as string;
+	const later = await create("Ready later", "--priority", "3"), first = await create("Ready first", "--priority", "1");
+	const owned = await create("Ready but owned", "--owner", "someone"), blocked = await create("Ready but blocked", "--blocked-by", later);
+	const app = omp();
+	await app.event("session_start");
+	const mark = app.calls.length;
+	await app.command(`ready ${label}`);
+	const text = app.notes().at(-1)!;
+	expect(text.split("\n").slice(1, -1)).toEqual([expect.stringMatching(`^P1 .*${first} .*Ready first$`), expect.stringMatching(`^P3 .*${later} .*Ready later$`)]);
+	expect(text).not.toContain(owned);
+	expect(text).not.toContain(blocked);
+	expect(app.calls.slice(mark).filter(args => !isRead(args))).toEqual([]);
+	await app.command("ready no-such-label");
+	expect(app.notes().at(-1)).toBe("No unowned ticket is ready to work on in omp-v2-kcmd with the label no-such-label.");
+	app.outage.down = true;
+	await app.command("ready");
+	expect(app.notices.at(-1)).toEqual([expect.stringContaining("Kata could not answer /kata"), "warning"]);
 });

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
-import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
+import { KATA_USAGE_WORDS, STATUS_POINTER, USAGE } from "../../core/session-status";
 import { claudeKata, KEYS, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shortened } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
@@ -323,7 +323,7 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	const h = host();
 	const ui = engineUi(h);
 	await h.start();
-	expect(ui.commands.find(c => c.name === "kata")).toMatchObject({ argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });
+	expect(ui.commands.find(c => c.name === "kata")).toMatchObject({ argumentHint: `[${KATA_USAGE_WORDS.join("|")}]` });
 	const run = (args: string) => h.fire("command.run", { command: "kata", args, origin: { kind: "composer" } });
 	const status = await run("");
 	expect(status).toMatchObject({ isTextDisplayOnly: true });

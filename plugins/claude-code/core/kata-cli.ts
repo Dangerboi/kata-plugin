@@ -88,7 +88,7 @@ export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION)
 export const FOLDER_KEY = "kata-plugin.folder";
 export type Project = { id: number; name: string; revision?: number; folder?: string };
 
-const READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
+const READS = new Set(["show", "list", "ready", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list") || (args[0] === "agent-hook" && args[1] === "status");
 // Writes any runner on this thread made (the lead's core, a delegate's, another plugin copy's): each one ends every
 // operation's reuse of earlier reads. A Kata command an agent runs in its shell is another process, and an omp subagent on

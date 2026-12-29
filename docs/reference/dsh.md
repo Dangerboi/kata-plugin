@@ -109,7 +109,7 @@ The lead's `bash` results feed the evidence the core suggests on a refused close
 
 ## The `/kata` command
 
-`/kata` (or `/kata status`), `/kata inbox` and `/kata refresh` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it, and a `warnings` row when the plugin row has a warning.
+`/kata` (or `/kata status`), `/kata inbox`, `/kata ready [label]` and `/kata refresh` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it, and a `warnings` row when the plugin row has a warning.
 
 ## Attention
 

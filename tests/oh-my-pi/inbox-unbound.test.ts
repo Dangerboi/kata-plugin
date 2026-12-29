@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { shortened, until } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
@@ -12,12 +13,12 @@ const inboxCalls = (app: { calls: string[][] }) => app.calls.filter(a => a[0] ==
 
 const apps: { event(name: string): Promise<unknown> }[] = [];
 let sessions = 0;
-const open = async (address: string, options: { live?: boolean; before?: (args: string[], opts: any) => unknown } = {}) => {
+const open = async (address: string, options: { live?: boolean; folder?: string; before?: (args: string[], opts: any) => unknown } = {}) => {
 	process.env.KATA_INBOX_USER = address;
 	if (options.live === false) process.env.KATA_OMP_LIVE_INBOX = "0";
 	const sent: unknown[][] = [];
 	const sid = `plain-${++sessions}-${Date.now()}`;
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd: outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd: options.folder ?? outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
 		sendUserMessage: (...args: unknown[]) => { sent.push(args); app.ctx.sessionManager.getBranch().push({ type: "message", message: { role: "user", content: [{ type: "text", text: String(args[0]) }] } }); }, afterEvent: clearTranscriptEnv });
 	apps.push(app);
 	Object.assign(app.ctx, { hasUI: true });
@@ -140,3 +141,11 @@ test("with no plan, a whoami that hangs past its limit falls back to the local a
 	hang = false;
 	expect(row(await app.status(), "actor")).toBe("token-actor");
 }));
+
+test("/kata ready in a folder Kata has no project for says so, and lists the plan's project once there is a plan", async () => {
+	const app = await open("v2-builder/plain-ready", { live: false, folder: mkdtempSync(`${scratch}/no-project-`) });
+	const ready = async () => { await app.commands.get("kata").handler("ready", app.ctx); return String(app.notices.at(-1)?.[0]); };
+	expect(await ready()).toContain("Kata has no project for this folder yet");
+	const parent = await app.init(["Plain ready task"]);
+	expect(await ready()).toContain(` in ${parent.split("#")[0]}`);
+});

@@ -14,6 +14,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A close that was still pending is dropped. After a new claim the agent asks for it again.
   - Plan tasks under the ticket that the session's actor owns go on, and a subagent's report is still posted on the ticket.
 
+#### Status
+
+- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
+
 ### Changed
 
 #### Requirements

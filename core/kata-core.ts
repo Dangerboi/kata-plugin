@@ -4979,6 +4979,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				return hidden.length ? hidden : true;
 			},
 			view: sessionView.view,
+			ready: sessionView.ready,
 			async startupNotice(ctx, opts = {}) {
 				if (!main(ctx) || startupChecked) return undefined;
 				startupChecked = true;

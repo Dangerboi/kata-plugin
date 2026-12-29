@@ -61,7 +61,7 @@ test("the package dsh installs loads under Node from its built entry", () => {
 
 test("apply registers /kata with an input hint and the contract as a system-prompt section", () => withBound(LIMITS, 10_000, async () => {
 	const { host, id } = await startLead();
-	expect(host.commands.get("kata")?.input?.hint).toBe("status | inbox | refresh");
+	expect(host.commands.get("kata")?.input?.hint).toBe("status | inbox | refresh | ready [label]");
 	expect(host.sections.map(section => section.name)).toEqual(["kata:contract"]);
 	// Kata's contract, as its agent-contract-hook prints it, comes first.
 	expect(host.system(id)).toMatch(/^[\s\S]*kata quickstart[\s\S]*\n\nYour todo_write list is mirrored into Kata/);

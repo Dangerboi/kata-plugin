@@ -19,8 +19,8 @@ OFF_WORDS = {"0", "false", "off", "no"}
 DROPPED = ("conversation_history", "middleware_trace", "tool_call_history")
 # `ctx.session_surface()` of a session on this machine; anything else is a messaging gateway's chat.
 LOCAL_SURFACES = {"", "cli", "tui", "desktop", "acp", "oneshot", "subagent"}
-KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract"
-KATA_ARGS_HINT = "status | inbox | refresh"
+KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract, or the tickets ready to work on"
+KATA_ARGS_HINT = "status | inbox | refresh | ready [label]"
 NODE_MISSING = ("Node.js was not found: set plugins.entries.kata.settings.node to a Node 22+ executable, "
                 "or put node on PATH")
 

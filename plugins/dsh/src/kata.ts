@@ -21,7 +21,7 @@ import { messageOf, waitAtMost } from "../core/platform";
 import { LIMITS, SESSION_KEEP_DAYS } from "../core/limits";
 import { hostSettings } from "../core/settings";
 import { PLUGIN_SETS } from "../core/wording";
-import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
+import { answerKataCommand, KATA_DESCRIPTION, KATA_USAGE_WORDS, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shellOutcome, shellWasReset, type KataMessage } from "./host";
 import { createLead, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
@@ -600,7 +600,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	try { ctx.commands.register({
 		name: "kata",
 		description: KATA_DESCRIPTION,
-		input: { hint: KATA_SUBCOMMANDS.join(" | ") },
+		input: { hint: KATA_USAGE_WORDS.join(" | ") },
 		async handler({ agent, rawInput }: CommandInvocation) {
 			const { text, failed, error } = await answerKataCommand(async () => {
 				const role = roleOf(agent.id);

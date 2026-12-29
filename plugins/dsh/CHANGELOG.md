@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Status
+
+- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

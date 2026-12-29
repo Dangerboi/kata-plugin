@@ -4754,7 +4754,7 @@ function meetsMinimum(version, minimum = MINIMUM_VERSION) {
   return order > 0 || order === 0 && !match[4];
 }
 var FOLDER_KEY = "kata-plugin.folder";
-var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
+var READS = new Set(["show", "list", "ready", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
 var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
 var NO_JOB = {};
@@ -5107,17 +5107,21 @@ function fixFor(fault, setting) {
   return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
-var KATA_SUBCOMMANDS = ["status", "inbox", "refresh"];
+var KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"];
+var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [label]" : word);
+var READY_SHOWN = 10;
 var PLAN_REFRESHED = "Kata plan refreshed.";
 var PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
-var USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
+var USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
 var MAIN_ONLY = "/kata answers in the main session only.";
 var PICK_KATA_BACKEND = "Pick Kata under /settings → Tools → Todos → Todo Backend.";
 function parseKataCommand(args) {
-  const word = (args ?? "").trim();
+  const [word, label, ...more] = squeeze(args ?? "").split(" ");
   if (!word)
-    return "status";
-  return KATA_SUBCOMMANDS.includes(word) ? word : undefined;
+    return { sub: "status" };
+  if (more.length || label !== undefined && word !== "ready" || !KATA_SUBCOMMANDS.includes(word))
+    return;
+  return { sub: word, label };
 }
 var firstLine = (text) => text.split(`
 `)[0].trim();
@@ -5234,11 +5238,29 @@ ${others(result.counts.foreign)}` : "";
   return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})
 ${lines}${foreign}`;
 }
+function readyText({ project, label, noProject, tickets }) {
+  if (noProject)
+    return "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one.";
+  const where = `${project ? ` in ${project}` : ""}${label ? ` with the label ${label}` : ""}`;
+  if (!tickets.length)
+    return `No unowned ticket is ready to work on${where}.`;
+  const shown = tickets.slice(0, READY_SHOWN), width = Math.max(...shown.map((t) => t.ref.length)), more = tickets.length - shown.length;
+  return [
+    `${tickets.length} unowned ticket${tickets.length === 1 ? " is" : "s are"} ready to work on${where}:`,
+    ...shown.map((t) => `${(typeof t.priority === "number" ? `P${t.priority}` : "-").padEnd(4)}${t.ref.padEnd(width)}  ${squeeze(t.title.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "))}`),
+    ...more ? [`${more} more: kata ready --unowned --sort priority${project ? ` --project ${project}` : ""}${label ? ` --label ${label}` : ""}`] : [],
+    `To start one, ask the agent, for example: work on ${shown[0].ref}`
+  ].join(`
+`);
+}
 async function kataCommand(session, ctx, args, opts = {}) {
   return answerKataCommand(async () => {
-    const sub = parseKataCommand(args);
-    if (!sub)
+    const command = parseKataCommand(args);
+    if (!command)
       return { text: USAGE, failed: false };
+    const { sub, label } = command;
+    if (sub === "ready")
+      return { text: readyText(await session.ready(ctx, label)), failed: false };
     if (sub === "refresh") {
       const read = await session.refreshPlan(ctx);
       if (!read)
@@ -5370,7 +5392,21 @@ function createSessionView(e) {
       settings: { executable: e.executable, executableSetting: e.executableSetting, refGuard: e.refGuardOn(), liveInbox: !!e.liveInbox, debug: !!debugFileOf(e.debugFile), contractSource, ...e.settingsReport?.() }
     };
   }
-  return { view: sessionView, inbox: sessionInbox, agentHooks, agentHook, startupProblem };
+  async function ready(ctx, label) {
+    await pingKata(ctx.cwd);
+    const named = state.plan.parent ? projectOf(state.plan.parent) : e.candidate(ctx.cwd).project;
+    try {
+      const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
+      const issues = JSON.parse(out).issues;
+      const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority }));
+      return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+    } catch (error) {
+      if (isKataCode(error, "project_not_initialized"))
+        return { noProject: true, tickets: [] };
+      throw error;
+    }
+  }
+  return { view: sessionView, inbox: sessionInbox, ready, agentHooks, agentHook, startupProblem };
 }
 
 // core/inbox.ts
@@ -20219,6 +20255,7 @@ ${planText}` : planText;
         return hidden.length ? hidden : true;
       },
       view: sessionView.view,
+      ready: sessionView.ready,
       async startupNotice(ctx, opts = {}) {
         if (!main(ctx) || startupChecked)
           return;

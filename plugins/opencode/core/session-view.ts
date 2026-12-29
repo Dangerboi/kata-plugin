@@ -1,14 +1,14 @@
 // Generated from core/session-view.ts; edit there.
-// What `/kata status` and the startup check read: Kata's answer to a first call, who the session acts as, the inbox it reads, the contract it holds and the settings
-// that decided them.
+// What `/kata` and the startup check read: Kata's answer to a first call, who the session acts as, the inbox it reads, the contract it holds and the settings
+// that decided them, and the tickets ready to work on.
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import type { SessionState, ShellMemory, Asked } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
-import { KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { debugFileOf, messageOf, type Platform } from "./platform";
 import { projectOf } from "./refs";
-import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
+import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type ReadyView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 import type { SessionInbox } from "./session-inbox";
 
 interface SessionViewEngine {
@@ -120,5 +120,20 @@ export function createSessionView(e: SessionViewEngine) {
 	}
 
 
-	return { view: sessionView, inbox: sessionInbox, agentHooks, agentHook, startupProblem };
+	// The project `/kata status` names: the plan parent's, else the folder's. The first call learns whether the folder has one.
+	async function ready(ctx: HostContext, label?: string): Promise<ReadyView> {
+		await pingKata(ctx.cwd);
+		const named = state.plan.parent ? projectOf(state.plan.parent) : e.candidate(ctx.cwd).project;
+		try {
+			const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
+			const issues = JSON.parse(out).issues as { qualified_id: string; title: string; priority?: number | null }[];
+			const tickets = issues.map(issue => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority }));
+			return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+		} catch (error) {
+			if (isKataCode(error, "project_not_initialized")) return { noProject: true, tickets: [] };
+			throw error;
+		}
+	}
+
+	return { view: sessionView, inbox: sessionInbox, ready, agentHooks, agentHook, startupProblem };
 }
