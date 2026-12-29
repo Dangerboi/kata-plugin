@@ -307,8 +307,10 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 				return encodeSession(requireSession(input.sessionID));
 			},
 			// OpenCode runs the session on a synthetic message unless `resume` is false: a reply meant for the person must not.
-			synthetic: async (input: { sessionID: string; text: string; resume?: boolean }) => {
+			synthetic: async (input: { sessionID: string; text: string; description?: string; resume?: boolean }) => {
 				if (input.resume !== false) throw new Error("synthetic message would resume the session (pass resume: false)");
+				// The TUI draws only the description.
+				if (input.description !== input.text) throw new Error("synthetic message would show no text in the TUI (pass it as the description too)");
 				posted.push(input.text);
 				allPosted.push(input.text);
 			},

@@ -5247,7 +5247,7 @@ function createSessionView(e) {
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
       const issues = JSON.parse(out).issues;
-      const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority }));
+      const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
       return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized"))

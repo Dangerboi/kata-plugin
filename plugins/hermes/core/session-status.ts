@@ -51,7 +51,7 @@ export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?
 export type InboxView = { address?: string; none?: "unset" | "personal"; unconfirmed?: string; text?: string; counts?: InboxCounts; failed?: string; code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
 // The unowned tickets of `project` that are ready to work on, first the one to take first. `noProject`: Kata has no project for this folder.
-export type ReadyView = { project?: string; label?: string; noProject?: true; tickets: readonly { ref: string; title: string; priority?: number | null }[] };
+export type ReadyView = { project?: string; label?: string; noProject?: true; tickets: readonly { ref: string; title: string; priority?: number | null; labels?: readonly string[] }[] };
 
 export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
 
@@ -224,17 +224,35 @@ export function inboxText(result: InboxView): string {
 	return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})\n${lines}${foreign}`;
 }
 
-export function readyText({ project, label, noProject, tickets }: ReadyView): string {
-	if (noProject) return "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one.";
-	const where = `${project ? ` in ${project}` : ""}${label ? ` with the label ${label}` : ""}`;
-	if (!tickets.length) return `No unowned ticket is ready to work on${where}.`;
-	const shown = tickets.slice(0, READY_SHOWN), width = Math.max(...shown.map(t => t.ref.length)), more = tickets.length - shown.length;
-	return [
-		`${tickets.length} unowned ticket${tickets.length === 1 ? " is" : "s are"} ready to work on${where}:`,
-		...shown.map(t => `${(typeof t.priority === "number" ? `P${t.priority}` : "-").padEnd(4)}${t.ref.padEnd(width)}  ${squeeze(t.title.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "))}`),
-		...more ? [`${more} more: kata ready --unowned --sort priority${project ? ` --project ${project}` : ""}${label ? ` --label ${label}` : ""}`] : [],
-		`To start one, ask the agent, for example: work on ${shown[0]!.ref}`,
-	].join("\n");
+const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
+const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
+const escapeMarkdown = (text: string) => text.replace(/[\\`*_~[\]<>|]/g, "\\$&");
+/** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
+export function readyText({ project, label, noProject, tickets }: ReadyView): { text: string; markdown?: string } {
+	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
+	const inProject = project ? ` in ${project}` : "";
+	if (!tickets.length) return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}.` };
+	const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = `unowned${label ? `, labelled ${label}` : ""}`;
+	// The heading names the project, so a row needs only the short id.
+	const rows = tickets.slice(0, READY_SHOWN).map(t => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
+	const start = `work on ${tickets[0]!.ref}`, more = tickets.length - rows.length;
+	const all = `kata ready --unowned --sort priority${project ? ` --project ${project}` : ""}${label ? ` --label ${label}` : ""}`;
+	const width = Math.max(...rows.map(row => row.id.length)), labelled = rows.some(row => row.labels.length);
+	return {
+		text: [
+			`${count}${inProject} (${scope})`, "",
+			...rows.map(row => `${row.priority.padEnd(3)} ${row.id.padEnd(width)}  ${row.title}${row.labels.length ? ` [${row.labels.join(", ")}]` : ""}`), "",
+			...more ? [`${more} more: ${all}`] : [],
+			`Start one by asking the agent: ${start}`,
+		].join("\n"),
+		markdown: [
+			`**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${escapeMarkdown(scope)}`, "",
+			`| | Ticket | Title |${labelled ? " Labels |" : ""}`, `|---|---|---|${labelled ? "---|" : ""}`,
+			...rows.map(row => `| ${row.priority} | \`${row.id}\` | ${escapeMarkdown(row.title)} |${labelled ? ` ${row.labels.map(name => `\`${name}\``).join(" ")} |` : ""}`), "",
+			...more ? [`**${more} more:** \`${all}\``, ""] : [],
+			`Start one by asking the agent: \`${start}\``,
+		].join("\n"),
+	};
 }
 
 type KataStatusSource = {
@@ -244,8 +262,8 @@ type KataStatusSource = {
 	ready(ctx: any, label?: string): Promise<ReadyView>;
 };
 
-/** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. */
-export type KataAnswer = { text: string; failed: boolean; error?: unknown };
+/** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. `markdown`: the same answer for a host that draws Markdown. */
+export type KataAnswer = { text: string; markdown?: string; failed: boolean; error?: unknown };
 
 /** `context: false`: Kata supplies the contract; `nativeInbox`: Kata supplies the inbox, unfiltered. Each host passes what it knows. Never rejects: a failure of any kind is the answer. */
 export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: ViewOptions = {}): Promise<KataAnswer> {
@@ -253,7 +271,7 @@ export async function kataCommand(session: KataStatusSource, ctx: any, args: str
 		const command = parseKataCommand(args);
 		if (!command) return { text: USAGE, failed: false };
 		const { sub, label } = command;
-		if (sub === "ready") return { text: readyText(await session.ready(ctx, label)), failed: false };
+		if (sub === "ready") return { ...readyText(await session.ready(ctx, label)), failed: false };
 		if (sub === "refresh") {
 			const read = await session.refreshPlan(ctx);
 			if (!read) return { text: PLAN_NOT_REFRESHED, failed: true };

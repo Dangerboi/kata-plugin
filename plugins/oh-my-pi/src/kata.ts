@@ -359,6 +359,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	registerKataCommand(pi, {
 		enter,
 		debug,
+		// omp draws a custom message as a card with its text as Markdown. During a run it would appear only once the run ends, so the notice answers then.
+		card: (markdown, ctx) => {
+			if (ctx?.mode !== "tui" || !ctx.isIdle?.()) return false;
+			pi.sendMessage({ customType: "kata", content: markdown, display: true, excludeFromContext: true, attribution: "user" }, { triggerTurn: false });
+			return true;
+		},
 		answer: async (args, ctx) => {
 			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;
 			if (!at) return { text: MAIN_ONLY, failed: false };

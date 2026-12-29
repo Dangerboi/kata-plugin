@@ -43,7 +43,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
     const sid = options.sid || `pi-${unique()}`;
     const app = fakeHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, options.env, opts.input), cwd: options.cwd || cwd, sid, header: options.header, entries: options.entries,
       before: options.before, exec: options.exec, agentsview: options.agentsview });
-    const commands = new Map<string, any>(), messages: any[] = [], models: any[] = [], thinking: any[] = [];
+    const commands = new Map<string, any>(), messages: any[] = [], renderers = new Map<string, any>(), models: any[] = [], thinking: any[] = [];
     // `activeTools`: a pi that has the active-tools API, starting with these; `activeCalls` records each `setActiveTools`.
     let active: string[] = options.activeTools ?? [];
     const activeCalls: string[][] = [];
@@ -57,6 +57,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
       getSessionName: () => options.sessionName,
       registerCommand: (name: string, value: any) => commands.set(name, value),
       sendMessage: (...args: any[]) => messages.push(args),
+      registerEntryRenderer: (type: string, renderer: any) => renderers.set(type, renderer),
       setModel: async (model: any) => { models.push(model); return true; },
       getThinkingLevel: () => options.thinking,
       setThinkingLevel: (level: any) => thinking.push(level),
@@ -71,7 +72,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
     await piKata(api, { execKata: app.execKata, track: work => { background.push(work.catch(() => undefined)); } });
     if (options.nativeOrder === "plugin-first") await native();
     return { ctx, sid, tool: app.tool, entries: app.entries, calls: app.calls, notices: app.notices, widgets: app.widgets, handlers: app.handlers,
-      messages, commands, models, thinking, activeCalls, activeTools: () => active, event: app.event, call: (params: any) => app.call(params),
+      messages, renderers, commands, models, thinking, activeCalls, activeTools: () => active, event: app.event, call: (params: any) => app.call(params),
       answered: app.answered,
       /** Settles once the background work the plugin started (the startup notice) has ended. */
       idle: async () => { while (background.length) await Promise.all(background.splice(0)); },

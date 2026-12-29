@@ -35,6 +35,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A ticket item whose ticket was closed while it waited on a pull request no longer waits on that pull request again when it is reopened and blocked for another reason.
 
+#### Status
+
+- The reply to `/kata` shows in OpenCode's terminal UI. Before, its row there was blank.
+
 ## [3.5.0] - 2026-12-27
 
 ### Added

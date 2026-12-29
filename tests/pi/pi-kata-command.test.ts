@@ -110,3 +110,18 @@ test("pi completes /kata and /todo subcommands from static lists, with no Kata c
 	expect(app.calls.length).toBe(before);
 });
 
+test("pi /kata ready draws its table from an entry in the terminal and answers through notify elsewhere, never to the model", async () => {
+	await issue("Ready card");
+	const app = await pi(), cards = () => app.entries.filter((entry: any) => app.renderers.has(entry.customType));
+	await app.event("session_start", { reason: "startup" });
+	const notices = app.notes().length;
+	await app.kata("ready");
+	expect(app.notes()).toHaveLength(notices);
+	expect(cards()).toHaveLength(1);
+	expect(cards()[0].data.markdown).toContain("| Ticket | Title |");
+	app.ctx.mode = "rpc";
+	await app.kata("ready");
+	expect(cards()).toHaveLength(1);
+	expect(app.notes().at(-1)).toMatch(/^\d+ tickets? ready in pitest/);
+	expect(app.messages).toEqual([]);
+});

@@ -18,6 +18,7 @@
         "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
         "@deepseek-ai/dsh-working-directory": "0.4.0-rc.1",
         "@earendil-works/pi-coding-agent": "1.6.1",
+        "@earendil-works/pi-tui": "1.6.1",
         "@opencode/plugin": "2.2.7",
         "@types/bun": "1.4.4",
         "@types/node": "25.9.2",
@@ -53,6 +54,7 @@
       "version": "4.6.0",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": ">=1.2.0",
+        "@earendil-works/pi-tui": "*",
         "typebox": "*",
       },
     },

@@ -17,7 +17,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Status
 
-- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
+- `/kata ready` lists the project's unowned tickets that are ready to work on in a table, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
 
 ### Changed
 

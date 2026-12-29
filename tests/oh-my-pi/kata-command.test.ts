@@ -14,16 +14,16 @@ const apps: { event: (name: string, data?: any, ctx?: any) => Promise<any> }[] =
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 
 function omp(options: { agent?: object; live?: boolean; whoami?: object; ompVersion?: string } = {}) {
-	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
+	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [], sent: any[][] = [];
 	const outage = { down: false };
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ompVersion: options.ompVersion, ...options.live && { sendUserMessage: () => {} },
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ompVersion: options.ompVersion, sendMessage: (...args) => { sent.push(args); }, ...options.live && { sendUserMessage: () => {} },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
 	apps.push(app);
 	const command = (args: string, ctx: any = app.ctx) => app.commands.get("kata").handler(args, ctx);
 	const notes = () => app.notices.filter((n: any[]) => n[1] === "info").map((n: any[]) => String(n[0]));
-	return { ...app, statuses, outage, command, notes };
+	return { ...app, statuses, sent, outage, command, notes };
 }
 
 test("omp /kata status answers for the person and draws nothing", async () => {
@@ -206,10 +206,21 @@ test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows 
 	const mark = app.calls.length;
 	await app.command(`ready ${label}`);
 	const text = app.notes().at(-1)!;
-	expect(text.split("\n").slice(1, -1)).toEqual([expect.stringMatching(`^P1 .*${first} .*Ready first$`), expect.stringMatching(`^P3 .*${later} .*Ready later$`)]);
+	expect(text.split("\n").filter(line => /^P\d/.test(line))).toEqual([`P1  ${first}  Ready first [${label}]`, `P3  ${later}  Ready later [${label}]`]);
 	expect(text).not.toContain(owned);
 	expect(text).not.toContain(blocked);
 	expect(app.calls.slice(mark).filter(args => !isRead(args))).toEqual([]);
+	// The terminal gets the Markdown card, kept from the model; during a run, when omp would hold the card back, the notice.
+	let idle = true;
+	Object.assign(app.ctx, { mode: "tui", isIdle: () => idle });
+	const notices = app.notices.length;
+	await app.command(`ready ${label}`);
+	expect(app.notices).toHaveLength(notices);
+	expect(app.sent).toEqual([[expect.objectContaining({ content: expect.stringContaining(`| P1 | \`${first}\` | Ready first |`), display: true, excludeFromContext: true }), { triggerTurn: false }]]);
+	idle = false;
+	await app.command(`ready ${label}`);
+	expect(app.notes().at(-1)).toBe(text);
+	expect(app.sent).toHaveLength(1);
 	await app.command("ready no-such-label");
 	expect(app.notes().at(-1)).toBe("No unowned ticket is ready to work on in omp-v2-kcmd with the label no-such-label.");
 	app.outage.down = true;

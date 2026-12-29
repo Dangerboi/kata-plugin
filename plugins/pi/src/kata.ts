@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Markdown } from "@earendil-works/pi-tui";
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import type { KeptAttention } from "../core/attention";
@@ -40,6 +41,8 @@ const TODO = TODO_WORDING.tool;
 // A pi child's `Kata task:` line makes no item (its core reads the lead's plan, not its own), so a refusal offers no such line.
 const PI_WORDING = { ...TODO_WORDING, ownItem: undefined };
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
+// A `/kata` answer with Markdown: pi draws a custom entry in the transcript and never sends it to the model.
+const CARD_ENTRY = entryName(NAMESPACE, "card");
 const SELF = fileURLToPath(import.meta.url);
 // The attention a /reload or /fork left open, for the instance pi starts next in this process.
 const keptAttention = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.pi.attention")] ??= {}) as { value?: KeptAttention };
@@ -463,8 +466,14 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		},
 	});
 	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.
+	pi.registerEntryRenderer<{ markdown: string }>(CARD_ENTRY, entry => entry.data && new Markdown(entry.data.markdown, 1, 0, getMarkdownTheme()));
 	registerKataCommand(pi, {
 		debug,
+		card: (markdown, ctx) => {
+			if (ctx.mode !== "tui") return false;
+			pi.appendEntry(CARD_ENTRY, { markdown });
+			return true;
+		},
 		answer: async (args, ctx) => {
 			if (role.kind === "child") return { text: MAIN_ONLY, failed: false };
 			// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
