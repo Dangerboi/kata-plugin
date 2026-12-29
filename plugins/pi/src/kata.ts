@@ -185,7 +185,7 @@ function startingText(event: BeforeAgentStartEvent): string {
 
 // `track`: background work the plugin starts (the startup notice), handed to a host that waits for it to end.
 export default async function piKata(pi: ExtensionAPI, runtime: { execKata: typeof execKata; track?: (work: Promise<unknown>) => void } = { execKata }) {
-	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve TypeBox or pi's own packages: it reports a static import of them as a failed load.
+	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's packages. omp refuses a file that names pi-tui at all, a dynamic import included.
 	if (runsInOmp(pi)) return;
 	const bound = boundParent();
 	let initial = bound ?? parseParent(process.env[PARENT_VAR]);
@@ -465,8 +465,9 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		},
 	});
 	// /kata answers the person through notify, or an entry pi draws: sendMessage would hand the text to the model as a user message.
-	const [{ Markdown }, { getMarkdownTheme }] = await Promise.all([import("@earendil-works/pi-tui"), import("@earendil-works/pi-coding-agent")]);
-	pi.registerEntryRenderer<{ markdown: string }>(CARD_ENTRY, entry => entry.data && new Markdown(entry.data.markdown, 1, 0, getMarkdownTheme()));
+	const { CustomMessageComponent, getMarkdownTheme } = await import("@earendil-works/pi-coding-agent");
+	pi.registerEntryRenderer<{ markdown: string }>(CARD_ENTRY, ({ data, timestamp }) => data
+		&& new CustomMessageComponent({ role: "custom", customType: "kata", content: data.markdown, display: true, timestamp: Date.parse(timestamp) }, undefined, getMarkdownTheme()));
 	registerKataCommand(pi, {
 		debug,
 		card: (markdown, ctx) => {

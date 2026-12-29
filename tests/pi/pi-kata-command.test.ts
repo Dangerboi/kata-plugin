@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { piFixture } from "./pi-fixture";
-import { Markdown } from "@earendil-works/pi-tui";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { readyText, USAGE } from "../../core/session-status";
 
 // pi's `/kata status` and `/kata inbox`: replies go to the person through notify, never to the model through sendMessage.
@@ -130,8 +130,9 @@ test("pi /kata ready draws its table from an entry in the terminal and answers t
 test("pi draws every title of /kata ready as it was written", async () => {
 	const titles = ["[core] fix the parser", "open [bracket never closes", "Read $KATA_HOME in tests", "from $5 to $10, a_b $x$", "see https://x.dev/a_b?c=1&d=~u|v end", "Escape &lt;b&gt; & co",
 		"`null` **bold** _it_ a_b_c ~~s~~ <b> | \\(x\\) C:\\dir\\[a]", "[a](http://b.c) ![i](x)", "user_name@x.dev __init__.py"];
-	const theme: any = new Proxy({}, { get: () => (text: string) => text });
+	initTheme();
+	const [renderer] = [...(await pi()).renderers.values()];
 	const { markdown } = readyText({ project: "kp", tickets: titles.map((title, i) => ({ ref: `kp#t${i}`, title })) });
-	const drawn = new Markdown(markdown!, 0, 0, theme).render(200).map(line => Bun.stripANSI(line));
+	const drawn = (renderer({ data: { markdown }, timestamp: new Date().toISOString() }).render(200) as string[]).map(line => Bun.stripANSI(line));
 	for (const [i, title] of titles.entries()) expect(drawn.find(line => line.includes(` t${i} `))!.split(/ t\d /)[1]!.replace(/^ *│ /, "").replace(/ *│ *$/, "")).toBe(title);
 });

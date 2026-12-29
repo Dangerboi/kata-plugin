@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
@@ -32,9 +31,11 @@ test("pi plans in the inferred project of an unregistered repo, or the default p
   expect(view.details.kata.parent).toBe(ref);
 });
 
-test("the pi entry imports no host package when it loads, so omp can load it and leave it", () => {
+test("the pi entry imports no host package when it loads and never names pi-tui, so omp can load it and leave it", () => {
 	const source = readFileSync(new URL("../../plugins/pi/src/kata.ts", import.meta.url), "utf8");
-	const loaded = new Bun.Transpiler({ loader: "ts" }).scanImports(source).filter(({ kind }) => kind === "import-statement").map(({ path }) => path);
+	const imports = new Bun.Transpiler({ loader: "ts" }).scanImports(source);
+	expect(imports.map(({ path }) => path).filter(path => path.includes("/pi-tui"))).toEqual([]);
+	const loaded = imports.filter(({ kind }) => kind === "import-statement").map(({ path }) => path);
 	expect(loaded.length).toBeGreaterThan(0);
 	expect(loaded.filter(path => !/^(node:|\.)/.test(path))).toEqual([]);
 });
