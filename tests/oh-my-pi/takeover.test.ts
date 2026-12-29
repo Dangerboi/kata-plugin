@@ -114,7 +114,7 @@ test("a task completed while Kata was unreachable is replayed open, since the re
   expect(shown.children.find((c: any) => c.title === "Written offline").status).toBe("open");
 });
 
-type Row = { uid: string; title: string; status: string; blocked_by?: { uid: string }[] };
+type Row = { uid: string; title: string; status: string; metadata: Record<string, unknown>; blocked_by?: { uid: string }[] };
 test("a replay at the end of a turn, with no list change after it, links a later phase to the task completed while Kata was unreachable", async () => {
   let down = true;
   const app = host({ cwd: repo("phasereplay"), before: () => down ? daemonUnavailable() : undefined });
@@ -123,15 +123,16 @@ test("a replay at the end of a turn, with no list change after it, links a later
   await app.call({ op: "done", task: "Validate package" });
   down = false;
   await app.event("session_stop", { messages: [] });
-  // The turn's end waits only briefly for the replay, which goes on behind it. Links are made with their issue, so the last issue is all to wait for.
+  // The turn's end waits only briefly for the replay, which goes on behind it. Starting the last step again is the last thing it does.
   const children = await poll<Row[]>(async () => {
     const parent = (await projects()).includes("phasereplay") ? await parentOf("phasereplay", app) : undefined;
     return parent ? (await show(parent)).children ?? [] : [];
-  }, rows => rows.some(c => c.title === "Publish package"), 20_000);
+  }, rows => rows.some(c => c.metadata["todo.status"] === "in_progress"), 20_000);
+  expect(children.map(c => [c.title, c.metadata["todo.status"]])).toContainEqual(["Publish package", "in_progress"]);
   const row = (title: string) => children.find(c => c.title === title)!;
   expect(row("Validate package").status).toBe("open");
   expect(row("Publish package").blocked_by?.map(b => b.uid)).toEqual([row("Validate package").uid]);
-});
+}, 40_000);
 
 test("a replay that fails partway keeps the local plan and finishes on the next change", async () => {
   let down = true, flaky = false;
