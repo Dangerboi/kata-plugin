@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { EVIDENCE as evidence, MESSAGE as message, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE as evidence, MESSAGE as message, poll, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, missingExecutable } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
 import { ompHost } from "./omp-host";
@@ -123,8 +123,12 @@ test("a replay at the end of a turn, with no list change after it, links a later
   await app.call({ op: "done", task: "Validate package" });
   down = false;
   await app.event("session_stop", { messages: [] });
-  const { children } = await show(await parentOf("phasereplay", app));
-  const row = (title: string) => (children as Row[]).find(c => c.title === title)!;
+  // The turn's end waits only briefly for the replay, which goes on behind it. Links are made with their issue, so the last issue is all to wait for.
+  const children = await poll<Row[]>(async () => {
+    const parent = (await projects()).includes("phasereplay") ? await parentOf("phasereplay", app) : undefined;
+    return parent ? (await show(parent)).children ?? [] : [];
+  }, rows => rows.some(c => c.title === "Publish package"), 20_000);
+  const row = (title: string) => children.find(c => c.title === title)!;
   expect(row("Validate package").status).toBe("open");
   expect(row("Publish package").blocked_by?.map(b => b.uid)).toEqual([row("Validate package").uid]);
 });
