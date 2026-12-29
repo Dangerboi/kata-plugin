@@ -273,24 +273,24 @@ test("an unknown /kata subcommand prints the usage and reads nothing", async () 
 });
 
 test("/kata ready lists ten tickets and counts the rest, as aligned text and as a Markdown table", () => {
-	const tickets = Array.from({ length: 12 }, (_, i) => ({ ref: `kp#a${i}`, title: `Ticket ${i}`, priority: i ? 2 : 0, labels: i ? [] : ["bug", "omp"] }));
-	const { text, markdown } = readyText({ project: "kp", label: "bug", tickets });
-	const all = "kata ready --unowned --sort priority --project kp --label bug";
+	const tickets = Array.from({ length: 12 }, (_, i) => ({ ref: `pitest#a${i}`, title: `Ticket ${i}`, priority: i ? 2 : 0, labels: i ? [] : ["bug", "omp"] }));
+	const { text, markdown } = readyText({ project: "pitest", label: "bug", tickets });
+	const all = "kata ready --unowned --sort priority --project pitest --label bug";
 	const lines = text.split("\n"), marked = markdown!.split("\n");
-	expect(lines.slice(0, 4)).toEqual(["12 tickets ready in kp (unowned, labelled bug)", "", "P0  a0  Ticket 0 [bug, omp]", "P2  a1  Ticket 1"]);
-	expect(lines.slice(12)).toEqual(["", `2 more: ${all}`, "Start one by asking the agent: work on kp#a0"]);
-	expect(marked.slice(0, 6)).toEqual(["**12 tickets ready** in **kp** · unowned, labelled bug", "", "| | Ticket | Title | Labels |", "|---|---|---|---|", "| P0 | `a0` | Ticket 0 | `bug` `omp` |", "| P2 | `a1` | Ticket 1 |  |"]);
+	expect(lines.slice(0, 4)).toEqual(["12 tickets ready in pitest (unowned, labelled bug)", "", "P0  a0  Ticket 0 [bug, omp]", "P2  a1  Ticket 1"]);
+	expect(lines.slice(12)).toEqual(["", `2 more: ${all}`, "Start one by asking the agent: work on pitest#a0"]);
+	expect(marked.slice(0, 6)).toEqual(["**12 tickets ready** in **pitest** · unowned, labelled bug", "", "| | Ticket | Title | Labels |", "|---|---|---|---|", "| P0 | `a0` | Ticket 0 | `bug` `omp` |", "| P2 | `a1` | Ticket 1 |  |"]);
 	expect(marked.filter(line => line.startsWith("| P"))).toHaveLength(10);
 	expect(markdown).toContain(`**2 more:** \`${all}\``);
 });
 
 test("/kata ready keeps a title on its row whatever it holds, and has no table without tickets", () => {
-	const { text, markdown } = readyText({ project: "kp", tickets: [{ ref: "kp#b", title: "Two\nlines \x1b[31m a|b `c` <d>", priority: null }] });
-	expect(text.split("\n")).toEqual(["1 ticket ready in kp (unowned)", "", "–   b  Two lines [31m a|b `c` <d>", "", "Start one by asking the agent: work on kp#b"]);
+	const { text, markdown } = readyText({ project: "pitest", tickets: [{ ref: "pitest#b", title: "Two\nlines \x1b[31m a|b `c` <d>", priority: null }] });
+	expect(text.split("\n")).toEqual(["1 ticket ready in pitest (unowned)", "", "–   b  Two lines [31m a|b `c` <d>", "", "Start one by asking the agent: work on pitest#b"]);
 	expect(markdown!.split("\n")[4]).toBe("| – | `b` | Two lines [31m a\\|b \\`c\\` \\<d\\> |");
-	const many = Array.from({ length: 11 }, () => ({ ref: "My Project#b", title: "x" }));
-	expect(readyText({ project: "My Project", tickets: many }).text).toContain("1 more: kata ready --unowned --sort priority --project 'My Project'\n");
-	expect(readyText({ project: "kp", label: "bug", tickets: [] })).toEqual({ text: "No unowned ticket is ready to work on in kp with the label bug." });
+	const many = Array.from({ length: 11 }, () => ({ ref: "Late App#b", title: "x" }));
+	expect(readyText({ project: "Late App", tickets: many }).text).toContain("1 more: kata ready --unowned --sort priority --project 'Late App'\n");
+	expect(readyText({ project: "pitest", label: "bug", tickets: [] })).toEqual({ text: "No unowned ticket is ready to work on in pitest with the label bug." });
 	const none = readyText({ noProject: true, tickets: [] });
 	expect(none.text).toContain("kata init");
 	expect(none.markdown).toBeUndefined();

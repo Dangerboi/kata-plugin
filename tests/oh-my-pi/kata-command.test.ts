@@ -229,7 +229,7 @@ test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows 
 });
 
 test("omp /kata ready lists the plan parent's project over the folder's, and gives no card to a session that took over meanwhile", async () => {
-	const other = `elsewhere-${Date.now()}`;
+	const other = `omp-v2-elsewhere-${Date.now()}`;
 	await kata(["projects", "create", other, "--json"]);
 	const create = async (title: string) => `${other}#${(await kata(["create", title, "--project", other, "--json"])).issue.short_id}`;
 	const parent = await create("Parent elsewhere");

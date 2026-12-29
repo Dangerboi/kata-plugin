@@ -134,7 +134,7 @@ test("pi draws every title of /kata ready as it was written", async () => {
 	initTheme();
 	const [renderer] = [...(await pi()).renderers.values()];
 	for (const title of titles) {
-		const { markdown } = readyText({ project: "kp", tickets: [{ ref: "kp#t1", title }] });
+		const { markdown } = readyText({ project: "pitest", tickets: [{ ref: "pitest#t1", title }] });
 		const drawn = (renderer({ data: { markdown }, timestamp: new Date().toISOString() }).render(200) as string[]).map(line => Bun.stripANSI(line));
 		expect(drawn.find(line => line.includes("│ t1 "))!.split(/ t1 +│ /)[1]!.replace(/ *│ *$/, "")).toBe(title);
 	}

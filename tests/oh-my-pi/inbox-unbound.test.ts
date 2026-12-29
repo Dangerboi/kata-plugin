@@ -154,7 +154,7 @@ test("/kata ready in a folder Kata has no project for says so, and lists the pla
 });
 
 test("/kata ready lists no other folder's project that has this folder's name, and names a configured project Kata does not know", async () => {
-	const taken = `taken-${Date.now()}`, folder = path.join(mkdtempSync(`${scratch}/same-name-`), taken);
+	const taken = `omp-v2-taken-${Date.now()}`, folder = path.join(mkdtempSync(`${scratch}/same-name-`), taken);
 	mkdirSync(folder);
 	await kata(["projects", "create", taken, "--json"]);
 	await kata(["create", "Another folder's ticket", "--project", taken, "--json"]);
@@ -186,7 +186,7 @@ test("/kata ready lists the project another session's first plan gave the folder
 	expect((await ready(app))![0]).toContain(` in ${parent.split("#")[0]}`);
 	expect(await app.status()).toContain(`plans go to ${parent.split("#")[0]})`);
 	// A session that knew the project by its old name follows a rename.
-	const known = await open("v2-builder/plain-known", { live: false, folder }), name = `renamed-${Date.now()}`;
+	const known = await open("v2-builder/plain-known", { live: false, folder }), name = `omp-v2-renamed-${Date.now()}`;
 	await kata(["projects", "rename", parent.split("#")[0], name, "--json"]);
 	expect((await ready(known))![0]).toContain(` in ${name}`);
 	expect(await known.status()).toContain(`plans go to ${name})`);
