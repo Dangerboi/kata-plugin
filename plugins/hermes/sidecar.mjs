@@ -5241,21 +5241,21 @@ ${lines}${foreign}`;
 }
 var priorityOf = (priority) => typeof priority === "number" ? `P${priority}` : "–";
 var lineOf = (text) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-var escapeMarkdown = (text) => text.replace(/[\\`*~\]<$&|]|:(?=\/\/|\d)|(?<=www)\.|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/giu, "\\$&");
+var escapeMarkdown = (text) => text.replace(/[!-')-/:-@\\\]-`{-~]/g, "\\$&");
 function readyText({ project, label, noProject, tickets }) {
   if (noProject)
     return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
   const inProject = project ? ` in ${project}` : "";
   if (!tickets.length)
     return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}.` };
-  const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = `unowned${label ? `, labelled ${label}` : ""}`;
+  const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = (name) => `unowned${name ? `, labelled ${name}` : ""}`;
   const rows = tickets.slice(0, READY_SHOWN).map((t) => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
   const start = `work on ${tickets[0].ref}`, more = tickets.length - rows.length;
   const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}`;
   const width = Math.max(...rows.map((row) => row.id.length)), labelled = rows.some((row) => row.labels.length);
   return {
     text: [
-      `${count}${inProject} (${scope})`,
+      `${count}${inProject} (${scope(label)})`,
       "",
       ...rows.map((row) => `${row.priority.padEnd(3)} ${row.id.padEnd(width)}  ${row.title}${row.labels.length ? ` [${row.labels.join(", ")}]` : ""}`),
       "",
@@ -5264,7 +5264,7 @@ function readyText({ project, label, noProject, tickets }) {
     ].join(`
 `),
     markdown: [
-      `**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${escapeMarkdown(scope)}`,
+      `**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${scope(label && escapeMarkdown(label))}`,
       "",
       `| | Ticket | Title |${labelled ? " Labels |" : ""}`,
       `|---|---|---|${labelled ? "---|" : ""}`,
@@ -5310,21 +5310,25 @@ function createSessionView(e) {
   const candidateRefs = () => [...new Set([state.plan.parent, e.configuredRef(), ...touched().claimed].filter((ref) => !!ref))];
   async function pingKata(cwd) {
     try {
-      if (state.scope === "unknown" || state.scope === "down") {
-        await probe(NO_JOB, cwd);
-        return;
-      }
+      if (state.scope === "unknown" || state.scope === "down")
+        return await probe(NO_JOB, cwd) ? undefined : new Error(state.outage);
       const asked = await askKata(NO_JOB, cwd);
-      if (asked.kind === "down")
+      if (asked.kind === "down") {
         wentDown(asked.error);
-      else if (asked.kind === "other")
+        return asked.error;
+      }
+      if (asked.kind === "other") {
         debug(asked.error);
-      else if (asked.kind === "ok")
+        return asked.error;
+      }
+      if (asked.kind === "ok")
         e.linked();
-      else if (asked.kind === "unbound")
-        await e.refreshFolder(cwd);
+      else if (!state.plan.parent)
+        await e.refused(cwd, asked.refusal);
+      return;
     } catch (error) {
       debug(error);
+      return error;
     }
   }
   const noAddress = ({ none, unconfirmed }) => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
@@ -5418,7 +5422,9 @@ function createSessionView(e) {
     };
   }
   async function ready(ctx, label) {
-    await pingKata(ctx.cwd);
+    const failed = await pingKata(ctx.cwd);
+    if (failed)
+      throw failed;
     const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
     if (target.unchosen)
       return { noProject: true, tickets: [] };
@@ -20188,13 +20194,10 @@ ${planText}` : planText;
     actorConfirmed: (id) => issues.confirmed(id),
     candidate,
     workspaceProject,
-    refreshFolder: async (cwd) => {
-      const held = state.refusal;
-      if (!held?.local)
-        return;
-      const named = await folders.marked(NO_JOB, held.local, cwd);
-      if (state.refusal === held)
-        state.refusal = { ...held, named };
+    refused: async (cwd, refusal) => {
+      const held = state.refusal, next = await withInitName(NO_JOB, cwd, refusal);
+      if (state.refusal === held && !state.plan.parent && !(held && held.project === next.project && held.named === next.named))
+        state.refusal = next;
     },
     teammate: ownTeammate,
     teammateImplicit: () => implicitTeammate() !== undefined,

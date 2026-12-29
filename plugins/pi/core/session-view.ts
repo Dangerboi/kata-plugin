@@ -30,8 +30,8 @@ interface SessionViewEngine {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	actorConfirmed(session: string | undefined): string | undefined;
 	candidate(cwd: string): { project?: string; register?: boolean; unchosen?: boolean };
-	// Reads again which project is marked for a folder without a remote: another session's first plan may have made it, and it may have been renamed.
-	refreshFolder(cwd: string): Promise<void>;
+	// Kata refused the folder again: which project would be its own is worked out anew, as another session may have made or renamed it since.
+	refused(cwd: string, refusal: Record<string, unknown>): Promise<void>;
 	workspaceProject(folder: string): Promise<string | undefined>;
 	teammate(): string;
 	teammateImplicit(): boolean;
@@ -50,15 +50,17 @@ export function createSessionView(e: SessionViewEngine) {
 	const path = platform.path;
 	const candidateRefs = () => [...new Set([state.plan.parent, e.configuredRef(), ...touched().claimed].filter((ref): ref is string => !!ref))];
 	// A real call, whatever the session knew before: a Kata that stopped mid-session is noticed here.
-	async function pingKata(cwd: string): Promise<void> {
+	// Resolves to what went wrong, if anything did.
+	async function pingKata(cwd: string): Promise<unknown> {
 		try {
-			if (state.scope === "unknown" || state.scope === "down") { await probe(NO_JOB, cwd); return; }
+			if (state.scope === "unknown" || state.scope === "down") return await probe(NO_JOB, cwd) ? undefined : new Error(state.outage);
 			const asked = await askKata(NO_JOB, cwd);
-			if (asked.kind === "down") wentDown(asked.error);
-			else if (asked.kind === "other") debug(asked.error);
-			else if (asked.kind === "ok") e.linked();
-			else if (asked.kind === "unbound") await e.refreshFolder(cwd);
-		} catch (error) { debug(error); }
+			if (asked.kind === "down") { wentDown(asked.error); return asked.error; }
+			if (asked.kind === "other") { debug(asked.error); return asked.error; }
+			if (asked.kind === "ok") e.linked();
+			else if (!state.plan.parent) await e.refused(cwd, asked.refusal);
+			return undefined;
+		} catch (error) { debug(error); return error; }
 	}
 	const noAddress = ({ none, unconfirmed }: SessionView["inbox"]): InboxView => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
 	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean } = {}): Promise<InboxView> {
@@ -125,7 +127,8 @@ export function createSessionView(e: SessionViewEngine) {
 
 	// The project `/kata status` names: the plan parent's, else the folder's. The first call learns whether the folder has one.
 	async function ready(ctx: HostContext, label?: string): Promise<ReadyView> {
-		await pingKata(ctx.cwd);
+		const failed = await pingKata(ctx.cwd);
+		if (failed) throw failed;
 		const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
 		// A project of the candidate's name may belong to another folder.
 		if (target.unchosen) return { noProject: true, tickets: [] };

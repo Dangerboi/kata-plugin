@@ -5,6 +5,7 @@ import { shortened, until } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, ompHost } from "./omp-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // The session inbox in a folder with no `.kata.toml`: Kata has no project to resolve there, so the plugin names one (the plan's) or reads every project.
 const { outside, cwd, kata, issue, run, scratch } = v2Fixture();
@@ -157,9 +158,14 @@ test("/kata ready lists no other folder's project that has this folder's name, a
 	mkdirSync(folder);
 	await kata(["projects", "create", taken, "--json"]);
 	await kata(["create", "Another folder's ticket", "--project", taken, "--json"]);
-	const app = await open("v2-builder/plain-taken", { live: false, folder });
+	let down = false;
+	const app = await open("v2-builder/plain-taken", { live: false, folder, before: () => down ? daemonUnavailable() : undefined });
 	const ready = async () => { await app.commands.get("kata").handler("ready", app.ctx); return app.notices.at(-1); };
 	expect(await ready()).toEqual([expect.stringContaining("Kata has no project for this folder yet"), "info"]);
+	// An outage is told as one, the first time and once the session knows of it.
+	down = true;
+	for (let i = 0; i < 2; i++) expect(await ready()).toEqual([expect.stringContaining("Kata could not answer /kata"), "warning"]);
+	down = false;
 	process.env.KATA_DEFAULT_PROJECT = "no-such-project";
 	try { expect(await ready()).toEqual([expect.stringContaining('KATA_DEFAULT_PROJECT="no-such-project"'), "warning"]); }
 	finally { delete process.env.KATA_DEFAULT_PROJECT; }

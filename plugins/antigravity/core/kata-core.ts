@@ -4951,11 +4951,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const sessionView = createSessionView({ state, touched: () => touched, currentId: () => currentId, platform, kata, attention, attentionRead: () => attentionRead, inbox: box, debug, probe, askKata, wentDown, linked, actor,
 		retryHeld: ctx => state.hubOutage && main(ctx) ? serial(job => parentReady(job, ctx, true)).catch(debug) : Promise.resolve(),
 		actorConfirmed: id => issues.confirmed(id), candidate, workspaceProject,
-		refreshFolder: async cwd => {
-			const held = state.refusal;
-			if (!held?.local) return;
-			const named = await folders.marked(NO_JOB, held.local as LocalFolder, cwd);
-			if (state.refusal === held) state.refusal = { ...held, named };
+		refused: async (cwd, refusal) => {
+			const held = state.refusal, next = await withInitName(NO_JOB, cwd, refusal);
+			// A first plan under way stores its own choice in the refusal it holds: one that says the same is left in place.
+			if (state.refusal === held && !state.plan.parent && !(held && held.project === next.project && held.named === next.named)) state.refusal = next;
 		},
 		teammate: ownTeammate, teammateImplicit: () => implicitTeammate() !== undefined, configuredRef, refGuardOn, executable: options.executable,
 		executableSetting: options.executableSetting, debugFile: options.debugFile, get liveInbox() { return host.liveInbox; }, pluginVersion: options.pluginVersion, settingsReport: options.settingsReport });

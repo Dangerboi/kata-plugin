@@ -228,16 +228,15 @@ export function inboxText(result: InboxView): string {
 
 const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
 const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-// A title is drawn as written, with no web link, emphasis or formula. `[` stays as it is: `\[` opens a formula in omp and pi, and an escaped `]` ends no link.
-// An `_` inside a word marks nothing. A bare URL would take the backslashes after it as its own, so the escaped `:` or `.` keeps it plain text;
-// so does the `:` of a `file:line`, which omp draws as a chip.
-const escapeMarkdown = (text: string) => text.replace(/[\\`*~\]<$&|]|:(?=\/\/|\d)|(?<=www)\.|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/giu, "\\$&");
+// Text is drawn as written: any punctuation can mean something to one host's Markdown (a link, a formula, a colour), so all of it is escaped but
+// `[` and `(`, whose escaped forms open a formula in omp and pi and which start nothing once the rest is escaped.
+const escapeMarkdown = (text: string) => text.replace(/[!-')-/:-@\\\]-`{-~]/g, "\\$&");
 /** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
 export function readyText({ project, label, noProject, tickets }: ReadyView): { text: string; markdown?: string } {
 	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
 	const inProject = project ? ` in ${project}` : "";
 	if (!tickets.length) return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}.` };
-	const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = `unowned${label ? `, labelled ${label}` : ""}`;
+	const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = (name?: string) => `unowned${name ? `, labelled ${name}` : ""}`;
 	// The heading names the project, so a row needs only the short id.
 	const rows = tickets.slice(0, READY_SHOWN).map(t => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
 	const start = `work on ${tickets[0]!.ref}`, more = tickets.length - rows.length;
@@ -245,13 +244,13 @@ export function readyText({ project, label, noProject, tickets }: ReadyView): { 
 	const width = Math.max(...rows.map(row => row.id.length)), labelled = rows.some(row => row.labels.length);
 	return {
 		text: [
-			`${count}${inProject} (${scope})`, "",
+			`${count}${inProject} (${scope(label)})`, "",
 			...rows.map(row => `${row.priority.padEnd(3)} ${row.id.padEnd(width)}  ${row.title}${row.labels.length ? ` [${row.labels.join(", ")}]` : ""}`), "",
 			...more ? [`${more} more: ${all}`] : [],
 			`Start one by asking the agent: ${start}`,
 		].join("\n"),
 		markdown: [
-			`**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${escapeMarkdown(scope)}`, "",
+			`**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${scope(label && escapeMarkdown(label))}`, "",
 			`| | Ticket | Title |${labelled ? " Labels |" : ""}`, `|---|---|---|${labelled ? "---|" : ""}`,
 			...rows.map(row => `| ${row.priority} | \`${row.id}\` | ${escapeMarkdown(row.title)} |${labelled ? ` ${row.labels.map(name => `\`${name}\``).join(" ")} |` : ""}`), "",
 			...more ? [`**${more} more:** \`${all}\``, ""] : [],

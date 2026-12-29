@@ -287,7 +287,7 @@ test("/kata ready lists ten tickets and counts the rest, as aligned text and as 
 test("/kata ready keeps a title on its row whatever it holds, and has no table without tickets", () => {
 	const { text, markdown } = readyText({ project: "kp", tickets: [{ ref: "kp#b", title: "Two\nlines \x1b[31m a|b `c` <d>", priority: null }] });
 	expect(text.split("\n")).toEqual(["1 ticket ready in kp (unowned)", "", "–   b  Two lines [31m a|b `c` <d>", "", "Start one by asking the agent: work on kp#b"]);
-	expect(markdown!.split("\n")[4]).toBe("| – | `b` | Two lines [31m a\\|b \\`c\\` \\<d> |");
+	expect(markdown!.split("\n")[4]).toBe("| – | `b` | Two lines [31m a\\|b \\`c\\` \\<d\\> |");
 	const many = Array.from({ length: 11 }, () => ({ ref: "My Project#b", title: "x" }));
 	expect(readyText({ project: "My Project", tickets: many }).text).toContain("1 more: kata ready --unowned --sort priority --project 'My Project'\n");
 	expect(readyText({ project: "kp", label: "bug", tickets: [] })).toEqual({ text: "No unowned ticket is ready to work on in kp with the label bug." });
