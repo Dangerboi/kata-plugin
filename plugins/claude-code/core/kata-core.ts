@@ -4950,7 +4950,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const sessionView = createSessionView({ state, touched: () => touched, currentId: () => currentId, platform, kata, attention, attentionRead: () => attentionRead, inbox: box, debug, probe, askKata, wentDown, linked, actor,
 		retryHeld: ctx => state.hubOutage && main(ctx) ? serial(job => parentReady(job, ctx, true)).catch(debug) : Promise.resolve(),
-		actorConfirmed: id => issues.confirmed(id), candidate, workspaceProject, teammate: ownTeammate, teammateImplicit: () => implicitTeammate() !== undefined, configuredRef, refGuardOn, executable: options.executable,
+		actorConfirmed: id => issues.confirmed(id), candidate, workspaceProject,
+		refused: async (cwd, refusal) => {
+			const held = state.refusal, next = await withInitName(NO_JOB, cwd, refusal);
+			// A first plan under way stores its own choice in the refusal it holds: one that says the same is left in place.
+			if (state.refusal === held && !state.plan.parent && !(held && held.project === next.project && held.named === next.named)) state.refusal = next;
+		},
+		teammate: ownTeammate, teammateImplicit: () => implicitTeammate() !== undefined, configuredRef, refGuardOn, executable: options.executable,
 		executableSetting: options.executableSetting, debugFile: options.debugFile, get liveInbox() { return host.liveInbox; }, pluginVersion: options.pluginVersion, settingsReport: options.settingsReport });
 	const { agentHooks, agentHook, startupProblem } = sessionView;
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
@@ -4980,6 +4986,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				return hidden.length ? hidden : true;
 			},
 			view: sessionView.view,
+			ready: sessionView.ready,
 			async startupNotice(ctx, opts = {}) {
 				if (!main(ctx) || startupChecked) return undefined;
 				startupChecked = true;

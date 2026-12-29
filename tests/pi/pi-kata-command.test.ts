@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { piFixture } from "./pi-fixture";
-import { USAGE } from "../../core/session-status";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { readyText, USAGE } from "../../core/session-status";
 
 // pi's `/kata status` and `/kata inbox`: replies go to the person through notify, never to the model through sendMessage.
 const { host, kata, issue, nativeKey, globalRegistry, userHome } = piFixture();
@@ -110,3 +111,31 @@ test("pi completes /kata and /todo subcommands from static lists, with no Kata c
 	expect(app.calls.length).toBe(before);
 });
 
+test("pi /kata ready draws its table from an entry in the terminal and answers through notify elsewhere, never to the model", async () => {
+	await issue("Ready card");
+	const app = await pi(), cards = () => app.entries.filter((entry: any) => app.renderers.has(entry.customType));
+	await app.event("session_start", { reason: "startup" });
+	const notices = app.notes().length;
+	await app.kata("ready");
+	expect(app.notes()).toHaveLength(notices);
+	expect(cards()).toHaveLength(1);
+	expect(cards()[0].data.markdown).toContain("| Ticket | Title |");
+	app.ctx.mode = "rpc";
+	await app.kata("ready");
+	expect(cards()).toHaveLength(1);
+	expect(app.notes().at(-1)).toMatch(/^\d+ tickets? ready in pitest/);
+	expect(app.messages).toEqual([]);
+});
+
+test("pi draws every title of /kata ready as it was written", async () => {
+	const titles = ["[core] fix the parser", "open [bracket never closes", "Read $KATA_HOME in tests", "from $5 to $10, a_b $x$", "see https://x.dev/a_b?c=1&d=~u|v end", "Escape &lt;b&gt; & co",
+		"`null` **bold** _it_ a_b_c ~~s~~ <b> | \\(x\\) C:\\dir\\[a]", "[a](http://b.c) ![i](x)", "user_name@x.dev __init__.py",
+		"see [https://good.dev](https://other.dev)", "allow https://*.a.com and https://*.b.com", "use https://$HOST/a_b in c_d_", "www.x.dev/?a=1&b=2 HTTPS://X.dev/_a ftp://x.dev/a&b", "Crash in src/foo.ts:42 on resume", "_www.x.dev/?a=1&b=2", "Button is #ff8800, not #123 {x} :smile: @me 10:30 a--b 'c' \"d\" 50% +1 = 2^3; e/f!"];
+	initTheme();
+	const [renderer] = [...(await pi()).renderers.values()];
+	for (const title of titles) {
+		const { markdown } = readyText({ project: "pitest", tickets: [{ ref: "pitest#t1", title }] });
+		const drawn = (renderer({ data: { markdown }, timestamp: new Date().toISOString() }).render(200) as string[]).map(line => Bun.stripANSI(line));
+		expect(drawn.find(line => line.includes("│ t1 "))!.split(/ t1 +│ /)[1]!.replace(/ *│ *$/, "")).toBe(title);
+	}
+});

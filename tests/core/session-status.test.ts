@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
 import type { SessionView, StartupProblem } from "../../core/session-status";
-import { inboxText, kataCommand, STATUS_POINTER, startupText, statusText, USAGE } from "../../core/session-status";
+import { inboxText, kataCommand, readyText, STATUS_POINTER, startupText, statusText, USAGE } from "../../core/session-status";
 
 // `/kata status|inbox`: the text from plain views. The hosts' wiring is in tests/oh-my-pi/kata-command.test.ts, tests/pi/pi-kata-command.test.ts and tests/claude-code/claude-ui.test.ts.
 
@@ -256,17 +256,44 @@ test("/kata status marks a derived address as the session's own and says where r
 
 test("an unknown /kata subcommand prints the usage and reads nothing", async () => {
 	const touched: string[] = [];
-	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; } };
-	for (const args of ["explode", "toString", "status extra", "__proto__"]) expect((await kataCommand(source, {}, args)).text).toBe(USAGE);
-	for (const word of ["status", "inbox", "refresh"]) expect(USAGE).toContain(word);
+	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; }, ready: async (_: unknown, label?: string) => { touched.push(`ready ${label}`); return { label, tickets: [] }; } };
+	for (const args of ["explode", "toString", "status extra", "ready bug omp", "__proto__"]) expect((await kataCommand(source, {}, args)).text).toBe(USAGE);
+	for (const word of ["status", "inbox", "refresh", "ready [label]"]) expect(USAGE).toContain(word);
 	expect(touched).toEqual([]);
 	expect((await kataCommand(source, {}, "  ")).text).toContain("workspace  /home/a/repo");
 	expect(touched).toEqual(["view"]);
+	await kataCommand(source, {}, "ready");
+	await kataCommand(source, {}, " ready   bug ");
+	expect(touched.splice(1)).toEqual(["ready undefined", "ready bug"]);
 	expect((await kataCommand(source, {}, "refresh")).failed).toBe(false);
 	expect((await kataCommand({ ...source, refreshPlan: async () => false }, {}, "refresh")).failed).toBe(true);
 	const broken = await kataCommand({ ...source, view: async () => { throw new Error("boom"); } }, {}, "status");
 	expect(broken.failed).toBe(true);
 	expect(broken.text).toContain("boom");
+});
+
+test("/kata ready lists ten tickets and counts the rest, as aligned text and as a Markdown table", () => {
+	const tickets = Array.from({ length: 12 }, (_, i) => ({ ref: `pitest#a${i}`, title: `Ticket ${i}`, priority: i ? 2 : 0, labels: i ? [] : ["bug", "omp"] }));
+	const { text, markdown } = readyText({ project: "pitest", label: "bug", tickets });
+	const all = "kata ready --unowned --sort priority --project pitest --label bug";
+	const lines = text.split("\n"), marked = markdown!.split("\n");
+	expect(lines.slice(0, 4)).toEqual(["12 tickets ready in pitest (unowned, labelled bug)", "", "P0  a0  Ticket 0 [bug, omp]", "P2  a1  Ticket 1"]);
+	expect(lines.slice(12)).toEqual(["", `2 more: ${all}`, "Start one by asking the agent: work on pitest#a0"]);
+	expect(marked.slice(0, 6)).toEqual(["**12 tickets ready** in **pitest** · unowned, labelled bug", "", "| | Ticket | Title | Labels |", "|---|---|---|---|", "| P0 | `a0` | Ticket 0 | `bug` `omp` |", "| P2 | `a1` | Ticket 1 |  |"]);
+	expect(marked.filter(line => line.startsWith("| P"))).toHaveLength(10);
+	expect(markdown).toContain(`**2 more:** \`${all}\``);
+});
+
+test("/kata ready keeps a title on its row whatever it holds, and has no table without tickets", () => {
+	const { text, markdown } = readyText({ project: "pitest", tickets: [{ ref: "pitest#b", title: "Two\nlines \x1b[31m a|b `c` <d>", priority: null }] });
+	expect(text.split("\n")).toEqual(["1 ticket ready in pitest (unowned)", "", "–   b  Two lines [31m a|b `c` <d>", "", "Start one by asking the agent: work on pitest#b"]);
+	expect(markdown!.split("\n")[4]).toBe("| – | `b` | Two lines [31m a\\|b \\`c\\` \\<d\\> |");
+	const many = Array.from({ length: 11 }, () => ({ ref: "Late App#b", title: "x" }));
+	expect(readyText({ project: "Late App", tickets: many }).text).toContain("1 more: kata ready --unowned --sort priority --project 'Late App'\n");
+	expect(readyText({ project: "pitest", label: "bug", tickets: [] })).toEqual({ text: "No unowned ticket is ready to work on in pitest with the label bug." });
+	const none = readyText({ noProject: true, tickets: [] });
+	expect(none.text).toContain("kata init");
+	expect(none.markdown).toBeUndefined();
 });
 
 test("/kata status does not blame a KATA_TEAMMATE nobody set when the default teammate differs from the inbox address", () => {

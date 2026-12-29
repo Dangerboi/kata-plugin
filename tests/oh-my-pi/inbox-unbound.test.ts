@@ -1,8 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import path from "node:path";
 import { shortened, until } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, ompHost } from "./omp-host";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // The session inbox in a folder with no `.kata.toml`: Kata has no project to resolve there, so the plugin names one (the plan's) or reads every project.
 const { outside, cwd, kata, issue, run, scratch } = v2Fixture();
@@ -12,12 +15,12 @@ const inboxCalls = (app: { calls: string[][] }) => app.calls.filter(a => a[0] ==
 
 const apps: { event(name: string): Promise<unknown> }[] = [];
 let sessions = 0;
-const open = async (address: string, options: { live?: boolean; before?: (args: string[], opts: any) => unknown } = {}) => {
+const open = async (address: string, options: { live?: boolean; folder?: string; before?: (args: string[], opts: any) => unknown } = {}) => {
 	process.env.KATA_INBOX_USER = address;
 	if (options.live === false) process.env.KATA_OMP_LIVE_INBOX = "0";
 	const sent: unknown[][] = [];
 	const sid = `plain-${++sessions}-${Date.now()}`;
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd: outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd: options.folder ?? outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
 		sendUserMessage: (...args: unknown[]) => { sent.push(args); app.ctx.sessionManager.getBranch().push({ type: "message", message: { role: "user", content: [{ type: "text", text: String(args[0]) }] } }); }, afterEvent: clearTranscriptEnv });
 	apps.push(app);
 	Object.assign(app.ctx, { hasUI: true });
@@ -140,3 +143,53 @@ test("with no plan, a whoami that hangs past its limit falls back to the local a
 	hang = false;
 	expect(row(await app.status(), "actor")).toBe("token-actor");
 }));
+
+test("/kata ready in a folder Kata has no project for says so, and lists the plan's project once there is a plan", async () => {
+	const app = await open("v2-builder/plain-ready", { live: false, folder: mkdtempSync(`${scratch}/no-project-`) });
+	const ready = async () => { await app.commands.get("kata").handler("ready", app.ctx); return String(app.notices.at(-1)?.[0]); };
+	expect(await ready()).toContain("Kata has no project for this folder yet");
+	expect(app.calls.filter(args => args[0] === "ready")).toEqual([]);
+	const parent = await app.init(["Plain ready task"]);
+	expect(await ready()).toContain(` in ${parent.split("#")[0]}`);
+});
+
+test("/kata ready lists no other folder's project that has this folder's name, and names a configured project Kata does not know", async () => {
+	const taken = `omp-v2-taken-${Date.now()}`, folder = path.join(mkdtempSync(`${scratch}/same-name-`), taken);
+	mkdirSync(folder);
+	await kata(["projects", "create", taken, "--json"]);
+	await kata(["create", "Another folder's ticket", "--project", taken, "--json"]);
+	let down = false;
+	const app = await open("v2-builder/plain-taken", { live: false, folder, before: () => down ? daemonUnavailable() : undefined });
+	const ready = async () => { await app.commands.get("kata").handler("ready", app.ctx); return app.notices.at(-1); };
+	expect(await ready()).toEqual([expect.stringContaining("Kata has no project for this folder yet"), "info"]);
+	// An outage is told as one, the first time and once the session knows of it.
+	down = true;
+	for (let i = 0; i < 2; i++) expect(await ready()).toEqual([expect.stringContaining("Kata could not answer /kata"), "warning"]);
+	down = false;
+	process.env.KATA_DEFAULT_PROJECT = "no-such-project";
+	try { expect(await ready()).toEqual([expect.stringContaining('KATA_DEFAULT_PROJECT="no-such-project"'), "warning"]); }
+	finally { delete process.env.KATA_DEFAULT_PROJECT; }
+});
+
+test("/kata ready lists the project another session's first plan gave the folder, and names a plan project Kata no longer knows", async () => {
+	// In a repository without a remote the project is the repository's, whatever subfolder the session is in.
+	const repo = mkdtempSync(`${scratch}/shared-`), folder = path.join(repo, "sub");
+	mkdirSync(folder);
+	expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+	let renamed = false;
+	const app = await open("v2-builder/plain-early", { live: false, folder });
+	const later = await open("v2-builder/plain-later", { live: false, folder, before: args => renamed && args[0] === "ready"
+		? { code: 4, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", code: "project_not_initialized", message: "project old-name is not registered", exit_code: 4 } }) } : undefined });
+	const ready = async (session: typeof app) => { await session.commands.get("kata").handler("ready", session.ctx); return session.notices.at(-1); };
+	expect((await ready(app))![0]).toContain("Kata has no project for this folder yet");
+	const parent = await later.init(["Planned by the other session"]);
+	expect((await ready(app))![0]).toContain(` in ${parent.split("#")[0]}`);
+	expect(await app.status()).toContain(`plans go to ${parent.split("#")[0]})`);
+	// A session that knew the project by its old name follows a rename.
+	const known = await open("v2-builder/plain-known", { live: false, folder }), name = `omp-v2-renamed-${Date.now()}`;
+	await kata(["projects", "rename", parent.split("#")[0], name, "--json"]);
+	expect((await ready(known))![0]).toContain(` in ${name}`);
+	expect(await known.status()).toContain(`plans go to ${name})`);
+	renamed = true;
+	expect(await ready(later)).toEqual([expect.stringContaining("project old-name is not registered"), "warning"]);
+});

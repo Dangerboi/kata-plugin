@@ -1,6 +1,6 @@
 import type { EngineInterface, Hook } from "claude-code";
 import { TODO_COMMANDS } from "../core/todo-tool";
-import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
+import { KATA_DESCRIPTION, KATA_USAGE_WORDS } from "../core/session-status";
 import { contextOf, waitFor } from "./context";
 import { decideNow } from "./delegates";
 import { enter, runtime } from "./lead";
@@ -12,7 +12,7 @@ async function registerCommands($: EngineInterface) {
 			description: "Show or change the Kata plan",
 			argumentHint: `[${TODO_COMMANDS.join("|")}] [task] [-- block reason]`
 		});
-		await $.command.register({ name: "kata", description: KATA_DESCRIPTION, argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });
+		await $.command.register({ name: "kata", description: KATA_DESCRIPTION, argumentHint: `[${KATA_USAGE_WORDS.join("|")}]` });
 	} catch (error) {
 		runtime()?.debug(error);
 	}

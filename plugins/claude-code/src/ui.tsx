@@ -155,10 +155,10 @@ export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 // /kata, for the person only: the text never reaches the model.
 export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 	if (!parseKataCommand(e.args)) return { text: USAGE, isTextDisplayOnly: true };
-	const { text } = await answerKataCommand(async () => {
+	const { text, markdown } = await answerKataCommand(async () => {
 		const { rt, ctx } = await enter($);
 		const host = await $.session.version().then(v => `claude ${v.version}`, () => undefined);
 		return kataCommand(rt.core.session, ctx, e.args, { attention: true, context: rt.carriesContract, harness: NAMESPACE, host });
 	});
-	return { text, isTextDisplayOnly: true };
+	return { text: markdown ?? text, isTextDisplayOnly: true };
 };

@@ -12,6 +12,10 @@
   - A close the plugin still owed is dropped. After a new claim the agent closes the ticket again.
   - Plan tasks under the ticket that the session's actor owns go on, and a subagent's report is still posted on the ticket.
 
+#### Status
+
+- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
+
 ### Changed
 
 #### Requirements

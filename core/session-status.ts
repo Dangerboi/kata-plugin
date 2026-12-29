@@ -1,7 +1,9 @@
 import { hookFix, hookText, type AgentHook } from "./agent-hook";
 import type { InboxCounts } from "./inbox";
 import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf } from "./kata-cli";
+import { squeeze } from "./model";
 import { messageOf } from "./platform";
+import { quoteIfNeeded } from "./shell-lex";
 import { heldHubOutageLine } from "./wording";
 
 // Nothing here runs Kata.
@@ -48,28 +50,38 @@ export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
 export type InboxView = { address?: string; none?: "unset" | "personal"; unconfirmed?: string; text?: string; counts?: InboxCounts; failed?: string; code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
+// The unowned tickets of `project` that are ready to work on, first the one to take first. `noProject`: Kata has no project for this folder.
+export type ReadyView = { project?: string; label?: string; noProject?: true; tickets: readonly { ref: string; title: string; priority?: number | null; labels?: readonly string[] }[] };
+
 export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
 
-export const KATA_SUBCOMMANDS = ["status", "inbox", "refresh"] as const;
+export const KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
 export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
 	status: "Show this session's actor, inbox, refs, contract and settings",
 	inbox: "Show this session's inbox",
 	refresh: "Reload this session's plan from Kata",
+	ready: "List the unowned tickets ready to work on; a label narrows the list",
 };
+/** The subcommands as a usage line or an argument hint writes them. */
+export const KATA_USAGE_WORDS: readonly string[] = KATA_SUBCOMMANDS.map(word => word === "ready" ? "ready [label]" : word);
+// The tickets `/kata ready` lists; the rest are counted.
+const READY_SHOWN = 10;
+const SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;
 const PLAN_REFRESHED = "Kata plan refreshed.";
 const PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
-export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
-export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
+export const USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
+export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract, or the tickets ready to work on";
 export const MAIN_ONLY = "/kata answers in the main session only.";
 /** How to select Kata as omp's todo backend. */
 export const PICK_KATA_BACKEND = "Pick Kata under /settings → Tools → Todos → Todo Backend.";
 
-/** Empty args are `status`; anything else is undefined (the usage, with no Kata call). */
-export function parseKataCommand(args: string): KataSubcommand | undefined {
-	const word = (args ?? "").trim();
-	if (!word) return "status";
-	return (KATA_SUBCOMMANDS as readonly string[]).includes(word) ? word as KataSubcommand : undefined;
+/** Empty args are `status`; only `ready` takes a word after it, its label. Anything else is undefined (the usage, with no Kata call). */
+export function parseKataCommand(args: string): { sub: KataSubcommand; label?: string } | undefined {
+	const [word, label, ...more] = squeeze(args ?? "").split(" ");
+	if (!word) return { sub: "status" };
+	if (more.length || (label !== undefined && word !== "ready") || !(KATA_SUBCOMMANDS as readonly string[]).includes(word)) return undefined;
+	return { sub: word as KataSubcommand, label };
 }
 
 export type Completion = { value: string; label: string; description: string };
@@ -213,20 +225,56 @@ export function inboxText(result: InboxView): string {
 	return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})\n${lines}${foreign}`;
 }
 
+const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
+const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
+// Text is drawn as written: any punctuation can mean something to one host's Markdown (a link, a formula, a colour), so all of it is escaped but
+// `[` and `(`, whose escaped forms open a formula in omp and pi and which start nothing once the rest is escaped.
+const escapeMarkdown = (text: string) => text.replace(/[!-')-/:-@\\\]-`{-~]/g, "\\$&");
+/** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
+export function readyText({ project, label, noProject, tickets }: ReadyView): { text: string; markdown?: string } {
+	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
+	const inProject = project ? ` in ${project}` : "";
+	if (!tickets.length) return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}.` };
+	const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = (name?: string) => `unowned${name ? `, labelled ${name}` : ""}`;
+	// The heading names the project, so a row needs only the short id.
+	const rows = tickets.slice(0, READY_SHOWN).map(t => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
+	const start = `work on ${tickets[0]!.ref}`, more = tickets.length - rows.length;
+	const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}`;
+	const width = Math.max(...rows.map(row => row.id.length)), labelled = rows.some(row => row.labels.length);
+	return {
+		text: [
+			`${count}${inProject} (${scope(label)})`, "",
+			...rows.map(row => `${row.priority.padEnd(3)} ${row.id.padEnd(width)}  ${row.title}${row.labels.length ? ` [${row.labels.join(", ")}]` : ""}`), "",
+			...more ? [`${more} more: ${all}`] : [],
+			`Start one by asking the agent: ${start}`,
+		].join("\n"),
+		markdown: [
+			`**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${scope(label && escapeMarkdown(label))}`, "",
+			`| | Ticket | Title |${labelled ? " Labels |" : ""}`, `|---|---|---|${labelled ? "---|" : ""}`,
+			...rows.map(row => `| ${row.priority} | \`${row.id}\` | ${escapeMarkdown(row.title)} |${labelled ? ` ${row.labels.map(name => `\`${name}\``).join(" ")} |` : ""}`), "",
+			...more ? [`**${more} more:** \`${all}\``, ""] : [],
+			`Start one by asking the agent: \`${start}\``,
+		].join("\n"),
+	};
+}
+
 type KataStatusSource = {
 	view(ctx: any, opts?: ViewOptions): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 	refreshPlan(ctx: any): Promise<boolean | string[]>;
+	ready(ctx: any, label?: string): Promise<ReadyView>;
 };
 
-/** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. */
-export type KataAnswer = { text: string; failed: boolean; error?: unknown };
+/** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. `markdown`: the same answer for a host that draws Markdown. */
+export type KataAnswer = { text: string; markdown?: string; failed: boolean; error?: unknown };
 
 /** `context: false`: Kata supplies the contract; `nativeInbox`: Kata supplies the inbox, unfiltered. Each host passes what it knows. Never rejects: a failure of any kind is the answer. */
 export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: ViewOptions = {}): Promise<KataAnswer> {
 	return answerKataCommand(async () => {
-		const sub = parseKataCommand(args);
-		if (!sub) return { text: USAGE, failed: false };
+		const command = parseKataCommand(args);
+		if (!command) return { text: USAGE, failed: false };
+		const { sub, label } = command;
+		if (sub === "ready") return { ...readyText(await session.ready(ctx, label)), failed: false };
 		if (sub === "refresh") {
 			const read = await session.refreshPlan(ctx);
 			if (!read) return { text: PLAN_NOT_REFRESHED, failed: true };

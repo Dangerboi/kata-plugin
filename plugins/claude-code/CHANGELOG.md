@@ -15,6 +15,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - Plan tasks under the ticket that the session's actor owns go on, and a subagent's report is still posted on the ticket.
   - Your `/todo takeover <task>` or `/todo ref <ref>` also claims the ticket again while nobody else owns it.
 
+#### Status
+
+- `/kata ready` lists the project's unowned tickets that are ready to work on in a table, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
+
 ### Changed
 
 #### Requirements

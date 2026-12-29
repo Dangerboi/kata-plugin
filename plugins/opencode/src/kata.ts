@@ -132,7 +132,8 @@ export default {
 			description: KATA_DESCRIPTION,
 			async execute({ sessionID, prompt }) {
 				const text = await statusFor(sessionID, prompt.text ?? "");
-				await ctx.session.synthetic({ sessionID, text, resume: false });
+				// The TUI draws a synthetic message's description, and nothing when it has none.
+				await ctx.session.synthetic({ sessionID, text, description: text, resume: false });
 			},
 		}));
 

@@ -4734,7 +4734,7 @@ function meetsMinimum(version, minimum = MINIMUM_VERSION) {
   return order > 0 || order === 0 && !match[4];
 }
 var FOLDER_KEY = "kata-plugin.folder";
-var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
+var READS = new Set(["show", "list", "ready", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 var isRead = (args) => READS.has(args[0]) || args[0] === "projects" && args[1] === "list" || args[0] === "agent-hook" && args[1] === "status";
 var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
 var NO_JOB = {};
@@ -5100,8 +5100,9 @@ function fixFor(fault, setting) {
   return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
-var KATA_SUBCOMMANDS = ["status", "inbox", "refresh"];
-var USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
+var KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"];
+var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [label]" : word);
+var USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
 var firstLine = (text) => text.split(`
 `)[0].trim();
 function startupProblemOf(outage, kata) {
@@ -5135,19 +5136,25 @@ function createSessionView(e) {
   const candidateRefs = () => [...new Set([state.plan.parent, e.configuredRef(), ...touched().claimed].filter((ref) => !!ref))];
   async function pingKata(cwd) {
     try {
-      if (state.scope === "unknown" || state.scope === "down") {
-        await probe(NO_JOB, cwd);
-        return;
-      }
+      if (state.scope === "unknown" || state.scope === "down")
+        return await probe(NO_JOB, cwd) ? undefined : new Error(state.outage);
       const asked = await askKata(NO_JOB, cwd);
-      if (asked.kind === "down")
+      if (asked.kind === "down") {
         wentDown(asked.error);
-      else if (asked.kind === "other")
+        return asked.error;
+      }
+      if (asked.kind === "other") {
         debug(asked.error);
-      else if (asked.kind === "ok")
+        return asked.error;
+      }
+      if (asked.kind === "ok")
         e.linked();
+      else if (!state.plan.parent)
+        await e.refused(cwd, asked.refusal);
+      return;
     } catch (error) {
       debug(error);
+      return error;
     }
   }
   const noAddress = ({ none, unconfirmed }) => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
@@ -5240,7 +5247,26 @@ function createSessionView(e) {
       settings: { executable: e.executable, executableSetting: e.executableSetting, refGuard: e.refGuardOn(), liveInbox: !!e.liveInbox, debug: !!debugFileOf(e.debugFile), contractSource, ...e.settingsReport?.() }
     };
   }
-  return { view: sessionView, inbox: sessionInbox, agentHooks, agentHook, startupProblem };
+  async function ready(ctx, label) {
+    const failed = await pingKata(ctx.cwd);
+    if (failed)
+      throw failed;
+    const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
+    if (target.unchosen)
+      return { noProject: true, tickets: [] };
+    const named = target.project;
+    try {
+      const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
+      const issues = JSON.parse(out).issues;
+      const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
+      return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+    } catch (error) {
+      if (isKataCode(error, "project_not_initialized") && (!named || target.register))
+        return { noProject: true, tickets: [] };
+      throw error;
+    }
+  }
+  return { view: sessionView, inbox: sessionInbox, ready, agentHooks, agentHook, startupProblem };
 }
 
 // core/inbox.ts
@@ -19990,6 +20016,11 @@ ${planText}` : planText;
     actorConfirmed: (id) => issues.confirmed(id),
     candidate,
     workspaceProject,
+    refused: async (cwd, refusal) => {
+      const held = state.refusal, next = await withInitName(NO_JOB, cwd, refusal);
+      if (state.refusal === held && !state.plan.parent && !(held && held.project === next.project && held.named === next.named))
+        state.refusal = next;
+    },
     teammate: ownTeammate,
     teammateImplicit: () => implicitTeammate() !== undefined,
     configuredRef,
@@ -20085,6 +20116,7 @@ ${planText}` : planText;
         return hidden.length ? hidden : true;
       },
       view: sessionView.view,
+      ready: sessionView.ready,
       async startupNotice(ctx, opts = {}) {
         if (!main(ctx) || startupChecked)
           return;

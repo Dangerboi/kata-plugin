@@ -1,13 +1,13 @@
-// What `/kata status` and the startup check read: Kata's answer to a first call, who the session acts as, the inbox it reads, the contract it holds and the settings
-// that decided them.
+// What `/kata` and the startup check read: Kata's answer to a first call, who the session acts as, the inbox it reads, the contract it holds and the settings
+// that decided them, and the tickets ready to work on.
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import type { SessionState, ShellMemory, Asked } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
-import { KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { debugFileOf, messageOf, type Platform } from "./platform";
 import { projectOf } from "./refs";
-import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
+import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type ReadyView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 import type { SessionInbox } from "./session-inbox";
 
 interface SessionViewEngine {
@@ -28,7 +28,9 @@ interface SessionViewEngine {
 	retryHeld(ctx: HostContext): Promise<unknown>;
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	actorConfirmed(session: string | undefined): string | undefined;
-	candidate(cwd: string): { project?: string; unchosen?: boolean };
+	candidate(cwd: string): { project?: string; register?: boolean; unchosen?: boolean };
+	// Kata refused the folder again: which project would be its own is worked out anew, as another session may have made or renamed it since.
+	refused(cwd: string, refusal: Record<string, unknown>): Promise<void>;
 	workspaceProject(folder: string): Promise<string | undefined>;
 	teammate(): string;
 	teammateImplicit(): boolean;
@@ -47,14 +49,17 @@ export function createSessionView(e: SessionViewEngine) {
 	const path = platform.path;
 	const candidateRefs = () => [...new Set([state.plan.parent, e.configuredRef(), ...touched().claimed].filter((ref): ref is string => !!ref))];
 	// A real call, whatever the session knew before: a Kata that stopped mid-session is noticed here.
-	async function pingKata(cwd: string): Promise<void> {
+	// Resolves to what went wrong, if anything did.
+	async function pingKata(cwd: string): Promise<unknown> {
 		try {
-			if (state.scope === "unknown" || state.scope === "down") { await probe(NO_JOB, cwd); return; }
+			if (state.scope === "unknown" || state.scope === "down") return await probe(NO_JOB, cwd) ? undefined : new Error(state.outage);
 			const asked = await askKata(NO_JOB, cwd);
-			if (asked.kind === "down") wentDown(asked.error);
-			else if (asked.kind === "other") debug(asked.error);
-			else if (asked.kind === "ok") e.linked();
-		} catch (error) { debug(error); }
+			if (asked.kind === "down") { wentDown(asked.error); return asked.error; }
+			if (asked.kind === "other") { debug(asked.error); return asked.error; }
+			if (asked.kind === "ok") e.linked();
+			else if (!state.plan.parent) await e.refused(cwd, asked.refusal);
+			return undefined;
+		} catch (error) { debug(error); return error; }
 	}
 	const noAddress = ({ none, unconfirmed }: SessionView["inbox"]): InboxView => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
 	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean } = {}): Promise<InboxView> {
@@ -119,5 +124,25 @@ export function createSessionView(e: SessionViewEngine) {
 	}
 
 
-	return { view: sessionView, inbox: sessionInbox, agentHooks, agentHook, startupProblem };
+	// The project `/kata status` names: the plan parent's, else the folder's. The first call learns whether the folder has one.
+	async function ready(ctx: HostContext, label?: string): Promise<ReadyView> {
+		const failed = await pingKata(ctx.cwd);
+		if (failed) throw failed;
+		const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
+		// A project of the candidate's name may belong to another folder.
+		if (target.unchosen) return { noProject: true, tickets: [] };
+		const named = target.project;
+		try {
+			const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
+			const issues = JSON.parse(out).issues as { qualified_id: string; title: string; priority?: number | null; labels?: string[] }[];
+			const tickets = issues.map(issue => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
+			return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+		} catch (error) {
+			// A plan parent's or a configured project that Kata does not know is a failure to name, not a folder without one.
+			if (isKataCode(error, "project_not_initialized") && (!named || target.register)) return { noProject: true, tickets: [] };
+			throw error;
+		}
+	}
+
+	return { view: sessionView, inbox: sessionInbox, ready, agentHooks, agentHook, startupProblem };
 }

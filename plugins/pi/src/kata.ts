@@ -40,6 +40,8 @@ const TODO = TODO_WORDING.tool;
 // A pi child's `Kata task:` line makes no item (its core reads the lead's plan, not its own), so a refusal offers no such line.
 const PI_WORDING = { ...TODO_WORDING, ownItem: undefined };
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
+// A `/kata` answer with Markdown: pi draws a custom entry in the transcript and never sends it to the model.
+const CARD_ENTRY = entryName(NAMESPACE, "card");
 const SELF = fileURLToPath(import.meta.url);
 // The attention a /reload or /fork left open, for the instance pi starts next in this process.
 const keptAttention = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.pi.attention")] ??= {}) as { value?: KeptAttention };
@@ -183,7 +185,7 @@ function startingText(event: BeforeAgentStartEvent): string {
 
 // `track`: background work the plugin starts (the startup notice), handed to a host that waits for it to end.
 export default async function piKata(pi: ExtensionAPI, runtime: { execKata: typeof execKata; track?: (work: Promise<unknown>) => void } = { execKata }) {
-	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's TypeBox dependency.
+	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's packages. omp refuses a file that names pi-tui at all, a dynamic import included.
 	if (runsInOmp(pi)) return;
 	const bound = boundParent();
 	let initial = bound ?? parseParent(process.env[PARENT_VAR]);
@@ -462,9 +464,17 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			if (role.kind !== "child") held = core.todo.section();
 		},
 	});
-	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.
+	// /kata answers the person through notify, or an entry pi draws: sendMessage would hand the text to the model as a user message.
+	const { CustomMessageComponent, getMarkdownTheme } = await import("@earendil-works/pi-coding-agent");
+	pi.registerEntryRenderer<{ markdown: string }>(CARD_ENTRY, ({ data, timestamp }) => data
+		&& new CustomMessageComponent({ role: "custom", customType: "kata", content: data.markdown, display: true, timestamp: Date.parse(timestamp) }, undefined, getMarkdownTheme()));
 	registerKataCommand(pi, {
 		debug,
+		card: (markdown, ctx) => {
+			if (ctx.mode !== "tui") return false;
+			pi.appendEntry(CARD_ENTRY, { markdown });
+			return true;
+		},
 		answer: async (args, ctx) => {
 			if (role.kind === "child") return { text: MAIN_ONLY, failed: false };
 			// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
