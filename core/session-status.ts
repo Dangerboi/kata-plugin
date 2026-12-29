@@ -227,9 +227,9 @@ export function inboxText(result: InboxView): string {
 
 const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
 const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-// `[` stays as it is: `\[` opens a formula in omp and pi, and an escaped `]` ends no link. An `_` inside a word marks nothing. A bare URL takes every
-// character as its own, a backslash too, except the `|` that would end the cell.
-const escapeMarkdown = (text: string) => text.replace(/https?:\/\/[^\s<]+|[\\`*~\]<$&|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, found => found.length > 1 ? found.replaceAll("|", "\\|") : `\\${found}`);
+// A title is drawn as written, with no link, emphasis or formula. `[` stays as it is: `\[` opens a formula in omp and pi, and an escaped `]` ends no link.
+// An `_` inside a word marks nothing. A bare URL would take the backslashes after it as its own, so the escaped `:` or `.` keeps it plain text.
+const escapeMarkdown = (text: string) => text.replace(/[\\`*~\]<$&|]|:(?=\/\/)|(?<=\bwww)\.|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/giu, "\\$&");
 /** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
 export function readyText({ project, label, noProject, tickets }: ReadyView): { text: string; markdown?: string } {
 	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };

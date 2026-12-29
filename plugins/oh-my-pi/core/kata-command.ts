@@ -12,7 +12,7 @@ type CommandHost = { registerCommand?(name: string, options: { description: stri
 
 // Registers `/kata` on a host that takes a command and answers it as a notice (pi, omp): sendMessage would hand the text to the model as a user message.
 // `card` draws an answer that has Markdown in the transcript, for the person only, and says whether it could; the notice shows it otherwise, and when
-// the session changed while Kata answered, as the transcript is then another session's.
+// omp changed sessions while Kata answered, as the transcript is then another session's (pi refuses the old context itself).
 // `enter` runs before the answer, for a host that reads the latest context from its events.
 export function registerKataCommand(host: CommandHost, options: { answer(args: string, ctx: any): Promise<KataAnswer>; enter?(ctx: any): Promise<void>; card?(markdown: string, ctx: any): boolean; debug(error: unknown): void }): void {
 	host.registerCommand?.("kata", {

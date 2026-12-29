@@ -5241,7 +5241,7 @@ ${lines}${foreign}`;
 }
 var priorityOf = (priority) => typeof priority === "number" ? `P${priority}` : "–";
 var lineOf = (text) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-var escapeMarkdown = (text) => text.replace(/https?:\/\/[^\s<]+|[\\`*~\]<$&|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, (found) => found.length > 1 ? found.replaceAll("|", "\\|") : `\\${found}`);
+var escapeMarkdown = (text) => text.replace(/[\\`*~\]<$&|]|:(?=\/\/)|(?<=\bwww)\.|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/giu, "\\$&");
 function readyText({ project, label, noProject, tickets }) {
   if (noProject)
     return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
@@ -5417,8 +5417,9 @@ function createSessionView(e) {
   }
   async function ready(ctx, label) {
     await pingKata(ctx.cwd);
-    const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd), named = target.project;
-    if (target.unchosen)
+    const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
+    const named = target.unchosen ? await e.folderProject(ctx.cwd) : target.project;
+    if (target.unchosen && !named)
       return { noProject: true, tickets: [] };
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
@@ -20184,6 +20185,7 @@ ${planText}` : planText;
     retryHeld: (ctx) => state.hubOutage && main(ctx) ? serial((job) => parentReady(job, ctx, true)).catch(debug) : Promise.resolve(),
     actorConfirmed: (id) => issues.confirmed(id),
     candidate,
+    folderProject: async (cwd) => state.refusal?.local ? folders.marked(NO_JOB, state.refusal.local, cwd) : undefined,
     workspaceProject,
     teammate: ownTeammate,
     teammateImplicit: () => implicitTeammate() !== undefined,

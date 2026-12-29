@@ -164,3 +164,20 @@ test("/kata ready lists no other folder's project that has this folder's name, a
 	try { expect(await ready()).toEqual([expect.stringContaining('KATA_DEFAULT_PROJECT="no-such-project"'), "warning"]); }
 	finally { delete process.env.KATA_DEFAULT_PROJECT; }
 });
+
+test("/kata ready lists the project another session's first plan gave the folder, and names a plan project Kata no longer knows", async () => {
+	// In a repository without a remote the project is the repository's, whatever subfolder the session is in.
+	const repo = mkdtempSync(`${scratch}/shared-`), folder = path.join(repo, "sub");
+	mkdirSync(folder);
+	expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+	let renamed = false;
+	const app = await open("v2-builder/plain-early", { live: false, folder });
+	const later = await open("v2-builder/plain-later", { live: false, folder, before: args => renamed && args[0] === "ready"
+		? { code: 4, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", code: "project_not_initialized", message: "project old-name is not registered", exit_code: 4 } }) } : undefined });
+	const ready = async (session: typeof app) => { await session.commands.get("kata").handler("ready", session.ctx); return session.notices.at(-1); };
+	expect((await ready(app))![0]).toContain("Kata has no project for this folder yet");
+	const parent = await later.init(["Planned by the other session"]);
+	expect((await ready(app))![0]).toContain(` in ${parent.split("#")[0]}`);
+	renamed = true;
+	expect(await ready(later)).toEqual([expect.stringContaining("project old-name is not registered"), "warning"]);
+});

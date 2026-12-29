@@ -129,10 +129,13 @@ test("pi /kata ready draws its table from an entry in the terminal and answers t
 
 test("pi draws every title of /kata ready as it was written", async () => {
 	const titles = ["[core] fix the parser", "open [bracket never closes", "Read $KATA_HOME in tests", "from $5 to $10, a_b $x$", "see https://x.dev/a_b?c=1&d=~u|v end", "Escape &lt;b&gt; & co",
-		"`null` **bold** _it_ a_b_c ~~s~~ <b> | \\(x\\) C:\\dir\\[a]", "[a](http://b.c) ![i](x)", "user_name@x.dev __init__.py"];
+		"`null` **bold** _it_ a_b_c ~~s~~ <b> | \\(x\\) C:\\dir\\[a]", "[a](http://b.c) ![i](x)", "user_name@x.dev __init__.py",
+		"see [https://good.dev](https://other.dev)", "allow https://*.a.com and https://*.b.com", "use https://$HOST/a_b in c_d_", "www.x.dev/?a=1&b=2 HTTPS://X.dev/_a ftp://x.dev/a&b"];
 	initTheme();
 	const [renderer] = [...(await pi()).renderers.values()];
-	const { markdown } = readyText({ project: "kp", tickets: titles.map((title, i) => ({ ref: `kp#t${i}`, title })) });
-	const drawn = (renderer({ data: { markdown }, timestamp: new Date().toISOString() }).render(200) as string[]).map(line => Bun.stripANSI(line));
-	for (const [i, title] of titles.entries()) expect(drawn.find(line => line.includes(` t${i} `))!.split(/ t\d /)[1]!.replace(/^ *│ /, "").replace(/ *│ *$/, "")).toBe(title);
+	for (const title of titles) {
+		const { markdown } = readyText({ project: "kp", tickets: [{ ref: "kp#t1", title }] });
+		const drawn = (renderer({ data: { markdown }, timestamp: new Date().toISOString() }).render(200) as string[]).map(line => Bun.stripANSI(line));
+		expect(drawn.find(line => line.includes("│ t1 "))!.split(/ t1 +│ /)[1]!.replace(/ *│ *$/, "")).toBe(title);
+	}
 });
