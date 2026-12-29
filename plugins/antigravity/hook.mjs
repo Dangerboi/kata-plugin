@@ -5243,14 +5243,16 @@ function createSessionView(e) {
   }
   async function ready(ctx, label) {
     await pingKata(ctx.cwd);
-    const named = state.plan.parent ? projectOf(state.plan.parent) : e.candidate(ctx.cwd).project;
+    const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd), named = target.project;
+    if (target.unchosen)
+      return { noProject: true, tickets: [] };
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
       const issues = JSON.parse(out).issues;
       const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
       return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
     } catch (error) {
-      if (isKataCode(error, "project_not_initialized"))
+      if (isKataCode(error, "project_not_initialized") && (!named || target.register))
         return { noProject: true, tickets: [] };
       throw error;
     }

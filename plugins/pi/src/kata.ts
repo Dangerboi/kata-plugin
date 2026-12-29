@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { getMarkdownTheme, type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Markdown } from "@earendil-works/pi-tui";
+import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import type { KeptAttention } from "../core/attention";
@@ -186,7 +185,7 @@ function startingText(event: BeforeAgentStartEvent): string {
 
 // `track`: background work the plugin starts (the startup notice), handed to a host that waits for it to end.
 export default async function piKata(pi: ExtensionAPI, runtime: { execKata: typeof execKata; track?: (work: Promise<unknown>) => void } = { execKata }) {
-	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's TypeBox dependency.
+	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve TypeBox or pi's own packages: it reports a static import of them as a failed load.
 	if (runsInOmp(pi)) return;
 	const bound = boundParent();
 	let initial = bound ?? parseParent(process.env[PARENT_VAR]);
@@ -465,7 +464,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			if (role.kind !== "child") held = core.todo.section();
 		},
 	});
-	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.
+	// /kata answers the person through notify, or an entry pi draws: sendMessage would hand the text to the model as a user message.
+	const [{ Markdown }, { getMarkdownTheme }] = await Promise.all([import("@earendil-works/pi-tui"), import("@earendil-works/pi-coding-agent")]);
 	pi.registerEntryRenderer<{ markdown: string }>(CARD_ENTRY, entry => entry.data && new Markdown(entry.data.markdown, 1, 0, getMarkdownTheme()));
 	registerKataCommand(pi, {
 		debug,

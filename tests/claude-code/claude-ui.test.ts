@@ -646,3 +646,15 @@ test("/kata refresh typed before the session's first plan binds the session and 
 	expect(await kataRefresh(h)).toEqual({ text: "Kata plan refreshed.", isTextDisplayOnly: true });
 	expect(shows(h, mark)).toEqual([]);
 });
+
+test("/kata ready answers with a table of the tickets that have the label, for the person only", async () => {
+	const label = `claude-ready-${Date.now()}`;
+	await kata(["create", "Ready in Claude Code", "--label", label, "--json"]);
+	const h = host();
+	engineUi(h);
+	await h.start();
+	const reply = await h.fire("command.run", { command: "kata", args: `ready ${label}`, origin: { kind: "composer" } });
+	expect(reply.isTextDisplayOnly).toBe(true);
+	expect(reply.text).toStartWith("**1 ticket ready** in ");
+	expect(reply.text).toContain(`| Ready in Claude Code | \`${label}\` |`);
+});

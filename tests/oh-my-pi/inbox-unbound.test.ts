@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import path from "node:path";
 import { shortened, until } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
@@ -146,6 +147,20 @@ test("/kata ready in a folder Kata has no project for says so, and lists the pla
 	const app = await open("v2-builder/plain-ready", { live: false, folder: mkdtempSync(`${scratch}/no-project-`) });
 	const ready = async () => { await app.commands.get("kata").handler("ready", app.ctx); return String(app.notices.at(-1)?.[0]); };
 	expect(await ready()).toContain("Kata has no project for this folder yet");
+	expect(app.calls.filter(args => args[0] === "ready")).toEqual([]);
 	const parent = await app.init(["Plain ready task"]);
 	expect(await ready()).toContain(` in ${parent.split("#")[0]}`);
+});
+
+test("/kata ready lists no other folder's project that has this folder's name, and names a configured project Kata does not know", async () => {
+	const taken = `taken-${Date.now()}`, folder = path.join(mkdtempSync(`${scratch}/same-name-`), taken);
+	mkdirSync(folder);
+	await kata(["projects", "create", taken, "--json"]);
+	await kata(["create", "Another folder's ticket", "--project", taken, "--json"]);
+	const app = await open("v2-builder/plain-taken", { live: false, folder });
+	const ready = async () => { await app.commands.get("kata").handler("ready", app.ctx); return app.notices.at(-1); };
+	expect(await ready()).toEqual([expect.stringContaining("Kata has no project for this folder yet"), "info"]);
+	process.env.KATA_DEFAULT_PROJECT = "no-such-project";
+	try { expect(await ready()).toEqual([expect.stringContaining('KATA_DEFAULT_PROJECT="no-such-project"'), "warning"]); }
+	finally { delete process.env.KATA_DEFAULT_PROJECT; }
 });

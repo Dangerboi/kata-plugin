@@ -227,3 +227,26 @@ test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows 
 	await app.command("ready");
 	expect(app.notices.at(-1)).toEqual([expect.stringContaining("Kata could not answer /kata"), "warning"]);
 });
+
+test("omp /kata ready lists the plan parent's project over the folder's, and gives no card to a session that took over meanwhile", async () => {
+	const other = `elsewhere-${Date.now()}`;
+	await kata(["projects", "create", other, "--json"]);
+	const create = async (title: string) => `${other}#${(await kata(["create", title, "--project", other, "--json"])).issue.short_id}`;
+	const parent = await create("Parent elsewhere");
+	await create("Ready elsewhere");
+	process.env.KATA_REF = parent;
+	try {
+		const app = omp();
+		await app.event("session_start");
+		await app.init(["Under the other project"]);
+		await app.command("ready");
+		expect(app.notes().at(-1)).toContain(` in ${other} (unowned)`);
+		expect(app.notes().at(-1)).toContain("Ready elsewhere");
+		Object.assign(app.ctx, { mode: "tui", isIdle: () => true });
+		const answer = app.command("ready");
+		app.ctx.sessionManager.switchTo(`kcmd-${unique()}`, {});
+		await answer;
+		expect(app.sent).toEqual([]);
+		expect(app.notes().at(-1)).toContain("Ready elsewhere");
+	} finally { delete process.env.KATA_REF; }
+});

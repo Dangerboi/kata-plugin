@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -29,6 +30,13 @@ test("pi plans in the inferred project of an unregistered repo, or the default p
   expect(labeled2).toHaveLength(2);
   const view = await labeled.call({ op: "view" });
   expect(view.details.kata.parent).toBe(ref);
+});
+
+test("the pi entry imports no host package when it loads, so omp can load it and leave it", () => {
+	const source = readFileSync(new URL("../../plugins/pi/src/kata.ts", import.meta.url), "utf8");
+	const loaded = new Bun.Transpiler({ loader: "ts" }).scanImports(source).filter(({ kind }) => kind === "import-statement").map(({ path }) => path);
+	expect(loaded.length).toBeGreaterThan(0);
+	expect(loaded.filter(path => !/^(node:|\.)/.test(path))).toEqual([]);
 });
 
 test("pi exits before registering anything when loaded under OMP", async () => {

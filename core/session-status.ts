@@ -3,6 +3,7 @@ import type { InboxCounts } from "./inbox";
 import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf } from "./kata-cli";
 import { squeeze } from "./model";
 import { messageOf } from "./platform";
+import { quoteIfNeeded } from "./shell-lex";
 import { heldHubOutageLine } from "./wording";
 
 // Nothing here runs Kata.
@@ -66,6 +67,7 @@ export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
 export const KATA_USAGE_WORDS: readonly string[] = KATA_SUBCOMMANDS.map(word => word === "ready" ? "ready [label]" : word);
 // The tickets `/kata ready` lists; the rest are counted.
 const READY_SHOWN = 10;
+const SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;
 const PLAN_REFRESHED = "Kata plan refreshed.";
 const PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
 export const USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
@@ -225,7 +227,9 @@ export function inboxText(result: InboxView): string {
 
 const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
 const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-const escapeMarkdown = (text: string) => text.replace(/[\\`*_~[\]<>|]/g, "\\$&");
+// `[` stays as it is: `\[` opens a formula in omp and pi, and an escaped `]` ends no link. An `_` inside a word marks nothing. A bare URL takes every
+// character as its own, a backslash too, except the `|` that would end the cell.
+const escapeMarkdown = (text: string) => text.replace(/https?:\/\/[^\s<]+|[\\`*~\]<$&|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, found => found.length > 1 ? found.replaceAll("|", "\\|") : `\\${found}`);
 /** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
 export function readyText({ project, label, noProject, tickets }: ReadyView): { text: string; markdown?: string } {
 	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
@@ -235,7 +239,7 @@ export function readyText({ project, label, noProject, tickets }: ReadyView): { 
 	// The heading names the project, so a row needs only the short id.
 	const rows = tickets.slice(0, READY_SHOWN).map(t => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
 	const start = `work on ${tickets[0]!.ref}`, more = tickets.length - rows.length;
-	const all = `kata ready --unowned --sort priority${project ? ` --project ${project}` : ""}${label ? ` --label ${label}` : ""}`;
+	const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}`;
 	const width = Math.max(...rows.map(row => row.id.length)), labelled = rows.some(row => row.labels.length);
 	return {
 		text: [

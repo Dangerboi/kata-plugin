@@ -5110,6 +5110,7 @@ var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded"
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"];
 var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [label]" : word);
 var READY_SHOWN = 10;
+var SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;
 var PLAN_REFRESHED = "Kata plan refreshed.";
 var PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
 var USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
@@ -5240,7 +5241,7 @@ ${lines}${foreign}`;
 }
 var priorityOf = (priority) => typeof priority === "number" ? `P${priority}` : "–";
 var lineOf = (text) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-var escapeMarkdown = (text) => text.replace(/[\\`*_~[\]<>|]/g, "\\$&");
+var escapeMarkdown = (text) => text.replace(/https?:\/\/[^\s<]+|[\\`*~\]<$&|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, (found) => found.length > 1 ? found.replaceAll("|", "\\|") : `\\${found}`);
 function readyText({ project, label, noProject, tickets }) {
   if (noProject)
     return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
@@ -5250,7 +5251,7 @@ function readyText({ project, label, noProject, tickets }) {
   const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = `unowned${label ? `, labelled ${label}` : ""}`;
   const rows = tickets.slice(0, READY_SHOWN).map((t) => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
   const start = `work on ${tickets[0].ref}`, more = tickets.length - rows.length;
-  const all = `kata ready --unowned --sort priority${project ? ` --project ${project}` : ""}${label ? ` --label ${label}` : ""}`;
+  const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}`;
   const width = Math.max(...rows.map((row) => row.id.length)), labelled = rows.some((row) => row.labels.length);
   return {
     text: [
@@ -5416,14 +5417,16 @@ function createSessionView(e) {
   }
   async function ready(ctx, label) {
     await pingKata(ctx.cwd);
-    const named = state.plan.parent ? projectOf(state.plan.parent) : e.candidate(ctx.cwd).project;
+    const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd), named = target.project;
+    if (target.unchosen)
+      return { noProject: true, tickets: [] };
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
       const issues = JSON.parse(out).issues;
       const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
       return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
     } catch (error) {
-      if (isKataCode(error, "project_not_initialized"))
+      if (isKataCode(error, "project_not_initialized") && (!named || target.register))
         return { noProject: true, tickets: [] };
       throw error;
     }
