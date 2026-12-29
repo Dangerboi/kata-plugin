@@ -114,7 +114,7 @@ test("a task completed while Kata was unreachable is replayed open, since the re
   expect(shown.children.find((c: any) => c.title === "Written offline").status).toBe("open");
 });
 
-type Row = { uid: string; title: string; status: string; metadata: Record<string, unknown>; blocked_by?: { uid: string }[] };
+type Row = { uid: string; title: string; status: string; blocked_by?: { uid: string }[] };
 test("a replay at the end of a turn, with no list change after it, links a later phase to the task completed while Kata was unreachable", async () => {
   let down = true;
   const app = host({ cwd: repo("phasereplay"), before: () => down ? daemonUnavailable() : undefined });

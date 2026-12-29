@@ -4,7 +4,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
-
 ### Fixed
 
 #### Plans

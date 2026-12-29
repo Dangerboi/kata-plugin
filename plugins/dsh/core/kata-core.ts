@@ -1257,12 +1257,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// With every step a ticket item no parent was made: the body has nowhere to go.
 			if (body && !state.plan.parent) tellLead(`replay-body:${digest(body)}`, BODY_NOT_KEPT, ctx);
 			else if (body && !(await kata.show(job, state.plan.parent!, cwd)).issue.body?.includes(sendable(body).trim())) await kata.run(job, ["comment", state.plan.parent!, "--idempotency-key", `${namespace}-plan-body:${digest(state.plan.parent!, body)}`, "--body", body], cwd);
-			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
+			// A task completed while Kata was down without its proof is open again below, so it blocks the next phase like any open task.
+			const unproven = (t: Task) => t.status === "completed" && !!proofProblem(t.proof ?? {});
+			// Only what the local plan holds blocks: a task completed with its proof, or dropped, while Kata was down is no open blocker.
 			const pool: Task[] = [];
 			// The issue made or found for each step: a finished one of the same title may sit beside it.
 			const refs = new Map<Task, string>();
 			const order = [...new Set(local.map(t => t.phase))];
-			for (const t of plain) await create(job, { phase: t.phase, content: t.content, cwd, pool, order, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
+			for (const t of plain) {
+				await create(job, { phase: t.phase, content: t.content, cwd, pool, order, status: t.status, since: t.at, made: ref => refs.set(t, ref) });
+				if (unproven(t)) pool.at(-1)!.status = "pending";
+			}
 			for (const t of judged) {
 				const ticket = tickets.get(itemKey(t));
 				if (!ticket) continue;
@@ -1276,9 +1281,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			for (const t of local) {
 				const task = replayed(t);
 				if (!task || t.status === "pending") continue;
-				if (t.status === "completed" && proofProblem(t.proof ?? {})) tellLead(`replay-proof:${task.ticket ?? task.ref}`, completedWhileDownLine(task.content, task.ticket ?? task.ref), ctx);
+				if (unproven(t)) tellLead(`replay-proof:${task.ticket ?? task.ref}`, completedWhileDownLine(task.content, task.ticket ?? task.ref), ctx);
 				try {
-					if (t.status === "completed" && proofProblem(t.proof ?? {})) {
+					if (unproven(t)) {
 						// omp's list marked it completed with no Kata close and has no blocked status: flag it for review, as the mirror does.
 						if (!options.blockedStatus) await nativeMirror.flagCompleted(job, task, false, cwd);
 						else await transition(job, task, "blocked", { reason: COMPLETED_WHILE_DOWN }, cwd);
@@ -1291,10 +1296,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					else await transition(job, task, "blocked", { reason }, cwd).catch(debug);
 				}
 			}
-			// A task finished in the local plan blocked nothing when the issues were made. One the replay left open does: the links are worked out again, from
-			// fresh rows, as the writes above moved the revisions they are guarded by.
-			const reopened = local.some(t => { const task = OPEN.has(t.status) ? undefined : replayed(t); return !!task && !task.ticket && OPEN.has(task.status); });
-			if (order.length > 1 && reopened) await load(job, cwd).then(() => relink(job, cwd)).catch(debug);
 			// Each task keeps the window it had in the local plan, whatever the replay did to it: what the shell ran while Kata was down still counts for it.
 			for (const t of local) {
 				const task = replayed(t);

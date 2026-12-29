@@ -15933,11 +15933,15 @@ ${task.content}` : task.ref || task.content;
         tellLead(`replay-body:${digest(body)}`, BODY_NOT_KEPT, ctx);
       else if (body && !(await kata.show(job, state.plan.parent, cwd)).issue.body?.includes(sendable(body).trim()))
         await kata.run(job, ["comment", state.plan.parent, "--idempotency-key", `${namespace}-plan-body:${digest(state.plan.parent, body)}`, "--body", body], cwd);
+      const unproven = (t) => t.status === "completed" && !!proofProblem(t.proof ?? {});
       const pool = [];
       const refs = new Map;
       const order = [...new Set(local.map((t) => t.phase))];
-      for (const t of plain)
+      for (const t of plain) {
         await create(job, { phase: t.phase, content: t.content, cwd, pool, order, status: t.status, since: t.at, made: (ref) => refs.set(t, ref) });
+        if (unproven(t))
+          pool.at(-1).status = "pending";
+      }
       for (const t of judged) {
         const ticket = tickets.get(itemKey(t));
         if (!ticket)
@@ -15960,10 +15964,10 @@ ${task.content}` : task.ref || task.content;
         const task = replayed(t);
         if (!task || t.status === "pending")
           continue;
-        if (t.status === "completed" && proofProblem(t.proof ?? {}))
+        if (unproven(t))
           tellLead(`replay-proof:${task.ticket ?? task.ref}`, completedWhileDownLine(task.content, task.ticket ?? task.ref), ctx);
         try {
-          if (t.status === "completed" && proofProblem(t.proof ?? {})) {
+          if (unproven(t)) {
             if (!options.blockedStatus)
               await nativeMirror.flagCompleted(job, task, false, cwd);
             else
@@ -15979,12 +15983,6 @@ ${task.content}` : task.ref || task.content;
             await transition(job, task, "blocked", { reason }, cwd).catch(debug);
         }
       }
-      const reopened = local.some((t) => {
-        const task = OPEN.has(t.status) ? undefined : replayed(t);
-        return !!task && !task.ticket && OPEN.has(task.status);
-      });
-      if (order.length > 1 && reopened)
-        await load(job, cwd).then(() => relink(job, cwd)).catch(debug);
       for (const t of local) {
         const task = replayed(t);
         if (task)
