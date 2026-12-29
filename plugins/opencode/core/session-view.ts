@@ -30,8 +30,8 @@ interface SessionViewEngine {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	actorConfirmed(session: string | undefined): string | undefined;
 	candidate(cwd: string): { project?: string; register?: boolean; unchosen?: boolean };
-	// The project a first plan made for a folder without a remote, by any session; Kata is asked.
-	folderProject(cwd: string): Promise<string | undefined>;
+	// Reads again which project is marked for a folder without a remote: another session's first plan may have made it, and it may have been renamed.
+	refreshFolder(cwd: string): Promise<void>;
 	workspaceProject(folder: string): Promise<string | undefined>;
 	teammate(): string;
 	teammateImplicit(): boolean;
@@ -57,6 +57,7 @@ export function createSessionView(e: SessionViewEngine) {
 			if (asked.kind === "down") wentDown(asked.error);
 			else if (asked.kind === "other") debug(asked.error);
 			else if (asked.kind === "ok") e.linked();
+			else if (asked.kind === "unbound") await e.refreshFolder(cwd);
 		} catch (error) { debug(error); }
 	}
 	const noAddress = ({ none, unconfirmed }: SessionView["inbox"]): InboxView => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
@@ -126,9 +127,9 @@ export function createSessionView(e: SessionViewEngine) {
 	async function ready(ctx: HostContext, label?: string): Promise<ReadyView> {
 		await pingKata(ctx.cwd);
 		const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
-		// A project of the candidate's name may belong to another folder, and another session may have made this one's since.
-		const named = target.unchosen ? await e.folderProject(ctx.cwd) : target.project;
-		if (target.unchosen && !named) return { noProject: true, tickets: [] };
+		// A project of the candidate's name may belong to another folder.
+		if (target.unchosen) return { noProject: true, tickets: [] };
+		const named = target.project;
 		try {
 			const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
 			const issues = JSON.parse(out).issues as { qualified_id: string; title: string; priority?: number | null; labels?: string[] }[];

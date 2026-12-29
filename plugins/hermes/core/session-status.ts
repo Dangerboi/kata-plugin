@@ -228,9 +228,10 @@ export function inboxText(result: InboxView): string {
 
 const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
 const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
-// A title is drawn as written, with no link, emphasis or formula. `[` stays as it is: `\[` opens a formula in omp and pi, and an escaped `]` ends no link.
-// An `_` inside a word marks nothing. A bare URL would take the backslashes after it as its own, so the escaped `:` or `.` keeps it plain text.
-const escapeMarkdown = (text: string) => text.replace(/[\\`*~\]<$&|]|:(?=\/\/)|(?<=\bwww)\.|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/giu, "\\$&");
+// A title is drawn as written, with no web link, emphasis or formula. `[` stays as it is: `\[` opens a formula in omp and pi, and an escaped `]` ends no link.
+// An `_` inside a word marks nothing. A bare URL would take the backslashes after it as its own, so the escaped `:` or `.` keeps it plain text;
+// so does the `:` of a `file:line`, which omp draws as a chip.
+const escapeMarkdown = (text: string) => text.replace(/[\\`*~\]<$&|]|:(?=\/\/|\d)|(?<=www)\.|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/giu, "\\$&");
 /** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
 export function readyText({ project, label, noProject, tickets }: ReadyView): { text: string; markdown?: string } {
 	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };

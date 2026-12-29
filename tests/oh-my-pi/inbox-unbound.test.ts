@@ -178,6 +178,12 @@ test("/kata ready lists the project another session's first plan gave the folder
 	expect((await ready(app))![0]).toContain("Kata has no project for this folder yet");
 	const parent = await later.init(["Planned by the other session"]);
 	expect((await ready(app))![0]).toContain(` in ${parent.split("#")[0]}`);
+	expect(await app.status()).toContain(`plans go to ${parent.split("#")[0]})`);
+	// A session that knew the project by its old name follows a rename.
+	const known = await open("v2-builder/plain-known", { live: false, folder }), name = `renamed-${Date.now()}`;
+	await kata(["projects", "rename", parent.split("#")[0], name, "--json"]);
+	expect((await ready(known))![0]).toContain(` in ${name}`);
+	expect(await known.status()).toContain(`plans go to ${name})`);
 	renamed = true;
 	expect(await ready(later)).toEqual([expect.stringContaining("project old-name is not registered"), "warning"]);
 });

@@ -5147,6 +5147,8 @@ function createSessionView(e) {
         debug(asked.error);
       else if (asked.kind === "ok")
         e.linked();
+      else if (asked.kind === "unbound")
+        await e.refreshFolder(cwd);
     } catch (error) {
       debug(error);
     }
@@ -5244,9 +5246,9 @@ function createSessionView(e) {
   async function ready(ctx, label) {
     await pingKata(ctx.cwd);
     const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
-    const named = target.unchosen ? await e.folderProject(ctx.cwd) : target.project;
-    if (target.unchosen && !named)
+    if (target.unchosen)
       return { noProject: true, tickets: [] };
+    const named = target.project;
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
       const issues = JSON.parse(out).issues;
@@ -20007,8 +20009,15 @@ ${planText}` : planText;
     retryHeld: (ctx) => state.hubOutage && main(ctx) ? serial((job) => parentReady(job, ctx, true)).catch(debug) : Promise.resolve(),
     actorConfirmed: (id) => issues.confirmed(id),
     candidate,
-    folderProject: async (cwd) => state.refusal?.local ? folders.marked(NO_JOB, state.refusal.local, cwd) : undefined,
     workspaceProject,
+    refreshFolder: async (cwd) => {
+      const held = state.refusal;
+      if (!held?.local)
+        return;
+      const named = await folders.marked(NO_JOB, held.local, cwd);
+      if (state.refusal === held)
+        state.refusal = { ...held, named };
+    },
     teammate: ownTeammate,
     teammateImplicit: () => implicitTeammate() !== undefined,
     configuredRef,
