@@ -14,7 +14,7 @@
 
 #### Status
 
-- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up.
+- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up, without tickets that have no priority.
 
 ### Changed
 

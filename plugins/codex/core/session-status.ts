@@ -64,7 +64,7 @@ export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
 	status: "Show this session's actor, inbox, refs, contract and settings",
 	inbox: "Show this session's inbox",
 	refresh: "Reload this session's plan from Kata",
-	ready: "List the unowned tickets ready to work on; --label and --priority narrow the list",
+	ready: "List the unowned tickets ready to work on: ready [--label LABEL] [--priority P0-P4]",
 };
 /** The subcommands as a usage line or an argument hint writes them. No `<label>`: a host that draws the usage as Markdown would take it for an HTML tag. */
 export const KATA_USAGE_WORDS: readonly string[] = KATA_SUBCOMMANDS.map(word => word === "ready" ? "ready [--label LABEL] [--priority P0-P4]" : word);

@@ -259,7 +259,7 @@ test("an unknown /kata subcommand prints the usage and reads nothing", async () 
 	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; }, ready: async (_: unknown, filter?: object) => { touched.push(`ready ${JSON.stringify(filter)}`); return { ...filter, tickets: [] }; } };
 	for (const args of ["explode", "toString", "status extra", "status --label bug", "__proto__",
 		"ready bug", "ready --label", "ready --label bug omp", "ready --label bug --label omp", "ready --label --priority P2", "ready --owner me",
-		"ready --priority", "ready --priority P5", "ready --priority high", "ready --priority P2 --priority P3"]) expect((await kataCommand(source, {}, args)).text, args).toBe(USAGE);
+		"ready --priority", "ready --priority P5", "ready --priority P22", "ready --priority high", "ready --priority P2 --priority P3", "ready --priority P0 --priority P1"]) expect((await kataCommand(source, {}, args)).text, args).toBe(USAGE);
 	for (const word of ["status", "inbox", "refresh", "ready [--label LABEL] [--priority P0-P4]"]) expect(USAGE).toContain(word);
 	expect(touched).toEqual([]);
 	expect((await kataCommand(source, {}, "  ")).text).toContain("workspace  /home/a/repo");

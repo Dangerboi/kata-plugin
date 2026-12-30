@@ -215,6 +215,11 @@ test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows 
 	expect(await listed("--priority P4")).toEqual([first, later]);
 	expect(await listed("--priority P3")).toEqual([first, later]);
 	expect(await listed("--priority P2")).toEqual([first]);
+	// Without a label the tests of this file share the project, so only this test's own tickets are looked at.
+	await app.command("ready --priority P2");
+	const alone = app.notes().at(-1)!;
+	expect(alone).toContain(` ${first} `);
+	expect([later, unset].filter(ref => alone.includes(` ${ref} `))).toEqual([]);
 	await app.command(`ready --priority P0 --label ${label}`);
 	expect(app.notes().at(-1)).toBe(`No unowned ticket is ready to work on in omp-v2-kcmd with the label ${label} at P0. 3 ready tickets have a lower priority or none.`);
 	await kata(["close", unset, "--wontfix", "--message", "Only here to have no priority; the rest of the test lists the others.", "--json"]);
