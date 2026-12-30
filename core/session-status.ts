@@ -59,14 +59,17 @@ export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.
 
 export const KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
+// No `<label>`: a host that draws the usage as Markdown would take it for an HTML tag.
+const READY_FLAGS = "[--label LABEL] [--priority P0-P4]";
 export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
 	status: "Show this session's actor, inbox, refs, contract and settings",
 	inbox: "Show this session's inbox",
 	refresh: "Reload this session's plan from Kata",
-	ready: "List the unowned tickets ready to work on: ready [--label LABEL] [--priority P0-P4]",
+	// The flags come first: pi cuts the end off at 80 columns.
+	ready: `${READY_FLAGS}: list the unowned tickets ready to work on`,
 };
-/** The subcommands as a usage line or an argument hint writes them. No `<label>`: a host that draws the usage as Markdown would take it for an HTML tag. */
-export const KATA_USAGE_WORDS: readonly string[] = KATA_SUBCOMMANDS.map(word => word === "ready" ? "ready [--label LABEL] [--priority P0-P4]" : word);
+/** The subcommands as a usage line or an argument hint writes them. */
+export const KATA_USAGE_WORDS: readonly string[] = KATA_SUBCOMMANDS.map(word => word === "ready" ? `ready ${READY_FLAGS}` : word);
 // The tickets `/kata ready` lists; the rest are counted.
 const READY_SHOWN = 10;
 const SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;

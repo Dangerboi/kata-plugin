@@ -297,7 +297,9 @@ test("/kata ready names the priority it lists up to, and the command for the res
 	expect(text).toContain(`2 more: ${all}\n`);
 	expect(markdown!.split("\n")[0]).toBe("**12 tickets ready** in **pitest** · unowned, labelled bug, P2 and up");
 	expect(markdown).toContain(`**2 more:** \`${all}\``);
-	expect(readyText({ project: "pitest", priority: 0, leftOut: 0, tickets }).text).toStartWith("12 tickets ready in pitest (unowned, P0)\n");
+	const top = readyText({ project: "pitest", priority: 0, leftOut: 0, tickets }).text;
+	expect(top).toStartWith("12 tickets ready in pitest (unowned, P0)\n");
+	expect(top).toContain("2 more: kata ready --unowned --sort priority --project pitest --limit 12\n");
 	expect(readyText({ project: "pitest", label: "bug", priority: 1, leftOut: 3, tickets: [] }).text).toBe("No unowned ticket is ready to work on in pitest with the label bug at P1 and up. 3 ready tickets have a lower priority or none.");
 	expect(readyText({ project: "pitest", priority: 0, leftOut: 1, tickets: [] }).text).toBe("No unowned ticket is ready to work on in pitest at P0. 1 ready ticket has a lower priority or none.");
 	expect(readyText({ project: "pitest", priority: 1, leftOut: 0, tickets: [] }).text).toBe("No unowned ticket is ready to work on in pitest at P1 and up.");

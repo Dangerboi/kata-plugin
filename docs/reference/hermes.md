@@ -130,7 +130,7 @@ The plugin writes session attention for the lead. When Kata's own attention hook
 
 ## /kata
 
-In the lead session: `/kata` (or `/kata status`) shows the session's Kata actor, inbox, refs and contract, who writes attention, and where each setting came from; while Kata's hub does not answer for the plan parent, it retries at once and its workspace line ends `plan parent <ref> held; Kata's hub is unreachable, retrying` (other calls retry after 15 seconds, doubling to 5 minutes); `/kata inbox` shows the inbox; `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first (ten, and a count of the rest), and `/kata ready --label <label>` only those with that label, `--priority P2` only P0 to P2 (the two combine); `/kata refresh` reads the plan from Kata again. A subagent gets a line saying the command runs in the main session only.
+In the lead session: `/kata` (or `/kata status`) shows the session's Kata actor, inbox, refs and contract, who writes attention, and where each setting came from; while Kata's hub does not answer for the plan parent, it retries at once and its workspace line ends `plan parent <ref> held; Kata's hub is unreachable, retrying` (other calls retry after 15 seconds, doubling to 5 minutes); `/kata inbox` shows the inbox; `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first (ten, and a count of the rest), and `/kata ready --label <label>` only those with that label, `--priority P2` only P0 to P2, without the tickets that have no priority (the two combine); `/kata refresh` reads the plan from Kata again. A subagent gets a line saying the command runs in the main session only.
 
 ## Limits
 

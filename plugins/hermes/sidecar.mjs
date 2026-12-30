@@ -5108,7 +5108,14 @@ function fixFor(fault, setting) {
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"];
-var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [--label LABEL] [--priority P0-P4]" : word);
+var READY_FLAGS = "[--label LABEL] [--priority P0-P4]";
+var KATA_SUBCOMMAND_HELP = {
+  status: "Show this session's actor, inbox, refs, contract and settings",
+  inbox: "Show this session's inbox",
+  refresh: "Reload this session's plan from Kata",
+  ready: `${READY_FLAGS}: list the unowned tickets ready to work on`
+};
+var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? `ready ${READY_FLAGS}` : word);
 var READY_SHOWN = 10;
 var SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;
 var PLAN_REFRESHED = "Kata plan refreshed.";
