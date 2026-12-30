@@ -7,7 +7,7 @@ import type { HostContext } from "./host-types";
 import type { Job } from "./kata-cli";
 import type { KataIssue } from "./model";
 import type { Known, ToolResult, MoreRefs } from "./ref-learning";
-import type { InboxView, ReadyView, SessionView, ViewOptions } from "./session-status";
+import type { InboxView, ReadyFilter, ReadyView, SessionView, ViewOptions } from "./session-status";
 import type { McpRoute } from "./mcp";
 import type { KataShell } from "./shell";
 import type { ShellRoute } from "./shell-route";
@@ -80,8 +80,8 @@ export interface SessionApi {
 	// False: Kata could not be read. A list: the plan is read but for these tickets, which Kata would not show.
 	refreshPlan(ctx: HostContext): Promise<boolean | string[]>;
 	view(ctx: HostContext, options?: ViewOptions): Promise<SessionView>;
-	// The unowned tickets ready to work on, by priority, in the project `view` names; `label` narrows them. Rejects when Kata cannot answer.
-	ready(ctx: HostContext, label?: string): Promise<ReadyView>;
+	// The unowned tickets ready to work on, by priority, in the project `view` names; `filter` narrows them. Rejects when Kata cannot answer.
+	ready(ctx: HostContext, filter?: ReadyFilter): Promise<ReadyView>;
 	// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text. Undefined: Kata answers,
 	// a delegate's context, or this core already checked. Never rejects for a Kata failure. `hook`: also read Kata's agent hook for this harness and report a contract it does not supply.
 	// `live`: false once the host can no longer run Kata calls for this start (Claude Code: its hook returned); a later answer is dropped.

@@ -5101,7 +5101,7 @@ function fixFor(fault, setting) {
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"];
-var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [label]" : word);
+var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [--label LABEL] [--priority P0-P4]" : word);
 var USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
 var firstLine = (text) => text.split(`
 `)[0].trim();
@@ -5247,7 +5247,7 @@ function createSessionView(e) {
       settings: { executable: e.executable, executableSetting: e.executableSetting, refGuard: e.refGuardOn(), liveInbox: !!e.liveInbox, debug: !!debugFileOf(e.debugFile), contractSource, ...e.settingsReport?.() }
     };
   }
-  async function ready(ctx, label) {
+  async function ready(ctx, { label, priority } = {}) {
     const failed = await pingKata(ctx.cwd);
     if (failed)
       throw failed;
@@ -5258,8 +5258,9 @@ function createSessionView(e) {
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
       const issues = JSON.parse(out).issues;
-      const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
-      return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+      const listed = priority === undefined ? issues : issues.filter((issue) => typeof issue.priority === "number" && issue.priority <= priority);
+      const tickets = listed.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
+      return { project: named ?? (issues[0] ? projectOf(issues[0].qualified_id) : await e.workspaceProject(ctx.cwd)), label, priority, leftOut: issues.length - listed.length, tickets };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized") && (!named || target.register))
         return { noProject: true, tickets: [] };

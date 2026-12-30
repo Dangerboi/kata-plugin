@@ -256,15 +256,20 @@ test("/kata status marks a derived address as the session's own and says where r
 
 test("an unknown /kata subcommand prints the usage and reads nothing", async () => {
 	const touched: string[] = [];
-	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; }, ready: async (_: unknown, label?: string) => { touched.push(`ready ${label}`); return { label, tickets: [] }; } };
-	for (const args of ["explode", "toString", "status extra", "ready bug omp", "__proto__"]) expect((await kataCommand(source, {}, args)).text).toBe(USAGE);
-	for (const word of ["status", "inbox", "refresh", "ready [label]"]) expect(USAGE).toContain(word);
+	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; }, ready: async (_: unknown, filter?: object) => { touched.push(`ready ${JSON.stringify(filter)}`); return { ...filter, tickets: [] }; } };
+	for (const args of ["explode", "toString", "status extra", "status --label bug", "__proto__",
+		"ready bug", "ready --label", "ready --label bug omp", "ready --label bug --label omp", "ready --label --priority P2", "ready --owner me",
+		"ready --priority", "ready --priority P5", "ready --priority high", "ready --priority P2 --priority P3"]) expect((await kataCommand(source, {}, args)).text, args).toBe(USAGE);
+	for (const word of ["status", "inbox", "refresh", "ready [--label LABEL] [--priority P0-P4]"]) expect(USAGE).toContain(word);
 	expect(touched).toEqual([]);
 	expect((await kataCommand(source, {}, "  ")).text).toContain("workspace  /home/a/repo");
 	expect(touched).toEqual(["view"]);
 	await kataCommand(source, {}, "ready");
-	await kataCommand(source, {}, " ready   bug ");
-	expect(touched.splice(1)).toEqual(["ready undefined", "ready bug"]);
+	await kataCommand(source, {}, " ready   --label  bug ");
+	await kataCommand(source, {}, "ready --label bug --priority P2");
+	await kataCommand(source, {}, "ready --priority p0 --label bug");
+	await kataCommand(source, {}, "ready --priority 4");
+	expect(touched.splice(1)).toEqual(["ready {}", 'ready {"label":"bug"}', 'ready {"label":"bug","priority":2}', 'ready {"priority":0,"label":"bug"}', 'ready {"priority":4}']);
 	expect((await kataCommand(source, {}, "refresh")).failed).toBe(false);
 	expect((await kataCommand({ ...source, refreshPlan: async () => false }, {}, "refresh")).failed).toBe(true);
 	const broken = await kataCommand({ ...source, view: async () => { throw new Error("boom"); } }, {}, "status");
@@ -282,6 +287,20 @@ test("/kata ready lists ten tickets and counts the rest, as aligned text and as 
 	expect(marked.slice(0, 6)).toEqual(["**12 tickets ready** in **pitest** · unowned, labelled bug", "", "| | Ticket | Title | Labels |", "|---|---|---|---|", "| P0 | `a0` | Ticket 0 | `bug` `omp` |", "| P2 | `a1` | Ticket 1 |  |"]);
 	expect(marked.filter(line => line.startsWith("| P"))).toHaveLength(10);
 	expect(markdown).toContain(`**2 more:** \`${all}\``);
+});
+
+test("/kata ready names the priority it lists up to, and the command for the rest prints only the matching tickets", () => {
+	const tickets = Array.from({ length: 12 }, (_, i) => ({ ref: `pitest#a${i}`, title: `Ticket ${i}`, priority: 2 }));
+	const { text, markdown } = readyText({ project: "pitest", label: "bug", priority: 2, leftOut: 5, tickets });
+	const all = "kata ready --unowned --sort priority --project pitest --label bug --limit 12";
+	expect(text.split("\n")[0]).toBe("12 tickets ready in pitest (unowned, labelled bug, P2 and up)");
+	expect(text).toContain(`2 more: ${all}\n`);
+	expect(markdown!.split("\n")[0]).toBe("**12 tickets ready** in **pitest** · unowned, labelled bug, P2 and up");
+	expect(markdown).toContain(`**2 more:** \`${all}\``);
+	expect(readyText({ project: "pitest", priority: 0, leftOut: 0, tickets }).text).toStartWith("12 tickets ready in pitest (unowned, P0)\n");
+	expect(readyText({ project: "pitest", label: "bug", priority: 1, leftOut: 3, tickets: [] }).text).toBe("No unowned ticket is ready to work on in pitest with the label bug at P1 and up. 3 ready tickets have a lower priority or none.");
+	expect(readyText({ project: "pitest", priority: 0, leftOut: 1, tickets: [] }).text).toBe("No unowned ticket is ready to work on in pitest at P0. 1 ready ticket has a lower priority or none.");
+	expect(readyText({ project: "pitest", priority: 1, leftOut: 0, tickets: [] }).text).toBe("No unowned ticket is ready to work on in pitest at P1 and up.");
 });
 
 test("/kata ready keeps a title on its row whatever it holds, and has no table without tickets", () => {

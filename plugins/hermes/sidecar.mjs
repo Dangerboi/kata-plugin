@@ -5108,7 +5108,7 @@ function fixFor(fault, setting) {
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"];
-var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [label]" : word);
+var KATA_USAGE_WORDS = KATA_SUBCOMMANDS.map((word) => word === "ready" ? "ready [--label LABEL] [--priority P0-P4]" : word);
 var READY_SHOWN = 10;
 var SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;
 var PLAN_REFRESHED = "Kata plan refreshed.";
@@ -5116,13 +5116,32 @@ var PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
 var USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
 var MAIN_ONLY = "/kata answers in the main session only.";
 var PICK_KATA_BACKEND = "Pick Kata under /settings → Tools → Todos → Todo Backend.";
+function readyFilter(words) {
+  const filter = {};
+  for (let i = 0;i < words.length; i += 2) {
+    const flag = words[i], value = words[i + 1];
+    if (!value || value.startsWith("--"))
+      return;
+    if (flag === "--label" && filter.label === undefined)
+      filter.label = value;
+    else if (flag === "--priority" && filter.priority === undefined && /^p?[0-4]$/i.test(value))
+      filter.priority = Number(value.at(-1));
+    else
+      return;
+  }
+  return filter;
+}
 function parseKataCommand(args) {
-  const [word, label, ...more] = squeeze(args ?? "").split(" ");
+  const [word, ...more] = squeeze(args ?? "").split(" ");
   if (!word)
     return { sub: "status" };
-  if (more.length || label !== undefined && word !== "ready" || !KATA_SUBCOMMANDS.includes(word))
+  if (word === "ready") {
+    const filter = readyFilter(more);
+    return filter && { sub: word, filter };
+  }
+  if (more.length || !KATA_SUBCOMMANDS.includes(word))
     return;
-  return { sub: word, label };
+  return { sub: word };
 }
 var firstLine = (text) => text.split(`
 `)[0].trim();
@@ -5242,16 +5261,19 @@ ${lines}${foreign}`;
 var priorityOf = (priority) => typeof priority === "number" ? `P${priority}` : "–";
 var lineOf = (text) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
 var escapeMarkdown = (text) => text.replace(/[!-')-/:-@\\\]-`{-~]/g, "\\$&");
-function readyText({ project, label, noProject, tickets }) {
+function readyText({ project, label, priority, noProject, leftOut, tickets }) {
   if (noProject)
     return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
   const inProject = project ? ` in ${project}` : "";
-  if (!tickets.length)
-    return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}.` };
-  const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = (name) => `unowned${name ? `, labelled ${name}` : ""}`;
+  const upTo = priority === undefined ? "" : priority ? `P${priority} and up` : "P0";
+  if (!tickets.length) {
+    const lower = leftOut ? ` ${leftOut} ready ticket${leftOut === 1 ? " has" : "s have"} a lower priority or none.` : "";
+    return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}${upTo && ` at ${upTo}`}.${lower}` };
+  }
+  const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = (name) => `unowned${name ? `, labelled ${name}` : ""}${upTo && `, ${upTo}`}`;
   const rows = tickets.slice(0, READY_SHOWN).map((t) => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
   const start = `work on ${tickets[0].ref}`, more = tickets.length - rows.length;
-  const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}`;
+  const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}${upTo && ` --limit ${tickets.length}`}`;
   const width = Math.max(...rows.map((row) => row.id.length)), labelled = rows.some((row) => row.labels.length);
   return {
     text: [
@@ -5281,9 +5303,9 @@ async function kataCommand(session, ctx, args, opts = {}) {
     const command = parseKataCommand(args);
     if (!command)
       return { text: USAGE, failed: false };
-    const { sub, label } = command;
+    const { sub, filter } = command;
     if (sub === "ready")
-      return { ...readyText(await session.ready(ctx, label)), failed: false };
+      return { ...readyText(await session.ready(ctx, filter)), failed: false };
     if (sub === "refresh") {
       const read = await session.refreshPlan(ctx);
       if (!read)
@@ -5421,7 +5443,7 @@ function createSessionView(e) {
       settings: { executable: e.executable, executableSetting: e.executableSetting, refGuard: e.refGuardOn(), liveInbox: !!e.liveInbox, debug: !!debugFileOf(e.debugFile), contractSource, ...e.settingsReport?.() }
     };
   }
-  async function ready(ctx, label) {
+  async function ready(ctx, { label, priority } = {}) {
     const failed = await pingKata(ctx.cwd);
     if (failed)
       throw failed;
@@ -5432,8 +5454,9 @@ function createSessionView(e) {
     try {
       const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
       const issues = JSON.parse(out).issues;
-      const tickets = issues.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
-      return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+      const listed = priority === undefined ? issues : issues.filter((issue) => typeof issue.priority === "number" && issue.priority <= priority);
+      const tickets = listed.map((issue) => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
+      return { project: named ?? (issues[0] ? projectOf(issues[0].qualified_id) : await e.workspaceProject(ctx.cwd)), label, priority, leftOut: issues.length - listed.length, tickets };
     } catch (error) {
       if (isKataCode(error, "project_not_initialized") && (!named || target.register))
         return { noProject: true, tickets: [] };
