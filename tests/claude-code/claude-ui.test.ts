@@ -653,7 +653,7 @@ test("/kata ready answers with a table of the tickets that have the label, for t
 	const h = host();
 	engineUi(h);
 	await h.start();
-	const reply = await h.fire("command.run", { command: "kata", args: `ready ${label}`, origin: { kind: "composer" } });
+	const reply = await h.fire("command.run", { command: "kata", args: `ready --label ${label}`, origin: { kind: "composer" } });
 	expect(reply.isTextDisplayOnly).toBe(true);
 	expect(reply.text).toStartWith("**1 ticket ready** in ");
 	expect(reply.text).toContain(`| Ready in Claude Code | \`${label}\` |`);

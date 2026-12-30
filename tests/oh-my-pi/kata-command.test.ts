@@ -196,7 +196,7 @@ test("omp /kata refresh in a started session with no plan yet says it refreshed"
   expect(app.notices.at(-1)).toEqual(["Kata plan refreshed.", "info"]);
 });
 
-test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows by label and changes nothing in Kata", async () => {
+test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows by label and priority and changes nothing in Kata", async () => {
 	const label = `ready-${unique()}`.toLowerCase();
 	const create = async (title: string, ...flags: string[]) => (await kata(["create", title, "--force-new", "--label", label, ...flags, "--json"])).issue.short_id as string;
 	const later = await create("Ready later", "--priority", "3"), first = await create("Ready first", "--priority", "1");
@@ -204,24 +204,38 @@ test("omp /kata ready lists the unowned, unblocked tickets by priority, narrows 
 	const app = omp();
 	await app.event("session_start");
 	const mark = app.calls.length;
-	await app.command(`ready ${label}`);
+	await app.command(`ready --label ${label}`);
 	const text = app.notes().at(-1)!;
 	expect(text.split("\n").filter(line => /^P\d/.test(line))).toEqual([`P1  ${first}  Ready first [${label}]`, `P3  ${later}  Ready later [${label}]`]);
 	expect(text).not.toContain(owned);
 	expect(text).not.toContain(blocked);
+	const unset = await create("Ready without a priority");
+	const listed = async (args: string) => { await app.command(`ready --label ${label} ${args}`); return app.notes().at(-1)!.split("\n").slice(2, -2).map(line => line.split(/ +/)[1]); };
+	expect(await listed("")).toEqual([first, later, unset]);
+	expect(await listed("--priority P4")).toEqual([first, later]);
+	expect(await listed("--priority P3")).toEqual([first, later]);
+	expect(await listed("--priority P2")).toEqual([first]);
+	// Without a label the tests of this file share the project, so only this test's own tickets are looked at.
+	await app.command("ready --priority P2");
+	const alone = app.notes().at(-1)!;
+	expect(alone).toContain(` ${first} `);
+	expect([later, unset].filter(ref => alone.includes(` ${ref} `))).toEqual([]);
+	await app.command(`ready --priority P0 --label ${label}`);
+	expect(app.notes().at(-1)).toBe(`No unowned ticket is ready to work on in omp-v2-kcmd with the label ${label} at P0. 3 ready tickets have a lower priority or none.`);
+	await kata(["close", unset, "--wontfix", "--message", "Only here to have no priority; the rest of the test lists the others.", "--json"]);
 	expect(app.calls.slice(mark).filter(args => !isRead(args))).toEqual([]);
 	// The terminal gets the Markdown card, kept from the model; during a run, when omp would hold the card back, the notice.
 	let idle = true;
 	Object.assign(app.ctx, { mode: "tui", isIdle: () => idle });
 	const notices = app.notices.length;
-	await app.command(`ready ${label}`);
+	await app.command(`ready --label ${label}`);
 	expect(app.notices).toHaveLength(notices);
 	expect(app.sent).toEqual([[expect.objectContaining({ content: expect.stringContaining(`| P1 | \`${first}\` | Ready first |`), display: true, excludeFromContext: true }), { triggerTurn: false }]]);
 	idle = false;
-	await app.command(`ready ${label}`);
+	await app.command(`ready --label ${label}`);
 	expect(app.notes().at(-1)).toBe(text);
 	expect(app.sent).toHaveLength(1);
-	await app.command("ready no-such-label");
+	await app.command("ready --label no-such-label");
 	expect(app.notes().at(-1)).toBe("No unowned ticket is ready to work on in omp-v2-kcmd with the label no-such-label.");
 	app.outage.down = true;
 	await app.command("ready");

@@ -8,7 +8,7 @@ import { isKataCode, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { debugFileOf, messageOf, type Platform } from "./platform";
 import { projectOf } from "./refs";
-import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type ReadyView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
+import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type ReadyFilter, type ReadyView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 import type { SessionInbox } from "./session-inbox";
 
 interface SessionViewEngine {
@@ -126,7 +126,7 @@ export function createSessionView(e: SessionViewEngine) {
 
 
 	// The project `/kata status` names: the plan parent's, else the folder's. The first call learns whether the folder has one.
-	async function ready(ctx: HostContext, label?: string): Promise<ReadyView> {
+	async function ready(ctx: HostContext, { label, priority }: ReadyFilter = {}): Promise<ReadyView> {
 		const failed = await pingKata(ctx.cwd);
 		if (failed) throw failed;
 		const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
@@ -136,8 +136,9 @@ export function createSessionView(e: SessionViewEngine) {
 		try {
 			const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
 			const issues = JSON.parse(out).issues as { qualified_id: string; title: string; priority?: number | null; labels?: string[] }[];
-			const tickets = issues.map(issue => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
-			return { project: named ?? (tickets[0] ? projectOf(tickets[0].ref) : await e.workspaceProject(ctx.cwd)), label, tickets };
+			const listed = priority === undefined ? issues : issues.filter(issue => typeof issue.priority === "number" && issue.priority <= priority);
+			const tickets = listed.map(issue => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
+			return { project: named ?? (issues[0] ? projectOf(issues[0].qualified_id) : await e.workspaceProject(ctx.cwd)), label, priority, leftOut: issues.length - listed.length, tickets };
 		} catch (error) {
 			// A plan parent's or a configured project that Kata does not know is a failure to name, not a folder without one.
 			if (isKataCode(error, "project_not_initialized") && (!named || target.register)) return { noProject: true, tickets: [] };

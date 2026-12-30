@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Status
 
-- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `/kata ready <label>` lists only those with that label.
+- `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up, without tickets that have no priority.
 
 ## [0.10.0] - 2026-12-28
 
