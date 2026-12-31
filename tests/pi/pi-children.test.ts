@@ -1600,24 +1600,25 @@ test("a pi child that finishes its ticket's blocked item leaves no block on the 
   leaveChild();
 });
 
-test("a pi child that finishes its ticket's blocked items leaves the ticket's wait on a PR to the lead", async () => {
+for (const last of ["the PR's", "the other"]) test(`a pi child that finishes its ticket's blocked items leaves a ticket with a PR blocked for the lead (${last} block came last)`, async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   const ref = `pitest#${await issue("Ticket with a PR in review")}`, plain = `${ref}: ask about it`, waits = `${ref}: open the PR`;
   await parent.init([`${ref}: do the delegated part`]);
   const child = await childOf();
   await child.event("before_agent_start", { prompt: `Work on ${ref}.`, systemPromptOptions: { sections: {} } });
   await child.init([plain, waits]);
-  await child.call({ op: "block", task: plain, reason: "Which folder is meant?" });
-  await child.call({ op: "block", task: waits, evidence: ["pr:https://github.com/example/repo/pull/7"] });
-  const wait = (await show(ref)).issue.metadata["todo.wait"];
-  expect(JSON.stringify(wait)).toContain("pull/7");
+  const blocks = [{ task: plain, reason: "Which folder is meant?" }, { task: waits, evidence: ["pr:https://github.com/example/repo/pull/7"] }];
+  for (const block of last === "the PR's" ? blocks : blocks.toReversed()) await child.call({ op: "block", ...block });
+  const { metadata: before } = (await show(ref)).issue;
+  expect(before["work.pr_url"]).toContain("pull/7");
   for (const task of [waits, plain]) {
     const ended = await child.call({ op: "done", task, message, evidence });
     expect(ended.isError, ended.content[0].text).toBeFalsy();
   }
   const { issue: after } = await show(ref);
-  expect(after.metadata["todo.wait"]).toEqual(wait);
-  expect(after.metadata["work.attention"]).toBe("needs-human");
+  expect(after.status).toBe("open");
+  for (const key of ["todo.status", "todo.wait", "work.pr_url", "work.attention"]) expect(after.metadata[key]).toEqual(before[key]);
+  expect(after.metadata["todo.status"]).toBe("blocked");
   leaveChild();
 });
 

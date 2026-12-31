@@ -2302,8 +2302,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				else if (WORKING.has(from) && !childBlocked && !leftToLead) await settleTicket(job, task, cwd);
-				// The ticket stays the delegate's until it ends, but the block it finished goes. A wait on a PR is still the lead's to see through.
-				else if (leftToLead && from === "blocked" && !waitOf(decision.metadata ?? {})?.prs.length && !childBlocked && !state.named.some(other => other !== task && other.ticket === ticket && other.status === "blocked"))
+				// The ticket stays the delegate's until it ends, but the block it finished goes. One on a ticket with a PR stays for the lead to see through: a later block may have taken the place of the wait on it.
+				else if (leftToLead && from === "blocked" && !decision.metadata?.[META.prUrl] && !childBlocked && !state.named.some(other => other !== task && other.ticket === ticket && other.status === "blocked"))
 					await mark(job, ticket, task, from, "in_progress", change, cwd, decision);
 			}
 		}
