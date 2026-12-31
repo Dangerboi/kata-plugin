@@ -7,6 +7,8 @@ import type { Binding } from "./model";
 export interface StoredDelegate { readonly id: string }
 
 export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
+// How a job on another host ended and where its work is, in omp-supervisor's words (its README, "Events for other plugins"). No `work`: the job had no copy of the repository.
+export type RemoteEnd = { status: string; work?: { state: string; commit?: string; branch?: string; reason?: string; partial?: string } };
 // untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
 // exited with no issue (untracked, or never decided) and was settled: its report went on the plan parent or its targets, or it
 // had none to record (see settleUntracked).
@@ -86,6 +88,12 @@ export interface DelegateRecord {
 	// The lead's text for the spawn (or the context a batch of spawns shares) asks it to leave its issue open (see asksLeaveOpen), unless one of them refuses it.
 	// Set when the record is made, and by a later run whose text says the phrase (set) or negates it (cleared); `text` is not saved.
 	leaveOpen?: boolean;
+	// The lead's text refuses that phrase, so a delegate bound to a ticket closes it itself (see `leavesToLead`). Set and cleared with `leaveOpen`.
+	mayClose?: true;
+	// The job on another host this delegate stands for, when the host says: `end` is where its work went, once told, and `read` that the settle went by it.
+	remote?: { jobId: string; machine?: string; end?: RemoteEnd; read?: true };
+	// It finished and left its issue open for the lead to close, which the lead is told once. `where`: where its work is, for a job on another host.
+	leftOpen?: { ref: string; ticket: boolean; where?: string; told?: true };
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
 	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
 	citesHandle?: true;
@@ -227,6 +235,11 @@ export const idles = (r: Pick<DelegateRecord, "isTeammate" | "waiting">) => !!r.
 // once that turn left a comment of its own or the issue is closed.
 export const kept = (r: Pick<DelegateRecord, "isTeammate" | "idled">) => !!r.isTeammate || !!r.idled;
 export const refOf = (r: Pick<DelegateRecord, "ref" | "planRef">) => r.ref ?? r.planRef;
+// Whether it works a real ticket. A child issue the plugin made for a Workflow agent is part of the plan, though its record says `ticket`.
+export const onTicket = (r: Pick<DelegateRecord, "ticket" | "pluginIssue">) => !!r.ticket && !r.pluginIssue;
+// Whether the delegate leaves its issue open and its lead's side closes it: its lead said so, it works a ticket (whose review and merge are still to come), or
+// it runs on another host, whose Kata is not this one.
+export const leavesToLead = (r: Pick<DelegateRecord, "leaveOpen" | "mayClose" | "remote" | "ticket" | "pluginIssue">) => !!r.remote || !!r.leaveOpen || (onTicket(r) && !r.mayClose);
 
 export type Resemblance = { title: string; ref?: string };
 

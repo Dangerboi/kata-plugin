@@ -10,7 +10,7 @@ import type { HostDelegates } from "../core/core-api";
 import { shared, STATE_VERSION } from "./shared";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
-export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed">;
+export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "remoteStarted" | "remoteEnded" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed">;
 
 export const onWorker = !isMainThread;
 // One channel per state version: a copy of another version neither hears a question nor answers it.

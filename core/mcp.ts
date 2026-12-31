@@ -1,8 +1,9 @@
 import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
-import { isStructuredRef, projectOf } from "./refs";
+import { isStructuredRef, projectOf, sameRef } from "./refs";
 import { LIMITS } from "./limits";
 import { META } from "./model";
+import { leadClosesLine } from "./delegate-text";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
@@ -108,7 +109,7 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 // the one derived for an agent the lead does not track); a lead's carries the lead's configured teammate when it names none. Undefined: the call goes as it is. A tool is
 // Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema. A host that passes the tool's schema sends no teammate to a
 // tool that does not declare one; elsewhere a look-alike server may get one until its refusal is remembered.
-export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf" | "noteFlagSet">, now: () => number = Date.now) {
+export function createMcpRoute(delegates: Pick<Delegates, "agent" | "agentOf" | "assignment" | "teammateOf" | "noteFlagSet">, now: () => number = Date.now) {
 	const known = mcpServers();
 	return {
 		known,
@@ -125,6 +126,11 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 			}
 		},
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
+			// Judged by the call alone, whether or not it would carry a teammate.
+			if (typeof caller.delegate === "string" && mcpVerb(tool) === "close" && isRecord(input) && typeof input.ref === "string" && input.dry_run !== true) {
+				const view = delegates.agentOf(ctx), own = view?.id === caller.delegate ? view : delegates.agent(caller.delegate);
+				if (own?.leavesOpen && own.ref && sameRef(input.ref, own.ref)) return { refused: leadClosesLine(own.ref) };
+			}
 			const evidence = { servers: known, now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
 			if (caller.schema) {

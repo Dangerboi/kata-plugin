@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+import ompKata from "../../plugins/oh-my-pi/src/kata";
+import { OMP_KEYS } from "../support/host-keys";
+import { v2Fixture } from "./v2-fixture";
+
+// Jobs omp-supervisor runs on another host, with the events in the order omp and it emit them.
+const { scratch, show, issue, host } = v2Fixture();
+type Host = ReturnType<typeof host>;
+const childOf = async (ref: string, title: string) => (await show(ref)).children.find((c: { title: string }) => c.title === title);
+const boundTo = async (ref: string, title: string) => (await childOf(ref, title))?.metadata?.[OMP_KEYS.subagent];
+
+// The start and the progress frame leave omp in one step; the bus waits for no handler.
+async function starts(app: Host, id: string, task: string, jobId = `sub_${id}`) {
+  const sessionFile = `${scratch}/${id}.jsonl`, frame = { index: 0, agent: "supervisor", agentSource: "user", sessionFile, detached: true };
+  const begun = app.emit("task:subagent:lifecycle", { ...frame, id, description: `Remote job ${jobId} on win`, status: "started" });
+  const told = app.emit("task:subagent:progress", { ...frame, task, progress: { id, index: 0, status: "running" } });
+  await Promise.all([begun, told]);
+  await app.emit("supervisor:job", { state: "started", agentId: id, jobId, machine: "win", task });
+  return { sessionFile, frame, jobId };
+}
+async function ends(app: Host, id: string, { frame, jobId }: { frame: object; jobId: string }, work: object, status = "done") {
+  await app.emit("supervisor:job", { state: "ended", agentId: id, jobId, machine: "win", status, work });
+  await app.emit("task:subagent:lifecycle", { ...frame, id, status: "completed" });
+}
+
+test("a remote job binds to the plan item its task names and its landed commit closes it", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Port the parser", "Lead work"]);
+  const run = await starts(app, "Porter", 'Finish "Port the parser" on the other host.');
+  expect(await boundTo(ref, "Port the parser")).toBe("Porter");
+  await ends(app, "Porter", run, { state: "landed", commit: "abc1234def", branch: "main", verified: true });
+  const task = await childOf(ref, "Port the parser");
+  expect(task.status).toBe("closed");
+  expect(JSON.stringify(await show(`v2test#${task.short_id}`))).toContain("abc1234def");
+});
+
+test("a remote job on a ticket leaves it open with the commit", async () => {
+  const app = host(); await app.event("session_start");
+  await app.init(["Lead work"]);
+  const ticket = `v2test#${await issue("Remote ticket")}`;
+  const run = await starts(app, "Ticketer", `task: ${ticket}`);
+  expect((await show(ticket)).issue.metadata[OMP_KEYS.subagent]).toBe("Ticketer");
+  await ends(app, "Ticketer", run, { state: "landed", commit: "abc1234def", branch: "main" });
+  const left = await show(ticket);
+  expect(left.issue.status).toBe("open");
+  expect(left.comments.some((c: { body: string }) => c.body.includes("abc1234def"))).toBe(true);
+});
+
+test("a spawn moved out of a task call works what the call reserved for it, and the ones that stay keep theirs under omp's new numbers", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Alpha part", "Beta part", "Gamma part"]);
+  const tasks = ["Alpha part", "Beta part", "Gamma part"].map(title => ({ task: `Finish "${title}"` }));
+  await app.event("tool_call", { toolName: "task", toolCallId: "split", input: { tasks } });
+  await starts(app, "FarAlpha", tasks[0]!.task);
+  for (const [index, id] of ["NearBeta", "NearGamma"].entries()) await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: "split", index });
+  expect(await boundTo(ref, "Alpha part")).toBe("FarAlpha");
+  expect(await boundTo(ref, "Beta part")).toBe("NearBeta");
+  expect(await boundTo(ref, "Gamma part")).toBe("NearGamma");
+});
+
+test("an agent of another extension, with no job told, binds by its progress frame and closes nothing by itself", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Queue work", "Lead work"]);
+  const sessionFile = `${scratch}/Queued.jsonl`;
+  await Promise.all([
+    app.emit("task:subagent:lifecycle", { id: "Queued", status: "started", sessionFile, index: 0, detached: true, description: "queue job" }),
+    app.emit("task:subagent:progress", { index: 0, sessionFile, task: 'Finish "Queue work"', progress: { id: "Queued" } }),
+  ]);
+  expect(await boundTo(ref, "Queue work")).toBe("Queued");
+});
+
+test("inside a remote session the plugin gives no contract and refuses Kata writes, while reads run", () => {
+  const before = process.env.OMP_SUPERVISOR_REMOTE;
+  process.env.OMP_SUPERVISOR_REMOTE = "1";
+  const handlers = new Map<string, (event: object) => { block?: boolean } | undefined>();
+  try { ompKata({ on: (name: string, run: never) => handlers.set(name, run), registerTodoBackend() {} }); }
+  finally { if (before === undefined) delete process.env.OMP_SUPERVISOR_REMOTE; else process.env.OMP_SUPERVISOR_REMOTE = before; }
+  expect([...handlers.keys()]).toEqual(["tool_call"]);
+  const bash = (command: string) => !!handlers.get("tool_call")!({ toolName: "bash", input: { command } })?.block;
+  for (const command of ["kata close ab12 --done", "cd x && kata comment ab12 --body hi", "kata claim ab12", "kata next --claim", "kata meta set ab12 k v", "K=kata; $K close ab12"]) expect(bash(command), command).toBe(true);
+  for (const command of ["kata show ab12 --agent", "kata list | head", "git commit -m 'kata close'", "kata next"]) expect(bash(command), command).toBe(false);
+  const mcp = (toolName: string) => !!handlers.get("tool_call")!({ toolName, input: { ref: "ab12" } })?.block;
+  expect(mcp("mcp__kata_close")).toBe(true);
+  expect(mcp("mcp__kata_show")).toBe(false);
+});

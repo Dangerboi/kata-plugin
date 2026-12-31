@@ -508,7 +508,8 @@ export function createSidecar(init: Init) {
 				// A child's Kata MCP call goes under its teammate.
 				if (!child || !mcpVerb(tool)) return null;
 				const routed = root.core.mcp.route(ctx, tool, args, { delegate: child, lead: root.id });
-				return routed && "input" in routed ? { action: "modify", args: { teammate: routed.input.teammate } } : null;
+				if (routed && "refused" in routed) return block(routed.refused);
+				return routed ? { action: "modify", args: { teammate: routed.input.teammate } } : null;
 			}
 		}
 	}
