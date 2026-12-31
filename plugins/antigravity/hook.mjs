@@ -2193,7 +2193,7 @@ var RULES = {
   parent: (named) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; else the session's parent or a new one.`,
   contract: (item, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`", quickstart = true) => `${by}: never run ${never} for ${item}, despite the Kata contract. Everything else in Kata follows the contract${quickstart ? "; with none in your prompt, read it with `kata quickstart --format contract`" : ""}.`,
   ticketItem: (last) => `Ticket item: always start it with \`<project>#<short_id>: <action>\`; a bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
-  delegate: (host) => `Delegate: put the work in the ${host.list} and name its item in ${host.where} by its exact ${host.title} in quotes or its ref, else the ${host.agent} is untracked. A bound ${host.agent} closes its own plan item unless ${host.where} says "${LEAVE_OPEN}"; a ticket it leaves open: close it yourself ${RULES.ticketClose}.`,
+  delegate: (host) => `Delegate: put the work in the ${host.list} and name its item in ${host.where} by its exact ${host.title} in quotes or its ref, else the ${host.agent} is untracked. A bound ${host.agent} closes its own issue unless ${host.where} says "${LEAVE_OPEN}"; it leaves a ticket for you to close.`,
   refusal: "A refusal says what to do next: follow it.",
   openPr: (hold) => `An unmerged PR is not evidence: ${hold}; run \`kata meta set <ref> work.pr_url <url>\` yourself.`,
   openPrBlock: (hold) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\` (one entry per PR); the plugin records it and closes the task once a resumed session finds the PR merged.`,
@@ -2373,7 +2373,7 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
 }
 function listRules(w, lead, leaveOpen = false) {
   const delegate = w.delegate?.(lead);
-  const ticket = !lead && leaveOpen ? `closes no ticket: mark it ${w.done} once its work is done here, leave closing the ticket, your assigned one too, to the lead, and say so in your report.` : w.ticket?.(lead) ?? (lead ? `is different: mark it ${w.done} once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : `works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item ${w.done} once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report.`);
+  const ticket = !lead && leaveOpen ? `closes no ticket, your assigned one included: mark it ${w.done} once its work is done here and say so in your report; the lead closes it.` : w.ticket?.(lead) ?? (lead ? `is different: mark it ${w.done} once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : `works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item ${w.done} once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report.`);
   return [
     w.intro?.(lead) ?? `Your ${w.list} is mirrored into Kata: each ${w.item} is a Kata issue under one parent issue.`,
     `- Close before ${w.done}: run ${closeCommand("<ref>")}, then ${w.tick} (refused while the ${w.item} is open in Kata${w.closeNote?.(lead) ?? ""}).${delegate ? ` A subagent closes the ${w.item} you delegated to it${w.delegateNote ?? ""}.` : ""} An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${ticket}`,
@@ -7522,7 +7522,8 @@ var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
 var resumable = (r) => !!(r.ref && r.binding || r.reportedOn || r.blockedOn);
 var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || owesPost(r));
 var owesPost = (r) => !!r.earlier?.some((e) => !e.refused);
-var owesWork = (r) => owesPost(r) || !!r.owedEnds?.length || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
+var owesEnd = (r) => FINAL.has(r.state) && !!r.jobs?.some((job) => job.end && !job.done);
+var owesWork = (r) => owesPost(r) || owesEnd(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
@@ -7535,10 +7536,10 @@ var idles = (r) => !!r.isTeammate || !!r.waiting;
 var kept = (r) => !!r.isTeammate || !!r.idled;
 var refOf = (r) => r.ref ?? r.planRef;
 var onTicket = (r) => !!r.ticket && !r.pluginIssue;
-var leavesToLead = (r) => !!r.remote || !!r.leaveOpen || onTicket(r) && !r.mayClose;
+var leavesToLead = (r) => !!r.jobs?.length || !!r.leaveOpen || onTicket(r) && !r.mayClose;
 function describe(stored) {
   const r = stored;
-  return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [], ...r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {} };
+  return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), remote: !!r.jobs?.length, left: r.doneTickets ?? [], ...r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {} };
 }
 
 // core/remote-job.ts
@@ -7546,10 +7547,10 @@ var sameEnd = (a, b) => a?.status === b.status && a.work?.state === b.work?.stat
 var hasWork = ({ work }) => work?.state === "landed" || work?.state === "applied" || work?.state === "waiting";
 var said = (text) => clip(text.replace(/\s+/g, " ").trim(), LIMITS.attentionMessage).replace(/\.+$/, "");
 function workLine({ status, work }) {
-  const branch = work?.branch ? ` on branch ${work.branch}` : "";
+  const branch = work?.branch ? ` on branch ${said(work.branch)}` : "";
   switch (work?.state) {
     case "landed":
-      return `The job's work landed as commit ${work.commit ?? "(not named)"}${branch}${work.verified === false ? "; no check passed on that commit" : ""}.`;
+      return `The job's work landed as commit ${work.commit ? said(work.commit) : "(not named)"}${branch}${work.verified === false ? "; no check passed on that commit" : ""}.`;
     case "applied":
       return "The job's edits are in the lead's folder, not committed.";
     case "waiting":
@@ -7559,7 +7560,7 @@ function workLine({ status, work }) {
     case "unstarted":
       return "The job's agent never ran.";
     default:
-      return `The job ended as ${status} and reported no change to the repository.`;
+      return `The job ended as ${said(status)} and reported no change to the repository.`;
   }
 }
 
@@ -8965,7 +8966,7 @@ ${text}`;
     }
     if (await env.workflow?.settle(job, r, ref, cwd, shown, exited))
       return;
-    if (r.remote?.end?.work?.state === "unstarted")
+    if (jobOf(r)?.end?.work?.state === "unstarted")
       r.ranTool = undefined;
     const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
     const untouched = r.state !== "assigned" && !r.restore;
@@ -8986,16 +8987,16 @@ ${text}`;
     const holds = env.held.heldBy(ref) === r.id;
     if (r.exited === "failed" && holds)
       env.held.cancel(ref);
-    const away = r.remote, end = away?.end;
+    const away = jobOf(r), end = away?.end, run = exitNo(r);
     const settledAs = (state) => {
       if (end)
-        away.read = true;
+        away.done = "settled";
       r.state = state;
       save(job, r);
     };
-    const repeated = !!end && env.store.records().some((o) => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && o.remote?.jobId === away.jobId && !!o.remote.read && sameEnd(o.remote.end, end));
+    const repeated = !!end && env.store.records().some((o) => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && !!o.jobs?.some((other) => other.jobId === away.jobId && other.done === "settled" && sameEnd(other.end, end)));
     const finished = away ? end?.status === "done" : !failedExit;
-    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && !!env.host.endsUntold);
+    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && (!!env.host.endsUntold || idleEnds.has(r)));
     const where = end && workLine(end);
     if (!holds && !repeated && (away ? finished : ticketDone)) {
       if (away && where)
@@ -9006,8 +9007,8 @@ ${text}`;
         if (refused === undefined)
           return settledAs("settled");
       }
-      const told = { ref, ticket: onTicket(r), ...where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {} };
-      if (r.leftOpen?.ref !== ref) {
+      const told = { ref, run, ticket: onTicket(r), ...where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {} };
+      if (r.leftOpen?.run !== run) {
         r.leftOpen = told;
         save(job, r);
       }
@@ -9048,32 +9049,36 @@ ${text}`;
     await returnAfterClose(job, r, ref, cwd);
     return;
   }
-  function oweEnd(r) {
-    const { remote } = r;
-    if (!remote?.end || remote.read)
-      return;
-    remote.read = true;
-    if (hasWork(remote.end))
-      (r.owedEnds ??= []).push(remote);
-  }
-  async function tellOwedEnds(job, r) {
-    const ref = refOf(r), cwd = r.binding?.workspace;
-    while (r.owedEnds?.length) {
-      const [away] = r.owedEnds;
-      if (ref && cwd && (await env.kata.show(job, ref, cwd)).issue.status === "open") {
-        const where = workLine(away.end);
-        await noteRemote(job, r, away, ref, cwd, where);
-        if (FINAL.has(r.state) && !r.leftOpen?.where?.startsWith(where))
-          r.leftOpen = { ref, ticket: onTicket(r), where };
-      }
-      r.owedEnds = r.owedEnds.length > 1 ? r.owedEnds.slice(1) : undefined;
+  const exitNo = (r) => exitRun.get(r) ?? r.endedRun ?? r.runNo ?? 0;
+  const jobOf = (r) => {
+    const run = exitNo(r);
+    return r.jobs?.find((job) => job.run === run);
+  };
+  async function noteEnds(job, r) {
+    const settling = !!r.exited && !FINAL.has(r.state) ? jobOf(r) : undefined;
+    for (const away of r.jobs ?? []) {
+      if (!away.end || away.done || away === settling || !FINAL.has(r.state) && away.run >= (r.runNo ?? 0))
+        continue;
+      const ref = refOf(r), cwd = r.binding?.workspace;
+      const elsewhere = env.store.records().some((o) => o !== r && !!o.binding && !!o.jobs?.some((other) => other.jobId === away.jobId && (other.done === "settled" || !other.done && !FINAL.has(o.state))));
+      if (ref && cwd && hasWork(away.end) && !elsewhere)
+        try {
+          const { issue } = await env.kata.show(job, ref, cwd);
+          if (issue.status === "open") {
+            const where = workLine(away.end);
+            await noteRemote(job, r, away, ref, cwd, where);
+            if (FINAL.has(r.state) && !heldBy(issue.metadata))
+              r.leftOpen = { ref, run: away.run, ticket: onTicket(r), where };
+          }
+        } catch (error) {
+          if (!isKataCode(error, "issue_not_found"))
+            throw error;
+        }
+      away.done = "noted";
       save(job, r);
     }
   }
-  function takeJob(r, away) {
-    oweEnd(r);
-    r.remote = away;
-  }
+  const idleEnds = new WeakSet;
   async function returnAfterClose(job, r, ref, cwd) {
     const closed = (await env.kata.show(job, ref, cwd)).issue;
     if (closed.status === "closed")
@@ -9139,11 +9144,6 @@ ${text}`;
         await giveBack(job, r).catch(env.debug);
         while (r.exited && await settleOne(job, r))
           ;
-        if (FINAL.has(r.state)) {
-          oweEnd(r);
-          if (r.owedEnds)
-            save(job, r);
-        }
       } catch (error) {
         env.debug(error);
         if (isKataCode(error, "sibling_throttle"))
@@ -9151,8 +9151,8 @@ ${text}`;
       }
     }
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []])
-      if (r.owedEnds)
-        await tellOwedEnds(job, r).catch(env.debug);
+      if (r.jobs)
+        await noteEnds(job, r).catch(env.debug);
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
       if (r.earlier && FINAL.has(r.state) && (!which || which === "all" || which === r))
         await postEntries(job, r);
@@ -9269,10 +9269,10 @@ ${text}`;
     let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : refusesOpen({ text: fields.text, context }) ? { mayClose: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
     if (into) {
       keepLines(into);
-      const { end, runNo, endedRun, earlier, landed, remote, nextRemote, owedEnds } = into;
+      const { end, runNo, endedRun, earlier, landed, jobs } = into;
       for (const key of Object.keys(into))
         delete into[key];
-      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, remote ? { remote } : {}, nextRemote ? { nextRemote } : {}, owedEnds ? { owedEnds } : {}, { runNo, endedRun });
+      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, jobs ? { jobs } : {}, { runNo, endedRun });
       spawnOf.delete(r);
     }
     if (reserved?.shares)
@@ -9373,15 +9373,14 @@ ${text}`;
   async function wake(job, event, r, run = event.runNo ?? r.runNo ?? 0) {
     if (!FINAL.has(r.state))
       await takeBackExit(job, r, run);
-    if (r.nextRemote) {
-      takeJob(r, r.nextRemote);
-      r.nextRemote = undefined;
+    if (r.leftOpen) {
+      r.leftOpen = undefined;
       save(job, r);
     }
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, leftOpen: undefined, report: undefined, reportEnd: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, reportEnd: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(r.error && !event.text.trim() ? { ...event, text: r.text } : event, r);
       save(job, r);
@@ -9695,30 +9694,24 @@ ${text}`;
       if (!r)
         return;
       used(r);
-      if (r.remote?.jobId === jobId || r.nextRemote?.jobId === jobId)
+      if (r.jobs?.some((job) => job.jobId === jobId))
         return;
-      const away = { jobId, ...machine ? { machine } : {} };
-      if (waking.has(r))
-        r.nextRemote = away;
-      else
-        takeJob(r, away);
+      (r.jobs ??= []).push({ jobId, ...machine ? { machine } : {}, run: r.runNo ?? 0 });
       save(NO_JOB, r);
     },
     async remoteEnded(delegate, jobId, end, within = NO_JOB) {
-      const known = resolve(delegate), late = [];
+      const known = resolve(delegate), told = [];
       for (const r of new Set([...known ? [known] : [], ...env.store.records()])) {
-        const away = [r.remote, r.nextRemote].find((job) => job?.jobId === jobId);
+        const away = r.jobs?.find((job) => job.jobId === jobId);
         if (!away || away.end)
           continue;
         away.end = end;
-        if (FINAL.has(r.state) && away === r.remote) {
-          oweEnd(r);
-          late.push(r);
-        }
+        told.push(r);
         save(within, r);
       }
-      for (const r of late)
-        await env.serial((job) => tellOwedEnds(job, r), within).catch(env.debug);
+      for (const r of told)
+        if (r.exited)
+          await env.serial((job) => noteEnds(job, r), within).catch(env.debug);
     },
     markerBinds(text) {
       const title = taskMarker(text);
@@ -9985,8 +9978,8 @@ ${text}`;
         const left = r.leftOpen;
         if (!left || left.told || !r.binding)
           continue;
-        const closed = (await env.kata.show(NO_JOB, left.ref, r.binding.workspace)).issue.status !== "open";
-        if (closed && r.leftOpen === left) {
+        const shown = await env.kata.show(NO_JOB, left.ref, r.binding.workspace).catch(env.debug);
+        if (shown && shown.issue.status !== "open" && r.leftOpen === left) {
           r.leftOpen = undefined;
           env.store.put(r);
         }
@@ -10159,6 +10152,8 @@ ${text}`;
     endTeammates(job) {
       for (const r of unfinished())
         if ((idles(r) || kept(r)) && (!r.exited || r.exited === "completed" && idles(r))) {
+          if ((r.endedRun ?? -1) >= (r.runNo ?? 0))
+            idleEnds.add(r);
           judgeExit(r, "ended");
           r.waiting = undefined;
           r.queuedExit = undefined;

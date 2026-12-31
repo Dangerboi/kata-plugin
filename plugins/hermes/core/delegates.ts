@@ -1565,7 +1565,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 		if (await env.workflow?.settle(job, r, ref, cwd, shown, exited)) return;
 		// A job whose agent never ran did nothing, whatever was counted when it was sent.
-		if (r.remote?.end?.work?.state === "unstarted") r.ranTool = undefined;
+		if (jobOf(r)?.end?.work?.state === "unstarted") r.ranTool = undefined;
 		const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
 		// A failed or cut-off assignment without a restore point never got to its first write: the issue was not this delegate's
 		// (another teammate owns it, say), so nothing is handed back.
@@ -1592,14 +1592,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.exited === "failed" && holds) env.held.cancel(ref);
 		// A lead that told the delegate to leave the issue open asked for this state, and a held close is the delegate's own done: the report stays, nothing else is raised.
 		// Another agent's exit on an item that carries someone else's held close is an exit like any other.
-		// A job on another host is judged by its own end, read once here: one told while this settle runs is told afterwards (see `oweEnd`).
-		const away = r.remote, end = away?.end;
-		const settledAs = (state: DelegateState) => { if (end) away!.read = true; r.state = state; save(job, r); };
+		// A job on another host is judged by its own end, read once here: one told while this settle runs is noted afterwards (see `noteEnds`).
+		const away = jobOf(r), end = away?.end, run = exitNo(r);
+		const settledAs = (state: DelegateState) => { if (end) away!.done = "settled"; r.state = state; save(job, r); };
 		// The same end of the same job, told again by a session that took the job up once more, raises nothing a second time.
-		const repeated = !!end && env.store.records().some(o => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && o.remote?.jobId === away!.jobId && !!o.remote.read && sameEnd(o.remote.end, end));
+		const repeated = !!end && env.store.records().some(o => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && !!o.jobs?.some(other => other.jobId === away!.jobId && other.done === "settled" && sameEnd(other.end, end)));
 		const finished = away ? end?.status === "done" : !failedExit;
 		// An `ended` of a host that says how a run ended is no word that this one finished: a turn cut off, or runs that ended differently.
-		const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || (exited === "ended" && !!env.host.endsUntold));
+		const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || (exited === "ended" && (!!env.host.endsUntold || idleEnds.has(r))));
 		const where = end && workLine(end);
 		if (!holds && !repeated && (away ? finished : ticketDone)) {
 			if (away && where) await noteRemote(job, r, away, ref, cwd, where);
@@ -1609,8 +1609,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (refused === undefined) return settledAs("settled");
 			}
 			// Told by a flag on the record that is saved before the hand back, whose last write ends what a retry can still tell of it.
-			const told = { ref, ticket: onTicket(r), ...(where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {}) };
-			if (r.leftOpen?.ref !== ref) { r.leftOpen = told; save(job, r); }
+			const told = { ref, run, ticket: onTicket(r), ...(where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {}) };
+			if (r.leftOpen?.run !== run) { r.leftOpen = told; save(job, r); }
 			if (owedQuestion(r)) await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited!));
 			await handBack(job, r, ref, cwd, false, false, undefined, leftOpenNotice);
 			return settledAs("handed-back");
@@ -1649,34 +1649,34 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return undefined;
 	}
 
-	// A job's end no settle went by: told after its agent's own end (a cancel that was too late), or while a settle was past reading it, or before a run that goes
-	// on took its place. Work that landed or waits is kept on the record until it is noted on the issue.
-	function oweEnd(r: DelegateRecord) {
-		const { remote } = r;
-		if (!remote?.end || remote.read) return;
-		remote.read = true;
-		if (hasWork(remote.end)) (r.owedEnds ??= []).push(remote);
-	}
-	// Notes them on an issue still open and tells the lead; the issue itself stays as it is.
-	async function tellOwedEnds(job: Job, r: DelegateRecord) {
-		const ref = refOf(r), cwd = r.binding?.workspace;
-		while (r.owedEnds?.length) {
-			const [away] = r.owedEnds;
-			if (ref && cwd && (await env.kata.show(job, ref, cwd)).issue.status === "open") {
-				const where = workLine(away.end!);
-				await noteRemote(job, r, away, ref, cwd, where);
-				// A run that goes on tells the lead by its own end.
-				if (FINAL.has(r.state) && !r.leftOpen?.where?.startsWith(where)) r.leftOpen = { ref, ticket: onTicket(r), where };
-			}
-			r.owedEnds = r.owedEnds.length > 1 ? r.owedEnds.slice(1) : undefined;
+	// The run whose exit a record holds, and that run's job on another host. An exit restored from a saved state is the last run's that ended.
+	const exitNo = (r: DelegateRecord) => exitRun.get(r) ?? r.endedRun ?? r.runNo ?? 0;
+	const jobOf = (r: DelegateRecord) => { const run = exitNo(r); return r.jobs?.find(job => job.run === run); };
+	// Notes on the issue the ends of jobs no settle went by: told after the agent's own end (a cancel that was too late), while a settle was past reading it, or of a run
+	// whose exit a later one took back. The lead is told where work is that landed or waits; the issue itself stays as it is.
+	async function noteEnds(job: Job, r: DelegateRecord) {
+		const settling = !!r.exited && !FINAL.has(r.state) ? jobOf(r) : undefined;
+		for (const away of r.jobs ?? []) {
+			// One of a run that goes on, or whose exit is still to settle, is its settle's.
+			if (!away.end || away.done || away === settling || (!FINAL.has(r.state) && away.run >= (r.runNo ?? 0))) continue;
+			const ref = refOf(r), cwd = r.binding?.workspace;
+			// Another agent that stands for the same job settles by it.
+			const elsewhere = env.store.records().some(o => o !== r && !!o.binding && !!o.jobs?.some(other => other.jobId === away.jobId && (other.done === "settled" || (!other.done && !FINAL.has(o.state)))));
+			if (ref && cwd && hasWork(away.end) && !elsewhere) try {
+				const { issue } = await env.kata.show(job, ref, cwd);
+				if (issue.status === "open") {
+					const where = workLine(away.end);
+					await noteRemote(job, r, away, ref, cwd, where);
+					// A run that goes on tells the lead by its own end, and an issue another agent works is not the lead's to close now.
+					if (FINAL.has(r.state) && !heldBy(issue.metadata)) r.leftOpen = { ref, run: away.run, ticket: onTicket(r), where };
+				}
+			} catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; }
+			away.done = "noted";
 			save(job, r);
 		}
 	}
-	// The record stands for a new job from now on.
-	function takeJob(r: DelegateRecord, away: RemoteJob) {
-		oweEnd(r);
-		r.remote = away;
-	}
+	// The idle teammates whose session ended: their last turn had finished, unlike one cut off mid-turn.
+	const idleEnds = new WeakSet<DelegateRecord>();
 
 	async function returnAfterClose(job: Job, r: DelegateRecord, ref: string, cwd: string) {
 		const closed = (await env.kata.show(job, ref, cwd)).issue;
@@ -1734,11 +1734,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			try {
 				await giveBack(job, r).catch(env.debug);
 				while (r.exited && await settleOne(job, r));
-				if (FINAL.has(r.state)) { oweEnd(r); if (r.owedEnds) save(job, r); }
 			}
 			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}
-		for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) if (r.owedEnds) await tellOwedEnds(job, r).catch(env.debug);
+		for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) if (r.jobs) await noteEnds(job, r).catch(env.debug);
 		// Answers a finished record still has to post: the post failed, or had no plan parent to go on.
 		for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
 			if (r.earlier && FINAL.has(r.state) && (!which || which === "all" || which === r)) await postEntries(job, r);
@@ -1840,9 +1839,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : refusesOpen({ text: fields.text, context }) ? { mayClose: true as const } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}) };
 		if (into) {
 			keepLines(into);
-			const { end, runNo, endedRun, earlier, landed, remote, nextRemote, owedEnds } = into;
+			const { end, runNo, endedRun, earlier, landed, jobs } = into;
 			for (const key of Object.keys(into)) delete (into as unknown as Record<string, unknown>)[key];
-			r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, remote ? { remote } : {}, nextRemote ? { nextRemote } : {}, owedEnds ? { owedEnds } : {}, { runNo, endedRun });
+			r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, jobs ? { jobs } : {}, { runNo, endedRun });
 			spawnOf.delete(r);
 		}
 		if (reserved?.shares) env.workflow!.share(r, reserved.shares, reserved.title ?? "");
@@ -1934,12 +1933,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// nothing to resume starts over.
 	async function wake(job: Job, event: Numbered<Started>, r: DelegateRecord, run = event.runNo ?? r.runNo ?? 0) {
 		if (!FINAL.has(r.state)) await takeBackExit(job, r, run);
-		if (r.nextRemote) { takeJob(r, r.nextRemote); r.nextRemote = undefined; save(job, r); }
+		if (r.leftOpen) { r.leftOpen = undefined; save(job, r); }
 		// Also after a take-back that settled an idle turn's exit (the issue was no longer the delegate's): the run that goes on starts from the finished record.
 		if (FINAL.has(r.state)) {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, leftOpen: undefined, report: undefined, reportEnd: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+				Object.assign(r, { idled: undefined, report: undefined, reportEnd: undefined, posted: undefined, followUp: true, ranTool: (r.toolRun ?? -1) >= run, followRun: run, lostExit: undefined, sent: undefined, answered: undefined, reportSynthetic: undefined, waitsOn: undefined, owedFlag: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
 					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
 					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
 					: { state: "started", restore: undefined, error: undefined });
@@ -2196,24 +2195,23 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r) return;
 			// Its host reports none of its tool calls: a job that runs counts as one that worked, until its end says the agent never did.
 			void used(r);
-			if (r.remote?.jobId === jobId || r.nextRemote?.jobId === jobId) return;
-			const away: RemoteJob = { jobId, ...(machine ? { machine } : {}) };
-			// The exit of the job before still settles by that job's end: the queued wake of this run puts the new one in its place.
-			if (waking.has(r)) r.nextRemote = away; else takeJob(r, away);
+			if (r.jobs?.some(job => job.jobId === jobId)) return;
+			// The host numbered this run when it reported its start.
+			(r.jobs ??= []).push({ jobId, ...(machine ? { machine } : {}), run: r.runNo ?? 0 });
 			save(NO_JOB, r);
 		},
 		async remoteEnded(delegate, jobId, end, within = NO_JOB) {
 			// A session that takes a job up again has a new agent for it, while the one before may still hold the issue: the end is both's.
-			const known = resolve(delegate), late: DelegateRecord[] = [];
+			const known = resolve(delegate), told: DelegateRecord[] = [];
 			for (const r of new Set([...known ? [known] : [], ...env.store.records()])) {
-				const away = [r.remote, r.nextRemote].find(job => job?.jobId === jobId);
+				const away = r.jobs?.find(job => job.jobId === jobId);
 				if (!away || away.end) continue;
 				away.end = end;
-				// No settle comes any more. One that runs now is followed by its own look (see `settle`).
-				if (FINAL.has(r.state) && away === r.remote) { oweEnd(r); late.push(r); }
+				told.push(r);
 				save(within, r);
 			}
-			for (const r of late) await env.serial(job => tellOwedEnds(job, r), within).catch(env.debug);
+			// Behind a settle that runs now and may be past reading the end. One still to come, or a drain after a failure here, finds what is left.
+			for (const r of told) if (r.exited) await env.serial(job => noteEnds(job, r), within).catch(env.debug);
 		},
 		markerBinds(text) {
 			const title = taskMarker(text);
@@ -2404,8 +2402,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			for (const r of own(env.sessionId())) {
 				const left = r.leftOpen;
 				if (!left || left.told || !r.binding) continue;
-				const closed = (await env.kata.show(NO_JOB, left.ref, r.binding.workspace)).issue.status !== "open";
-				if (closed && r.leftOpen === left) { r.leftOpen = undefined; env.store.put(r); }
+				const shown = await env.kata.show(NO_JOB, left.ref, r.binding.workspace).catch(env.debug);
+				if (shown && shown.issue.status !== "open" && r.leftOpen === left) { r.leftOpen = undefined; env.store.put(r); }
 			}
 		},
 		briefing(ctx, { executable, inbox }) {
@@ -2555,7 +2553,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		endTeammates(job) {
 			// A turn's exit still waiting to settle becomes the end too: the ended settle posts that report and returns the issue.
-			for (const r of unfinished()) if ((idles(r) || kept(r)) && (!r.exited || (r.exited === "completed" && idles(r)))) { judgeExit(r, "ended"); r.waiting = undefined; r.queuedExit = undefined; save(job, r); }
+			for (const r of unfinished()) if ((idles(r) || kept(r)) && (!r.exited || (r.exited === "completed" && idles(r)))) { if ((r.endedRun ?? -1) >= (r.runNo ?? 0)) idleEnds.add(r); judgeExit(r, "ended"); r.waiting = undefined; r.queuedExit = undefined; save(job, r); }
 		},
 		settle,
 		leave(job) {

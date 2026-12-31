@@ -190,7 +190,7 @@ export const RULES = {
 	// `last`: how the host's agent finishes an item.
 	ticketItem: (last: string) => `Ticket item: always start it with \`<project>#<short_id>: <action>\`; a bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
 	// `list` is what the host calls its plan, `where` the text a delegate gets, `title` what names an item, `agent` what the host calls its delegates.
-	delegate: (host: { list: string; where: string; title: string; agent: string }) => `Delegate: put the work in the ${host.list} and name its item in ${host.where} by its exact ${host.title} in quotes or its ref, else the ${host.agent} is untracked. A bound ${host.agent} closes its own plan item unless ${host.where} says "${LEAVE_OPEN}"; a ticket it leaves open: close it yourself ${RULES.ticketClose}.`,
+	delegate: (host: { list: string; where: string; title: string; agent: string }) => `Delegate: put the work in the ${host.list} and name its item in ${host.where} by its exact ${host.title} in quotes or its ref, else the ${host.agent} is untracked. A bound ${host.agent} closes its own issue unless ${host.where} says "${LEAVE_OPEN}"; it leaves a ticket for you to close.`,
 	refusal: "A refusal says what to do next: follow it.",
 	// `hold` is what the host's agent does with the work while its PR is open.
 	openPr: (hold: string) => `An unmerged PR is not evidence: ${hold}; run \`kata meta set <ref> work.pr_url <url>\` yourself.`,
@@ -494,7 +494,7 @@ interface ListWords {
 // `leaveOpen`: this delegate's own issue is the lead's to close, so no item of its list waits for that close.
 export function listRules(w: ListWords, lead: boolean, leaveOpen = false): string {
 	const delegate = w.delegate?.(lead);
-	const ticket = !lead && leaveOpen ? `closes no ticket: mark it ${w.done} once its work is done here, leave closing the ticket, your assigned one too, to the lead, and say so in your report.` : w.ticket?.(lead) ?? (lead
+	const ticket = !lead && leaveOpen ? `closes no ticket, your assigned one included: mark it ${w.done} once its work is done here and say so in your report; the lead closes it.` : w.ticket?.(lead) ?? (lead
 		? `is different: mark it ${w.done} once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.`
 		: `works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item ${w.done} once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report.`);
 	return [

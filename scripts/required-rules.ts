@@ -41,8 +41,8 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "delegate-names-item", says: "a delegate's task text names its plan item, else the delegate is untracked", in: TODO, all: [near("name", "item"), /exact \w+ in quotes or its ref/i, /untracked/i] },
 	// The plugin matches this phrase in a delegate's task text, so it stays exact.
 	{ id: "leave-open-phrase", says: "the phrase that keeps a delegate's issue open", in: [...TODO, ...BINDINGS], all: [new RegExp(escape(LEAVE_OPEN))] },
-	{ id: "bound-delegate-closes", says: "a bound delegate closes its own plan item", in: TODO, all: [near("bound", "closes", "own plan item")] },
-	{ id: "lead-closes-ticket", says: "the lead closes a ticket its delegate worked", in: TODO, all: [near("ticket", "leaves open", "close it yourself")] },
+	{ id: "bound-delegate-closes", says: "a bound delegate closes its own issue", in: TODO, all: [near("bound", "closes", "own issue")] },
+	{ id: "lead-closes-ticket", says: "the lead closes a ticket its delegate worked", in: TODO, all: [near("leaves a ticket", "you to close")] },
 	{ id: "clear-delegated-item", says: "the lead runs todo done on an item once its delegate closed the issue", in: [OMP_LEAD], all: [near("delegate", "closed its issue", "todo done")] },
 	{ id: "ticket-item-prefix", says: "a ticket item starts with its qualified ref; a bare id is plain text", in: LISTS, all: [/`<project>#<(short_)?id>: <action>`/, near("bare id", "plain text")] },
 	{ id: "ticket-last-item", says: "a ticket closes with its last open item", in: [...TOOLS, OMP_DELEGATE], all: [near("last open item", "(closes the ticket|ticket closed)")] },

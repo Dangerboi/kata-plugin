@@ -89,14 +89,10 @@ export interface DelegateRecord {
 	leaveOpen?: boolean;
 	// The lead's text refuses that phrase, so a delegate bound to a ticket closes it itself (see `leavesToLead`). Set and cleared with `leaveOpen`.
 	mayClose?: true;
-	// The job on another host this delegate stands for, when the host says.
-	remote?: RemoteJob;
-	// The job of a run whose wake is still queued behind the settle of the job before.
-	nextRemote?: RemoteJob;
-	// Ended jobs whose work no settle went by, still to be noted on the issue.
-	owedEnds?: RemoteJob[];
-	// It finished and left its issue open for the lead to close, which the lead is told once. `where`: where its work is, for a job on another host.
-	leftOpen?: { ref: string; ticket: boolean; where?: string; told?: true };
+	// The jobs on another host its runs are, oldest first, when the host says. Each keeps its end until something acted on it, so a job that starts never takes the place of one still to be settled.
+	jobs?: RemoteJob[];
+	// It finished and left its issue open for the lead to close, which the lead is told once for each run. `where`: where its work is, for a job on another host.
+	leftOpen?: { ref: string; run: number; ticket: boolean; where?: string; told?: true };
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
 	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
 	citesHandle?: true;
@@ -212,9 +208,11 @@ const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" | "earli
 // An answer still to be sent. A refused one only waits for its lead to be told, which keeps no session for itself: it is told when that
 // session comes back while something else holds it, and goes with it when it is pruned.
 const owesPost = (r: Pick<DelegateRecord, "earlier">) => !!r.earlier?.some(e => !e.refused);
+// Ended jobs no settle went by, still to be noted on the issue, of a finished record.
+const owesEnd = (r: Pick<DelegateRecord, "state" | "jobs">) => FINAL.has(r.state) && !!r.jobs?.some(job => job.end && !job.done);
 // Whether a record still has something to write to Kata, finished or not.
-export const owesWork = (r: Pick<DelegateRecord, "state" | "exited" | "binding" | "report" | "earlier" | "reportedOn" | "refused" | "owedEnds">): boolean =>
-	owesPost(r) || !!r.owedEnds?.length || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
+export const owesWork = (r: Pick<DelegateRecord, "state" | "exited" | "binding" | "report" | "earlier" | "reportedOn" | "refused" | "jobs">): boolean =>
+	owesPost(r) || owesEnd(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 
 // What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
@@ -242,14 +240,15 @@ export const refOf = (r: Pick<DelegateRecord, "ref" | "planRef">) => r.ref ?? r.
 export const onTicket = (r: Pick<DelegateRecord, "ticket" | "pluginIssue">) => !!r.ticket && !r.pluginIssue;
 // Whether the delegate leaves its issue open and its lead's side closes it: its lead said so, it works a ticket (whose review and merge are still to come), or
 // it runs on another host, whose Kata is not this one.
-export const leavesToLead = (r: Pick<DelegateRecord, "leaveOpen" | "mayClose" | "remote" | "ticket" | "pluginIssue">) => !!r.remote || !!r.leaveOpen || (onTicket(r) && !r.mayClose);
+export const leavesToLead = (r: Pick<DelegateRecord, "leaveOpen" | "mayClose" | "jobs" | "ticket" | "pluginIssue">) => !!r.jobs?.length || !!r.leaveOpen || (onTicket(r) && !r.mayClose);
 
 export type Resemblance = { title: string; ref?: string };
 
 // What a host that moves records between threads or processes needs of one: where it belongs and how far it got.
 // `ended`: it exited and does not idle, so it runs again only when woken; `settled`: its exit is settled and nothing more is written to it;
 // `left`: the tickets its agent marked done without being assigned them (see `Delegates.noteLeftTicket`).
-export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; left: readonly { ref: string; content: string; delegateTold?: true }[]; flag?: { ref: string; attention?: string; message?: string } } {
+// `remote`: it runs on another host.
+export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; remote: boolean; left: readonly { ref: string; content: string; delegateTold?: true }[]; flag?: { ref: string; attention?: string; message?: string } } {
 	const r = stored as DelegateRecord;
-	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [], ...(r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {}) };
+	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), remote: !!r.jobs?.length, left: r.doneTickets ?? [], ...(r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {}) };
 }
