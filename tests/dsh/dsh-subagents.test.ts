@@ -8,7 +8,9 @@ import * as dsh from "../../plugins/dsh/src/kata";
 import { nodePlatform } from "../../plugins/dsh/core/node-host";
 import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 import { LIMITS } from "../../plugins/dsh/core/limits";
-import { dshFixture, todos } from "./dsh-fixture";
+import { dshFixture, PROJECT, todos } from "./dsh-fixture";
+import { leadClosesLine } from "../../core/delegate-text";
+import { delegateKeys } from "../../core/model";
 
 // Subagents: binding to plan items, their assignment, their report and their end.
 const { store, cwd, show, kata, commentsOf, binary, qref, wrapper, hosts, startLead, planOf, close, kataBehind } = dshFixture();
@@ -410,4 +412,63 @@ test("a question another teammate already kept in a comment does not refuse the 
 	await host.callTool(id, "todo_write", todos(["Count the files", "in_progress"]));
 	kataBehind.refuse(undefined);
 	expect((await show(ref)).issue.metadata["todo.status"]).toBe("in_progress");
+});
+
+for (const work of ["a ticket", "a plan task"] as const) test(`a subagent on ${work} ${work === "a ticket" ? "is denied" : "is let through"} a shell close of it`, async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const ref = work === "a ticket" ? `${PROJECT}#${await store.issue("Lead's ticket")}` : qref((await planOf(id)).children[0]);
+	const { childId } = await host.spawnSubagent(id, { prompt: work === "a ticket" ? `task: ${ref}` : 'Work "Count the files".', description: "Count the files", name: "worker" });
+	expect((await host.step(childId!))[0]).toContain(ref);
+	const close = (command: string) => host.callTool(childId!, "bash", { command, description: "close" });
+	const refused = (await close(`kata close ${ref} --done --message 'It is all done and verified by a test run' --test 'bun test'`)).denied!;
+	if (work === "a ticket") expect(refused).toBe(leadClosesLine(ref));
+	else {
+		// The plan task's close lacks only its teammate: the command dsh hands back runs.
+		expect(refused).toContain(PLUGIN_SETS);
+		expect((await close(refused.split("\n").at(-1)!)).denied).toBeUndefined();
+	}
+	expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a subagent's list marks the item of a ticket its lead closes done: the list is taken and the ticket stays open and its own", async () => {
+	const { host, id } = await startLead();
+	const ref = `${PROJECT}#${await store.issue("Lead's ticket")}`, item = `${ref}: count them`;
+	await host.callTool(id, "todo_write", todos([item, "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: `task: ${ref}`, description: "Count the files", name: "worker" });
+	expect((await host.step(childId!))[0]).toContain(ref);
+	const send = async (status: string) => {
+		const sent = await host.callTool(childId!, "todo_write", todos([item, status]));
+		expect(sent.denied).toBeUndefined();
+		expect(sent.text).not.toContain("dsh stored this list");
+	};
+	await send("in_progress");
+	const held = (await show(ref)).issue.metadata[delegateKeys("dsh").subagent];
+	expect(held).toBeDefined();
+	for (const _ of ["first", "again"]) {
+		await send("completed");
+		const { issue } = await show(ref);
+		expect(issue.status).toBe("open");
+		expect(issue.metadata[delegateKeys("dsh").subagent]).toBe(held);
+		expect(issue.metadata["todo.status"]).not.toBe("completed");
+	}
+	await host.endSubagent(id, childId!, "completed", "Counted them.");
+	await host.turnStopping(id);
+	const { issue } = await show(ref);
+	const listed = await host.callTool(id, "todo_write", todos([item, issue.metadata["todo.status"] as string]));
+	expect(listed.denied).toBeUndefined();
+	expect(listed.text).not.toContain("dsh stored this list");
+	expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a subagent's list may not mark done the item of a plan task it has not closed", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Count the files".', description: "Count the files", name: "worker" });
+	expect((await host.step(childId!))[0]).toContain(ref);
+	const item = `${ref}: count them`;
+	expect((await host.callTool(childId!, "todo_write", todos([item, "in_progress"]))).denied).toBeUndefined();
+	expect((await host.callTool(childId!, "todo_write", todos([item, "completed"]))).denied).toContain(`is open in Kata as ${ref}`);
+	expect((await show(ref)).issue.status).toBe("open");
 });

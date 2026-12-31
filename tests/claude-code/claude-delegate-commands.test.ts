@@ -4,6 +4,7 @@ import { assignmentOf, EVIDENCE, MESSAGE } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
 import { kataMcp } from "../support/mcp-fixture";
 import { PLUGIN_SETS } from "../../plugins/claude-code/core/wording";
+import { leadClosesLine } from "../../plugins/claude-code/core/delegate-text";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -124,6 +125,19 @@ test("under auto mode the engine refuses a changed call: the subagent is told th
 	expect(docsRan.code, docsRan.stderr).toBe(0);
 	expect((await lastCommentOf(docs.ref)).teammate).toBe(docs.teammate);
 	expect(teammate).not.toBe(docs.teammate);
+});
+
+test("a subagent on a ticket may not close it, over MCP or in its shell", async () => {
+	const ticket = `claudetest#${(await kata(["create", "Ticket the lead closes", "--force-new", "--json"])).issue.short_id}`;
+	const h = await started();
+	await h.todo({ op: "append", items: [`${ticket}: Work the ticket`] });
+	const spawned = await h.spawn({ prompt: `Work the ticket ${ticket}`, description: "Ticket" }, "agent-leaves");
+	expect(assignmentOf(tagged(spawned.prompt)).ref).toBe(ticket);
+	for (const [tool, input] of [
+		["mcp__kata__kata_close", { ref: ticket, reason: "done", message: MESSAGE, evidence: [] }],
+		["Bash", { command: `kata close ${ticket} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}` }]
+	] as const) expect((await h.agentCall("agent-leaves", tool, input)).deny, tool).toBe(leadClosesLine(ticket));
+	expect((await show(ticket)).issue.status).toBe("open");
 });
 
 test("a subagent's Bash kata close records the lead's session, also through the auto-mode refusal; the switch still turns it off", async () => {

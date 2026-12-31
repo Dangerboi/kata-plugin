@@ -95,10 +95,13 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 }
 
 // The shared diff's items: dsh's completed item is cancelled when Kata dropped its task (dsh has no cancelled status), so it changes nothing.
-function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListItem[] {
+// `leaves`: the ticket this subagent leaves for its lead to close. Its completed item goes in as Kata has it, so it changes nothing either.
+function asListItems(plan: readonly PlanItem[], items: readonly Item[], leaves?: string): ListItem[] {
 	const groups = groupsOf(plan);
 	return items.map(item => {
 		const group = groups.get(item.content), task = group && representative(group);
+		if (item.status === "completed" && task && OPEN.has(task.status) && leaves && task.ref && sameRef(task.ref, leaves))
+			return { content: item.content, status: task.status === "pending" ? "pending" : "in_progress", ...(task.status === "blocked" ? { blocker: task.blocker || "blocked" } : {}) };
 		if (item.status === "completed" && task && OPEN.has(task.status) && !task.ticket) {
 			if (parked(task)) return { content: item.content, status: "pending" };
 			if (task.prUrl) return { content: item.content, status: "completed", onPr: true };
@@ -145,7 +148,7 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 	const refused = await planner.refusal(previous, next, job);
 	const problems = [...reopened.values(), ...dshProblems(plan, accepted, held, !!result.view?.local, !!refused, planner.leaves()), ...refused ? [refused] : []];
 	if (problems.length) return { refusal: listRefusal(problems, planTail(plan)), stage: "check" };
-	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING, undefined, planner.past(), tracked);
+	const diff = diffTodoList(plan, accepted, asListItems(plan, items, planner.leaves()), WORDING, undefined, planner.past(), tracked);
 	if ("refusal" in diff) return { refusal: listRefusal(diff.problems, planTail(plan)), stage: "check" };
 	return { result, accepted, hasPlan, ops: diff.ops, gone: diff.gone };
 }

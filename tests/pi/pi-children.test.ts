@@ -6,11 +6,15 @@ import path from "node:path";
 import { daemonWhoami, eventually, fakeAgentsview, finishes, later } from "../support/kata-fixture";
 import { daemonUnavailable, internalFailure, siblingThrottle } from "../support/kata-errors";
 import { LIMITS } from "../../plugins/pi/core/limits";
+import { leadClosesLine } from "../../plugins/pi/core/delegate-text";
+import { kataMcp } from "../support/mcp-fixture";
 import { launchesPi } from "../../plugins/pi/src/kata";
 import { piFixture } from "./pi-fixture";
 import { OMP_KEYS, PI_KEYS } from "../support/host-keys";
 // Child sessions: binding to a plan task or ticket, naming, reports, hand-back, models, throttled closes and automatic parents.
-const { cwd, home, outside, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
+const fixture = piFixture();
+const { cwd, home, outside, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = fixture;
+const mcp = kataMcp(fixture);
 
 async function childOf(options: any = {}) {
   asChild();
@@ -1534,4 +1538,38 @@ test("a child gives up a refused answer only once its notice is written and the 
   const gaveUp = saves.findIndex((save, i) => !save.owes && !!saves[i - 1]?.owes);
   expect(gaveUp).toBeGreaterThan(0);
   expect(saves[gaveUp]!.files.map(file => [file.end.recorded, file.record.earlier?.map((e: any) => e.text)])).toEqual([[true, ["Refused run words."]]]);
+});
+
+const mcpClose = (ref: string) => ({ ref, reason: "done", message, evidence: [{ type: "test", command: "bun test fixture" }] });
+
+test("a pi child on a ticket is blocked from closing it, over MCP and in bash", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = `pitest#${await issue("Ticket the lead closes")}`;
+  await parent.init([`${ref}: do the delegated part`]);
+  const child = await childOf();
+  const prompt: any = { prompt: `Work on ${ref}.`, systemPromptOptions: { sections: {} } };
+  await child.event("before_agent_start", prompt);
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain(ref);
+  const input = mcpClose(ref);
+  const answer = await child.event("tool_call", { toolName: "mcp__kata__kata_close", input });
+  if (!answer?.block) await mcp.call("close", input);
+  expect(answer).toEqual({ block: true, reason: leadClosesLine(ref) });
+  const command = `kata close '${ref}' --done --message '${message}' --test 'pi child regression'`;
+  expect(await child.event("tool_call", { toolName: "bash", input: { command } })).toEqual({ block: true, reason: expect.stringContaining(leadClosesLine(ref)) });
+  expect((await show(ref)).issue.status).toBe("open");
+  leaveChild();
+});
+
+test("a pi child on a plan task closes its own issue over MCP", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated MCP work"]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Complete Delegated MCP work", systemPromptOptions: { sections: {} } });
+  const { ref } = delegateRecord(child);
+  const input = mcpClose(ref);
+  expect((await child.event("tool_call", { toolName: "mcp__kata__kata_close", input }))?.block).toBeUndefined();
+  const closed = await mcp.call("close", input);
+  expect(closed.isError, JSON.stringify(closed)).toBeFalsy();
+  expect((await show(ref)).issue.status).toBe("closed");
+  leaveChild();
 });

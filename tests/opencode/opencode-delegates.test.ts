@@ -4,6 +4,7 @@ import path from "node:path";
 import { assignmentOf, EVIDENCE as evidence, eventually, finishes, MESSAGE as message, until } from "../support/kata-fixture";
 import { subagentMessage, userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { kataMcp } from "../support/mcp-fixture";
+import { leadClosesLine } from "../../plugins/opencode/core/delegate-text";
 import { openCodeKata, statusOf, todos, write } from "./opencode-fixture";
 import opencode from "../../plugins/opencode/src/kata";
 
@@ -1165,4 +1166,64 @@ for (const held of ["comment", "notify"]) test(`a child's own turn while its han
 	expect(view.issue.metadata["work.attention_msg"]).toContain(how);
 	expect(notifiesAbout(first.ref).join("\n")).toContain(how);
 	expect(JSON.stringify(view) + notifiesAbout(first.ref).join()).not.toContain("undefined");
+});
+
+// A child's close by both routes; each call runs for real only when the plugin lets it through.
+const closesInChild = (host: OpenCodeInstance, child: FakeSession, ref: string) => {
+	const mcp = kataMcp(fixture);
+	return {
+		mcp: () => host.callTool(child.id, "kata_kata_close", { ref, reason: "done", message, evidence: [{ type: "test", command: "bun test fixture" }] }, { execute: async given => {
+			const result = await mcp.call("close", given as Record<string, unknown>);
+			if (result.isError) throw new Error(JSON.stringify(result));
+			return { output: result.structuredContent, content: "closed" };
+		} }),
+		shell: () => host.callTool(child.id, "shell", { command: `kata close '${ref}' --done --message '${message}' --test 'opencode child'` }, { execute: async given => {
+			const run = await fixture.sh((given as { command: string }).command);
+			if (run.code) throw new Error(run.stderr);
+			return run.stdout;
+		} }),
+	};
+};
+
+test("a child on a ticket is refused its close, over MCP and in the shell", async () => {
+	const ref = await ticketRef("Ticket the lead closes", { body: "Delegated to a child." });
+	const { host, id } = await startLead();
+	const { result } = await spawn(host, id, { prompt: `Work on ${ref}.` }, async (child, system) => {
+		expect(assignmentOf(system).ref).toBe(ref);
+		const close = closesInChild(host, child, ref);
+		for (const call of [close.mcp, close.shell]) expect(await call()).toMatchObject({ status: "error", text: leadClosesLine(ref), executed: false });
+		expect((await show(ref)).issue.status).toBe("open");
+		return "The work is done; the lead closes it.";
+	});
+	expect(result.status, result.text).toBe("completed");
+});
+
+test("a child on a plan task closes its own issue, over MCP and in the shell", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Close over MCP", "pending"], ["Close in the shell", "pending"]));
+	for (const [title, route] of [["Close over MCP", "mcp"], ["Close in the shell", "shell"]] as const) {
+		let ref = "";
+		const { result } = await spawn(host, id, { prompt: `${title}.` }, async (child, system) => {
+			ref = assignmentOf(system).ref!;
+			const closed = await closesInChild(host, child, ref)[route]();
+			expect(closed.status, closed.text).toBe("completed");
+			return "Done and closed.";
+		});
+		expect(result.status, result.text).toBe("completed");
+		expect((await show(ref)).issue.status).toBe("closed");
+	}
+});
+
+test("a child on a ticket can finish a list that names it, and the ticket stays open", async () => {
+	const ref = await ticketRef("Ticket on the child's list", { body: "Delegated to a child." });
+	const { host, id } = await startLead();
+	const { result } = await spawn(host, id, { prompt: `Work on ${ref}.` }, async child => {
+		for (const item of [{ status: "in_progress" }, { status: "completed", message, evidence }]) {
+			const listed = await write(host, child.id, todos({ content: `${ref}: do it`, ...item }));
+			expect(listed.status, listed.text).toBe("completed");
+		}
+		expect((await show(ref)).issue.status).toBe("open");
+		return "Done.";
+	});
+	expect(result.status, result.text).toBe("completed");
 });

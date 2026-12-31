@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { internalFailure } from "../support/kata-errors";
+import { leadClosesLine } from "../../core/delegate-text";
 import { hostRunGone, processes, recordRun, type HostRun, type ProcessInfo } from "../../plugins/antigravity/core/node-host";
 import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn, teammateOf, shell, later, writeTask, type Conversation } from "./antigravity-host";
 
@@ -379,4 +380,20 @@ test("a subagent is judged by the agy process its latest event ran under", async
   await firstTurn(child);
   await firstTurn(lead);
   expect(await holder()).toBeDefined();
+});
+
+for (const work of ["a ticket", "a plan task"] as const) test(`a subagent on ${work} ${work === "a ticket" ? "is denied" : "is let through"} a shell close of it`, async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const ref = work === "a ticket" ? await ticketRef("Lead's ticket") : await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  await (await spawning(lead, work === "a ticket" ? `task: ${ref}` : COUNT_FILES)).bind(child);
+  await child.event("SessionStart");
+  expect(injected(await firstTurn(child))).toContain(ref);
+  const answer = await shell(child, `kata close ${ref} --done --message 'It is all done and verified by a test run' --test 'bun test'`).pre();
+  if (work === "a ticket") expect(answer).toEqual({ decision: "deny", reason: leadClosesLine(ref) });
+  else {
+    expect(answer).toMatchObject({ decision: "ask" });
+    expect(teammateOf(answer)).toBeDefined();
+  }
+  expect((await show(ref)).issue.status).toBe("open");
 });
