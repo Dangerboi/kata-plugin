@@ -400,7 +400,7 @@ const briefOf = async (a: ReturnType<typeof lead>, name: string, text: string, e
   return (await a.delegate(name).assignment()) as string;
 };
 
-test("a tracked delegate whose task or batch context names a comment handle is told the typed reply once, beside the leave-open phrase; others are not", async () => {
+test("a tracked delegate whose task or batch context names a comment handle is told the typed reply once, beside the word to leave its issue open; others are not", async () => {
   const a = lead(); await a.plan(["Check the yp widget", "Check the yq widget", "Check the yr widget"]);
   const plain = await briefOf(a, "yp", 'Complete "Check the yp widget"');
   const named = await briefOf(a, "yq", 'Complete "Check the yq widget": refute xvfk:52q392 or c:aaaaaa. Leave the Kata issue open.');
@@ -409,7 +409,8 @@ test("a tracked delegate whose task or batch context names a comment handle is t
   expect(named).toContain("--confirm|--refute <handle> --body-stdin");
   expect(named).toContain("--supersede");
   expect(named).toContain("<issue>:<suffix>");
-  expectRules(named, "leave-open-phrase");
+  expect(named).toContain("Do not close it");
+  expectRules(plain, "leave-open-phrase");
   expect(await briefOf(a, "yr", 'Complete "Check the yr widget"', { context: "Findings live in kata-plugin#xvfk:52q392" })).toContain(HANDLE_REPLY);
   const untracked = await briefOf(a, "yw", "Survey the unrelated build system for xvfk:52q392");
   expect(untracked).toContain("no Kata issue");

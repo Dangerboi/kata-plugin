@@ -85,6 +85,9 @@ export const qualifiedRef = (issue: { qualified_id?: string; short_id: string },
 // A shell `kata close` names a bare short id.
 export const sameRef = (a: string, b: string) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
 
+// Whether a word of a command names the issue `ref`: by its ref, its bare short id, or its full id, which ends in the short one.
+export const namesIssue = (word: string, ref: string) => sameRef(word, ref) || (FULL_ID_REF.test(word) && word.toLowerCase().endsWith(shortIdOf(ref).toLowerCase()));
+
 export const hasRef = (ref: string, target: string) => ref === target || shortIdOf(ref) === target;
 
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

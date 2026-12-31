@@ -10,7 +10,7 @@ import type { HostDelegates } from "../core/core-api";
 import { shared, STATE_VERSION } from "./shared";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
-export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed">;
+export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "remoteStarted" | "remoteEnded" | "used" | "retryAssignment" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed">;
 
 export const onWorker = !isMainThread;
 // One channel per state version: a copy of another version neither hears a question nor answers it.
@@ -52,6 +52,8 @@ const state = shared("bus", () => {
 		leadOwners: new Map<string, symbol>(),
 		/** Records, by session key, whose run was going when an instance handed over: its report may have gone unheard. */
 		owed: new Set<string>(),
+		/** By session key of an agent on another host: that host's time of the last message a report was taken from. */
+		takenUpTo: new Map<string, number>(),
 		// A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
 		requestCount: 0,
 		awaitingAnswer: new Map<string, (record: StoredDelegate | undefined) => void>(),
@@ -59,7 +61,7 @@ const state = shared("bus", () => {
 		latestQuestion: new Map<string, Promise<void>>(),
 	};
 });
-const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, sessions, resets, arrivals, leadOwners, owed, awaitingAnswer, awaitingRefs, latestQuestion } = state;
+const { channel, recordsBySession, leads, startedJobs, rowExits, liveSince, inLifecycleKeys, firstStartKeys, unplacedExits, exitedKeys, leadRefs, shutDown, sessions, resets, arrivals, leadOwners, owed, awaitingAnswer, awaitingRefs, latestQuestion, takenUpTo } = state;
 /** The async-job fields `ends` and `jobOwners` read. */
 export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
@@ -223,6 +225,8 @@ export const records = {
 	startedAt: (id: string, key: string) => inLifecycleKeys.get(id)?.get(key),
 	/** When the record under `key` last had a lifecycle exit, if it has had one. */
 	exitedAt: (id: string, key: string) => exitedKeys.get(id)?.get(key),
+	takenUpTo: (key: string) => takenUpTo.get(key),
+	took: (key: string, at: number) => { takenUpTo.set(key, at); },
 	/** Every record of every lead session between a lifecycle `started` and its exit. */
 	allInLifecycle: () => [...inLifecycleKeys.values()].flatMap(keys => [...keys.keys()].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; })),
 	put(record: StoredDelegate) {
@@ -244,7 +248,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; sessions.clear(); leadOwners.clear(); owed.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
+export function resetBus() { state.liveSession = undefined; state.lastLive = undefined; sessions.clear(); leadOwners.clear(); owed.clear(); takenUpTo.clear(); liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets.values()) reset(); }
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (owner: string, reset: () => void) => { resets.set(owner, reset); };
 export const sessionState = (lead: string | undefined): unknown => lead === undefined ? undefined : sessions.get(lead);

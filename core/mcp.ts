@@ -1,8 +1,9 @@
 import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
-import { isStructuredRef, projectOf } from "./refs";
+import { isStructuredRef, namesIssue, projectOf } from "./refs";
 import { LIMITS } from "./limits";
 import { META } from "./model";
+import { leadClosesLine } from "./delegate-text";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
@@ -125,6 +126,11 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 			}
 		},
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
+			// Judged by the call alone, whether or not it would carry a teammate.
+			if (typeof caller.delegate === "string" && mcpVerb(tool) === "close" && isRecord(input) && typeof input.ref === "string" && input.dry_run !== true) {
+				const view = delegates.agent(caller.delegate), own = view ? view.leavesOpen ? view.ref : undefined : delegates.assignment(ctx)?.leaveOpen ? delegates.assignment(ctx)!.ref : undefined;
+				if (own && namesIssue(input.ref, own)) return { refused: leadClosesLine(own) };
+			}
 			const evidence = { servers: known, now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
 			if (caller.schema) {

@@ -32,7 +32,7 @@ export const WORDING: ToolWording = {
 		nextCall: "todo_write call",
 	},
 	// What todo_write does in Kata, which dsh's description cannot say. It goes into the system prompt with the Kata contract; a subagent's list plans under its assigned issue.
-	todoRules: lead => listRules({
+	todoRules: (lead, leaveOpen) => listRules({
 		list: "todo_write list", item: "item", done: "completed", tick: "send the item completed",
 		intro: lead => lead
 			? "Your todo_write list is mirrored into Kata: each item is a Kata issue under one parent issue. With no KATA_REF, that is the session's parent, or a new one the first list makes; when the session has KATA_REF (set in dsh's environment or by the plugin's `ref` option), KATA_REF wins and the list plans under that issue."
@@ -42,5 +42,5 @@ export const WORDING: ToolWording = {
 		hold: "keep the item in_progress and its issue open", holdNote: lead => lead ? " With work.pr_url set, a regular item may be sent completed; it stays open until the PR merges; close it then." : "",
 		drop: `To drop an item, run ${wontfixCommand("<ref>")}, then send the list without it.`,
 		delegate: lead => lead ? RULES.delegate({ list: "list", where: "the subagent's prompt", title: "text", agent: "subagent" }) : undefined,
-	}, lead),
+	}, lead, leaveOpen),
 };

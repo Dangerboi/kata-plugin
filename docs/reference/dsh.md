@@ -2,7 +2,7 @@
 type: Reference
 title: dsh plugin settings and behavior
 description: Reference for the DeepSeek Harness (dsh) Kata plugin, covering settings, the todo_write check, delegates, shell identity, the /kata command, attention and session state.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-31T11:40:00Z" }
 ---
 
 # dsh reference
@@ -87,13 +87,13 @@ A delegate is a subagent the lead's `subagent` tool starts. The plugin matches t
 | The lead's `subagent` call (`tools/pre-execute`) | Matches the call's `prompt`, `description` and `name` against the plan, and holds what it names under the call's id. A call the plan refuses (a task already delegated, for example) is denied with the reason. A call Kata cannot be asked about runs untracked. |
 | `subagent/start` and the lead's `subagent/catalog` session event | dsh names the child (`{childId, name}`) before the call's result. |
 | The call's result (`tools/post-execute`) | Binds the call to the child: the result's `name` to the one catalog entry with that name. A name more than one catalog entry has binds none, and the child runs untracked. The core then claims the issue for the child's teammate. |
-| The child's first step (`agent/pre-step`) | Waits up to 24 seconds for that binding, the core's wait for a delegate's assignment, then adds the assignment as a Kata message: the issue, the teammate and the commands to comment on it and close it. |
+| The child's first step (`agent/pre-step`) | Waits up to 24 seconds for that binding, the core's wait for a delegate's assignment, then adds the assignment as a Kata message: the issue, the teammate, the command to comment on it, and the one to close it or, when the issue is the lead's to close, to leave it open. |
 | A tool call of the child | Marks it as having acted, so its assignment is no longer rolled back at exit. |
 | The child's `send_message` to `lead` | Kept as its hand-back until the child makes another tool call or claims a message of its inbox: dsh uses a message as a report only when neither came after it. |
 | `subagent/start` of a child the lead already tracks | A child the lead continues (a message of the lead) has no spawn call: when the lead already tracks it, it binds at once and the exit its earlier run recorded is taken back. After the lead's own exit and resume the lead holds a record only for a child that ran a tool before the exit: the exit hands its issue back but leaves its issue and binding on the record, which the saved state keeps, so the continued child is bound and gets its assignment again. A child that never ran a tool had its assignment rolled back and its record dropped at the exit: its continuation runs untracked. A child continued before the resumed lead's start has put its records back is not recognized either. |
 | `subagent/end` | Ends the delegate: `completed` and `aborted` stop reasons as they are, any other as `failed`. Its report is its last `send_message` to the lead when no tool call of its own came after it, else its last assistant text. The core queues the exit behind a claim of the issue that is still running, and behind the subagent's earlier end. |
 
-A subagent from an external provider (`local: false`) runs its tools outside dsh's pipeline and is never bound. At the lead's turn end the core settles each delegate as for omp: a delegate that closed its issue returns it to the lead, one that ran no tool is rolled back, and one that left its issue open comments, flags it and hands it back with the `needs-review` label.
+A subagent from an external provider (`local: false`) runs its tools outside dsh's pipeline and is never bound. At the lead's turn end the core settles each delegate as for omp: a delegate that closed its issue returns it to the lead, one that ran no tool is rolled back, one that finished and left its ticket open hands it back with the `needs-review` label, an inbox request and no flag, and any other that left its issue open comments, flags it and hands it back with the `needs-review` label. A subagent's `kata close` in `bash` of an issue it must leave open is refused ([closing rules](closing-rules.md)); the plugin does not handle Kata's MCP calls, so an MCP close is not.
 
 A `Kata task: <title>` line in a subagent prompt creates or reuses a plan item and assigns it to that subagent when the lead has a plan, whatever other items and refs the prompt mentions.
 

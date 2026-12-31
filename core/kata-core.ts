@@ -2279,7 +2279,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
 				// A blocked plan task that is this ticket (see `closeNamed`) holds it open like a blocked item, and keeps its marks.
 				const childBlocked = state.plan.tasks.some(t => !t.ticket && t.status === "blocked" && sameRef(t.ref, ticket));
-				const last = !childBlocked && !state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status));
+				// A ticket the lead closes is only noted by the delegate assigned to it.
+				const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
+				const last = !leftToLead && !childBlocked && !state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status));
 				// Only the done that closes the ticket links its Docbank files, to the ticket the close cites them on; any other keeps the evidence as written in its note.
 				let sent = change;
 				if (last) ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
@@ -2298,7 +2300,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
 					}
 				}
-				else if (WORKING.has(from) && !childBlocked) await settleTicket(job, task, cwd);
+				else if (WORKING.has(from) && !childBlocked && !leftToLead) await settleTicket(job, task, cwd);
 			}
 		}
 		task.status = to;
@@ -2982,7 +2984,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		if (!named) return pinnedTo;
 		const command = delegateCommand(options.executable, teammate, binding);
-		throw new Error(`${assignedIssueLine(target, ref, command, quote(ref))}${note}`);
+		throw new Error(`${assignedIssueLine(target, ref, command, quote(ref), delegates.assignment(job.ctx ?? currentCtx)?.leaveOpen)}${note}`);
 	}
 
 	// A title as a name is compared: case and runs of whitespace aside.
@@ -3959,7 +3961,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A delegate is told only that the issue it planned under, its own assignment, stays open: it owns that one, and the lead's parent is not its to judge.
 		const delegate = !main(ctx);
 		if (delegate && (!state.assignedRef || state.plan.parent !== state.assignedRef)) return undefined;
-		// A delegate its lead told to leave the issue open is not to close it: it is told nothing of closing it.
+		// A delegate that leaves its issue to the lead is told nothing of closing it.
 		if (delegate && delegates.assignment(ctx)?.leaveOpen) return undefined;
 		if (open) on.namedParentTold = false;
 		const parent = state.plan.parent;
@@ -4049,7 +4051,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// What the lead is owed beyond its plan, taken once: Kata's verdicts on its delegates' comments are read first (within `budget`), then each delegate's
 	// finding, failure, untracked and run notices, and the one-time lines queued for the lead.
 	async function owedNotices(ctx: HostContext, budget?: number, acks?: Array<() => void>, sent?: ReadonlyMap<string, Status>): Promise<{ delegate: TodoNotice[]; lead: string[] }> {
-		if (main(ctx)) await bounded(verdicts.poll(), budget);
+		if (main(ctx)) await bounded(Promise.all([verdicts.poll(), delegates.dropClosedLeft().catch(debug)]), budget);
 		// The delegates' findings, failures and untracked runs, and the lines of a Workflow run, each told once.
 		const delegate: TodoNotice[] = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line): TodoNotice => ({ kind: "lead", line }))] : [];
 		const lead = leadLines(ctx, sent);
@@ -5142,7 +5144,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const briefing = agent ? delegates.briefing(ctx, { executable: options.executable, inbox: turnReads?.address() }) : undefined;
 				if (briefing) sections.assignment = briefing;
 				if (options.mirror) {
-					sections.todoRules = wording.todoRules(main(ctx));
+					sections.todoRules = wording.todoRules(main(ctx), delegates.assignment(ctx)?.leaveOpen);
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.
 					sections.plan = nativePlanSection(ctx);
 				}

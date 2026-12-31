@@ -32,6 +32,7 @@ import { effortEnabled, selectedBackend, watchBackend } from "./backend-setting"
 import { promptReplay } from "./prompt-replay";
 import { guardedCall, nativeChange } from "./todo-call";
 import * as bus from "./worker-bus";
+import { JOB_CHANNEL, jobEvent, remoteSession, runsRemotely } from "./remote";
 import type { DelegateOutcome, StoredDelegate } from "../core/delegate-record";
 import type { ToolResult } from "../core/ref-learning";
 import type { PendingSpawn } from "../core/delegates";
@@ -52,7 +53,9 @@ type SpawnInfo = { label: string; work: string; effort?: string };
 // A spawn whose resolved model and effort omp has not reported: `seen` is what a frame carried before the result was read; `open` once the result went out without them, so the frame that brings them is told to the lead.
 type Unreported = { lead?: string; label: string; model?: string; level?: string; open?: boolean; ended?: boolean };
 // `started`: the spawns whose delegate has started. `ids`: the agent each spawn of an async call runs as, by spawn position.
-type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[]; started: Set<number>; ids?: Map<string, number> };
+// `items`: each spawn's `task`, `name` and `description` as written. `order`: the places of the spawns omp runs, by the number omp gives them: omp-supervisor takes the ones it runs on another host out of the call.
+type SpawnItem = { task?: unknown; name?: unknown; description?: unknown };
+type TaskCall = { texts: string[]; items?: SpawnItem[]; order?: number[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[]; started: Set<number>; ids?: Map<string, number> };
 const EFFORTS = new Set(["lo", "med", "hi"]);
 // What an instance a /reload replaces leaves for the next one: the attention the session attends, the task calls whose spawns may not have started and what they reserve,
 // the tool results whose claim step it has not finished (`claims`), its claim ledger (`marks`), and the settings it read.
@@ -86,6 +89,7 @@ const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.a
 export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) {
 	let stored: StoredSettings = {};
 	const settings = resolveSettings(() => stored);
+	if (runsRemotely()) return remoteSession(pi, settings.executable);
 	const debug = debugTo(settings.debugFile, nodePlatform.appendFile);
 	const main = (ctx: any) => kindOf(ctx) === "main";
 	// This instance, among those of one process; and the session a /reload shut it down for.
@@ -156,7 +160,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const taskCalls = new Map<string, TaskCall>();
 	const awaiting = new Map<string, Unreported>();
 	let callsLead: string | undefined;
+	// omp-supervisor takes its jobs up again at a session's start, which can be ahead of this plugin's own: what the bus says until then is heard once the session has started.
+	const early: Array<() => unknown> = [];
+	const subscribe = (channel: string, hear: (event: any) => unknown) => pi.events?.on(channel, (event: unknown) => { if (seen && !early.length) return hear(event); early.push(() => hear(event)); });
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
+	// The place in the call as the lead wrote it of the spawn omp numbers `index`.
+	const placeOf = (known: TaskCall | undefined, index: number) => known?.order?.[index] ?? index;
 	const forLead = (id: string | undefined) => {
 		if (callsLead === id) return;
 		taskCalls.clear();
@@ -412,16 +421,25 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// The handler settles once the lifecycle event's own work has: a start when the delegate's assignment has been written, an exit once the live session's drain ended. An exit of another lead session's delegate is recorded on its own record at once; the handler does not wait for it, and its settle happens once that session is live. omp's bus does not wait for the handler.
-	pi.events?.on("task:subagent:lifecycle", (event: any): Promise<void> | undefined => {
+	subscribe("task:subagent:lifecycle", (event: any): Promise<void> | undefined => {
 		const ctx = seen;
 		if (!ctx || !event?.id) return;
 		const lead = leadOf(ctx);
 		if (!lead?.delegates) return;
 		if (event.status === "started") {
-			return startDelegate(ctx, { id: lead.id, delegates: lead.delegates }, event);
+			const owner = { id: lead.id, delegates: lead.delegates };
+			// A run that goes on has its record, which says what it works.
+			if (event.parentToolCallId || (event.sessionFile && bus.records.at(sessionKey(event.sessionFile, ctx.cwd)))) return startDelegate(ctx, owner, event);
+			// An agent an extension runs elsewhere: its start says nothing of its task, and the progress frame omp emits in the same step does.
+			const { promise, resolve } = Promise.withResolvers<void>();
+			const begin = (task?: string) => { taskless.delete(event.id); resolve(startDelegate(ctx, owner, event, undefined, task)); };
+			taskless.set(event.id, begin);
+			queueMicrotask(() => { if (taskless.get(event.id) === begin) begin(); });
+			return promise;
 		} else if (OUTCOME[event.status]) {
-			const waiting = awaiting.get(`${event.parentToolCallId}:${event.index ?? 0}`);
-			if (waiting?.open) awaiting.delete(`${event.parentToolCallId}:${event.index ?? 0}`); else if (waiting) waiting.ended = true;
+			taskless.get(event.id)?.();
+			const at = `${event.parentToolCallId}:${placeOf(taskCalls.get(event.parentToolCallId), event.index ?? 0)}`, waiting = awaiting.get(at);
+			if (waiting?.open) awaiting.delete(at); else if (waiting) waiting.ended = true;
 			noteArchive(lead, event.id, event.sessionFile);
 			// Without a session file the record is the one in the lifecycle set with the id; with several the event cannot say whose it is, so none is exited yet: the exit is counted, and once as many exits came as records are left, all of them have exited.
 			const named = event.sessionFile ? [] : bus.records.inLifecycle(event.id);
@@ -443,21 +461,72 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return undefined;
 	});
 
-	function startDelegate(ctx: any, lead: { id: string; delegates: bus.DelegateEvents }, event: any, since?: number): Promise<void> {
+	// The starts whose task is not known yet, by agent id.
+	const taskless = new Map<string, (task?: string) => void>();
+	// The spawn of a `task` call still being checked that `task` is, which omp-supervisor moved to another host: that agent works what the call reserved for it.
+	// Of several with the same task, the one whose name the agent's id is made of. A call omp runs (`order`) has none left to move.
+	function movedSpawn(id: string, task: string | undefined): { call: string; index: number } | undefined {
+		if (task === undefined) return undefined;
+		for (const [call, { items, order, started }] of taskCalls) {
+			const same = order ? [] : (items ?? []).flatMap((item, i) => item.task === task && !started.has(i) ? [i] : []);
+			const index = same.find(i => { const name = items![i]!.name; return typeof name === "string" && (id === name || id.startsWith(`${name}-`)); }) ?? same[0];
+			if (index === undefined) continue;
+			awaiting.delete(`${call}:${index}`);
+			return { call, index };
+		}
+	}
+	// omp reports a call as started with the arguments it runs, after every handler that may have changed them.
+	on("tool_execution_start", event => {
+		const known = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
+		if (!known?.items) return;
+		const run: SpawnItem[] = Array.isArray(event.args?.tasks) ? event.args.tasks : [event.args];
+		if (run.length === known.items.length) { known.order = run.map((_, i) => i); return; }
+		let from = 0;
+		const order = run.map(item => {
+			const at = known.items!.findIndex((given, i) => i >= from && !known.started.has(i) && given.task === item?.task && given.name === item?.name && given.description === item?.description);
+			if (at >= 0) from = at + 1;
+			return at;
+		});
+		if (!order.includes(-1)) known.order = order;
+		else debug(`task call ${event.toolCallId} runs spawns the plugin did not see: its items are matched by omp's numbers`);
+	});
+
+	// omp-supervisor's word that an agent stands for a job on another host, and later where that job's work went.
+	const jobRecords = new Map<string, StoredDelegate>();
+	subscribe(JOB_CHANNEL, (payload: unknown): Promise<void> | undefined => {
+		const event = jobEvent(payload), delegates = event && seen ? leadOf(seen)?.delegates : undefined;
+		if (!event || !delegates) return;
+		if (event.state === "ended") {
+			const record = jobRecords.get(event.jobId);
+			jobRecords.delete(event.jobId);
+			return delegates.remoteEnded(record ?? event.agentId, event.jobId, event.end);
+		}
+		taskless.get(event.agentId)?.(event.task);
+		const running = bus.records.inLifecycle(event.agentId), record = running.length === 1 ? running[0] : undefined;
+		if (record) jobRecords.set(event.jobId, record);
+		delegates.remoteStarted(record ?? event.agentId, event);
+		if (record) bus.owe(describe(record).sessionId);
+	});
+
+	// `task`: what the agent of an extension was given, which its start does not say.
+	function startDelegate(ctx: any, lead: { id: string; delegates: bus.DelegateEvents }, event: any, since?: number, task?: string): Promise<void> {
 		forLead(lead.id);
-		const index = event.index ?? 0;
+		const moved = event.parentToolCallId ? undefined : movedSpawn(event.id, task);
+		const call = moved?.call ?? event.parentToolCallId, index = moved?.index ?? placeOf(taskCalls.get(event.parentToolCallId), event.index ?? 0);
 		const sessionId = event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`;
 		// A start for a session file another lead session's record holds goes on that record while it is unfinished, not a new one of this session's; a finished one has nothing to resume, and the live lead starts it.
 		const held = event.sessionFile ? bus.records.at(sessionId) : undefined;
 		const owner = held && describe(held).id === event.id && describe(held).leadSessionId !== lead.id && !describe(held).settled ? held : undefined;
 		bus.releaseOthers(lead.id);
 		bus.started(event.id, sessionId, since);
-		taskCalls.get(event.parentToolCallId)?.started.add(index);
+		taskCalls.get(call)?.started.add(index);
+		// omp tells no messages of an agent an extension runs: its report is read from its transcript when it ends.
+		if (task !== undefined && event.sessionFile) bus.owe(sessionId);
 		return lead.delegates.start({
 			id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: owner ? describe(owner).leadSessionId : lead.id, ...(owner ? { record: owner } : {}),
-			text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
+			text: spawnText({ prompt: taskCalls.get(call)?.texts[index] ?? task, description: event.description }), context: taskCalls.get(call)?.context,
 			description: typeof event.description === "string" && event.description ? event.description : undefined,
-			parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
+			parentAgentId: ctx.agent?.id, call, index,
 		});
 	}
 
@@ -466,6 +535,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
+		if (typeof payload.id === "string") taskless.get(payload.id)?.();
 		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id, payload.sessionFile); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
@@ -516,7 +586,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
 		const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
 		forLead(leadSession());
-		taskCalls.set(call, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined, started: new Set() });
+		taskCalls.set(call, { texts, items: items.map(item => ({ task: item?.task, name: item?.name, description: item?.description })), context: typeof event.input?.context === "string" ? event.input.context : undefined, started: new Set() });
 		// Registered at tool_call: a short subagent's frames can arrive between this handler and the call's tool_result, which reads them.
 		const labels = items.map((item, i) => typeof item?.name === "string" && item.name ? item.name : `spawn ${i + 1}`);
 		labels.forEach((label, i) => awaiting.set(`${call}:${i}`, { label, lead: leadSession() }));
@@ -553,8 +623,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const effortSetting = () => { const value = String(settings.value("delegateEffort")).trim().toLowerCase(); return EFFORTS.has(value) ? value : undefined; };
 	const resolvedLevel = (value: unknown) => typeof value === "string" && value && value !== "auto" ? value : undefined;
 	const named = (value: unknown) => typeof value === "string" && value ? value : undefined;
-	pi.events?.on("task:subagent:progress", (payload: any) => {
-		const key = `${payload?.parentToolCallId}:${payload?.index}`, wait = awaiting.get(key), level = resolvedLevel(payload?.progress?.resolvedThinkingLevel);
+	subscribe("task:subagent:progress", (payload: any) => {
+		if (typeof payload?.progress?.id === "string") taskless.get(payload.progress.id)?.(typeof payload.task === "string" ? payload.task : undefined);
+		const key = `${payload?.parentToolCallId}:${placeOf(taskCalls.get(payload?.parentToolCallId), payload?.index)}`, wait = awaiting.get(key), level = resolvedLevel(payload?.progress?.resolvedThinkingLevel);
 		// A frame of a call another lead session made is that session's: its notice would reach this one.
 		if (!wait || !level || wait.lead !== leadSession()) return;
 		wait.level = level; wait.model = named(payload.progress.resolvedModel) ?? wait.model;
@@ -569,7 +640,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const rows: any[] = background ? Array.isArray(event.details?.progress) ? event.details.progress : [] : results!;
 		const lines: string[] = [];
 		for (const [i, spawn] of call.spawns.entries()) {
-			const key = `${event.toolCallId}:${i}`, wait = awaiting.get(key), row = rows.find(r => r?.index === i);
+			// One that runs on another host is not of this result.
+			if (call.order && !call.order.includes(i)) continue;
+			const key = `${event.toolCallId}:${i}`, wait = awaiting.get(key), row = rows.find(r => typeof r?.index === "number" && placeOf(call, r.index) === i);
 			if (!background) { awaiting.delete(key); if (!row) continue; }
 			const level = resolvedLevel(row?.resolvedThinkingLevel) ?? wait?.level, model = named(row?.resolvedModel) ?? wait?.model;
 			if (wait && background) { if (level || wait.ended) awaiting.delete(key); else wait.open = true; }
@@ -598,7 +671,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	function delegateMcp(event: any, ctx: any, agent: AgentView | undefined) {
 		if (kindOf(ctx) !== "sub") return;
 		const routed = core.mcp.route(ctx, event.toolName, event.input, { delegate: agent?.id ?? ctx.agent.id, lead: leadSession(), schema: () => listedSchema(pi, event.toolName) });
-		return routed && "input" in routed ? { input: routed.input } : undefined;
+		return routed && ("refused" in routed ? { block: true, reason: routed.refused } : { input: routed.input });
 	}
 
 	// A delegate's session file starts with a header carrying its own session id, the one AgentsView lists it under.
@@ -617,13 +690,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
 	// The report `task:subagent:event` would have carried last in the run going on since `since`, from the session file: an assistant turn's yield, else its text.
 	// The run also ends, going back, at the message that opened it. `yielded`: that report is a terminal yield, after which omp ends the run.
-	function lastReport(file: string, since = 0): { text: string; yielded: boolean } | undefined {
+	function lastReport(file: string, since = 0): { text: string; yielded: boolean; at?: number } | undefined {
 		for (const message of lastMessages(file, debug)) {
 			if (message.role === "user" || message.at !== undefined && message.at <= since) return undefined;
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			const call = [...message.content].reverse().find((part: any) => part?.type === "toolCall" && part.name === "yield") as { arguments?: unknown } | undefined;
 			const given = call && yieldText(call.arguments), text = given ?? textOf(message.content);
-			if (text?.trim()) return { text, yielded: !!given };
+			if (text?.trim()) return { text, yielded: !!given, at: message.at };
 		}
 		return undefined;
 	}
@@ -650,13 +723,18 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 	// From when a record's session file is read for the report of its run: its last exit. The start stamped for a run is its job's (see `catchUp`), which omp
 	// may register only after the report, so it counts only for a record with no exit seen.
-	const readFrom = (record: StoredDelegate) => { const { id, sessionId: key } = describe(record); return bus.records.exitedAt(id, key) ?? bus.records.startedAt(id, key) ?? 0; };
+	// The messages of one on another host carry that host's times, which say nothing here: it is read past the last message a report was taken from, by that
+	// host's own time, as a run's new message need not be there when it ends.
+	const readFrom = (record: StoredDelegate) => { const { id, sessionId: key, remote } = describe(record); return remote ? bus.records.takenUpTo(key) ?? 0 : bus.records.exitedAt(id, key) ?? bus.records.startedAt(id, key) ?? 0; };
+	const took = (record: StoredDelegate, at: number | undefined) => { const { sessionId: key, remote } = describe(record); if (remote && at !== undefined) bus.records.took(key, at); };
 	// Before the exit of a run that was going across a hand-over: the report nobody may have heard. Call it while the record is still in the lifecycle set.
 	function recoverReport(delegates: bus.DelegateEvents, record: StoredDelegate) {
 		const { id, sessionId: key } = describe(record);
 		if (!bus.takeOwed(key)) return;
 		const report = lastReport(key, readFrom(record));
-		if (report) void delegates.apply({ type: "reported", id, text: report.text, record });
+		if (!report) return;
+		took(record, report.at);
+		void delegates.apply({ type: "reported", id, text: report.text, record });
 	}
 
 	// Goes on with a session an earlier instance handed over. Synchronous, before anything this instance hears is acted on.
@@ -707,7 +785,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				const record = start({ id, sessionFile, parentToolCallId: call, index: ids?.get(id) ?? 0 }, job.startTime);
 				if (!record) continue;
 				if (running.includes(job)) bus.owe(describe(record).sessionId);
-				else end(record, OUTCOME[job.status]!, lastReport(describe(record).sessionId)?.text);
+				else {
+					// The record is this start's own: whatever its file holds is this run's, however omp's times for it fall.
+					const report = lastReport(describe(record).sessionId);
+					took(record, report?.at);
+					end(record, OUTCOME[job.status]!, report?.text);
+				}
 			}
 		}
 		for (const record of bus.records.allOf(lead)) {
@@ -731,7 +814,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// Without one the record is kept, for the next thing omp says of it.
 			if (!snapshot || !own || !bus.isOwed(key) || key !== sessionKey(path.join(own, `${id}.jsonl`), ctx.cwd) || [...running, ...snapshot.recent ?? []].some(of)) continue;
 			const report = lastReport(key, readFrom(record));
-			if (report?.yielded) end(record, "completed", report.text);
+			if (report?.yielded) { took(record, report.at); end(record, "completed", report.text); }
 		}
 		// Work the replaced instance had queued and not started: an assignment still open, a follow-up's marks, an exit still to settle. A run that is going is not ended.
 		for (const record of bus.records.allOf(lead)) {
@@ -893,6 +976,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp names no reason on `session_start`: a /reload is known by what the instance it replaced left (see `session_shutdown`).
 	// Registered without `on`: after a reload the job sync waits for the session to be bound.
 	pi.on("session_start", async (_event: any, ctx: any) => {
+		try { return await startSession(ctx); }
+		// A subagent's instance hears its lead's bus too: what that said before is the lead's instance's.
+		finally { for (const hear of early.splice(0)) if (main(ctx)) void hear(); }
+	});
+	async function startSession(ctx: any) {
 		const id = main(ctx) ? sessionId(ctx) : undefined, state = stateOf(id);
 		// The session ended during the reload that started this instance: omp sends it `session_start` all the same. It does nothing, and uses the start up;
 		// the end stays with the instance that saw it, which may still be at work on it.
@@ -915,7 +1003,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		}
 		if (sessionOver(id)) return;
 		await catchUp(ctx, calls);
-	});
+	}
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.

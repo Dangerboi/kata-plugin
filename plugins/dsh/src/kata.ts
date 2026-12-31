@@ -285,7 +285,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		text: ({ session }: AssembleContext) => {
 			const role = roleOf(session?.id);
 			if (role.kind === "other") return "";
-			if (role.kind === "child") return role.lead.child(session!.id).assignment ? WORDING.todoRules(false) : "";
+			if (role.kind === "child") { const own = role.lead.child(session!.id).assignment; return own ? WORDING.todoRules(false, own.leaveOpen) : ""; }
 			return [contracts.get(role.lead.id) ?? "", WORDING.todoRules(true)].filter(Boolean).join("\n\n");
 		},
 	});

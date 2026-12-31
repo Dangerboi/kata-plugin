@@ -2,7 +2,7 @@
 type: Reference
 title: Hermes Agent Kata plugin
 description: Install and configure the Kata plugin for Hermes Agent, and what it mirrors into Kata from todo_list plans, delegate_task children, shell commands and session ends.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-31T11:40:00Z" }
 ---
 
 # Hermes Agent
@@ -116,6 +116,7 @@ A kanban worker without `KATA_REF` plans nothing: its `todo_list` and `delegate_
 - `subagent_start` binds each child (`sa-<index>-…`) to its task's item. A child whose task names no item runs untracked, with Kata's untracked-delegate assignment.
 - A child's prompt carries its assignment and its inbox. Its `kata` commands in `terminal` and its Kata MCP calls run under its own teammate, and its own `todo_list` is checked against its assignment.
 - `subagent_stop` posts the child's summary as its report and ends its record: `completed` as completed, `interrupted` as aborted, any other status as failed. An untracked child's report goes on the lead's plan parent; when the sidecar has not seen the lead since it started, or the lead's session has ended, the stop binds the lead's session first (an ended session stays ended). A bind that fails leaves the report for the lead's next event, and the lead's session end posts a report still waiting. A Hermes restart takes its subagents with it: the next sidecar exits their unfinished records as aborted, which frees their items. Each sidecar writes the time to a `runner-<id>.beat` file in the data folder every 30 seconds and removes it as Hermes exits. After a Hermes process is killed, its records are freed at a lead's prompt once that file is 5 minutes old and the sidecar asking has refreshed its own since it first saw it so; a sidecar that cannot write its own file frees nothing. Files older than a day are removed. Records saved by an earlier release name no process: they are freed once no other process has written the session's file for 5 minutes.
+- A child closes the plan item it works, and leaves a ticket open for the lead to close: its `kata close` of the ticket in `terminal`, or through Kata's MCP tools, is refused. When it completes, the ticket gets `needs-review` and an inbox request, and the lead is told once with the `kata close` command. The phrases in a task that change who closes are in the [closing rules](closing-rules.md).
 - A child's own subagents run untracked.
 
 ## Shell, writes and Kata MCP

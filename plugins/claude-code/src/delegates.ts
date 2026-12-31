@@ -488,7 +488,8 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.
 	const mcpCall = rt.core.mcp.route(contextOf($, rt, session, record?.id ?? e.agentId), e.tool, e, { delegate: record?.id ?? e.agentId, lead: session.id });
-	if (mcpCall && "input" in mcpCall) {
+	if (mcpCall && "refused" in mcpCall) return { deny: mcpCall.refused };
+	if (mcpCall) {
 		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
 		const { tool, tool_use_id, agentId, ...input } = mcpCall.input;
 		const exact = `Kata subagents write their issues (create, comment, notify, claim, close and the other issue writes) under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;

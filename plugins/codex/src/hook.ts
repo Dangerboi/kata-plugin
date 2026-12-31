@@ -348,7 +348,8 @@ async function run() {
       await root.delegates.used(agentId);
       // A delegate's create, comment and notify go under its own teammate.
       const routed = root.mcp.route(ctx, tool, inputOf, { delegate: agentId, lead: rootId });
-      if (routed && "input" in routed) allow(routed.input);
+      if (routed && "refused" in routed) deny(routed.refused);
+      else if (routed) allow(routed.input);
     });
     return;
   }

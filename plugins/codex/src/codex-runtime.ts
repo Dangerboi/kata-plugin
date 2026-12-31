@@ -315,7 +315,7 @@ async function savedUse(event: CodexEvent, store: FileStore, id: string, agent: 
   return { root, state, core: root.delegate(agent), ctx: file.contextOf({ cwd, id: agent, delegate: agent }) };
 }
 
-const coreOptions = () => ({ closeParent: "shutdown" as const, perEventProcess: true as const, mirror: true as const, wholeList: true as const, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true as const } });
+const coreOptions = () => ({ closeParent: "shutdown" as const, perEventProcess: true as const, mirror: true as const, wholeList: true as const, wording: wordingFor(trackFreeSpawns), delegateHost: { observes: true as const, endsUntold: true as const } });
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<unknown>, root: KataCore, stopped: ApplyStop, end: (entries?: SavedEntry[]) => Promise<unknown>) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T | undefined> {
   const name = String(event.hook_event_name || "");

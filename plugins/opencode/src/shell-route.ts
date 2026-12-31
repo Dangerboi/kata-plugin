@@ -55,7 +55,8 @@ export function install(seam: Seam): void {
 			if (role.kind === "other") return;
 			const lead = seam.settings.kataEnv.KATA_TEAMMATE;
 			const routed = role.lead.core.mcp.route(role.lead.contextOf(event.sessionID), event.tool, args, role.kind === "delegate" ? { delegate: event.sessionID, lead: role.lead.id } : { teammate: lead });
-			if (routed && "input" in routed) event.input = routed.input;
+			if (routed && "refused" in routed) throw new CallRefused(routed.refused);
+			if (routed) event.input = routed.input;
 			return;
 		}
 		if (event.tool !== "shell" || typeof args.command !== "string") return;

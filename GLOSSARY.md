@@ -2,7 +2,7 @@
 type: Reference
 title: kata-plugin glossary
 description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-31T11:40:00Z" }
 ---
 
 # kata-plugin
@@ -18,6 +18,10 @@ _Avoid_: main agent, coordinator, parent session
 **Delegate**:
 An agent the lead starts to do part of the work: an omp `task` subagent, a pi child process, an OpenCode subagent session, a Claude Code `Agent`, Workflow agent or teammate, a Codex subagent, a dsh subagent, an Antigravity `invoke_subagent` child, or a Hermes `delegate_task` child.
 _Avoid_: subagent, child, worker
+
+**Remote delegate**:
+(omp only) A delegate that omp-supervisor runs on another host, whose Kata is not the lead's. It closes nothing: the plugin on the lead's side settles its issue by how its job ended and where its work went.
+_Avoid_: remote job (that is omp-supervisor's run, which the delegate stands for), offloaded agent
 
 **Assignment**:
 The issue a delegate works and the teammate it works it as.
@@ -43,7 +47,7 @@ What the core remembers of what a session's model already holds: the prompt sect
 _Avoid_: told state, sent record, told ledger
 
 **Hand back**:
-Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" (or "every", "any" or "all" for "the", singular or plural) and the delegate exited normally: then only its comment stays. A `needs-human` or `stuck` flag the delegate or a person set keeps its value and message. OpenCode and dsh start a handed-back item again only once the list has sent it `pending`, then `in_progress`. A question the delegate left is then kept in a comment.
+Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`). A delegate that finished on a ticket leaves it open for the lead to close: the same marks without the flag. One that finished on a plan task whose task text said "leave the Kata issue open" (or "every", "any" or "all" for "the", singular or plural) leaves only its comment. A `needs-human` or `stuck` flag the delegate or a person set keeps its value and message. OpenCode and dsh start a handed-back item again only once the list has sent it `pending`, then `in_progress`. A question the delegate left is then kept in a comment.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)
 
 **Return**:
