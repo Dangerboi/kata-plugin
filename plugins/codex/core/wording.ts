@@ -536,7 +536,7 @@ const whyDropped = (change: Change) => change.message || change.reason || "no lo
 const reasonSentence = (change: Change) => whyDropped(change).replace(/(?<![.!?\u3002\uff01\uff1f])$/u, ".");
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
 export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${reasonSentence(change)} The ticket stays open.`;
-export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording, name?: string) => `Kata ${kind} ${ref} is delegated. ${kind === "ticket" ? "Its subagent works it; close it once the subagent has finished." : "Its subagent must manage and close it."}${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
+export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording, name?: string) => `Kata ${kind} ${ref} is delegated. ${kind === "ticket" ? "Its subagent works it; once that has finished, close it if it is still open." : "Its subagent must manage and close it."}${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
 // A spawn has reserved the item and no subagent has started on it yet, which may still fail to happen: unlike `delegatedMessage`, it says to try again.
 export const reservedLine = (subject: string) => `A subagent is being started on ${subject}. Try again once that call has ended.`;
 export const reservedStartLine = (content: string) => `"${content}" is left as it is: the subagent being started on it starts it.`;

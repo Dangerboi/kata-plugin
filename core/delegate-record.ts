@@ -1,5 +1,6 @@
 import type { SeenClaim } from "./claim-ledger";
 import type { Binding } from "./model";
+import type { RemoteJob } from "./remote-job";
 
 // What the lead keeps of one delegate: the record every lifecycle module reads and writes. Hosts never read its fields (see `Delegates` in delegates.ts for the questions it answers); they store the records opaquely.
 
@@ -7,8 +8,6 @@ import type { Binding } from "./model";
 export interface StoredDelegate { readonly id: string }
 
 export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
-// How a job on another host ended and where its work is, in omp-supervisor's words (its README, "Events for other plugins"). No `work`: the job had no copy of the repository.
-export type RemoteEnd = { status: string; work?: { state: string; commit?: string; branch?: string; reason?: string; partial?: string } };
 // untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
 // exited with no issue (untracked, or never decided) and was settled: its report went on the plan parent or its targets, or it
 // had none to record (see settleUntracked).
@@ -90,8 +89,12 @@ export interface DelegateRecord {
 	leaveOpen?: boolean;
 	// The lead's text refuses that phrase, so a delegate bound to a ticket closes it itself (see `leavesToLead`). Set and cleared with `leaveOpen`.
 	mayClose?: true;
-	// The job on another host this delegate stands for, when the host says: `end` is where its work went, once told, and `read` that the settle went by it.
-	remote?: { jobId: string; machine?: string; end?: RemoteEnd; read?: true };
+	// The job on another host this delegate stands for, when the host says.
+	remote?: RemoteJob;
+	// The job of a run whose wake is still queued behind the settle of the job before.
+	nextRemote?: RemoteJob;
+	// Ended jobs whose work no settle went by, still to be noted on the issue.
+	owedEnds?: RemoteJob[];
 	// It finished and left its issue open for the lead to close, which the lead is told once. `where`: where its work is, for a job on another host.
 	leftOpen?: { ref: string; ticket: boolean; where?: string; told?: true };
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
@@ -210,8 +213,8 @@ const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" | "earli
 // session comes back while something else holds it, and goes with it when it is pruned.
 const owesPost = (r: Pick<DelegateRecord, "earlier">) => !!r.earlier?.some(e => !e.refused);
 // Whether a record still has something to write to Kata, finished or not.
-export const owesWork = (r: Pick<DelegateRecord, "state" | "exited" | "binding" | "report" | "earlier" | "reportedOn" | "refused">): boolean =>
-	owesPost(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
+export const owesWork = (r: Pick<DelegateRecord, "state" | "exited" | "binding" | "report" | "earlier" | "reportedOn" | "refused" | "owedEnds">): boolean =>
+	owesPost(r) || !!r.owedEnds?.length || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 
 // What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {

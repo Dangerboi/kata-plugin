@@ -1,6 +1,6 @@
 import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
-import { isStructuredRef, projectOf, sameRef } from "./refs";
+import { isStructuredRef, namesIssue, projectOf } from "./refs";
 import { LIMITS } from "./limits";
 import { META } from "./model";
 import { leadClosesLine } from "./delegate-text";
@@ -129,7 +129,7 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "agentOf" | 
 			// Judged by the call alone, whether or not it would carry a teammate.
 			if (typeof caller.delegate === "string" && mcpVerb(tool) === "close" && isRecord(input) && typeof input.ref === "string" && input.dry_run !== true) {
 				const view = delegates.agentOf(ctx), own = view?.id === caller.delegate ? view : delegates.agent(caller.delegate);
-				if (own?.leavesOpen && own.ref && sameRef(input.ref, own.ref)) return { refused: leadClosesLine(own.ref) };
+				if (own?.leavesOpen && own.ref && namesIssue(input.ref, own.ref)) return { refused: leadClosesLine(own.ref) };
 			}
 			const evidence = { servers: known, now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;

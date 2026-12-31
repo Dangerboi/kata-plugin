@@ -5,7 +5,7 @@ import { expandHome, findKataToml, projectOfToml } from "./kata-toml";
 import { movesActor, type KataShell, type Where } from "./shell";
 import type { HostContext } from "./host-types";
 import { leadClosesLine } from "./delegate-text";
-import { sameRef } from "./refs";
+import { namesIssue } from "./refs";
 
 // The one place that says whose shell command it is, which teammate it runs under and what the close records. A host keeps only whether the
 // tool is a shell and how a changed command is applied (rewrite the call, or refuse it with the exact command to run).
@@ -89,7 +89,11 @@ export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 		const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
 		// Every host routes a subagent's command through here, so here is where a flag it sets on its own issue is learned.
 		const { calls } = shell.call(command, cwd);
-		if (view?.leavesOpen && view.ref && calls.some(call => call.closes !== undefined && sameRef(call.closes, view.ref!))) throw new Error(leadClosesLine(view.ref));
+		// omp also runs a Kata MCP tool as a command (`mcp__kata_close <ref>`).
+		if (view?.leavesOpen && view.ref) {
+			const closed = [...calls.flatMap(call => call.closes ?? []), ...shell.mcpCommands(command).flatMap(call => call.verb === "close" ? call.words : [])];
+			if (closed.some(word => namesIssue(word, view.ref!))) throw new Error(leadClosesLine(view.ref));
+		}
 		for (const { flagged, proven } of calls) if (flagged && proven) delegates.noteFlagSet(ctx, id, flagged);
 		const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
 		const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);

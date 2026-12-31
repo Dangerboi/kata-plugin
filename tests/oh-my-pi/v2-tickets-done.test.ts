@@ -245,21 +245,24 @@ test("a plan-parent ticket whose item was done is marked completed when its last
   expect(await todoStatusOf(ticket)).toBe("completed");
 });
 
-test("a delegate whose plan parent is its assigned ticket still closes it first: plain tasks under it do not make its item an earlier one", async () => {
+test("a delegate marks the item of its assigned ticket done with the ticket open, which its lead closes; one told to close it closes it first", async () => {
+  for (const [id, words, leaves] of [["parent-ticket", "report back", true], ["parent-ticket-own", "don't leave the Kata issue open", false]] as const) {
   const app = await begin();
   const a = await issue("Ticket A");
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
-  await app.event("tool_call", { toolName: "task", toolCallId: "parent-ticket", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
-  const sessionFile = `${scratch}/parent-ticket.jsonl`;
-  await app.emit("task:subagent:lifecycle", { id: "parent-ticket", status: "started", sessionFile, parentToolCallId: "parent-ticket", index: 0 });
-  const worker = host({ sessionFile, agent: { kind: "sub", id: "parent-ticket", parentId: app.ctx.agent.id } });
+  await app.event("tool_call", { toolName: "task", toolCallId: id, input: { name: "Parser", task: `Work v2test#${a}; ${words}.` } });
+  const sessionFile = `${scratch}/${id}.jsonl`;
+  await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
+  const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const own = `v2test#${a}: parse the widgets`;
   expect((await worker.call({ op: "init", items: [own, "Plain step"] })).isError).toBeUndefined();
-  const refused = await worker.call({ op: "done", task: own });
-  expect(refused.isError).toBe(true);
-  expect(resultText(refused)).toContain("Close the ticket first");
+  const done = await worker.call({ op: "done", task: own });
+  expect(!!done.isError).toBe(!leaves);
+  if (!leaves) expect(resultText(done)).toContain("Close the ticket first");
+  expect((await show(a)).issue.status).toBe("open");
   expect(await todoStatusOf(a)).not.toBe("completed");
+  }
 });
 
 test("a todo.status somebody else set completed on a ticket whose item is in progress is left as it is", async () => {
@@ -427,7 +430,7 @@ test("an item omp lists in progress while its ticket's delegate holds it stays a
   expect((await show(a)).issue.metadata?.[OMP_KEYS.subagent]).toBe("held-then-back");
   const sessionFile = `${scratch}/held-then-back.jsonl`;
   await ran(app, "held-then-back", sessionFile);
-  await app.emit("task:subagent:lifecycle", { id: "held-then-back", status: "completed", sessionFile });
+  await app.emit("task:subagent:lifecycle", { id: "held-then-back", status: "failed", sessionFile });
   const handedBack = (await show(a)).issue;
   expect(handedBack.status).toBe("open");
   expect(handedBack.metadata?.["work.attention"]).toBe("needs-human");

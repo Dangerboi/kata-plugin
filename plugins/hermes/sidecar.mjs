@@ -963,6 +963,7 @@ var isQualifiedRef = (ref) => ref.includes("#");
 var qualify = (ref, project) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
 var qualifiedRef = (issue, parent) => issue.qualified_id || qualify(issue.short_id, projectOf(parent));
 var sameRef = (a, b) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
+var namesIssue = (word, ref) => sameRef(word, ref) || FULL_ID_REF.test(word) && word.toLowerCase().endsWith(shortIdOf(ref).toLowerCase());
 var hasRef = (ref, target) => ref === target || shortIdOf(ref) === target;
 var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var wholeRef = (id, flags = "") => new RegExp(`${NOT_BEFORE}${escapeRegExp(id)}${NOT_AFTER}`, flags.includes("u") ? flags : `${flags}u`);
@@ -1976,7 +1977,7 @@ var refAndRow = (task) => {
 var whyDropped = (change) => change.message || change.reason || "no longer needed";
 var reasonSentence = (change) => whyDropped(change).replace(/(?<![.!?\u3002\uff01\uff1f])$/u, ".");
 var leftPlan = (verb, task, change) => `${verb} from the todo plan: "${task.content}". Reason: ${reasonSentence(change)} The ticket stays open.`;
-var delegatedMessage = (kind, ref, wording, name) => `Kata ${kind} ${ref} is delegated. ${kind === "ticket" ? "Its subagent works it; close it once the subagent has finished." : "Its subagent must manage and close it."}${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
+var delegatedMessage = (kind, ref, wording, name) => `Kata ${kind} ${ref} is delegated. ${kind === "ticket" ? "Its subagent works it; once that has finished, close it if it is still open." : "Its subagent must manage and close it."}${name ? ` That subagent is ${name}.` : ""} ${wording.refresh}`;
 var reservedLine = (subject) => `A subagent is being started on ${subject}. Try again once that call has ended.`;
 var reservedStartLine = (content) => `"${content}" is left as it is: the subagent being started on it starts it.`;
 var delegatedKeepLine = (content, ref, name) => `"${content}" (${ref}) is worked by ${name ? `subagent ${name}` : "a subagent"}: keep it in the list, not cancelled, until that finishes.`;
@@ -2630,7 +2631,7 @@ function createMcpRoute(delegates, now = Date.now) {
     route(ctx, tool, input, caller = {}) {
       if (typeof caller.delegate === "string" && mcpVerb(tool) === "close" && isRecord(input) && typeof input.ref === "string" && input.dry_run !== true) {
         const view = delegates.agentOf(ctx), own = view?.id === caller.delegate ? view : delegates.agent(caller.delegate);
-        if (own?.leavesOpen && own.ref && sameRef(input.ref, own.ref))
+        if (own?.leavesOpen && own.ref && namesIssue(input.ref, own.ref))
           return { refused: leadClosesLine(own.ref) };
       }
       const evidence = { servers: known, now: now() };
@@ -7717,7 +7718,7 @@ var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
 var resumable = (r) => !!(r.ref && r.binding || r.reportedOn || r.blockedOn);
 var unposted = (r) => (r.state === "untracked" || r.state === "failed" || r.state === "started") && !!r.exited && !r.reportedOn && (!r.refused || !!r.refused.targets?.length) && !!(r.report || owesPost(r));
 var owesPost = (r) => !!r.earlier?.some((e) => !e.refused);
-var owesWork = (r) => owesPost(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
+var owesWork = (r) => owesPost(r) || !!r.owedEnds?.length || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
@@ -7734,6 +7735,28 @@ var leavesToLead = (r) => !!r.remote || !!r.leaveOpen || onTicket(r) && !r.mayCl
 function describe(stored) {
   const r = stored;
   return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [], ...r.leftFlag && r.ref ? { flag: { ref: r.ref, ...r.leftFlag } } : {} };
+}
+
+// core/remote-job.ts
+var sameEnd = (a, b) => a?.status === b.status && a.work?.state === b.work?.state && a.work?.commit === b.work?.commit;
+var hasWork = ({ work }) => work?.state === "landed" || work?.state === "applied" || work?.state === "waiting";
+var said = (text) => clip(text.replace(/\s+/g, " ").trim(), LIMITS.attentionMessage).replace(/\.+$/, "");
+function workLine({ status, work }) {
+  const branch = work?.branch ? ` on branch ${work.branch}` : "";
+  switch (work?.state) {
+    case "landed":
+      return `The job's work landed as commit ${work.commit ?? "(not named)"}${branch}${work.verified === false ? "; no check passed on that commit" : ""}.`;
+    case "applied":
+      return "The job's edits are in the lead's folder, not committed.";
+    case "waiting":
+      return `The job's work did not land: it waits${branch}${work.reason ? ` (${said(work.reason)})` : ""}.${work.partial ? ` ${said(work.partial)}.` : ""}`;
+    case "unchanged":
+      return "The job changed no files.";
+    case "unstarted":
+      return "The job's agent never ran.";
+    default:
+      return `The job ended as ${status} and reported no change to the repository.`;
+  }
 }
 
 // core/delegate-context.ts
@@ -7780,13 +7803,13 @@ function taskPosition(text, ref) {
   const lead = first === undefined ? undefined : itemPrefix(first);
   return !!lead && sameRef(lead, ref);
 }
-var namesIssue = (ref, key) => {
+var namesIssue2 = (ref, key) => {
   if (projectOf(ref) !== projectOf(key))
     return false;
   const [full, short] = FULL_ID_REF.test(ref) ? [ref, key] : [key, ref];
   return FULL_ID_REF.test(full) && shortIdOf(full).toLowerCase().endsWith(shortIdOf(short).toLowerCase());
 };
-var isIssue = (ref, key) => ref === key || namesIssue(ref, key);
+var isIssue = (ref, key) => ref === key || namesIssue2(ref, key);
 var isParent = (ref, parent) => !!ref && !!parent && isIssue(ref, parent);
 var namesShortId = (text, t) => new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text);
 function namesTitle(text, title) {
@@ -9142,6 +9165,8 @@ ${text}`;
     }
     if (await env.workflow?.settle(job, r, ref, cwd, shown, exited))
       return;
+    if (r.remote?.end?.work?.state === "unstarted")
+      r.ranTool = undefined;
     const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
     const untouched = r.state !== "assigned" && !r.restore;
     if (idle || untouched) {
@@ -9161,73 +9186,61 @@ ${text}`;
     const holds = env.held.heldBy(ref) === r.id;
     if (r.exited === "failed" && holds)
       env.held.cancel(ref);
-    const end = r.remote?.end, repeated = !!end && env.store.records().some((o) => o !== r && o.remote?.jobId === r.remote.jobId && !!o.remote.end && FINAL.has(o.state));
-    if (end)
-      r.remote.read = true;
-    const finished = r.remote ? end?.status === "done" && !failedExit : !failedExit;
-    const forLead = finished && !holds && !repeated && (!!r.remote || onTicket(r) && leavesToLead(r));
-    const where = r.remote && end ? workLine(end) : undefined;
-    if (forLead && r.remote && !onTicket(r) && !r.leaveOpen && end?.work?.state === "landed" && end.work.commit) {
-      const refused = await closeLanded(job, r, ref, cwd, end.work.commit, where);
-      if (refused === undefined) {
-        r.state = "settled";
-        save(job, r);
-        return;
+    const away = r.remote, end = away?.end;
+    const settledAs = (state) => {
+      if (end)
+        away.read = true;
+      r.state = state;
+      save(job, r);
+    };
+    const repeated = !!end && env.store.records().some((o) => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && o.remote?.jobId === away.jobId && !!o.remote.read && sameEnd(o.remote.end, end));
+    const finished = away ? end?.status === "done" : !failedExit;
+    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && !!env.host.endsUntold);
+    const where = end && workLine(end);
+    if (!holds && !repeated && (away ? finished : ticketDone)) {
+      if (away && where)
+        await noteRemote(job, r, away, ref, cwd, where);
+      let refused;
+      if (away && !onTicket(r) && !r.leaveOpen && end?.work?.state === "landed" && end.work.commit) {
+        refused = await closeLanded(job, r, away, ref, cwd, end.work.commit);
+        if (refused === undefined)
+          return settledAs("settled");
       }
-      return leave(job, r, ref, cwd, issue, `${where} The plugin could not close the issue: ${refused}`);
+      const told = { ref, ticket: onTicket(r), ...where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {} };
+      if (r.leftOpen?.ref !== ref) {
+        r.leftOpen = told;
+        save(job, r);
+      }
+      if (owedQuestion(r))
+        await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited));
+      await handBack(job, r, ref, cwd, false, false, undefined, leftOpenNotice);
+      return settledAs("handed-back");
     }
-    if (forLead)
-      return leave(job, r, ref, cwd, issue, where);
-    if (where && !repeated)
-      await noteRemote(job, r, ref, cwd, where);
-    const quiet = repeated || !!r.leaveOpen && finished || holds && r.exited !== "failed";
+    if (away && where && !repeated)
+      await noteRemote(job, r, away, ref, cwd, where);
+    const quiet = repeated || !!r.leaveOpen && !onTicket(r) && finished || holds && r.exited !== "failed";
     if (!quiet)
       await exitNote(job, r, ref, cwd);
     if (!quiet || owedQuestion(r))
       await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited));
     await handBack(job, r, ref, cwd, quiet, quiet && holds);
-    r.state = "handed-back";
-    save(job, r);
+    settledAs("handed-back");
   }
-  async function leave(job, r, ref, cwd, issue, where) {
-    if (where)
-      await noteRemote(job, r, ref, cwd, where);
-    if (owedQuestion(r))
-      await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited));
-    await handBack(job, r, ref, cwd, false, false, undefined, leftOpenNotice);
-    if ((await env.kata.show(job, ref, cwd)).issue.status === "open")
-      r.leftOpen = { ref, ticket: onTicket(r), ...where ? { where } : {} };
-    r.state = "handed-back";
-    save(job, r);
-  }
-  function workLine({ status, work }) {
-    const branch = work?.branch ? ` on branch ${work.branch}` : "";
-    switch (work?.state) {
-      case "landed":
-        return `The job's work landed as commit ${work.commit ?? "(not named)"}${branch}.`;
-      case "applied":
-        return "The job's edits are in the lead's folder, not committed.";
-      case "waiting":
-        return `The job's work did not land: it waits${branch}${work.reason ? ` (${oneLine(work.reason).replace(/\.+$/, "")})` : ""}.${work.partial ? ` ${oneLine(work.partial)}` : ""}`;
-      case "unchanged":
-        return "The job changed no files.";
-      case "unstarted":
-        return "The job's agent never ran.";
-      default:
-        return `The job ended as ${status} and reported no change to the repository.`;
-    }
-  }
-  const noteRemote = async (job, r, ref, cwd, where) => {
-    await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-remote:${r.leadSessionId}:${r.remote.jobId}:${r.remote.end?.work?.state ?? "none"}`, "--body", `Remote job ${r.remote.jobId}${r.remote.machine ? ` on ${r.remote.machine}` : ""}: ${where}`], cwd);
+  const noteRemote = async (job, r, away, ref, cwd, where) => {
+    await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-remote:${r.leadSessionId}:${away.jobId}:${digest(where)}`, "--body", `Remote job ${away.jobId}${away.machine ? ` on ${away.machine}` : ""}: ${where}`], cwd);
   };
-  async function closeLanded(job, r, ref, cwd, commit, where) {
+  async function closeLanded(job, r, away, ref, cwd, commit) {
     const { issue } = await env.kata.show(job, ref, cwd);
     if (issue.status === "open") {
-      const message = `Subagent ${nameOf(r)} finished on ${r.remote.machine ?? "another host"}${r.report || r.finding ? "; its report is on this issue" : " and left no report"}. ${where} The plugin closed it for the subagent.`;
+      if (!holding(r, issue))
+        return;
+      if (issue.metadata?.[META.prUrl] && issue.metadata[META.prState] !== "merged")
+        return "it names a PR that is not merged";
+      const message = `Subagent ${nameOf(r)} finished on ${away.machine ?? "another host"}${r.report || r.finding ? "; its report is on this issue" : " and left no report"}. Its work landed as commit ${commit}. The plugin closed it for the subagent.`;
       try {
-        await env.guard.close(job, [...doneCloseArgs(ref, issue.revision, message, [`commit:${commit}`], { key: `${ns}-remote-close:${r.leadSessionId}:${r.remote.jobId}` }), "--teammate", r.teammate], cwd);
+        await env.guard.close(job, [...doneCloseArgs(ref, issue.revision, message, [`commit:${commit}`], { key: `${ns}-remote-close:${r.leadSessionId}:${away.jobId}` }), "--teammate", r.teammate], cwd);
       } catch (error) {
-        if (!lastingRefusal(error) && !isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle"))
+        if (!lastingRefusal(error) && !isKataCode(error, "parent_has_open_children"))
           throw error;
         return oneLine(reasonOf(error));
       }
@@ -9235,16 +9248,31 @@ ${text}`;
     await returnAfterClose(job, r, ref, cwd);
     return;
   }
-  async function lateRemote(job, r) {
-    const ref = refOf(r), end = r.remote?.end;
-    if (!ref || !r.binding || !end || end.work?.state !== "landed" && end.work?.state !== "applied" && end.work?.state !== "waiting")
+  function oweEnd(r) {
+    const { remote } = r;
+    if (!remote?.end || remote.read)
       return;
-    if ((await env.kata.show(job, ref, r.binding.workspace)).issue.status !== "open")
-      return;
-    const where = workLine(end);
-    await noteRemote(job, r, ref, r.binding.workspace, where);
-    r.leftOpen = { ref, ticket: onTicket(r), where };
-    save(job, r);
+    remote.read = true;
+    if (hasWork(remote.end))
+      (r.owedEnds ??= []).push(remote);
+  }
+  async function tellOwedEnds(job, r) {
+    const ref = refOf(r), cwd = r.binding?.workspace;
+    while (r.owedEnds?.length) {
+      const [away] = r.owedEnds;
+      if (ref && cwd && (await env.kata.show(job, ref, cwd)).issue.status === "open") {
+        const where = workLine(away.end);
+        await noteRemote(job, r, away, ref, cwd, where);
+        if (FINAL.has(r.state) && !r.leftOpen?.where?.startsWith(where))
+          r.leftOpen = { ref, ticket: onTicket(r), where };
+      }
+      r.owedEnds = r.owedEnds.length > 1 ? r.owedEnds.slice(1) : undefined;
+      save(job, r);
+    }
+  }
+  function takeJob(r, away) {
+    oweEnd(r);
+    r.remote = away;
   }
   async function returnAfterClose(job, r, ref, cwd) {
     const closed = (await env.kata.show(job, ref, cwd)).issue;
@@ -9311,12 +9339,20 @@ ${text}`;
         await giveBack(job, r).catch(env.debug);
         while (r.exited && await settleOne(job, r))
           ;
+        if (FINAL.has(r.state)) {
+          oweEnd(r);
+          if (r.owedEnds)
+            save(job, r);
+        }
       } catch (error) {
         env.debug(error);
         if (isKataCode(error, "sibling_throttle"))
           env.retryLater();
       }
     }
+    for (const r of [...env.store.records(), ...env.store.left?.() ?? []])
+      if (r.owedEnds)
+        await tellOwedEnds(job, r).catch(env.debug);
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
       if (r.earlier && FINAL.has(r.state) && (!which || which === "all" || which === r))
         await postEntries(job, r);
@@ -9433,10 +9469,10 @@ ${text}`;
     let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : refusesOpen({ text: fields.text, context }) ? { mayClose: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
     if (into) {
       keepLines(into);
-      const { end, runNo, endedRun, earlier, landed, remote } = into;
+      const { end, runNo, endedRun, earlier, landed, remote, nextRemote, owedEnds } = into;
       for (const key of Object.keys(into))
         delete into[key];
-      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, remote ? { remote } : {}, { runNo, endedRun });
+      r = Object.assign(into, r, end ? { end } : {}, earlier ? { earlier } : {}, landed ? { landed } : {}, remote ? { remote } : {}, nextRemote ? { nextRemote } : {}, owedEnds ? { owedEnds } : {}, { runNo, endedRun });
       spawnOf.delete(r);
     }
     if (reserved?.shares)
@@ -9537,6 +9573,11 @@ ${text}`;
   async function wake(job, event, r, run = event.runNo ?? r.runNo ?? 0) {
     if (!FINAL.has(r.state))
       await takeBackExit(job, r, run);
+    if (r.nextRemote) {
+      takeJob(r, r.nextRemote);
+      r.nextRemote = undefined;
+      save(job, r);
+    }
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
@@ -9851,25 +9892,33 @@ ${text}`;
     reservedFor: (call) => reservations.get(call)?.slice(),
     remoteStarted(delegate, { jobId, machine }) {
       const r = resolve(delegate);
-      if (!r || r.remote?.jobId === jobId)
+      if (!r)
         return;
-      r.remote = { jobId, ...machine ? { machine } : {} };
-      save(NO_JOB, r);
       used(r);
+      if (r.remote?.jobId === jobId || r.nextRemote?.jobId === jobId)
+        return;
+      const away = { jobId, ...machine ? { machine } : {} };
+      if (waking.has(r))
+        r.nextRemote = away;
+      else
+        takeJob(r, away);
+      save(NO_JOB, r);
     },
     async remoteEnded(delegate, jobId, end, within = NO_JOB) {
-      const r = resolve(delegate);
-      if (!r?.remote || r.remote.jobId !== jobId || r.remote.end)
-        return;
-      r.remote.end = end;
-      if (end.work?.state === "unstarted")
-        r.ranTool = undefined;
-      save(within, r);
-      if (r.exited)
-        await env.serial(async (job) => {
-          if (FINAL.has(r.state) && r.remote?.jobId === jobId && !r.remote.read)
-            await lateRemote(job, r);
-        }, within).catch(env.debug);
+      const known = resolve(delegate), late = [];
+      for (const r of new Set([...known ? [known] : [], ...env.store.records()])) {
+        const away = [r.remote, r.nextRemote].find((job) => job?.jobId === jobId);
+        if (!away || away.end)
+          continue;
+        away.end = end;
+        if (FINAL.has(r.state) && away === r.remote) {
+          oweEnd(r);
+          late.push(r);
+        }
+        save(within, r);
+      }
+      for (const r of late)
+        await env.serial((job) => tellOwedEnds(job, r), within).catch(env.debug);
     },
     markerBinds(text) {
       const title = taskMarker(text);
@@ -10130,6 +10179,18 @@ ${text}`;
         for (const mark of marks)
           mark();
       return out;
+    },
+    async dropClosedLeft() {
+      for (const r of own(env.sessionId())) {
+        const left = r.leftOpen;
+        if (!left || left.told || !r.binding)
+          continue;
+        const closed = (await env.kata.show(NO_JOB, left.ref, r.binding.workspace)).issue.status !== "open";
+        if (closed && r.leftOpen === left) {
+          r.leftOpen = undefined;
+          env.store.put(r);
+        }
+      }
     },
     briefing(ctx, { executable, inbox }) {
       const r = env.store.of(ctx);
@@ -14284,8 +14345,11 @@ function createShellRoute(deps) {
     const base = ctx?.cwd ?? platform.cwd();
     const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
     const { calls } = shell.call(command, cwd);
-    if (view?.leavesOpen && view.ref && calls.some((call) => call.closes !== undefined && sameRef(call.closes, view.ref)))
-      throw new Error(leadClosesLine(view.ref));
+    if (view?.leavesOpen && view.ref) {
+      const closed = [...calls.flatMap((call) => call.closes ?? []), ...shell.mcpCommands(command).flatMap((call) => call.verb === "close" ? call.words : [])];
+      if (closed.some((word) => namesIssue(word, view.ref)))
+        throw new Error(leadClosesLine(view.ref));
+    }
     for (const { flagged, proven } of calls)
       if (flagged && proven)
         delegates.noteFlagSet(ctx, id, flagged);
@@ -19310,7 +19374,7 @@ ${planText}` : planText;
   };
   async function owedNotices(ctx, budget, acks, sent) {
     if (main(ctx))
-      await bounded(verdicts.poll(), budget);
+      await bounded(Promise.all([verdicts.poll(), delegates.dropClosedLeft().catch(debug)]), budget);
     const delegate = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line) => ({ kind: "lead", line }))] : [];
     const lead = leadLines(ctx, sent);
     if (main(ctx) && isCurrentLead(ctx) && mem.moved) {
