@@ -1005,7 +1005,7 @@ export function mirrorStaysLine(list: string, tasks: { content: string; ref?: st
 }
 // The comment on a plan task whose item the host's list marked completed with the issue naming an open PR, and the attention message beside it.
 export const parkedComment = (content: string, list: string, pr: string) => `Todo item done: "${content}"\nMarked completed in ${list}: its work is done here and waits on ${pr}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`;
-// The comment on a ticket whose last item is done: it stays open, and `delegated` says its delegate closes it.
+// The comment on a ticket whose last item is done: it stays open. `delegated`: a delegate's item, so the note names no close command.
 export const ticketItemDoneNote = (content: string, list: string, delegated: boolean) => `Todo item done: "${content}"\nMarked completed in ${list}: its work is done here. The ticket stays open${delegated ? "." : `; close it ${RULES.ticketClose}.`}`;
 export const ticketItemDoneEarlierNote = (content: string, list: string) => `Todo item done: "${content}"\nMarked completed in ${list}; the ticket stays open while other items of it are open.`;
 export const completedUnclosedFlag = (content: string, list: string) => `"${content}" was marked completed in ${list} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${list}.`;

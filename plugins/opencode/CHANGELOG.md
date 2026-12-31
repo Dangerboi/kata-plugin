@@ -42,6 +42,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Status
 
 - The reply to `/kata` shows in OpenCode's terminal UI. Before, its row there was blank.
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
 
 ## [3.5.0] - 2026-12-27
 

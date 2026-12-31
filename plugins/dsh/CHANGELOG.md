@@ -20,6 +20,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
   - Its `todo_write` takes a ticket's item as `completed` once the work is done; the ticket stays open.
   - When the subagent has finished, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The next `todo_write` result names the ticket with its `kata close` command.
 
+### Fixed
+
+#### Status
+
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

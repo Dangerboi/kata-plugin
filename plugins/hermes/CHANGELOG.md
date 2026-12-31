@@ -28,6 +28,7 @@
 - A `delegate_task` child that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the child closed it. A child on a plan task still closes that itself.
   - Write "don't leave the Kata issue open" in the task to let the child close its ticket.
   - A close the child tries on an issue it must leave open is refused, in `terminal` (the whole command) and through Kata's MCP `close`. This includes a plan task whose text says "leave the Kata issue open".
+  - The child can mark a `todo_list` item that names its ticket `completed` while the ticket is open. Before, it had to close the ticket first.
   - When the child has finished, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
 - A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is left alone for 10 minutes.
 
@@ -41,6 +42,10 @@
 
 - A `kata mcp` server that refuses `teammate` on a subagent's claim, close or other issue write (one older than your `kata`) is left alone for 10 minutes after its first refusal: those writes then go as the subagent wrote them. Before, the plugin added the field again each time, so every one of them failed.
 - A failed Kata MCP create or comment no longer makes the plugin take the server for another's and leave the teammate off its calls until a later create or comment succeeds. Only a refusal of `teammate` does.
+
+#### Status
+
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
 
 ## [0.8.0] - 2026-12-27
 
