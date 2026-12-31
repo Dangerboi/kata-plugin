@@ -2,8 +2,6 @@
 
 ## [Unreleased]
 
-**The lead now closes tickets.** When a subagent finishes a ticket it was given, the ticket stays open until the work is reviewed and merged, and the lead closes it, unless its task let it close the ticket. Tickets that subagents used to close now wait for that; see Delegates under Changed.
-
 ### Added
 
 #### Settings
