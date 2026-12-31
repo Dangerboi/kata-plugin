@@ -134,7 +134,6 @@ The limits above that name no host apply to the Hermes plugin too. These are its
 
 ## oh-my-pi
 
-
 `/reload` (omp 19.8.15 or later) replaces the plugin while the session goes on ([oh-my-pi](../reference/oh-my-pi.md)). omp's events are not replayed to the new instance, so these are not covered:
 
 - A `/reload` that upgrades from a version that does not hand the session over (kata-omp 6.6.0 and earlier) behaves as before: running subagents' tasks are handed back and the plan parent is flagged. One that upgrades across a change of what the two instances share, as from 7.0.0 to a later version, hands the running subagents' tasks back too, but a ticket claimed during the session can keep `work.attention` at `ok` after the session ends. Later reloads keep both.
