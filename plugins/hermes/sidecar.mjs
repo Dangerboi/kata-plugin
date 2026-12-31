@@ -9213,7 +9213,7 @@ ${text}`;
     };
     const repeated = !!end && env.store.records().some((o) => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && !!o.jobs?.some((other) => other.jobId === away.jobId && other.done === "settled" && sameEnd(other.end, end)));
     const finished = away ? end?.status === "done" : !failedExit;
-    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && (!!env.host.endsUntold || r.idleEnd === run));
+    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && !!env.host.endsUntold);
     const where = end && workLine(end);
     if (!holds && !repeated && (away ? finished : ticketDone)) {
       if (away && where)
@@ -10416,8 +10416,6 @@ ${text}`;
     endTeammates(job) {
       for (const r of unfinished())
         if ((idles(r) || kept(r)) && (!r.exited || r.exited === "completed" && idles(r))) {
-          if (r.isTeammate && (r.endedRun ?? -1) >= (r.runNo ?? 0))
-            r.idleEnd = r.runNo ?? 0;
           judgeExit(r, "ended");
           r.waiting = undefined;
           r.queuedExit = undefined;

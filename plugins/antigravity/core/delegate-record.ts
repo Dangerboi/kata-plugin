@@ -98,8 +98,6 @@ export interface DelegateRecord {
 	left?: LeftOpen[];
 	// Its last hand back was flagged: what is still to be told of earlier work claims no finish.
 	flaggedLast?: true;
-	// The run whose finished turn a teammate's session end found it idle after (see `endTeammates`).
-	idleEnd?: number;
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
 	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
 	citesHandle?: true;

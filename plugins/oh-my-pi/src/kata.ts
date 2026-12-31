@@ -786,7 +786,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				if (!record) continue;
 				if (running.includes(job)) bus.owe(describe(record).sessionId);
 				else {
-					const report = lastReport(describe(record).sessionId, readFrom(record));
+					// The record is this start's own: whatever its file holds is this run's, however omp's times for it fall.
+					const report = lastReport(describe(record).sessionId);
 					took(record, report?.at);
 					end(record, OUTCOME[job.status]!, report?.text);
 				}

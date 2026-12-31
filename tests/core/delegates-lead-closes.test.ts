@@ -375,19 +375,6 @@ test("a late end on an issue that is gone is dropped, not tried for ever", async
   expect(owesWork(a.store.get("lens")!)).toBe(false);
 });
 
-for (const [turn, flagged] of [["had finished its turn", false], ["was cut off in a turn", true]] as const) test(`a teammate that ${turn} when its lead's session ends hands its ticket back ${flagged ? "flagged" : "without the flag"}`, async () => {
-  const a = lead(); await a.plan(["Lead step"]);
-  const ref = await ticketRef("Mate ticket");
-  await a.delegates.apply(a.started("mate", `task: ${ref}`, { isTeammate: true }));
-  await a.delegates.apply({ type: "ranTool", id: "mate" });
-  await a.delegates.apply({ type: "exited", id: "mate", outcome: "completed" });
-  if (flagged) { await a.delegates.woken("mate"); await a.delegates.apply({ type: "ranTool", id: "mate" }); }
-  await a.core.session.shutdown(a.ctx);
-  const left = await show(ref);
-  expect(labels(left)).toContain("needs-review");
-  expect(left.issue.metadata["work.attention"] === "needs-human").toBe(flagged);
-});
-
 test("the same job's end told again under another agent raises nothing a second time", async () => {
   const { a, ref } = await job("a ticket", LANDED);
   const before = (await show(ref)).comments.length;
@@ -509,18 +496,12 @@ test("a subagent waiting on its background work when its lead's session ends han
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
 });
 
-test("a teammate cut off in a later turn does not count as finished for having finished an earlier one", async () => {
+test("a teammate's ticket is handed back flagged when its lead's session ends, whatever its last turn did", async () => {
   const a = lead(); await a.plan(["Lead step"]);
-  const ref = await ticketRef("Mate ticket again");
+  const ref = await ticketRef("Mate ticket");
   await a.delegates.apply(a.started("mate", `task: ${ref}`, { isTeammate: true }));
   await a.delegates.apply({ type: "ranTool", id: "mate" });
   await a.delegates.apply({ type: "exited", id: "mate", outcome: "completed" });
-  // The session's end cannot hand the ticket back, and the teammate's next turn is cut off by the next end.
-  fault.failing = args => args[0] === "show";
-  await a.core.session.shutdown(a.ctx);
-  fault.failing = undefined;
-  await a.delegates.woken("mate");
-  await a.delegates.apply({ type: "ranTool", id: "mate" });
   await a.core.session.shutdown(a.ctx);
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
 });

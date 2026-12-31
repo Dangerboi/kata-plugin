@@ -291,9 +291,9 @@ export interface Delegates {
 	reservedFor(call: string): readonly (Reservation | undefined)[] | undefined;
 	// Forgets the untold line of an issue left open for the lead that Kata shows closed by now.
 	dropClosedLeft(): Promise<void>;
-	// The delegate stands for a job on another host: it cannot reach this Kata, so its lead's side closes its issue (see `leavesToLead`). A later job of the same agent replaces the earlier one.
+	// The delegate stands for a job on another host: it cannot reach this Kata, so its lead's side closes its issue (see `leavesToLead`). A later job of the same agent is another run's.
 	remoteStarted(delegate: string | StoredDelegate, job: { jobId: string; machine?: string }): void;
-	// How that job ended and where its work is; the first end told of a job stands. It comes before the agent's own exit, or, after a cancel, up to minutes later.
+	// How that job ended and where its work is; until a settle went by one, a later end told of the job counts, unless it names no work and the earlier one did. It comes before the agent's own exit, or, after a cancel, up to minutes later.
 	remoteEnded(delegate: string | StoredDelegate, jobId: string, end: RemoteEnd, within?: Job): Promise<void>;
 	// Whether a spawn whose text has a `Kata task:` line (and is not marked untracked) will get a plan item of its own or an open free one, by the one decision `makeItem` also uses (`pickMarkerItem`), from the plan as the lead holds it now (a parked item is done) and every reservation: false while the plan is local or has no parent, when the title is a closed, blocked, delegated or held item's, or when a spawn of this or another call holds it.
 	markerBinds(text: string): boolean;
@@ -1600,7 +1600,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const repeated = !!end && env.store.records().some(o => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && !!o.jobs?.some(other => other.jobId === away!.jobId && other.done === "settled" && sameEnd(other.end, end)));
 		const finished = away ? end?.status === "done" : !failedExit;
 		// An `ended` of a host that says how a run ended is no word that this one finished: a turn cut off, or runs that ended differently.
-		const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || (exited === "ended" && (!!env.host.endsUntold || r.idleEnd === run)));
+		const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || (exited === "ended" && !!env.host.endsUntold));
 		const where = end && workLine(end);
 		if (!holds && !repeated && (away ? finished : ticketDone)) {
 			if (away && where) await noteRemote(job, r, away, ref, cwd, where);
@@ -2597,11 +2597,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		endTeammates(job) {
 			// A turn's exit still waiting to settle becomes the end too: the ended settle posts that report and returns the issue.
-			for (const r of unfinished()) if ((idles(r) || kept(r)) && (!r.exited || (r.exited === "completed" && idles(r)))) {
-				// An idle teammate whose turn had ended finished it, unlike one cut off mid-turn or waiting on its own background work.
-				if (r.isTeammate && (r.endedRun ?? -1) >= (r.runNo ?? 0)) r.idleEnd = r.runNo ?? 0;
-				judgeExit(r, "ended"); r.waiting = undefined; r.queuedExit = undefined; save(job, r);
-			}
+			for (const r of unfinished()) if ((idles(r) || kept(r)) && (!r.exited || (r.exited === "completed" && idles(r)))) { judgeExit(r, "ended"); r.waiting = undefined; r.queuedExit = undefined; save(job, r); }
 		},
 		settle,
 		leave(job) {
