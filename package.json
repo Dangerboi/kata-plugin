@@ -1,6 +1,6 @@
 {
   "name": "kata-plugin",
-  "version": "4.6.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "description": "Kata work tracking plugins for coding agents",

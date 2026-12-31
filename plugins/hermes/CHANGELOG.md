@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
 ### Added
 
 #### Settings
@@ -407,7 +409,8 @@
 - `/kata`, `/kata inbox` and `/kata refresh` in the lead session; `/kata status` names where each setting, `tracking` and `node` included, came from.
 - When Node is missing or the sidecar keeps exiting, the lead's next prompt says why once, and `/kata` says it too.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.8.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.9.0...HEAD
+[0.9.0]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.8.0...hermes-v0.9.0
 [0.8.0]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.7.0...hermes-v0.8.0
 [0.7.0]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.6.0...hermes-v0.7.0
 [0.6.0]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.5.0...hermes-v0.6.0
