@@ -31,6 +31,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself, and so does a Workflow agent that got a child issue of its own.
   - Write "don't leave the Kata issue open" in the agent's prompt to let it close its ticket.
   - A close the subagent tries on an issue it must leave open is refused, in `Bash` (the whole command) and through Kata's MCP `close`. This includes a plan task whose prompt says "leave the Kata issue open".
+  - `todo done` on the ticket's last item in its own list no longer closes the ticket, unless its prompt lets it: the message and evidence go on the ticket as a comment.
   - When the subagent has finished, the ticket gets the `needs-review` label and your inbox a request, with no `needs-human` flag. The next `todo` result names the ticket with its `kata close` command.
 - A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
 
@@ -40,6 +41,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A `todo` op that names an item which left the plan because its ticket was deleted says so. Before, it answered "No todo plan yet" or that there is no such task.
 - After a plan made while Kata was unreachable is copied into Kata, a task of a later phase is blocked by an earlier task that was completed in the meantime and still needs its evidence, so `kata ready` lists it only once that one is closed. Before, the link came with the next change to the plan. Reported by @salmonumbrella ([#911](https://github.com/Dangerboi/kata-plugin/issues/911)).
+
+#### Status
+
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
 
 ## [3.14.0] - 2026-12-27
 

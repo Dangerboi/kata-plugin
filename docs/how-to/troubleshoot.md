@@ -2,7 +2,7 @@
 type: Guide
 title: Troubleshoot the Kata plugins
 description: Symptoms and checks for todos that never reach Kata, refused or local-only plans, missing inbox replies, unexpected projects, a missing contract and an unavailable Kata.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-31T18:12:38Z" }
 ---
 
 # Troubleshoot
@@ -23,6 +23,8 @@ generated: { by: omp/claude-opus-5-6, at: "2026-12-28T13:58:00Z" }
 | Close succeeds with “transcript: current session unavailable or invalid” | The close carried no session pair. It ran outside the plugin (a plain terminal, or after the session ended) with recording turned on in Kata's config, or with the pair unset. The plugins name the session on their own closes but leave whether to record to Kata's `[close.transcript]` config; see [Record agent sessions on closes](record-session-transcripts.md). The close itself succeeded. |
 | Close succeeds with “transcript: ambiguous current session” | More than one `[close.transcript.session_id_env]` variable is set, for example `pi` and `omp` both mapped to `PI_SESSION_ID`. The omp and pi plugins need no mapping: remove it. |
 | AgentsView says the linked session is not found | The close recorded another agent name, usually from a `[close.transcript.session_id_env]` mapping that names the wrong harness (`PI_SESSION_ID` mapped to `pi` while you use oh-my-pi), or the AgentsView address is wrong. Remove the mapping: the plugin sets the right agent itself. |
+| A subagent's close is refused with `Kata: <ref> is the lead's to close, so nothing of this call ran` | The subagent works a ticket, or its task text says "leave the Kata issue open". It comments its report and finishes, and the lead closes the issue. To let a subagent close its ticket, write "don't leave the Kata issue open" in its task text (not on Codex, where the plugin cannot read it). See [who closes a delegate's issue](../reference/closing-rules.md). |
+| On oh-my-pi, a subagent's `kata` command is refused with `Kata: this session works for a lead on another host` | omp-supervisor runs that subagent on another host, whose Kata is not the lead's. The subagent puts what it would record in its final reply, and the plugin on the lead's side settles the issue ([Subagents on another host](../reference/oh-my-pi.md#subagents-on-another-host)). |
 | Close refused | Inspect the actual Kata error, evidence, owner, teammate, and current children. Do not force a completed display state. |
 | A change is refused with `Your claim of <ref> expired or was taken` | `KATA_KEEP_CLAIM_EXPIRY` is on and the claim's deadline passed, or another worker owns the ticket. Run `kata claim <ref> --ttl <time>`, then ask again for a close the plugin dropped ([Keep the deadline of a timed claim](work-a-ready-queue.md#keep-the-deadline-of-a-timed-claim)). If it comes before the deadline, compare this machine's clock with the one Kata's daemon runs on. |
 | Parent stays open | Check all current children, pending/running delegates, lead settlement, and `needs-review`. Explicit parents stay open by design. |

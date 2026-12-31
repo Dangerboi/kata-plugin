@@ -17,8 +17,14 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
   - Write "don't leave the Kata issue open" in the `subagent` prompt to let it close its ticket.
   - A `kata close` the subagent runs in `bash` on an issue it must leave open is refused, and nothing else in that command runs. This includes a plan task whose prompt says "leave the Kata issue open".
-  - Its `todo_write` takes a ticket's item as `completed` once the work is done; the ticket stays open.
+  - Its `todo_write` takes a ticket's item as `completed` once the work is done, and the ticket stays open, unless its prompt lets it close the ticket.
   - When the subagent has finished, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The next `todo_write` result names the ticket with its `kata close` command.
+
+### Fixed
+
+#### Status
+
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
 
 ## [0.10.0] - 2026-12-28
 

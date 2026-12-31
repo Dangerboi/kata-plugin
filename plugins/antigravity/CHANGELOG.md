@@ -24,7 +24,8 @@
 - A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
   - Write "don't leave the Kata issue open" in the subagent's `Prompt` to let it close its ticket.
   - A `kata close` the subagent runs in `run_command` on an issue it must leave open is refused, and nothing else in that command runs. This includes a plan task whose prompt says "leave the Kata issue open".
-  - When the subagent has ended, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
+  - When the subagent has ended, the ticket gets the `needs-review` label and an inbox request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
+  - The session reads that request only when `KATA_INBOX_USER` is a session address (`<actor>/<name>`).
 
 ### Fixed
 

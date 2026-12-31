@@ -8,10 +8,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- Subagents that omp-supervisor runs on another host are bound to the plan item or ticket their task text names, and the plugin settles that issue by how the job ended. It needs an omp-supervisor that sends the `supervisor:job` event (0.13.0 with its sync feature).
+- Subagents that omp-supervisor runs on another host are bound to the plan item or ticket their task text names, and the plugin settles that issue by how the job ended. It needs an omp-supervisor that sends the `supervisor:job` event, which the 0.13.0 release does not.
   - When the job ends `done` and its work landed, a plan task is closed with the landed commit as evidence. A ticket stays open, and the lead is told the commit.
   - Work that was applied uncommitted, waits on a branch or changed no files leaves the issue open, with a comment saying where the work is.
-  - Any other end hands the issue back flagged for review. When work turns out to have landed or to wait after the subagent had ended, as after a late cancel, a comment says so, and a line for the lead unless someone else holds the issue by then.
+  - Any other end hands the issue back flagged for review, except that a job whose agent never ran gives it back as it was. When work turns out to have landed or to wait after the subagent had ended, as after a late cancel, a comment says so, and a line for the lead unless someone else holds the issue by then.
   - In the session on the other host the plugin adds no contract and no list rules, mirrors no `todo` list and refuses Kata writes. Reads run.
 
 #### Status
@@ -25,6 +25,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
   - Write "don't leave the Kata issue open" in the task text to let a local subagent close its ticket.
   - A close the subagent tries on an issue it must leave open is refused, in `bash` (the whole command) and through Kata's MCP `close`. This includes a plan task whose task text says "leave the Kata issue open".
+  - Its `todo done` on an item of that ticket goes through while the ticket is open, unless its task text lets it close the ticket. Before, the ticket's last open item was refused until the ticket was closed.
   - When the subagent has finished, the ticket gets the `needs-review` label and your inbox a request, with no `needs-human` flag. The next `todo` result names the ticket with its `kata close` command.
 - Upgrade from 7.0.0 or earlier while no subagents are running. A `/reload` into this version takes over nothing from the old one, so subagents running at that moment count as aborted once, and their issues can be handed back flagged while they still work.
 
@@ -33,6 +34,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Plans
 
 - After a plan made while Kata was unreachable is copied into Kata, a task of a later phase is blocked by an earlier task that was completed in the meantime and still needs its evidence, so `kata ready` lists it only once that one is closed. Before, the link came with the next change to the plan. Reported by @salmonumbrella ([#911](https://github.com/Dangerboi/kata-plugin/issues/911)).
+
+#### Status
+
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
 
 ## [7.0.0] - 2026-12-28
 
