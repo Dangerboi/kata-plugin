@@ -6,9 +6,26 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
+#### Delegates
+
+- Subagents that omp-supervisor runs on another host are bound to the plan item or ticket their task text names, and the plugin settles that issue by how the job ended. It needs an omp-supervisor that sends the `supervisor:job` event (0.13.0 with its sync feature).
+  - When the job ends `done` and its work landed, a plan task is closed with the landed commit as evidence. A ticket stays open, and the lead is told the commit.
+  - Work that was applied uncommitted, waits on a branch or changed no files leaves the issue open, with a comment saying where the work is.
+  - Any other end hands the issue back flagged for review. When work turns out to have landed or to wait after the subagent had ended, as after a late cancel, a comment and a line for the lead say so.
+  - In the session on the other host the plugin adds no contract and no list rules, mirrors no `todo` list and refuses Kata writes. Reads run.
+
 #### Status
 
 - `/kata ready` lists the project's unowned tickets that are ready to work on in a table (plain text while the agent works), highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up, without tickets that have no priority.
+
+### Changed
+
+#### Delegates
+
+- A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
+  - Write "don't leave the Kata issue open" in the task text to let a local subagent close its ticket.
+  - A close the subagent tries on an issue it must leave open is refused, in `bash` (the whole command) and through Kata's MCP `close`. This includes a plan task whose task text says "leave the Kata issue open".
+  - When the subagent has finished, the ticket gets the `needs-review` label and your inbox a request, with no `needs-human` flag. The next `todo` result names the ticket with its `kata close` command.
 
 ### Fixed
 

@@ -2673,7 +2673,7 @@ var mergedWaitingLine = (urls, named) => `Kata: PR ${urls.join(", ")} is merged;
 var unwaitedComment = (content) => `"${content}" was marked done waiting on a PR, and its issue no longer names one. The task stays open: close it with its evidence, or set it back to pending.`;
 var mergedClosedLine = (url, named) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 var ticketDropCitedLine = (ticket, cited, by) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${shellRef(ticket)} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
-var assignedIssueLine = (target, ref, command, quoted) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
+var assignedIssueLine = (target, ref, command, quoted, leaveOpen = false) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. ${leaveOpen ? `The lead closes it: comment your report on it (${command} comment ${quoted} --body-stdin) and leave it open.` : `Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'.`} If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
 var gaveUpLine = (ref, attempts, code, why) => `The plugin gave up closing ${ref} after ${attempts} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${why.replace(/\.+$/, "")}. Review it and close it yourself.`;
 var dropRefusedLine = (content, ref, open, held) => `"${content}" cannot be dropped yet: Kata closes ${ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held ? " Its held done stays; block the item to cancel it." : ""}`;
 var doneRefusedLine = (content, ref, open) => `"${content}" cannot be done yet: Kata closes ${ref} only after its children, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open. Close ${open.length === 1 ? "it" : "them"} first.`;
@@ -9023,7 +9023,7 @@ ${text}`;
   async function closeLanded(job, r, ref, cwd, commit, where) {
     const { issue } = await env.kata.show(job, ref, cwd);
     if (issue.status === "open") {
-      const message = `Subagent ${nameOf(r)} finished on ${r.remote.machine ?? "another host"}; its report is on this issue. ${where} The plugin closed it for the subagent.`;
+      const message = `Subagent ${nameOf(r)} finished on ${r.remote.machine ?? "another host"}${r.report || r.finding ? "; its report is on this issue" : " and left no report"}. ${where} The plugin closed it for the subagent.`;
       try {
         await env.guard.close(job, [...doneCloseArgs(ref, issue.revision, message, [`commit:${commit}`], { key: `${ns}-remote-close:${r.leadSessionId}:${r.remote.jobId}` }), "--teammate", r.teammate], cwd);
       } catch (error) {
@@ -17891,7 +17891,7 @@ ${task.content}` : task.ref || task.content;
     if (!named)
       return pinnedTo;
     const command = delegateCommand(options.executable, teammate, binding);
-    throw new Error(`${assignedIssueLine(target, ref, command, quote(ref))}${note}`);
+    throw new Error(`${assignedIssueLine(target, ref, command, quote(ref), delegates.assignment(job.ctx ?? currentCtx)?.leaveOpen)}${note}`);
   }
   const spaced = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
   async function resolve(job, target, phase, may = {}) {

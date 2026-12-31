@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import ompKata from "../../plugins/oh-my-pi/src/kata";
 import { OMP_KEYS } from "../support/host-keys";
 import { v2Fixture } from "./v2-fixture";
@@ -28,10 +29,15 @@ test("a remote job binds to the plan item its task names and its landed commit c
   const ref = await app.init(["Port the parser", "Lead work"]);
   const run = await starts(app, "Porter", 'Finish "Port the parser" on the other host.');
   expect(await boundTo(ref, "Port the parser")).toBe("Porter");
+  // omp keeps the agent's transcript, and emits none of its messages.
+  const at = Date.now() + 1_000;
+  writeFileSync(run.sessionFile, `${JSON.stringify({ type: "session", version: 3, id: "porter" })}\n${JSON.stringify({ type: "message", id: "m1", timestamp: new Date(at).toISOString(), message: { role: "assistant", content: [{ type: "text", text: "Ported it on the other host." }], timestamp: at } })}\n`);
   await ends(app, "Porter", run, { state: "landed", commit: "abc1234def", branch: "main", verified: true });
   const task = await childOf(ref, "Port the parser");
   expect(task.status).toBe("closed");
-  expect(JSON.stringify(await show(`v2test#${task.short_id}`))).toContain("abc1234def");
+  const closed = await show(`v2test#${task.short_id}`);
+  expect(JSON.stringify(closed)).toContain("abc1234def");
+  expect(closed.comments.some((c: { body: string }) => c.body.includes("Ported it on the other host."))).toBe(true);
 });
 
 test("a remote job on a ticket leaves it open with the commit", async () => {

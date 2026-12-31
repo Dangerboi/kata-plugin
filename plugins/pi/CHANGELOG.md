@@ -28,6 +28,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
+- A child that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the child closed it. A child on a plan task still closes that itself.
+  - Write "don't leave the Kata issue open" in the child's prompt to let it close its ticket.
+  - A close the child tries on an issue it must leave open is refused, in Bash (the whole command) and through Kata's MCP `kata_close`. This includes a plan task whose prompt says "leave the Kata issue open".
+  - When the child exits, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag.
 - A child's Kata MCP claim, close and other issue writes carry its teammate once the plugin has bound the child. Before, they went as written until the plugin had read Kata's version. A tool that pi lists without a `teammate` field is still left alone.
 
 ### Fixed

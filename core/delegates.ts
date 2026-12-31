@@ -1639,7 +1639,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function closeLanded(job: Job, r: DelegateRecord, ref: string, cwd: string, commit: string, where: string): Promise<string | undefined> {
 		const { issue } = await env.kata.show(job, ref, cwd);
 		if (issue.status === "open") {
-			const message = `Subagent ${nameOf(r)} finished on ${r.remote!.machine ?? "another host"}; its report is on this issue. ${where} The plugin closed it for the subagent.`;
+			const message = `Subagent ${nameOf(r)} finished on ${r.remote!.machine ?? "another host"}${r.report || r.finding ? "; its report is on this issue" : " and left no report"}. ${where} The plugin closed it for the subagent.`;
 			try { await env.guard.close(job, [...doneCloseArgs(ref, issue.revision, message, [`commit:${commit}`], { key: `${ns}-remote-close:${r.leadSessionId}:${r.remote!.jobId}` }), "--teammate", r.teammate], cwd); }
 			catch (error) {
 				// An outage is no answer: the settle runs again.

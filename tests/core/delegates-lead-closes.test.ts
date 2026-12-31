@@ -40,6 +40,11 @@ for (const [work, words, leaves] of [
     expect(await child.route(closeOf(ref))).toContain("close");
     expect(mcp).not.toHaveProperty("refused");
   }
+  // Naming the assigned issue in its own todo list is refused with what to do instead.
+  const own = (await child.todo("done", { task: ref, message: "x".repeat(50), evidence: ["test:x"] })).text;
+  expect(own).toContain("is your assigned issue");
+  expect(own.includes("The lead closes it")).toBe(leaves);
+  expect(own.includes(" close ")).toBe(!leaves);
   // Another issue, and a dry run, are no close of it.
   expect(await child.route(`kata close ${ref} --dry-run --done --message 'It is all done and verified by a test run' --test x`)).toContain("--dry-run");
   expect(await child.route(closeOf("zzz9"))).toContain("zzz9");

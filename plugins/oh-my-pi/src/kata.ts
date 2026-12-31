@@ -501,6 +501,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		bus.releaseOthers(lead.id);
 		bus.started(event.id, sessionId, since);
 		taskCalls.get(call)?.started.add(index);
+		// omp tells no messages of an agent run elsewhere: its report is read from its transcript when it ends.
+		if (task !== undefined && event.sessionFile) bus.owe(sessionId);
 		return lead.delegates.start({
 			id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: owner ? describe(owner).leadSessionId : lead.id, ...(owner ? { record: owner } : {}),
 			text: spawnText({ prompt: taskCalls.get(call)?.texts[index] ?? task, description: event.description }), context: taskCalls.get(call)?.context,

@@ -19,6 +19,13 @@
 - **Breaking:** the minimum Kata is 0.28.0 (was 0.25.0). Upgrade Kata before you update the plugin, then rerun `kata agent-hook install antigravity`; an older Kata is refused with the upgrade message.
   - kata-antigravity 0.10.0 is the last version for an older Kata. To stay on it, check out the tag `antigravity-v0.10.0` and run `agy plugin install /path/to/kata-plugin/plugins/antigravity`.
 
+#### Delegates
+
+- A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
+  - Write "don't leave the Kata issue open" in the subagent's `Prompt` to let it close its ticket.
+  - A `kata close` the subagent runs in `run_command` on an issue it must leave open is refused, and nothing else in that command runs. This includes a plan task whose prompt says "leave the Kata issue open".
+  - When the subagent has ended, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
+
 ### Fixed
 
 #### Plans

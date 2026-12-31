@@ -23,6 +23,9 @@
 
 #### Delegates
 
+- A subagent that works a ticket step reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
+  - A close the subagent tries on the ticket is refused, in `Bash` (the whole command) and through Kata's MCP `kata_close`.
+  - When the subagent has ended, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
 - A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
 
 ## [0.10.0] - 2026-12-27

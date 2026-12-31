@@ -2984,7 +2984,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		if (!named) return pinnedTo;
 		const command = delegateCommand(options.executable, teammate, binding);
-		throw new Error(`${assignedIssueLine(target, ref, command, quote(ref))}${note}`);
+		throw new Error(`${assignedIssueLine(target, ref, command, quote(ref), delegates.assignment(job.ctx ?? currentCtx)?.leaveOpen)}${note}`);
 	}
 
 	// A title as a name is compared: case and runs of whitespace aside.

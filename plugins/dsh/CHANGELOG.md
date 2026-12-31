@@ -10,6 +10,15 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - `/kata ready` lists the project's unowned tickets that are ready to work on, highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up, without tickets that have no priority.
 
+### Changed
+
+#### Delegates
+
+- A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
+  - Write "don't leave the Kata issue open" in the `subagent` prompt to let it close its ticket.
+  - A `kata close` the subagent runs in `bash` on an issue it must leave open is refused, and nothing else in that command runs. This includes a plan task whose prompt says "leave the Kata issue open".
+  - When the subagent has finished, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The next `todo_write` result names the ticket with its `kata close` command.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

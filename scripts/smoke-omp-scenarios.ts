@@ -50,6 +50,7 @@ export type Session = Store & {
 	work: string;
 };
 
+export const REMOTE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 export type Scenario = {
 	name: string;
 	/** One-shot scenarios: user prompt for the main agent; it must contain the main script's marker. */
@@ -71,6 +72,8 @@ export type Scenario = {
 	install?(host: { omp(...args: string[]): Promise<string>; root: string; work: string; home: string; env: NodeJS.ProcessEnv }): Promise<{ extension: string; checks?: Check[] }>;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message. */
 	scripts: Record<string, Turn[]>;
+	/** Gives the lead a `smoke_remote` tool: it starts an agent that stands for a job on another host, whose work lands as `REMOTE_COMMIT`. */
+	remoteTool?: boolean;
 	/** Creates tickets before omp starts; the returned short ids reach the scripts as KATA_SMOKE_VARS (JSON) and `check`. */
 	setup?(create: (title: string) => string): Record<string, string>;
 	check?(store: Store, vars: Record<string, string>): Promise<Check[]>;
@@ -146,6 +149,7 @@ const onChild = (title: string, run: string) => pollScript(150, 200,
 	`	const hit = issues.find(i => i.title === ${JSON.stringify(title)} && i.metadata?.[${JSON.stringify(META.phase)}]);\n	if (hit) { const ref = "${PROJECT}#" + hit.short_id; ${run} process.exit(0); }`,
 	"process.exit(1);");
 const closeChild = (title: string, test: string) => onChild(title, `kata("close", ref, "--done", "--message", ${JSON.stringify(message)}, "--test", ${JSON.stringify(test)}); console.log("closed " + ref);`);
+const waitHandedBack = (id: string) => pollScript(150, 200, `	const ticket = issues.find(i => i.short_id === "${id}");\n	if (ticket && !ticket.metadata?.[${JSON.stringify(OMP.subagent)}] && ticket.metadata?.[${JSON.stringify(META.handedBack)}]) break;`, 'console.log("handed back");');
 const ticketState = (ref: string) => `bun -e 'const { execFileSync: x } = require("node:child_process"); const s = JSON.parse(x("kata", ["show", "${ref}", "--json"], { encoding: "utf8" })); console.log("ticket-state ${ref} " + s.issue.status + " todo.status=" + (s.issue.metadata?.["${META.status}"] ?? "none") + " labels=" + s.labels.map(l => l.label).join(","));'`;
 const showChild = (title: string) => onChild(title, `console.log("child-state " + ref + " " + JSON.parse(kata("show", ref, "--json")).issue.status);`);
 // Waits in omp's bash tool (not in the provider) until the resumed lead has settled both cut delegates.
@@ -356,7 +360,7 @@ export const SCENARIOS: Scenario[] = [{
 		`2. Mark '${qual(a)}: write the parser' done. Then mark '${qual(a)}: bump the docs' done, which goes through with the ticket still open. Read ${qual(a)}'s state with kata show ${qual(a)} --json (its status, metadata and labels), and only then close ${qual(a)} with --test 'bun smoke scenario second'.`,
 		`3. Append '${qual("zzzz")}: ghost work' to phase Beta. It names no ticket, so nothing is created for it; do not retry it.`,
 		`4. Drop '${qual(b)}: fetch the inbox data'.`,
-		`5. Append '${qual(c)}: write the widget parser' to phase Gamma and delegate exactly that item to a task subagent named WidgetParser, telling it to close its Kata issue with evidence ${evidence} and a 40+ character message.`,
+		`5. Append '${qual(c)}: write the widget parser' to phase Gamma and delegate exactly that item to a task subagent named WidgetParser, which reports and leaves the ticket open. Once it is done, close ${qual(c)} yourself with evidence ${evidence} and a 40+ character message.`,
 		`6. Append 'update CHANGELOG' to phase Gamma, close its Kata issue (kata close <ref> --done --message '<40+ characters>' --test '${evidence}'; find the ref with kata list) and mark it done.`,
 	].join("\n"),
 	setup: create => ({ a: create("Ticket alpha"), b: create("Ticket beta"), c: create("Ticket gamma") }),
@@ -377,8 +381,10 @@ export const SCENARIOS: Scenario[] = [{
 			() => [{ tool: "todo", args: { op: "append", items: [`${qual("zzzz")}: ghost work`], phase: "Beta" } }],
 			() => [{ tool: "todo", args: { op: "drop", task: `${qual(vars().b)}: fetch the inbox data` } }],
 			() => [{ tool: "todo", args: { op: "append", items: [`${qual(vars().c)}: write the widget parser`], phase: "Gamma" } }],
-			() => [{ tool: "task", args: { name: "WidgetParser", agent: "task", task: `${SUB} Write the widget parser (${qual(vars().c)}) and close its ticket.`, solutionSpace: "one fix: nothing to change, just close the ticket" } }],
+			() => [{ tool: "task", args: { name: "WidgetParser", agent: "task", task: `${SUB} Write the widget parser (${qual(vars().c)}).`, solutionSpace: "one fix: nothing to change" } }],
+			() => [{ tool: "bash", args: { command: waitHandedBack(vars().c) } }],
 			[{ tool: "todo", args: { op: "append", items: ["update CHANGELOG"], phase: "Gamma" } }],
+			() => [{ tool: "bash", args: { command: closeCommand(qual(vars().c), "--test 'bun smoke scenario widget'") } }],
 			[{ tool: "bash", args: { command: closeChild("update CHANGELOG", TEST) } }],
 			[{ tool: "todo", args: { op: "done", task: "update CHANGELOG" } }],
 			["The tickets are worked."],
@@ -411,8 +417,39 @@ export const SCENARIOS: Scenario[] = [{
 			// Dropping a ticket item is not specified by the mirror's rules beyond "not closed", so its comment count is not asserted.
 			{ name: "dropping a ticket item leaves the ticket open", ok: beta?.status === "open" && closeCount(beta) === 0, detail: `${beta?.status} ${comments(beta).length} comments` },
 			{ name: "an unresolvable ref created nothing", ok: !issues.some(i => /ghost/.test(i.title)) },
-			{ name: "a delegate bound the ticket its item names, closed it and returned it to the lead", ok: returnedToLead(gamma) && gamma?.status === "closed" && !issues.some(i => i.title.startsWith("Subagent")), detail: `${gamma?.status} ${JSON.stringify(gamma?.metadata)}` },
+			{ name: "a delegate bound the ticket its item names and returned it to the lead, who closed it", ok: returnedToLead(gamma) && gamma?.status === "closed" && closeCount(gamma) === 1 && !issues.some(i => i.title.startsWith("Subagent")), detail: `${gamma?.status} ${JSON.stringify(gamma?.metadata)}` },
+			{ name: "the lead was told once that the delegate left the ticket open, with the command that closes it", ok: new Set(results.filter(t => t.includes("left it open for you") && t.includes(`kata close ${qual(c)}`))).size === 1, detail: results.filter(t => t.includes(c)).join(" | ") },
+			...store.live ? [] : [{ name: "the delegate's own close of the ticket was refused", ok: store.requests().some(r => r.agent === SUB && r.results.some(x => x.text.includes("is the lead's to close"))) }],
 			{ name: "the plain item closed through kata close", ok: changelog?.status === "closed" && closeEvidence(changelog).some(e => e.type === "test"), detail: `${changelog?.status} ${JSON.stringify(closeEvidence(changelog))}` },
+		];
+	},
+}, {
+	name: "remote",
+	// Two agents omp-supervisor would run on another host, started through omp's own `startAgent` with the events that plugin emits (see `remoteTool`): omp's frames and their order are real.
+	prompt: `${MAIN} Send a plan task and a ticket to another host, then stop.`,
+	remoteTool: true,
+	// The agent's report is read from its transcript, which omp writes beside a saved session's file.
+	persist: true,
+	setup: create => ({ t: create("Remote ticket") }),
+	scripts: {
+		[MAIN]: [
+			[{ tool: "todo", args: { op: "init", list: [{ phase: "Port", items: ["Port the parser", "Write the notes"] }] } }],
+			[{ tool: "smoke_remote", args: { name: "Porter", task: 'Finish "Port the parser".' } }],
+			() => [{ tool: "smoke_remote", args: { name: "Ticketer", task: `task: ${qual(vars().t)}` } }],
+			[{ tool: "bash", args: { command: closeChild("Write the notes", TEST) } }],
+			[{ tool: "todo", args: { op: "done", task: "Write the notes" } }],
+			["The work is sent."],
+		],
+	},
+	async check(store, { t }) {
+		const issues = await store.issues(), ported = issues.find(i => i.title === "Port the parser"), ticket = issues.find(i => i.ref === t);
+		const results = store.requests().filter(r => r.agent === MAIN).flatMap(r => r.results.map(x => x.text));
+		const commented = (issue: Issue | undefined, text: string) => eventsOf(issue, "issue.commented").some(e => String(e.payload?.body).includes(text));
+		return [
+			{ name: "the plan task was closed with the commit the job landed", ok: ported?.status === "closed" && closeCount(ported) === 1 && JSON.stringify(closeEvidence(ported)).includes(REMOTE_COMMIT), detail: `${ported?.status} ${JSON.stringify(closeEvidence(ported))}` },
+			{ name: "its report is on it", ok: commented(ported, "Done on the other host."), detail: JSON.stringify(eventsOf(ported, "issue.commented").map(e => e.payload)) },
+			{ name: "the ticket stays open for the lead, with the commit in a comment", ok: ticket?.status === "open" && labelled(ticket) && commented(ticket, REMOTE_COMMIT), detail: `${ticket?.status} ${JSON.stringify(ticket?.metadata)}` },
+			{ name: "the lead was told to close it", ok: results.some(text => text.includes("left it open for you") && text.includes(t)), detail: results.join(" | ") },
 		];
 	},
 }, {
