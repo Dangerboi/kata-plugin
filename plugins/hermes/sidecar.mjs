@@ -17431,12 +17431,11 @@ ${task.content}` : task.ref || task.content;
       throw new Error(taken);
     if (to === "completed")
       requireProof(job, task, ticket, change);
-    const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
     if (to === "abandoned") {
       refuseTicketClose(task, change);
       await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
       plan.sayStands(ticket, (await kata.show(job, ticket, cwd)).issue);
-      if (WORKING.has(from) && !leftToLead) {
+      if (WORKING.has(from)) {
         const written = await settleTicket(job, task, cwd);
         if (call)
           call.settled = written;
@@ -17458,6 +17457,7 @@ ${task.content}` : task.ref || task.content;
       } else {
         let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
         const childBlocked = state.plan.tasks.some((t) => !t.ticket && t.status === "blocked" && sameRef(t.ref, ticket));
+        const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
         const last = !leftToLead && !childBlocked && !state.named.some((other) => other !== task && other.ticket === ticket && OPEN.has(other.status));
         let sent = change;
         if (last)
@@ -17830,7 +17830,8 @@ ${task.content}` : task.ref || task.content;
         throw new Error(problem);
     }
   }
-  const heldByAgent = (ref) => delegates.holds(ref) && !(state.assignedRef && sameRef(state.assignedRef, ref));
+  const ownIssue = (ref) => !!state.assignedRef && sameRef(state.assignedRef, ref);
+  const heldByAgent = (ref) => delegates.holds(ref) && !ownIssue(ref);
   const delegatedTask = (t) => t.delegated || heldByAgent(t.ticket ?? t.ref);
   const spokenFor = (t) => delegatedTask(t) || delegates.reserves(t.ticket ?? t.ref);
   function takenLine(task, ref) {
@@ -17842,7 +17843,7 @@ ${task.content}` : task.ref || task.content;
   }
   const leads = (t) => !spokenFor(t) && !t.holder && !t.owner;
   const isDelegated = (t) => OPEN.has(t.status) && !t.waiting && delegatedTask(t);
-  const liveHolderOf = (t) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
+  const liveHolderOf = (t) => OPEN.has(t.status) && !ownIssue(t.ticket ?? t.ref) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
   const delegation = (t) => {
     if (!OPEN.has(t.status))
       return "";

@@ -1575,7 +1575,7 @@ for (const end of ["done", "drop"] as const) test(`a pi child can start and ${en
   expect(ended.isError, ended.content[0].text).toBeFalsy();
   const after = (await show(ref)).issue;
   expect(after.status).toBe("open");
-  for (const key of ["todo.status", PI_KEYS.subagent]) expect(after.metadata[key]).toBe(before.metadata[key]);
+  expect(after.metadata[PI_KEYS.subagent]).toBe(before.metadata[PI_KEYS.subagent]);
   expect(after.owner).toBe(before.owner);
   leaveChild();
 });
