@@ -19,10 +19,6 @@ _Avoid_: main agent, coordinator, parent session
 An agent the lead starts to do part of the work: an omp `task` subagent, a pi child process, an OpenCode subagent session, a Claude Code `Agent`, Workflow agent or teammate, a Codex subagent, a dsh subagent, an Antigravity `invoke_subagent` child, or a Hermes `delegate_task` child.
 _Avoid_: subagent, child, worker
 
-**Remote delegate**:
-(omp only) A delegate that omp-supervisor runs on another host, whose Kata is not the lead's. It closes nothing: the plugin on the lead's side settles its issue by how its job ended and where its work went.
-_Avoid_: remote job (that is omp-supervisor's run, which the delegate stands for), offloaded agent
-
 **Assignment**:
 The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)

@@ -6,14 +6,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
-#### Delegates
-
-- Subagents that omp-supervisor runs on another host are bound to the plan item or ticket their task text names, and the plugin settles that issue by how the job ended. It needs an omp-supervisor that sends the `supervisor:job` event, which the 0.13.0 release does not.
-  - When the job ends `done` and its work landed, a plan task is closed with the landed commit as evidence. A ticket stays open, and the lead is told the commit.
-  - Work that was applied uncommitted, waits on a branch or changed no files leaves the issue open, with a comment saying where the work is.
-  - Any other end hands the issue back flagged for review, except that a job whose agent never ran gives it back as it was. When work turns out to have landed or to wait after the subagent had ended, as after a late cancel, a comment says so, and a line for the lead unless someone else holds the issue by then.
-  - In the session on the other host the plugin adds no contract and no list rules, mirrors no `todo` list and refuses Kata writes. Reads run.
-
 #### Status
 
 - `/kata ready` lists the project's unowned tickets that are ready to work on in a table (plain text while the agent works), highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up, without tickets that have no priority.
