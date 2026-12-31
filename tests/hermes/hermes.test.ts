@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -18,8 +18,13 @@ const { kata, show, cwd, scratch, issue, sessionParents, events, binary, env } =
 const CONTRACT = "distinctive words";
 const LOCAL: Extra = { cwd, surface: "local" };
 
+// A test's sidecars finish their queued Kata work before the next test, as at Hermes's own exit: a call the store does not see, landing after its daemon's stop, starts another.
+const open: { drain(): Promise<void> }[] = [];
+afterEach(async () => { await Promise.all(open.splice(0).map(s => s.drain())); });
+
 function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scratch, "data-")), extra: Extra = LOCAL) {
 	const s = createSidecar({ pid: process.pid, start: "hermes-start", dataDir, options: {}, kataHooks: { contract: false, attention: false }, ...init });
+	open.push(s);
 	// The roots it saved, by file.
 	const files = () => readdirSync(dataDir).filter(name => name.endsWith(".json") && name !== "routes.json").sort();
 	// `surface`: the surface the next events report (a child's own context is no kanban worker's, nor a cron run's).
