@@ -1560,6 +1560,39 @@ test("a pi child on a ticket is blocked from closing it, over MCP and in bash", 
   leaveChild();
 });
 
+for (const end of ["done", "drop"] as const) test(`a pi child can start and ${end} its own ticket's item in its list, and the ticket stays open and its own`, async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = `pitest#${await issue("Ticket on the child's list")}`, item = `${ref}: do it`;
+  await parent.init([`${ref}: do the delegated part`]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: `Work on ${ref}.`, systemPromptOptions: { sections: {} } });
+  await child.init([item]);
+  expect((await child.call({ op: "view" })).content[0].text).not.toContain("delegated to");
+  const started = await child.call({ op: "start", task: item });
+  expect(started.isError, started.content[0].text).toBeFalsy();
+  const before = (await show(ref)).issue;
+  const ended = await child.call(end === "done" ? { op: "done", task: item, message, evidence } : { op: "drop", task: item, reason: message });
+  expect(ended.isError, ended.content[0].text).toBeFalsy();
+  const after = (await show(ref)).issue;
+  expect(after.status).toBe("open");
+  for (const key of ["todo.status", PI_KEYS.subagent]) expect(after.metadata[key]).toBe(before.metadata[key]);
+  expect(after.owner).toBe(before.owner);
+  leaveChild();
+});
+
+test("a pi child told it may close its ticket closes it with the last item of its list", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = `pitest#${await issue("Ticket the child may close")}`, item = `${ref}: do it`;
+  await parent.init([`${ref}: do the delegated part`]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: `Work on ${ref}. Don't leave the Kata issue open.`, systemPromptOptions: { sections: {} } });
+  await child.init([item]);
+  const ended = await child.call({ op: "done", task: item, message, evidence });
+  expect(ended.isError, ended.content[0].text).toBeFalsy();
+  expect((await show(ref)).issue.status).toBe("closed");
+  leaveChild();
+});
+
 test("a pi child on a plan task closes its own issue over MCP", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Delegated MCP work"]);

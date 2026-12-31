@@ -17431,11 +17431,12 @@ ${task.content}` : task.ref || task.content;
       throw new Error(taken);
     if (to === "completed")
       requireProof(job, task, ticket, change);
+    const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
     if (to === "abandoned") {
       refuseTicketClose(task, change);
       await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
       plan.sayStands(ticket, (await kata.show(job, ticket, cwd)).issue);
-      if (WORKING.has(from)) {
+      if (WORKING.has(from) && !leftToLead) {
         const written = await settleTicket(job, task, cwd);
         if (call)
           call.settled = written;
@@ -17457,7 +17458,6 @@ ${task.content}` : task.ref || task.content;
       } else {
         let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
         const childBlocked = state.plan.tasks.some((t) => !t.ticket && t.status === "blocked" && sameRef(t.ref, ticket));
-        const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
         const last = !leftToLead && !childBlocked && !state.named.some((other) => other !== task && other.ticket === ticket && OPEN.has(other.status));
         let sent = change;
         if (last)
@@ -17830,11 +17830,12 @@ ${task.content}` : task.ref || task.content;
         throw new Error(problem);
     }
   }
-  const delegatedTask = (t) => t.delegated || delegates.holds(t.ticket ?? t.ref);
+  const heldByAgent = (ref) => delegates.holds(ref) && !(state.assignedRef && sameRef(state.assignedRef, ref));
+  const delegatedTask = (t) => t.delegated || heldByAgent(t.ticket ?? t.ref);
   const spokenFor = (t) => delegatedTask(t) || delegates.reserves(t.ticket ?? t.ref);
   function takenLine(task, ref) {
     const kind = task.ticket ? "ticket" : "task";
-    if (task.delegated || delegates.holds(ref))
+    if (task.delegated || heldByAgent(ref))
       return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
     if (delegates.reserves(ref))
       return reservedLine(`Kata ${kind} ${ref}`);

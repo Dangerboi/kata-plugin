@@ -2258,11 +2258,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const taken = takenLine(task, ticket);
 		if (taken) throw new Error(taken);
 		if (to === "completed") requireProof(job, task, ticket, change);
+		// A ticket the lead closes is only noted by the delegate assigned to it.
+		const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
 		if (to === "abandoned") {
 			refuseTicketClose(task, change);
 			await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
 			plan.sayStands(ticket, (await kata.show(job, ticket, cwd)).issue);
-			if (WORKING.has(from)) { const written = await settleTicket(job, task, cwd); if (call) call.settled = written; }
+			if (WORKING.has(from) && !leftToLead) { const written = await settleTicket(job, task, cwd); if (call) call.settled = written; }
 		} else {
 			const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
 			// A tidied ticket is not read with the plan, so its items take its checklist from this read.
@@ -2279,8 +2281,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
 				// A blocked plan task that is this ticket (see `closeNamed`) holds it open like a blocked item, and keeps its marks.
 				const childBlocked = state.plan.tasks.some(t => !t.ticket && t.status === "blocked" && sameRef(t.ref, ticket));
-				// A ticket the lead closes is only noted by the delegate assigned to it.
-				const own = delegates.assignment(job.ctx ?? currentCtx), leftToLead = !!own?.leaveOpen && sameRef(own.ref, ticket);
 				const last = !leftToLead && !childBlocked && !state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status));
 				// Only the done that closes the ticket links its Docbank files, to the ticket the close cites them on; any other keeps the evidence as written in its note.
 				let sent = change;
@@ -2623,13 +2623,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 	}
 
-	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
+	// A subagent's own store has its own record: the issue it was assigned is its own to work, not another agent's.
+	const heldByAgent = (ref: string) => delegates.holds(ref) && !(state.assignedRef && sameRef(state.assignedRef, ref));
+	const delegatedTask = (t: Task) => t.delegated || heldByAgent(t.ticket ?? t.ref);
 	// A subagent's item from the lead's side of a write: held by one, or reserved by a spawn whose subagent has not started.
 	const spokenFor = (t: Task) => delegatedTask(t) || delegates.reserves(t.ticket ?? t.ref);
 	// Why a write to such an item is refused; undefined for any other item.
 	function takenLine(task: Task, ref: string): string | undefined {
 		const kind = task.ticket ? "ticket" : "task";
-		if (task.delegated || delegates.holds(ref)) return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
+		if (task.delegated || heldByAgent(ref)) return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
 		if (delegates.reserves(ref)) return reservedLine(`Kata ${kind} ${ref}`);
 	}
 	const leads = (t: Task) => !spokenFor(t) && !t.holder && !t.owner;
