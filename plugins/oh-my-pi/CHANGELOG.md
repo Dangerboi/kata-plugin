@@ -25,7 +25,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself.
   - Write "don't leave the Kata issue open" in the task text to let a local subagent close its ticket.
   - A close the subagent tries on an issue it must leave open is refused, in `bash` (the whole command) and through Kata's MCP `close`. This includes a plan task whose task text says "leave the Kata issue open".
-  - Its `todo done` on an item of that ticket goes through while the ticket is open. Before, the ticket's last open item was refused until the ticket was closed.
+  - Its `todo done` on an item of that ticket goes through while the ticket is open, unless its task text lets it close the ticket. Before, the ticket's last open item was refused until the ticket was closed.
   - When the subagent has finished, the ticket gets the `needs-review` label and your inbox a request, with no `needs-human` flag. The next `todo` result names the ticket with its `kata close` command.
 - Upgrade from 7.0.0 or earlier while no subagents are running. A `/reload` into this version takes over nothing from the old one, so subagents running at that moment count as aborted once, and their issues can be handed back flagged while they still work.
 

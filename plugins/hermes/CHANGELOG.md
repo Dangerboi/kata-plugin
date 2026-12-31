@@ -28,7 +28,7 @@
 - A `delegate_task` child that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the child closed it. A child on a plan task still closes that itself.
   - Write "don't leave the Kata issue open" in the task to let the child close its ticket.
   - A close the child tries on an issue it must leave open is refused, in `terminal` (the whole command) and through Kata's MCP `close`. This includes a plan task whose text says "leave the Kata issue open".
-  - The child can mark a `todo_list` item that names its ticket `completed` while the ticket is open. Before, it had to close the ticket first.
+  - The child can mark every `todo_list` item that names its ticket `completed` while the ticket is open, unless its task lets it close the ticket. Before, the last open one was refused until the ticket was closed.
   - When the child has finished, the ticket gets the `needs-review` label and the lead's inbox a request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
 - A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is left alone for 10 minutes.
 

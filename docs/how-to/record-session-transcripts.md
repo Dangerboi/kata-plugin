@@ -48,7 +48,7 @@ The plugin does not read Kata's config and does not set `KATA_CLOSE_TRANSCRIPT_E
 The oh-my-pi and pi plugins record the session on every close that carries evidence they can see; once Kata's config turns recording on, you add nothing else.
 
 - The plugin's own closes that carry evidence: `todo done` (pi only; omp refuses `done` while the issue is open, so the agent's `kata close` below records the session), the automatic parent's close, and the close of a superseded plan parent when the session adopts another parent (omp and pi). Kata records a session only on a close that carries evidence. `drop` and `rm` close as wontfix without evidence, so they record none; one that cites `superseded-by:<ref>` or `duplicate-of:<ref>` (pi's and Claude Code's `todo`, OpenCode's `cancelled` item) closes with that as its evidence, so it records the session. omp's own list has no evidence field.
-- A `kata close` run in the harness's `bash` tool: the agent closing an issue itself (a ticket its delegate finished included), or a delegate closing the plan item it works.
+- A `kata close` run in the harness's `bash` tool: the agent closing an issue itself (a ticket its delegate finished included), or a delegate closing the plan item it works, or its ticket when it was told it may.
 
 A close made through Kata's MCP `kata_close` records no session: the tool has no session fields and the plugin cannot add them. Close through `kata close` in the shell when the session must be recorded.
 
@@ -82,5 +82,5 @@ A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` en
 Going from an issue to its sessions, or from a session to its issues, you have these lookups:
 
 - `agentsview session list --label kata=<project>#<id>` lists the sessions the plugin labelled with the issue: a delegate's own session and, for the lead, the plan parent and the issues it closed itself. It needs [AgentsView](https://github.com/kenn-io/agentsview) installed. The oh-my-pi, pi, OpenCode and Claude Code plugins set the labels in the background when `agentsview` is on `PATH` and stop when `KATA_AGENTSVIEW_LABELS` is `off`; the other hosts' plugins set none. See your host's reference (for example [oh-my-pi](../reference/oh-my-pi.md#agentsview-labels)).
-- `kata list --status all --meta <host>.delegate_session_id=<id>` (`omp`, `pi`, `opencode` or `claude`) finds the issue a delegate's session worked, from the id AgentsView lists the session under. Keep `--status all`: `kata list` shows open issues only by default, and the issue is closed once the delegate closed its plan item or the lead closed the ticket.
+- `kata list --status all --meta <host>.delegate_session_id=<id>` (`omp`, `pi`, `opencode` or `claude`) finds the issue a delegate's session worked, from the id AgentsView lists the session under. Keep `--status all`: `kata list` shows open issues only by default, and the issue is closed once the delegate closed its plan item or the ticket was closed.
 - `kata audit closes` has no `--issue` or `--session` filter, and its rows carry no `transcript` field until kenn-io/kata#1399, so use the two lookups above.

@@ -25,7 +25,7 @@
   - Write "don't leave the Kata issue open" in the subagent's `Prompt` to let it close its ticket.
   - A `kata close` the subagent runs in `run_command` on an issue it must leave open is refused, and nothing else in that command runs. This includes a plan task whose prompt says "leave the Kata issue open".
   - When the subagent has ended, the ticket gets the `needs-review` label and an inbox request, with no `needs-human` flag. The lead is told once, with the `kata close` command.
-  - That request goes to `KATA_INBOX_USER`. Without it and `KATA_TEAMMATE`, it goes to the actor's own inbox, which the session does not read.
+  - The session reads that request only when `KATA_INBOX_USER` is a session address (`<actor>/<name>`).
 
 ### Fixed
 

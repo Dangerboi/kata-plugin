@@ -1412,8 +1412,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// The text that refuses a todo call Kata's rules forbid, or undefined, read from the plan `loadFresh` loaded. `listRefusal` asks it for
 	// the lead and for a delegate, so the wording cannot drift.
-	// `assigned`: the ticket a delegate was assigned (the caller is a delegate), whose last item needs the ticket closed first.
-	// With `leaveOpen` that ticket is the lead's to close, so no item waits for it.
+	// `assigned`: the ticket a delegate was assigned (the caller is a delegate), whose last item needs the ticket closed first,
+	// unless `leaveOpen` says that ticket is the lead's to close.
 	async function todoRefusal(job: Job, op: string, aim: Aim, tasks: readonly Task[], assigned?: AssignedTicket): Promise<string | undefined> {
 		const cwd = state.plan.workspace;
 		const held = (t: Task) => heldRefusalLine(t, wording);
@@ -1534,7 +1534,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// `op`: the one op the change is, when the host's tool names it (omp's `todo`): that op alone is checked, and the title and new-item rules are left to the tool.
 	// Without it the ops are the ones the two lists differ by (`opsOf`). A lead's change is checked as `LIMITS.todoApplyMs` allows, after the host's earlier list is mirrored
 	// (the host asks before it commits, and Kata may still lack it; that pass is not stamped, so a newer list wins). A delegate's, as `LIMITS.todoGuardMs` allows, after `after`
-	// (the delegate's queued work on the plan); the ticket it was assigned must be closed before its last item is done.
+	// (the delegate's queued work on the plan); the ticket it was assigned must be closed before its last item is done, unless the lead closes it.
 	// `within`: the job of a batch the caller runs in (`todo.batch`).
 	function listRefusal(ctx: HostContext, previous: NativePhase[], next: NativePhase[], { op, after, within }: { op?: string; after?: Promise<unknown>; within?: Job } = {}): Promise<string | undefined> {
 		const problem = op === undefined ? listProblem(previous, next) : undefined;
