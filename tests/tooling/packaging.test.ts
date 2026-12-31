@@ -234,7 +234,7 @@ test("the dsh package installs from npm, loads its built entry, ships its bundle
   expect(admits("0.2.2-rc.5")).toBe(false);
   expect(admits("0.3.0-rc.5")).toBe(true);
   expect(admits("0.3.0")).toBe(true);
-  expect(admits("0.4.0-rc.1")).toBe(true);
+  expect(admits("0.4.0-rc.2")).toBe(true);
   expect(admits("0.4.0")).toBe(true);
   expect(admits("0.5.0-alpha.1")).toBe(false);
   expect(admits("0.5.0")).toBe(false);
