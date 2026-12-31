@@ -4,6 +4,50 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-31
+
+### Added
+
+#### Settings
+
+- `KATA_KEEP_CLAIM_EXPIRY=on` keeps the deadline of a claim made with `kata claim --ttl` (or, from Kata 0.29.0, `kata next --claim --ttl`), so the ticket of a session that crashed returns to the queue by itself. It is off by default: the plugin then removes the deadline, as before. It is a variable only, with no plugin option. Thanks to @salmonumbrella ([#887](https://github.com/Dangerboi/kata-plugin/issues/887)).
+  - Claude renews the claim itself, with `kata claim <ref> --ttl <time>`.
+  - After the deadline, or once another actor owns the ticket, `todo` changes to the ticket are refused and Claude is told once to claim it again.
+  - A close that was still pending is dropped. After a new claim Claude asks for it again.
+  - Plan tasks under the ticket that the session's actor owns go on, and a subagent's report is still posted on the ticket.
+  - Your `/todo takeover <task>` or `/todo ref <ref>` also claims the ticket again while nobody else owns it.
+
+#### Status
+
+- `/kata ready` lists the project's unowned tickets that are ready to work on in a table, highest priority first: ten of them and a count of the rest. `--label <label>` lists only those with that label, and `--priority P2` only those at P2 and up, without tickets that have no priority.
+
+### Changed
+
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.28.0 (was 0.24.0). Upgrade Kata before you update the plugin; an older Kata is refused with the upgrade message.
+  - kata-cc 3.14.0 is the last version for an older Kata. The marketplace installs only the newest release: an installed 3.14.0 stays until the plugin is updated. To run 3.14.0 later, start each session with `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code` on a checkout of the tag `claude-code-v3.14.0`.
+
+#### Delegates
+
+- A subagent that works a ticket reports and leaves the ticket open, and the lead closes it once the work is reviewed and merged. Before, the subagent closed it. A subagent on a plan task still closes that itself, and so does a Workflow agent that got a child issue of its own.
+  - Write "don't leave the Kata issue open" in the agent's prompt to let it close its ticket.
+  - A close the subagent tries on an issue it must leave open is refused, in `Bash` (the whole command) and through Kata's MCP `close`. This includes a plan task whose prompt says "leave the Kata issue open".
+  - `todo done` on the ticket's last item in its own list no longer closes the ticket, unless its prompt lets it: the message and evidence go on the ticket as a comment.
+  - When the subagent has finished, the ticket gets the `needs-review` label and your inbox a request, with no `needs-human` flag. The next `todo` result names the ticket with its `kata close` command.
+- A subagent's Kata MCP claim, close and other issue writes carry its teammate from its first call. Before, they went as written until the plugin had read Kata's version. A server that refused the field on one of them is still left alone for 10 minutes.
+
+### Fixed
+
+#### Plans
+
+- A `todo` op that names an item which left the plan because its ticket was deleted says so. Before, it answered "No todo plan yet" or that there is no such task.
+- After a plan made while Kata was unreachable is copied into Kata, a task of a later phase is blocked by an earlier task that was completed in the meantime and still needs its evidence, so `kata ready` lists it only once that one is closed. Before, the link came with the next change to the plan. Reported by @salmonumbrella ([#911](https://github.com/Dangerboi/kata-plugin/issues/911)).
+
+#### Status
+
+- In a folder without a git remote, `/kata status` names the project another session gave the folder with its first plan, and follows a rename of that project. Before, it kept to what the session had found first: "a project chosen at the first plan", or the old name.
+
 ## [3.14.0] - 2026-12-27
 
 ### Added
@@ -1229,7 +1273,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.14.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v4.0.0...HEAD
+[4.0.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.14.0...claude-code-v4.0.0
 [3.14.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.13.0...claude-code-v3.14.0
 [3.13.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.12.0...claude-code-v3.13.0
 [3.12.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.11.0...claude-code-v3.12.0

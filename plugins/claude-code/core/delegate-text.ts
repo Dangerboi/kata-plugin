@@ -4,7 +4,7 @@ import { escapeRegExp } from "./refs";
 
 // The words a delegate's lifecycle reads and writes: what a lead puts in a spawn's text, what a hand back leaves on the issue, the assignment line.
 
-// The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
+// The `work.attention` values Kata accepts on a write; an older Kata stored any string.
 export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
 
 // What a delegate is told about an issue whose report lists work that remains: it is the lead's to close once that work is done. Instruction only; the plugin never reopens a closed issue.
@@ -38,14 +38,18 @@ export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);
 const NAME_CAP = 200;
 export const handBackAttention = (name: string, exited: string) => `Subagent ${clip(name, NAME_CAP)} ${exited} without closing its issue; review its report and verification.`;
 export const handBackNotice = (name: string, exited: string, ref: string) => `Subagent ${name} ${exited} without closing ${ref}; review it, then close or reassign it.`;
+// The `kata notify` to the lead when a delegate finished and left the issue for the lead to close: nothing went wrong, so no attention flag goes with it.
+export const leftOpenNotice = (name: string, exited: string, ref: string) => `Subagent ${name} ${exited} its work on ${ref} and left it open for you; check the work, then close it.`;
 const sentenceMatcher = (build: (name: string, exited: string, ref: string) => string) => {
 	const text = escapeRegExp(build("\u0001n", "\u0001e", "\u0001r"));
 	return new RegExp(`^${text.replace("\u0001n", "(.+)").replace("\u0001e", "\\w+").replace("\u0001r", "\\S+")}$`);
 };
-const HAND_BACK_ATTENTION = sentenceMatcher(handBackAttention), HAND_BACK_NOTICE = sentenceMatcher(handBackNotice);
+const HAND_BACK_ATTENTION = sentenceMatcher(handBackAttention), HAND_BACK_NOTICE = sentenceMatcher(handBackNotice), LEFT_OPEN_NOTICE = sentenceMatcher(leftOpenNotice);
 export const isHandBackAttention = (text: unknown) => typeof text === "string" && HAND_BACK_ATTENTION.test(text);
 export const handedBackBy = (text: unknown) => typeof text === "string" ? HAND_BACK_ATTENTION.exec(text)?.[1] : undefined;
-export const isHandBackNotice = (text: unknown) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
+export const isHandBackNotice = (text: unknown) => typeof text === "string" && (HAND_BACK_NOTICE.test(text) || LEFT_OPEN_NOTICE.test(text));
+// Told to a delegate that runs a close of the issue its lead closes. The whole command is refused, so the rest of it is to be sent again.
+export const leadClosesLine = (ref: string) => `Kata: ${ref} is the lead's to close, so nothing of this call ran. Comment your report on it (what changed, the commit, the tests, what remains), leave it open and finish. Send again whatever else the call held, without the close.`;
 // The `stuck` messages the plugin leaves on a Workflow agent's item (see core/workflow-runs.ts).
 const STRANDED = "'s item has open child issues no agent of its run closes (";
 export const isStrandedAttention = (text: unknown) => typeof text === "string" && text.includes(STRANDED);

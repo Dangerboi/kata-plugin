@@ -20,6 +20,7 @@ import type { Delegates } from "./delegates";
 import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, stayedOpenLine, leftHeldLine, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, heldLeftOutLine, somebodyElseLine, OWN_TITLE_ADVICE, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, leftItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice, noIssueDoneLine, completedWhileDownLine, LIST_NOT_RECORDED, retitledDoneLine, deletedItemLine, delegatedKeepLine, reservedLine, movedDoneLine, renamedInKataLine, sameIssueLine } from "./wording";
 
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
+type AssignedTicket = { ref: string; leaveOpen?: boolean };
 // `unnamed`: the host's list names no phase for these items, so `name` is only a placeholder and says nothing of the phase Kata holds.
 export type NativePhase = { name: string; unnamed?: true; tasks: { content: string; status: NativeStatus }[] };
 export type NativeItem = { phase: string; unnamed?: true; content: string; status: NativeStatus };
@@ -430,7 +431,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (WORKING.has(task.status) && !superseded) await settleTicket(job, task, cwd, true);
 			}
 			task.status = "completed";
-			task.blocker = undefined;
+			task.blocker = undefined; task.pr = undefined; task.prs = undefined; task.prState = undefined;
 		}
 		delete task.reopened;
 		memory().flagged.add(flag);
@@ -541,7 +542,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// The `ticket-done` lines of a todo result, one per ticket, built from the list and what the plugin last read, so a result never waits on Kata for them:
 	// when Kata is too slow for the call's own read, the line is told from that (a ticket the plugin has not seen closed is told as open), and the mirror's own
-	// ownership check then runs when it catches up. The lead's result only: a delegate closes its ticket before its last item is done.
+	// ownership check then runs when it catches up. The lead's result only: a delegate closes its ticket before its last item is done, or leaves it to the lead.
 	function ticketDoneNotices(ctx: HostContext, phases: NativePhase[]): TodoNotice[] {
 		const told = new Map<string, TodoNotice>();
 		for (const task of doneTicketItems(ctx, phases, false)) {
@@ -827,7 +828,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// The refusal of a list change, with each step read as the issue its title stands for: a title the list takes up from Kata is that step, one
 	// listed beside the earlier title is refused, and a moved step still open is not ticked.
-	async function followedRefusal(job: Job, ops: readonly string[], previous: NativePhase[], next: NativePhase[], assigned?: string): Promise<string | undefined> {
+	async function followedRefusal(job: Job, ops: readonly string[], previous: NativePhase[], next: NativePhase[], assigned?: AssignedTicket): Promise<string | undefined> {
 		const followed = await followRefs(job, [...nativeItems(previous), ...nativeItems(next)].map(item => item.content)).catch(error => { debug(error); return nothingFollowed(); });
 		const listed = new Set(nativeItems(next).map(item => item.content));
 		const { adopted, twins } = takenUp(followed, listed);
@@ -1411,8 +1412,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// The text that refuses a todo call Kata's rules forbid, or undefined, read from the plan `loadFresh` loaded. `listRefusal` asks it for
 	// the lead and for a delegate, so the wording cannot drift.
-	// `assigned`: the ticket a delegate was assigned (the caller is a delegate), whose last item needs the ticket closed first.
-	async function todoRefusal(job: Job, op: string, aim: Aim, tasks: readonly Task[], assigned?: string): Promise<string | undefined> {
+	// `assigned`: the ticket a delegate was assigned (the caller is a delegate), whose last item needs the ticket closed first,
+	// unless `leaveOpen` says that ticket is the lead's to close.
+	async function todoRefusal(job: Job, op: string, aim: Aim, tasks: readonly Task[], assigned?: AssignedTicket): Promise<string | undefined> {
 		const cwd = state.plan.workspace;
 		const held = (t: Task) => heldRefusalLine(t, wording);
 		const open = tasks.filter(t => OPEN.has(t.status));
@@ -1458,13 +1460,14 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (spokenFor(item)) { lines.push(reserved(item) ? starting(item) : delegatedTicketLine(item.content, ticket)); continue; }
 				// Only the ticket's last open item is checked against Kata (a plan-parent ticket is also kept open by its plain children); an earlier one just comments.
 				// A delegate's assigned ticket is kept open by its other ticket items only: the plain tasks under it are the delegate's own work.
-				const isAssigned = !!assigned && sameRef(ticket, assigned);
+				const isAssigned = !!assigned && sameRef(ticket, assigned.ref);
 				const parentTicket = !isAssigned && !!state.plan.parent && sameRef(ticket, state.plan.parent);
 				if (open.some(t => !own.includes(t) && (t.ticket === ticket || (!t.ticket && parentTicket)))) continue;
 				let shown: KataIssue;
 				try { shown = (await kata.show(kata.fresh(job), ticket, cwd)).issue; } catch (error) { debug(error); continue; }
 				if (shown.status !== "open") continue;
 				if (isAssigned) {
+					if (assigned.leaveOpen) continue;
 					// A delegate closes the ticket it was assigned: its last open item needs the ticket closed first.
 					closes.push(closeTicketFirstLine(item.content, ticket));
 					continue;
@@ -1517,7 +1520,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		return titles.length ? retitledDoneLine(fresh.content, titles.slice(0, 3), listName) : newItemDoneLine(fresh.content, listName);
 	}
 
-	async function refusalOf(job: Job, ops: readonly string[], previous: NativePhase[], next: NativePhase[], tasks: readonly Task[], assigned?: string): Promise<string | undefined> {
+	async function refusalOf(job: Job, ops: readonly string[], previous: NativePhase[], next: NativePhase[], tasks: readonly Task[], assigned?: AssignedTicket): Promise<string | undefined> {
 		const contents = (phases: NativePhase[]) => new Set(nativeItems(phases).map(item => item.content));
 		for (const op of ops) {
 			const refusal = await todoRefusal(job, op, op === "init" ? { init: { kept: contents(next), was: contents(previous) } } : { contents: targetsOf(op, previous, next) }, tasks, assigned);
@@ -1531,7 +1534,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// `op`: the one op the change is, when the host's tool names it (omp's `todo`): that op alone is checked, and the title and new-item rules are left to the tool.
 	// Without it the ops are the ones the two lists differ by (`opsOf`). A lead's change is checked as `LIMITS.todoApplyMs` allows, after the host's earlier list is mirrored
 	// (the host asks before it commits, and Kata may still lack it; that pass is not stamped, so a newer list wins). A delegate's, as `LIMITS.todoGuardMs` allows, after `after`
-	// (the delegate's queued work on the plan); the ticket it was assigned must be closed before its last item is done.
+	// (the delegate's queued work on the plan); the ticket it was assigned must be closed before its last item is done, unless the lead closes it.
 	// `within`: the job of a batch the caller runs in (`todo.batch`).
 	function listRefusal(ctx: HostContext, previous: NativePhase[], next: NativePhase[], { op, after, within }: { op?: string; after?: Promise<unknown>; within?: Job } = {}): Promise<string | undefined> {
 		const problem = op === undefined ? listProblem(previous, next) : undefined;
@@ -1542,7 +1545,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const ops = (op === undefined ? opsOf(previous, next) : [op]).filter(name => CHECKED_OPS.has(name));
 		if (!ops.length && !(op !== undefined && main(ctx))) return Promise.resolve(undefined);
 		let asked = false;
-		const followedAsk = async (job: Job, assigned?: string) => {
+		const followedAsk = async (job: Job, assigned?: AssignedTicket) => {
 			const refusal = await followedRefusal(job, ops, previous, next, assigned);
 			asked = true;
 			return refusal;
@@ -1555,7 +1558,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				return serial(async job => {
 					await enterPlan(job, ctx, { replay: false });
 					await readItems(job, nativeItems(next).map(item => item.content), ctx.cwd);
-					const refusal = await loadFresh(job) ? await followedAsk(job, delegates.assignment(ctx)?.ref) : undefined;
+					const refusal = await loadFresh(job) ? await followedAsk(job, delegates.assignment(ctx)) : undefined;
 					if (op === "init" && !refusal) startPlan(nativeItems(next));
 					return refusal;
 				}, within ?? { ctx });

@@ -1,5 +1,6 @@
 // Generated from core/core-api.ts; edit there.
 // What a host sees of the engine: the plan, the prompt, the lead and the answers of one `todo` call, and the `KataCore` a host drives them through.
+import type { SavedClaims } from "./claim-ledger";
 import type { AttentionDecision, KeptAttention, NativeAttention } from "./attention";
 import type { AgentHook, AgentHooks } from "./agent-hook";
 import type { Delegates } from "./delegates";
@@ -7,7 +8,7 @@ import type { HostContext } from "./host-types";
 import type { Job } from "./kata-cli";
 import type { KataIssue } from "./model";
 import type { Known, ToolResult, MoreRefs } from "./ref-learning";
-import type { InboxView, SessionView, ViewOptions } from "./session-status";
+import type { InboxView, ReadyFilter, ReadyView, SessionView, ViewOptions } from "./session-status";
 import type { McpRoute } from "./mcp";
 import type { KataShell } from "./shell";
 import type { ShellRoute } from "./shell-route";
@@ -26,7 +27,10 @@ export type Lead = { parent?: string; workspace: string; label?: string; settled
 // `keepAttention`: the host goes on in a new instance of the plugin in this process (pi's /reload and /fork), so no attention ends:
 // what the session attends is handed to it, for that instance's start (`StartOptions.attended`) to end when it ends. It may be called twice in one shutdown, the
 // second time when the shutdown stops waiting for the queued work; the last call counts, and this instance attends nothing after it.
-export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean }) & { keepAttention?(kept: KeptAttention): void };
+// `handedOver`: an end of a session an earlier instance handed over and no start took up: what that attended ends here, and this instance binds the session to end it.
+// `taken`: another end or instance has taken the session up since this reload began, so it hands nothing over any more.
+// `session` (of `reload`): the session being reloaded. What is attended for another one, which it is no fork of, is not handed over: it ends.
+export type ShutdownReason = ({ kind: "end"; delegate?: { settle(): Promise<void> }; handedOver?: { attended?: KeptAttention } } | { kind: "fork"; leave(tasks: Leaving): void } | { kind: "reload"; quiet?: boolean; session?: string; taken?(): boolean }) & { keepAttention?(kept: KeptAttention): void };
 export type Leaving = { session: string; workspace: string; parent: string; refs: string[] };
 export type ChildLead = { sessionId: string; workspace: string; teammate: string; label?: string; sessionName?: string };
 // The plan as todo results and the widget hand it to the host. `ref` is the task's issue or named ticket.
@@ -77,6 +81,8 @@ export interface SessionApi {
 	// False: Kata could not be read. A list: the plan is read but for these tickets, which Kata would not show.
 	refreshPlan(ctx: HostContext): Promise<boolean | string[]>;
 	view(ctx: HostContext, options?: ViewOptions): Promise<SessionView>;
+	// The unowned tickets ready to work on, by priority, in the project `view` names; `filter` narrows them. Rejects when Kata cannot answer.
+	ready(ctx: HostContext, filter?: ReadyFilter): Promise<ReadyView>;
 	// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text. Undefined: Kata answers,
 	// a delegate's context, or this core already checked. Never rejects for a Kata failure. `hook`: also read Kata's agent hook for this harness and report a contract it does not supply.
 	// `live`: false once the host can no longer run Kata calls for this start (Claude Code: its hook returned); a later answer is dropped.
@@ -97,6 +103,10 @@ export interface SessionApi {
 	// The lead's saved plan and records taken back with no Kata call, for an event that needs none: deferred closes and parent checks wait for the next `start`. False when what was saved
 	// does need Kata (a claim still to qualify, a moved plan), so the host calls `start`.
 	restore(ctx: HostContext): Promise<boolean>;
+	// The claim ledger of the session under `KATA_KEEP_CLAIM_EXPIRY` (see `./claim-ledger`), for a host whose next instance goes on with it
+	// (omp's /reload): `timedClaims` as this instance holds it now, `adoptTimedClaims` taken over before anything is judged by it.
+	timedClaims(): SavedClaims | undefined;
+	adoptTimedClaims(claims: SavedClaims | undefined): void;
 	// A host that bound the session without knowing whether it was a resume now knows it started fresh: the lead's record is complete again. No rebind; nothing when the session was not left unknown.
 	fresh(ctx: HostContext): Promise<void>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
@@ -152,6 +162,8 @@ export interface ToolsApi {
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 	call(ctx: HostContext, call?: { startsChild?: boolean }): Promise<Lead>;
 	result(ctx: HostContext, event: ToolResult): Promise<Lead>;
+	// The results whose claim step is still queued or running, for a host that replaces its instance to give to `result` again.
+	unfinished(session: string | undefined): ToolResult[];
 	// Waits (at most `ms`) until every Kata job queued so far has finished (the adoption of a claim or the tidy of a close that `result` left running past its short bound) and the background work started so far has ended: label commands, verdict, contract and inbox reads, the parked-PR sweep.
 	// For a host whose hook is a process of its own, which saves what the core wrote and ends.
 	idle(ms: number): Promise<void>;
@@ -256,8 +268,8 @@ export interface RunEngine {
 }
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
-export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "begins" | "ends" | "itemDue" | "reportsOnParent" | "resume" | "check" | "reserve" | "reservedFor" | "markerBinds" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
-	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport" | "takeRefused" | "restore" | "loseRuns">;
+export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "begins" | "ends" | "itemDue" | "reportsOnParent" | "resume" | "check" | "reserve" | "reservedFor" | "remoteStarted" | "remoteEnded" | "markerBinds" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
+	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "noteFlagSet" | "noteClaimed" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport" | "takeRefused" | "restore" | "loseRuns">;
 
 export interface KataCore {
 	shell: HostShell;

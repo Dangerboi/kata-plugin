@@ -50,7 +50,7 @@ export const isUnusable = (error: unknown) => error instanceof KataError && erro
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
-// Refusals that pass with no change to what was sent: another try may succeed. Kata 0.24 to 0.26 report a hub outage as a plain failure with `federation_offline`.
+// Refusals that pass with no change to what was sent: another try may succeed. `federation_offline` is listed by code: an older daemon reports a hub outage as a plain failure (exit 1).
 export const passingRefusal = (error: unknown) => outageOf(error) || ["revision_conflict", "federation_offline", "internal", "claim_required", "claim_denied", "claim_expired", "claim_not_held", "project_archived"].includes(kataErrorOf(error)?.code ?? "");
 // Refusals another try gets again and that wrote nothing: Kata's validation (exit 3, often with no code) and what it cannot find. Any other failure may pass or may have written.
 export const lastingRefusal = (error: unknown) => { const found = kataErrorOf(error); return !!found && !found.unusable && (found.info.exit === 3 || found.code === "issue_not_found" || found.code === "project_not_found"); };
@@ -64,19 +64,17 @@ export const reasonOf = (error: unknown, max = 200, text: string = messageOf(err
 };
 // Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
 export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable"; };
-// A federated spoke whose hub cannot be reached while the local daemon answers: the plan stays where it is. Only Kata 0.27 exits 7 for it; 0.24-0.26 returned exit 1, which stays a plain failure.
+// A federated spoke whose hub cannot be reached while the local daemon answers: the plan stays where it is. Only exit 7 says so; an older daemon's exit 1 stays a plain failure.
 export const isHubOutage = (error: unknown): boolean => { const found = kataErrorOf(error); return found?.code === "federation_offline" && found.info.exit === 7; };
 
-const MINIMUM = [0, 24, 0];
-// The release whose `kata init` names a project after the whole remote when the last segment is taken.
-const INIT_NAMES_FROM = "0.27.0";
+const MINIMUM = [0, 28, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");
 // The one fix each refusal of an unusable release names; `/kata status` and the startup notice repeat it.
 export const FIX_UPGRADE = "Upgrade Kata and retry.";
 export const FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
 
-// `make install` reports git describe (`v0.24.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
-// A prerelease precedes its release, so 0.24.0-rc.1 is too old and 0.25.0-rc.1 is not.
+// `make install` reports git describe (`v0.28.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
+// A prerelease precedes its release, so 0.28.0-rc.1 is too old and 0.29.0-rc.1 is not.
 export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION): boolean | undefined {
 	const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
 	const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
@@ -90,7 +88,7 @@ export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION)
 export const FOLDER_KEY = "kata-plugin.folder";
 export type Project = { id: number; name: string; revision?: number; folder?: string };
 
-const READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
+const READS = new Set(["show", "list", "ready", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
 export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list") || (args[0] === "agent-hook" && args[1] === "status");
 // Writes any runner on this thread made (the lead's core, a delegate's, another plugin copy's): each one ends every
 // operation's reuse of earlier reads. A Kata command an agent runs in its shell is another process, and an omp subagent on
@@ -98,7 +96,7 @@ export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "pr
 // current reads with `fresh`.
 const writes = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.plugin.writes")] ??= { count: 0 }) as { count: number };
 
-// The `kata show` results of one operation (see `Kata.operation`), by the exact arguments, with the write count they were
+// The `kata show` and `kata list` results of one operation (see `Kata.operation`), by the exact arguments, with the write count they were
 // read at. Callbacks and timers that hold the job of an operation may run long after it, so the store serves reads only
 // while its operation runs (`open`).
 type Reads = { open: boolean; seen: Map<string, { writes: number; out: Promise<string> }> };
@@ -118,9 +116,12 @@ export interface VersionCache {
 	write(executable: string, version: string): Promise<void>;
 }
 
+// `unguarded`: a write `guard` does not hold back (a subagent's report comment, the claim a user's command takes).
+export type RunOptions = { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean; unguarded?: boolean };
+
 export interface Kata {
 	argv(args: string[], cwd: string, workspace?: boolean, bare?: boolean): string[];
-	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string>;
+	run(job: Job, args: string[], cwd: string, options?: RunOptions): Promise<string>;
 	show(job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow>;
 	// The registered projects, read once per session and again with `fresh` (a project registered later).
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
@@ -138,17 +139,15 @@ export interface Kata {
 	pin(job: Job, ref: string, cwd: string): Promise<string>;
 	// What the compatibility check last learned of the Kata release: its version text (absent when Kata did not report one) and whether it
 	// meets `MINIMUM`; undefined before the first check ran.
-	release(): { version?: string; meets?: boolean; minimum?: string } | undefined;
-	// The oldest release this client accepts: the host's `minimum`, else `MINIMUM_VERSION`.
-	minimum: string;
+	release(): { version?: string; meets?: boolean } | undefined;
 	// Registers a project in the daemon (idempotent; no files in the repo).
 	createProject(job: Job, name: string, cwd: string): Promise<string>;
 	// The alias identities attached to a project.
 	aliases(job: Job, project: Project, cwd: string): Promise<string[]>;
-	// The project name `kata init` would give a git workspace whose remote is `identity` (`github.com/work-co/api`): Kata 0.27.0's rule, walked against the projects it holds.
-	// Undefined on an older Kata (it always takes the last segment), or when the list cannot be read or every candidate is held.
+	// The project name `kata init` would give a git workspace whose remote is `identity` (`github.com/work-co/api`): Kata's rule, walked against the projects it holds.
+	// Undefined when the list cannot be read or every candidate is held.
 	initName(job: Job, cwd: string, identity: string): Promise<string | undefined>;
-	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` through that job is read once until a
+	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` or `kata list` through that job is read once until a
 	// runner on this thread writes. An operation is one tool call; Kata changes made elsewhere meanwhile (an agent's own
 	// shell command, another process or thread) show in the next one. Inside an open operation `fn` gets `from` as it is.
 	operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T>;
@@ -176,8 +175,6 @@ export function createKata(env: {
 	path: Pick<PathOps, "resolve">;
 	executable: string;
 	teammate(): string | undefined;
-	// The oldest Kata this host works with; default `MINIMUM_VERSION`. A host that needs a newer Kata names it here, and the refusal and `release()` carry it.
-	minimum?: string;
 	ctx(): any;
 	// The session the registered-project list was read for: a new one reads it again.
 	session(): string | undefined;
@@ -186,10 +183,12 @@ export function createKata(env: {
 	configured?(): ConfiguredValues;
 	// Asked before every call starts; true refuses it with KataAbandoned. A call already running is not interrupted.
 	abandoned?(): boolean;
-	// The client serves one short process, so a `kata show` is read once until a write, whatever operation asks (`fresh` still reads again).
+	// The client serves one short process, so a `kata show` or `kata list` is read once until a write, whatever operation asks (`fresh` still reads again).
 	lasting?: boolean;
 	// The release an earlier process's probe proved for this executable, and where this one keeps it; none for a changed file.
 	versions?: VersionCache;
+	// Throws before a write that must not be sent, and answers what to take in once it landed. `timeout`: the write's own, which its read keeps.
+	guard?(job: Job, args: readonly string[], cwd: string, timeout?: number): Promise<(() => void) | undefined>;
 }): Kata {
 	// The held list: `list` once its read answered.
 	type Registered = { id?: string; pending: Promise<Project[]>; list?: Project[] };
@@ -237,7 +236,7 @@ export function createKata(env: {
 				throw error;
 			} finally { writes.count++; }
 		}
-		const store = args[0] === "show" ? job.reads : undefined;
+		const store = args[0] === "show" || args[0] === "list" ? job.reads : undefined;
 		if (!store?.open) return call(job, args, cwd, timeout, childEnv, stdin);
 		const key = args.join("\0");
 		const seen = store.seen.get(key);
@@ -275,13 +274,12 @@ export function createKata(env: {
 	// Share one bounded check across concurrent reads. Failed checks retry so installing
 	// or upgrading Kata can recover without restarting the host; outages stay outages.
 	let compatible: Promise<void> | undefined;
-	let release: { version?: string; meets?: boolean; minimum?: string } | undefined;
-	const minimum = env.minimum ?? MINIMUM_VERSION;
-	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string> {
+	let release: { version?: string; meets?: boolean } | undefined;
+	async function run(job: Job, args: string[], cwd: string, options?: RunOptions): Promise<string> {
 		await (compatible ??= (async () => {
 			const kept = await env.versions?.read(env.executable);
 			let version: unknown = kept, output = "";
-			if (kept === undefined || !meetsMinimum(kept, minimum)) {
+			if (kept === undefined || !meetsMinimum(kept)) {
 				version = undefined;
 				try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }
 				catch (error) { if (!(error instanceof KataError) || isUnusable(error)) throw error; }
@@ -289,18 +287,21 @@ export function createKata(env: {
 					const identity = JSON.parse(output);
 					if (identity?.kata_api_version === 1) version = identity.version;
 				} catch { /* Malformed JSON cannot prove a compatible release. */ }
-				if (typeof version === "string" && meetsMinimum(version, minimum)) await env.versions?.write(env.executable, version);
+				if (typeof version === "string" && meetsMinimum(version)) await env.versions?.write(env.executable, version);
 			}
-			const meets = typeof version === "string" ? meetsMinimum(version, minimum) : undefined;
-			release = { version: typeof version === "string" ? version : undefined, meets, minimum };
+			const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
+			release = { version: typeof version === "string" ? version : undefined, meets };
 			if (meets === undefined) {
-				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
+				throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
 			}
 			if (!meets) {
-				throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
+				throw new KataError(`kata-plugin requires Kata >=${MINIMUM_VERSION} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
 			}
 		})().catch(error => { compatible = undefined; throw error; }));
-		return invoke(job, args, cwd, options);
+		const landed = options?.unguarded ? undefined : await env.guard?.(job, args, cwd, options?.timeout);
+		const out = await invoke(job, args, cwd, options);
+		landed?.();
+		return out;
 	}
 
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));
@@ -352,7 +353,6 @@ export function createKata(env: {
 	return {
 		argv, run, show, projects, qualify, aliases,
 		release: () => release,
-		minimum,
 		operation,
 		fresh: job => ({ ...job, reads: undefined }),
 		freeze() { frozen = true; },
@@ -377,8 +377,6 @@ export function createKata(env: {
 		},
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async initName(job, cwd, identity) {
-			const version = release?.version;
-			if (!version || !meetsMinimum(version, INIT_NAMES_FROM)) return undefined;
 			// Kata's `gitInitName`: the repository (the last segment after `/` or `:`), the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet.
 			// Kata checks a name only for being non-blank and printable (`ValidateProjectName`), keeps its case, and refuses the whole init on a name that fails, so no name is invented here.
 			const parts = identity.split("/");

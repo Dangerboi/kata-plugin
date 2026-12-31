@@ -1,14 +1,14 @@
 // Generated from core/session-view.ts; edit there.
-// What `/kata status` and the startup check read: Kata's answer to a first call, who the session acts as, the inbox it reads, the contract it holds and the settings
-// that decided them.
+// What `/kata` and the startup check read: Kata's answer to a first call, who the session acts as, the inbox it reads, the contract it holds and the settings
+// that decided them, and the tickets ready to work on.
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import type { SessionState, ShellMemory, Asked } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
-import { KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { isKataCode, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { debugFileOf, messageOf, type Platform } from "./platform";
 import { projectOf } from "./refs";
-import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
+import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type ReadyFilter, type ReadyView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 import type { SessionInbox } from "./session-inbox";
 
 interface SessionViewEngine {
@@ -29,7 +29,9 @@ interface SessionViewEngine {
 	retryHeld(ctx: HostContext): Promise<unknown>;
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	actorConfirmed(session: string | undefined): string | undefined;
-	candidate(cwd: string): { project?: string; unchosen?: boolean };
+	candidate(cwd: string): { project?: string; register?: boolean; unchosen?: boolean };
+	// Kata refused the folder again: which project would be its own is worked out anew, as another session may have made or renamed it since.
+	refused(cwd: string, refusal: Record<string, unknown>): Promise<void>;
 	workspaceProject(folder: string): Promise<string | undefined>;
 	teammate(): string;
 	teammateImplicit(): boolean;
@@ -48,14 +50,17 @@ export function createSessionView(e: SessionViewEngine) {
 	const path = platform.path;
 	const candidateRefs = () => [...new Set([state.plan.parent, e.configuredRef(), ...touched().claimed].filter((ref): ref is string => !!ref))];
 	// A real call, whatever the session knew before: a Kata that stopped mid-session is noticed here.
-	async function pingKata(cwd: string): Promise<void> {
+	// Resolves to what went wrong, if anything did.
+	async function pingKata(cwd: string): Promise<unknown> {
 		try {
-			if (state.scope === "unknown" || state.scope === "down") { await probe(NO_JOB, cwd); return; }
+			if (state.scope === "unknown" || state.scope === "down") return await probe(NO_JOB, cwd) ? undefined : new Error(state.outage);
 			const asked = await askKata(NO_JOB, cwd);
-			if (asked.kind === "down") wentDown(asked.error);
-			else if (asked.kind === "other") debug(asked.error);
-			else if (asked.kind === "ok") e.linked();
-		} catch (error) { debug(error); }
+			if (asked.kind === "down") { wentDown(asked.error); return asked.error; }
+			if (asked.kind === "other") { debug(asked.error); return asked.error; }
+			if (asked.kind === "ok") e.linked();
+			else if (!state.plan.parent) await e.refused(cwd, asked.refusal);
+			return undefined;
+		} catch (error) { debug(error); return error; }
 	}
 	const noAddress = ({ none, unconfirmed }: SessionView["inbox"]): InboxView => ({ none, ...unconfirmed !== undefined ? { unconfirmed } : {} });
 	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean } = {}): Promise<InboxView> {
@@ -83,7 +88,7 @@ export function createSessionView(e: SessionViewEngine) {
 		if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound") return undefined;
 		const asked = await askKata(NO_JOB, cwd);
 		if (asked.kind !== "down" && asked.kind !== "other") return undefined;
-		const problem = startupProblemOfError(asked.error, kata.release(), kata.minimum);
+		const problem = startupProblemOfError(asked.error, kata.release());
 		if (!problem && asked.kind === "other") debug(asked.error);
 		return problem;
 	}
@@ -110,7 +115,7 @@ export function createSessionView(e: SessionViewEngine) {
 		const release = kata.release();
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
 		const target = parent ? undefined : e.candidate(ctx.cwd);
-		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
 			...opts.todoBackend !== undefined ? { todoBackend: opts.todoBackend } : {},
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : target!.unchosen ? undefined : target!.project ?? await e.workspaceProject(ctx.cwd), ...target?.unchosen ? { chosenLater: true as const } : {},
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), ...(e.teammateImplicit() ? { teammateDefault: true as const } : {}), inbox, refs: candidateRefs(), counts: read?.counts,
@@ -120,5 +125,26 @@ export function createSessionView(e: SessionViewEngine) {
 	}
 
 
-	return { view: sessionView, inbox: sessionInbox, agentHooks, agentHook, startupProblem };
+	// The project `/kata status` names: the plan parent's, else the folder's. The first call learns whether the folder has one.
+	async function ready(ctx: HostContext, { label, priority }: ReadyFilter = {}): Promise<ReadyView> {
+		const failed = await pingKata(ctx.cwd);
+		if (failed) throw failed;
+		const target = state.plan.parent ? { project: projectOf(state.plan.parent) } : e.candidate(ctx.cwd);
+		// A project of the candidate's name may belong to another folder.
+		if (target.unchosen) return { noProject: true, tickets: [] };
+		const named = target.project;
+		try {
+			const out = await kata.run(NO_JOB, ["ready", "--unowned", "--sort", "priority", ...named ? ["--project", named] : [], ...label ? [`--label=${label}`] : []], ctx.cwd);
+			const issues = JSON.parse(out).issues as { qualified_id: string; title: string; priority?: number | null; labels?: string[] }[];
+			const listed = priority === undefined ? issues : issues.filter(issue => typeof issue.priority === "number" && issue.priority <= priority);
+			const tickets = listed.map(issue => ({ ref: issue.qualified_id, title: issue.title, priority: issue.priority, labels: issue.labels }));
+			return { project: named ?? (issues[0] ? projectOf(issues[0].qualified_id) : await e.workspaceProject(ctx.cwd)), label, priority, leftOut: issues.length - listed.length, tickets };
+		} catch (error) {
+			// A plan parent's or a configured project that Kata does not know is a failure to name, not a folder without one.
+			if (isKataCode(error, "project_not_initialized") && (!named || target.register)) return { noProject: true, tickets: [] };
+			throw error;
+		}
+	}
+
+	return { view: sessionView, inbox: sessionInbox, ready, agentHooks, agentHook, startupProblem };
 }

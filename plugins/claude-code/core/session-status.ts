@@ -2,7 +2,9 @@
 import { hookFix, hookText, type AgentHook } from "./agent-hook";
 import type { InboxCounts } from "./inbox";
 import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf } from "./kata-cli";
+import { squeeze } from "./model";
 import { messageOf } from "./platform";
+import { quoteIfNeeded } from "./shell-lex";
 import { heldHubOutageLine } from "./wording";
 
 // Nothing here runs Kata.
@@ -11,8 +13,8 @@ import { heldHubOutageLine } from "./wording";
 export type Outage = "notRun" | "unreachable";
 type KataFault = Outage | "below" | "unproven";
 /** `setting`: the host's name for its executable setting. */
-export function fixFor(fault: KataFault, setting: string, minimum: string = MINIMUM_VERSION): string {
-	return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.`
+export function fixFor(fault: KataFault, setting: string): string {
+	return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.`
 		: fault === "unreachable" ? "Run kata doctor to see why."
 		: fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
@@ -39,7 +41,7 @@ export type SessionView = {
 	// The host's todo backend, where the host has that setting and it can be read.
 	todoBackend?: string;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
-	versions: { plugin?: string; kata?: { version?: string; meets?: boolean; minimum?: string }; /** The oldest Kata this host accepts, when it is newer than the shared minimum. */ minimum?: string; host?: string; hostBelow?: string };
+	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string; hostBelow?: string };
 };
 // What a host tells `/kata status` of itself. `attention`: show who writes session attention (a host whose attention follows Kata's status); `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
@@ -49,28 +51,60 @@ export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
 export type InboxView = { address?: string; none?: "unset" | "personal"; unconfirmed?: string; text?: string; counts?: InboxCounts; failed?: string; code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
+/** `priority`: the lowest priority to list, 0 the highest; with it a ticket without a priority is not listed. */
+export type ReadyFilter = { label?: string; priority?: number };
+// The unowned tickets of `project` that are ready to work on, first the one to take first. `noProject`: Kata has no project for this folder; `leftOut`: how many the priority filter kept out.
+export type ReadyView = ReadyFilter & { project?: string; noProject?: true; leftOut?: number; tickets: readonly { ref: string; title: string; priority?: number | null; labels?: readonly string[] }[] };
+
 export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
 
-export const KATA_SUBCOMMANDS = ["status", "inbox", "refresh"] as const;
+export const KATA_SUBCOMMANDS = ["status", "inbox", "refresh", "ready"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
+// No `<label>`: a host that draws the usage as Markdown would take it for an HTML tag.
+const READY_FLAGS = "[--label LABEL] [--priority P0-P4]";
 export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
 	status: "Show this session's actor, inbox, refs, contract and settings",
 	inbox: "Show this session's inbox",
 	refresh: "Reload this session's plan from Kata",
+	// The flags come first: pi cuts the end off at 80 columns.
+	ready: `${READY_FLAGS}: list the unowned tickets ready to work on`,
 };
+/** The subcommands as a usage line or an argument hint writes them. */
+export const KATA_USAGE_WORDS: readonly string[] = KATA_SUBCOMMANDS.map(word => word === "ready" ? `ready ${READY_FLAGS}` : word);
+// The tickets `/kata ready` lists; the rest are counted.
+const READY_SHOWN = 10;
+const SHELL_PLAIN = /^[\w.:@/][\w.:@/-]*$/;
 const PLAN_REFRESHED = "Kata plan refreshed.";
 const PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
-export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
-export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
+export const USAGE = `Usage: /kata [${KATA_USAGE_WORDS.join("|")}]`;
+export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract, or the tickets ready to work on";
 export const MAIN_ONLY = "/kata answers in the main session only.";
 /** How to select Kata as omp's todo backend. */
 export const PICK_KATA_BACKEND = "Pick Kata under /settings → Tools → Todos → Todo Backend.";
 
-/** Empty args are `status`; anything else is undefined (the usage, with no Kata call). */
-export function parseKataCommand(args: string): KataSubcommand | undefined {
-	const word = (args ?? "").trim();
-	if (!word) return "status";
-	return (KATA_SUBCOMMANDS as readonly string[]).includes(word) ? word as KataSubcommand : undefined;
+/** The filters after `ready`; undefined for a word that is no flag, an unknown or repeated flag, and a missing or wrong value. */
+function readyFilter(words: readonly string[]): ReadyFilter | undefined {
+	const filter: ReadyFilter = {};
+	for (let i = 0; i < words.length; i += 2) {
+		const flag = words[i], value = words[i + 1];
+		if (!value || value.startsWith("--")) return undefined;
+		if (flag === "--label" && filter.label === undefined) filter.label = value;
+		else if (flag === "--priority" && filter.priority === undefined && /^p?[0-4]$/i.test(value)) filter.priority = Number(value.at(-1));
+		else return undefined;
+	}
+	return filter;
+}
+
+/** Empty args are `status`; only `ready` takes words after it, its filters. Anything else is undefined (the usage, with no Kata call). */
+export function parseKataCommand(args: string): { sub: KataSubcommand; filter?: ReadyFilter } | undefined {
+	const [word, ...more] = squeeze(args ?? "").split(" ");
+	if (!word) return { sub: "status" };
+	if (word === "ready") {
+		const filter = readyFilter(more);
+		return filter && { sub: word, filter };
+	}
+	if (more.length || !(KATA_SUBCOMMANDS as readonly string[]).includes(word)) return undefined;
+	return { sub: word as KataSubcommand };
 }
 
 export type Completion = { value: string; label: string; description: string };
@@ -102,10 +136,10 @@ function teammateHint(address: string | undefined, teammate: string): string {
 const others = (n: number) => `${n} request${n === 1 ? "" : "s"} from another actor not shown`;
 const DELIVERY = { live: "live", "per prompt": "per prompt", failed: "last read failed", kata: "kata supplies it" } as const;
 
-function versionsText({ plugin, kata, minimum = MINIMUM_VERSION, host, hostBelow }: SessionView["versions"]): string {
+function versionsText({ plugin, kata, host, hostBelow }: SessionView["versions"]): string {
 	const release = !kata ? "unknown"
 		: kata.version === undefined ? "unproven (reports no version)"
-		: kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${minimum})`
+		: kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${MINIMUM_VERSION})`
 		: kata.meets === undefined ? `${kata.version} (unproven)`
 		: kata.version.replace(/^v/, "");
 	return [...plugin ? [`plugin ${plugin}`] : [], `kata ${release}`, ...host ? [hostBelow ? `${host} (below ${hostBelow})` : host] : []].join(" · ");
@@ -115,19 +149,19 @@ const refusedFault = (kata: SessionView["versions"]["kata"]): KataFault | undefi
 
 /** The notice a host shows once at session start when Kata cannot serve the session. */
 export type StartupProblem =
-	| { kind: Outage; detail: string; minimum?: string }
-	| { kind: "below" | "unproven"; version?: string; minimum?: string }
+	| { kind: Outage; detail: string }
+	| { kind: "below" | "unproven"; version?: string }
 	| { kind: "hook"; hook: AgentHook; harness: string };
 /** A view's Kata facts as a startup problem, in the one order of startup problems: an outage first, then a version below the minimum or not a release. */
-export function startupProblemOf(outage: { kind?: Outage; detail: string }, kata: SessionView["versions"]["kata"], minimum?: string): StartupProblem | undefined {
-	if (outage.kind) return { kind: outage.kind, detail: outage.detail, minimum };
-	if (kata?.meets === false) return { kind: "below", version: kata.version, minimum };
-	return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version, minimum } : undefined;
+export function startupProblemOf(outage: { kind?: Outage; detail: string }, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
+	if (outage.kind) return { kind: outage.kind, detail: outage.detail };
+	if (kata?.meets === false) return { kind: "below", version: kata.version };
+	return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version } : undefined;
 }
 /** A failed Kata call as a startup problem, with the release Kata last reported; undefined for an error that says nothing of Kata's availability. */
-export function startupProblemOfError(error: unknown, kata: SessionView["versions"]["kata"], minimum?: string): StartupProblem | undefined {
-	if (isUnusable(error)) return { kind: outageKindOf(error), detail: messageOf(error), minimum };
-	return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version, minimum } : undefined;
+export function startupProblemOfError(error: unknown, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
+	if (isUnusable(error)) return { kind: outageKindOf(error), detail: messageOf(error) };
+	return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version } : undefined;
 }
 export const STATUS_POINTER = "/kata status for more.";
 const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>) => {
@@ -138,9 +172,9 @@ const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>
 /** The notice without its pointer to the status command, for a host that points to its own. */
 export function startupProblemText(problem: StartupProblem, setting: string): string {
 	return problem.kind === "notRun" || problem.kind === "unreachable"
-		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}`
-		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}`
-		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
+		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}`
+		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}`
+		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
 		: hookNotice(problem as Extract<StartupProblem, { kind: "hook" }>);
 }
 export const startupText = (problem: StartupProblem, setting: string): string => `${startupProblemText(problem, setting)} ${STATUS_POINTER}`;
@@ -148,7 +182,7 @@ export const startupText = (problem: StartupProblem, setting: string): string =>
 export function statusText(view: SessionView): string {
 	const setting = view.settings.executableSetting;
 	const fixes: string[] = [];
-	const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting, view.versions.minimum) : undefined;
+	const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting) : undefined;
 	if (down) fixes.push(down);
 	const hookFixText = view.hook && view.hookHarness ? hookFix(view.hook, view.hookHarness) : undefined;
 	if (hookFixText) fixes.push(hookFixText.charAt(0).toUpperCase() + hookFixText.slice(1) + ".");
@@ -214,20 +248,61 @@ export function inboxText(result: InboxView): string {
 	return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})\n${lines}${foreign}`;
 }
 
+const priorityOf = (priority: number | null | undefined) => typeof priority === "number" ? `P${priority}` : "–";
+const lineOf = (text: string) => squeeze(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "));
+// Text is drawn as written: any punctuation can mean something to one host's Markdown (a link, a formula, a colour), so all of it is escaped but
+// `[` and `(`, whose escaped forms open a formula in omp and pi and which start nothing once the rest is escaped.
+const escapeMarkdown = (text: string) => text.replace(/[!-')-/:-@\\\]-`{-~]/g, "\\$&");
+/** What `/kata ready` answers: aligned plain text, and the same list as Markdown for a host that draws it. */
+export function readyText({ project, label, priority, noProject, leftOut, tickets }: ReadyView): { text: string; markdown?: string } {
+	if (noProject) return { text: "Kata has no project for this folder yet, so there are no tickets to list. Run kata init --project <name> to give it one." };
+	const inProject = project ? ` in ${project}` : "";
+	const upTo = priority === undefined ? "" : priority ? `P${priority} and up` : "P0";
+	if (!tickets.length) {
+		const lower = leftOut ? ` ${leftOut} ready ticket${leftOut === 1 ? " has" : "s have"} a lower priority or none.` : "";
+		return { text: `No unowned ticket is ready to work on${inProject}${label ? ` with the label ${label}` : ""}${upTo && ` at ${upTo}`}.${lower}` };
+	}
+	const count = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"} ready`, scope = (name?: string) => `unowned${name ? `, labelled ${name}` : ""}${upTo && `, ${upTo}`}`;
+	// The heading names the project, so a row needs only the short id.
+	const rows = tickets.slice(0, READY_SHOWN).map(t => ({ priority: priorityOf(t.priority), id: t.ref.slice(t.ref.lastIndexOf("#") + 1), title: lineOf(t.title), labels: t.labels ?? [] }));
+	const start = `work on ${tickets[0]!.ref}`, more = tickets.length - rows.length;
+	// `kata ready` has no priority filter, but its order puts the listed tickets first.
+	const all = `kata ready --unowned --sort priority${project ? ` --project ${quoteIfNeeded(project, SHELL_PLAIN)}` : ""}${label ? ` --label ${quoteIfNeeded(label, SHELL_PLAIN)}` : ""}${upTo && ` --limit ${tickets.length}`}`;
+	const width = Math.max(...rows.map(row => row.id.length)), labelled = rows.some(row => row.labels.length);
+	return {
+		text: [
+			`${count}${inProject} (${scope(label)})`, "",
+			...rows.map(row => `${row.priority.padEnd(3)} ${row.id.padEnd(width)}  ${row.title}${row.labels.length ? ` [${row.labels.join(", ")}]` : ""}`), "",
+			...more ? [`${more} more: ${all}`] : [],
+			`Start one by asking the agent: ${start}`,
+		].join("\n"),
+		markdown: [
+			`**${count}**${project ? ` in **${escapeMarkdown(project)}**` : ""} · ${scope(label && escapeMarkdown(label))}`, "",
+			`| | Ticket | Title |${labelled ? " Labels |" : ""}`, `|---|---|---|${labelled ? "---|" : ""}`,
+			...rows.map(row => `| ${row.priority} | \`${row.id}\` | ${escapeMarkdown(row.title)} |${labelled ? ` ${row.labels.map(name => `\`${name}\``).join(" ")} |` : ""}`), "",
+			...more ? [`**${more} more:** \`${all}\``, ""] : [],
+			`Start one by asking the agent: \`${start}\``,
+		].join("\n"),
+	};
+}
+
 type KataStatusSource = {
 	view(ctx: any, opts?: ViewOptions): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 	refreshPlan(ctx: any): Promise<boolean | string[]>;
+	ready(ctx: any, filter?: ReadyFilter): Promise<ReadyView>;
 };
 
-/** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. */
-export type KataAnswer = { text: string; failed: boolean; error?: unknown };
+/** What `/kata` answered. `failed`: Kata could not answer (`error` says why) or the plan could not be refreshed; a host shows `text` at its warning level, otherwise at its info level. `markdown`: the same answer for a host that draws Markdown. */
+export type KataAnswer = { text: string; markdown?: string; failed: boolean; error?: unknown };
 
 /** `context: false`: Kata supplies the contract; `nativeInbox`: Kata supplies the inbox, unfiltered. Each host passes what it knows. Never rejects: a failure of any kind is the answer. */
 export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: ViewOptions = {}): Promise<KataAnswer> {
 	return answerKataCommand(async () => {
-		const sub = parseKataCommand(args);
-		if (!sub) return { text: USAGE, failed: false };
+		const command = parseKataCommand(args);
+		if (!command) return { text: USAGE, failed: false };
+		const { sub, filter } = command;
+		if (sub === "ready") return { ...readyText(await session.ready(ctx, filter)), failed: false };
 		if (sub === "refresh") {
 			const read = await session.refreshPlan(ctx);
 			if (!read) return { text: PLAN_NOT_REFRESHED, failed: true };

@@ -83,7 +83,7 @@ export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
 	body?: string; web_url?: string; revision: number; content_revision?: number; child_counts?: { open: number; total: number }; author?: string; owner?: string; assignment_expires_on?: string | null; blocked_by?: { uid?: string; qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
-	// Kata 0.27 names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
+	// Kata names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
 	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };
 // The issue that replaced a ticket closed as a duplicate or as superseded, when Kata names it; any other close, or none named, has no successor.
@@ -110,15 +110,15 @@ export const forAnyTeammate = (issue: KataIssue, ticket = false): boolean => {
 	return typeof meta[META.phase] === "string" && !teammateOf(issue) && status !== "in_progress" && !(ticket && (status === "blocked" || (status === "completed" && (meta[META.attention] === "needs-human" || mergeWaiting(meta)))));
 };
 // One rule for the awaited end and the detached script, which embeds its source and `teammateOf`'s: it uses nothing else.
-export function ownedBy(issue: { owner?: string; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[] }): boolean {
-	return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
+export function ownedBy(issue: { owner?: string; assignment_expires_on?: string | null; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[]; deadline?: true }): boolean {
+	return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue)) && !(guard.deadline && issue.assignment_expires_on && Date.parse(issue.assignment_expires_on) <= Date.now());
 }
 // Who an ownership check runs for. `teammate` absent: the session's own. `takeover`: the caller takes a plan task over from the
 // session holding it. `parent`: the issue is the plan parent, claimed and checked without a teammate. `implicit`: `teammate` is the lead's host default, not one the user set, so a claim of the same actor with no teammate is the lead's own too. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
 export type Who = { parent?: boolean; teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean; implicit?: boolean };
 
 // What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
-// issue passes. `revision`: the issue must still be at it. `known`: the issue as the caller already read it (a row of the parent's children), checked in place of a `kata show`; the first guarded write after it catches a change since. `who`: see Who.
+// issue passes. `revision`: the issue must still be at it. `known`: the issue as the caller already read it (a row of the parent's children, or the answer of the create that made it), checked in place of a `kata show`; the first guarded write after it catches a change since. `who`: see Who.
 export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who; known?: KataIssue; silent?: boolean };
 
 // Every write bumps an issue's revision by one.
@@ -136,7 +136,7 @@ export const SESSION_KEY = "todo.session";
 // `teammateOf` spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s.
 // `wait`: the plugin's record of the block or PR wait on an issue (see `Wait`). `prWait`: what an earlier release kept of a PR block; only read.
 // `links`, on a plan task: the phase blockers the plugin linked, by issue uid, which a project rename or a move does not change (see `settledLinks`). `leftOut`, there too: `true` while the submitted plan does not hold it. `phases`, on the plan parent: the phase order last submitted.
-export const META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prState: "work.pr_state", prWait: "todo.pr_wait", wait: "todo.wait", teammate: "teammate" } as const;
+export const META = { links: "todo.blocked_by", phases: "todo.phases", leftOut: "todo.left_out", phase: "todo.phase", status: "todo.status", removed: "todo.removed", handedBack: "todo.handed_back", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", prState: "work.pr_state", prWait: "todo.pr_wait", wait: "todo.wait", timedBy: "todo.timed_by", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
@@ -148,7 +148,7 @@ export const handedBackOf = (issue: Pick<KataIssue, "labels" | "metadata">): str
 	const marked = issue.metadata?.[META.handedBack];
 	return typeof marked === "string" && marked ? marked : handedBackBy(issue.metadata?.[META.attentionMsg]);
 };
-// The revision a write's output shows: a label write bumps it on Kata after 0.24, and a guarded write that follows needs it.
+// The revision a write's output shows: a label write bumps it, and a guarded write that follows needs it.
 export const revisionOf = (out: string, fallback: number): number => {
 	try { const revision = JSON.parse(out)?.issue?.revision; if (typeof revision === "number") return revision; } catch { /* an output without the issue */ }
 	return fallback;
@@ -435,7 +435,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
-// The evidence types Kata v0.27.0 accepts with each reason the plugin holds a close for (close_validation.go `onlyAllow`), and the type a `kata close` evidence flag cites.
+// The evidence types Kata accepts with each reason the plugin holds a close for (close_validation.go `onlyAllow`), and the type a `kata close` evidence flag cites.
 export const CLOSE_EVIDENCE: Record<string, ReadonlySet<string>> = {
 	"done": new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
 	"audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"]),

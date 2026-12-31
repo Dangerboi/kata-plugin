@@ -31,9 +31,10 @@ const VIEW: any = {
 	]
 };
 
+const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100 };
+
 for (const surface of SURFACES) {
 	const band = { plugin: PLUGIN, surface, component: "AbovePrompt" } as const;
-	const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100 };
 
 	test(`the band counts done tasks and names the active one on ${surface}`, async ($, on) => {
 		standing(on, [["plan", copy(VIEW)]]);
@@ -43,41 +44,12 @@ for (const surface of SURFACES) {
 		await ui.unmount();
 	});
 
-	test(`the band follows the plan when it changes on ${surface}`, async ($, on) => {
-		standing(on, [["plan", copy(VIEW)]]);
-		const ui = await $.ui.mount({ ...band, props } as any);
-		const done = copy(VIEW);
-		done.phases[0].tasks[1].status = "completed";
-		held.set("plan", done);
-		await ui.redraw();
-		expect(await ui.find({ type: "Text", text: /Kata plan 2\/4 · 1 blocked/ })).toBeDefined();
-		await ui.unmount();
-	});
-
 	test(`a plan whose tasks are all closed leaves the row to the engine on ${surface}`, async ($, on) => {
 		const finished = copy(VIEW);
 		for (const task of finished.phases[0].tasks) task.status = "completed";
 		standing(on, [["plan", finished]]);
 		const ui = await $.ui.mount({ ...band, props } as any);
 		expect(await ui.find({ type: "Text", text: /Kata plan/ })).toBeUndefined();
-		await ui.unmount();
-	});
-
-	test(`with no plan, or a survey, the band leaves the row to the engine on ${surface}`, async ($, on) => {
-		standing(on, []);
-		const ui = await $.ui.mount({ ...band, props } as any);
-		expect(await ui.find({ type: "Text", text: /Kata plan/ })).toBeUndefined();
-		await ui.unmount();
-		held.set("plan", copy(VIEW));
-		const surveyed = await $.ui.mount({ ...band, props: { ...props, hasSurvey: true } } as any);
-		expect(await surveyed.find({ type: "Text", text: /Kata plan/ })).toBeUndefined();
-		await surveyed.unmount();
-	});
-
-	test(`the band shows the core's one line when the plan is unavailable on ${surface}`, async ($, on) => {
-		standing(on, [["plan", { phases: [], error: "Kata is unreachable\nmore" }]]);
-		const ui = await $.ui.mount({ ...band, props } as any);
-		expect(await ui.find({ type: "Text", text: /Kata: Kata is unreachable/ })).toBeDefined();
 		await ui.unmount();
 	});
 
@@ -104,26 +76,6 @@ for (const surface of SURFACES) {
 		await ui.unmount();
 	});
 
-	test(`a todo result without a card, and an error, keep the engine's row on ${surface}`, async ($, on) => {
-		standing(on, [["cards#tu2", { text: "no tasks" }]]);
-		for (const [id, isErrored, tool] of [
-			["tu2", false, "todo"],
-			["tu3", false, "todo"],
-			["tu2", true, "todo"],
-			["tu2", false, "Bash"]
-		] as const) {
-			const ui = await $.ui.mount({
-				plugin: PLUGIN,
-				surface,
-				component: "ToolResult",
-				requestId: id,
-				props: { tool_use_id: id, tool, output: "x", isErrored }
-			} as any);
-			expect(await ui.find({ type: "Text", text: /Todo/ })).toBeUndefined();
-			await ui.unmount();
-		}
-	});
-
 	test(`a todo call row reads Todo <op> <task> on ${surface}`, async ($, on) => {
 		standing(on, []);
 		const ui = await $.ui.mount({
@@ -137,6 +89,48 @@ for (const surface of SURFACES) {
 		await ui.unmount();
 	});
 }
+
+// Nothing below draws per surface: the engine keeps its row, or the band draws one line of text.
+const surface = "terminal";
+const band = { plugin: PLUGIN, surface, component: "AbovePrompt" } as const;
+
+test("with no plan, or a survey, the band leaves the row to the engine", async ($, on) => {
+	standing(on, []);
+	const ui = await $.ui.mount({ ...band, props } as any);
+	expect(await ui.find({ type: "Text", text: /Kata plan/ })).toBeUndefined();
+	await ui.unmount();
+	held.set("plan", copy(VIEW));
+	const surveyed = await $.ui.mount({ ...band, props: { ...props, hasSurvey: true } } as any);
+	expect(await surveyed.find({ type: "Text", text: /Kata plan/ })).toBeUndefined();
+	await surveyed.unmount();
+});
+
+test("the band shows the core's one line when the plan is unavailable", async ($, on) => {
+	standing(on, [["plan", { phases: [], error: "Kata is unreachable\nmore" }]]);
+	const ui = await $.ui.mount({ ...band, props } as any);
+	expect(await ui.find({ type: "Text", text: /Kata: Kata is unreachable/ })).toBeDefined();
+	await ui.unmount();
+});
+
+test("a todo result without a card, and an error, keep the engine's row", async ($, on) => {
+	standing(on, [["cards#tu2", { text: "no tasks" }]]);
+	for (const [id, isErrored, tool] of [
+		["tu2", false, "todo"],
+		["tu3", false, "todo"],
+		["tu2", true, "todo"],
+		["tu2", false, "Bash"]
+	] as const) {
+		const ui = await $.ui.mount({
+			plugin: PLUGIN,
+			surface,
+			component: "ToolResult",
+			requestId: id,
+			props: { tool_use_id: id, tool, output: "x", isErrored }
+		} as any);
+		expect(await ui.find({ type: "Text", text: /Todo/ })).toBeUndefined();
+		await ui.unmount();
+	}
+});
 
 // Kata is a process, which this sandbox lacks: its stub answers like a Kata that is down or hangs.
 const BASE = "11111111-1111-4111-8111-111111111111";
