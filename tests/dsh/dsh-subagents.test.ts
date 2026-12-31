@@ -452,9 +452,9 @@ test("a subagent's list marks the item of a ticket its lead closes done: the lis
 		expect(issue.metadata[delegateKeys("dsh").subagent]).toBe(held);
 		expect(issue.metadata["todo.status"]).not.toBe("completed");
 	}
-	// Finished, it may go from the list too.
-	await send(["Another step", "in_progress"]);
-	expect((await show(ref)).issue.status).toBe("open");
+	// A step of its own is no ticket: that still needs its close.
+	await send([item, "completed"], ["Own step", "in_progress"]);
+	expect((await host.callTool(childId!, "todo_write", todos([item, "completed"], ["Own step", "completed"]))).denied).toContain("Own step");
 	await host.endSubagent(id, childId!, "completed", "Counted them.");
 	await host.turnStopping(id);
 	expect((await host.callTool(id, "todo_write", todos([item, "in_progress"]))).denied).toBeUndefined();
@@ -480,6 +480,9 @@ for (const state of ["pending", "blocked"]) test(`another ticket's item a subage
 	expect(issue.status).toBe("open");
 	expect(issue.metadata["todo.status"]).toBe(before.metadata["todo.status"]);
 	expect(issue.owner).toBe(before.owner);
+	// Once somebody else has it, the subagent is told.
+	await kata(["claim", other, "--force", "--as", "somebody-else", "--json"]);
+	expect((await host.callTool(childId!, "todo_write", todos([item, "completed"]))).denied).toContain("somebody-else");
 });
 
 test("a subagent's list may not mark done the item of a plan task it has not closed", async () => {

@@ -94,12 +94,13 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 	return problems;
 }
 
-// The list of a subagent whose lead closes the tickets: an open ticket's item it sends completed, or leaves out, stands as Kata has it, so it closes and asks nothing.
-function leftToLead(plan: readonly PlanItem[], items: readonly Item[]): Item[] {
-	const left = new Map([...groupsOf(plan).values()].map(representative).filter(task => OPEN.has(task.status) && task.ticket && !task.owner)
-		.map(({ content, status }): [string, Item] => [content, { content, status: status === "pending" ? "pending" : "in_progress" }]));
-	const sent = new Set(items.map(item => item.content));
-	return [...items.map(item => (item.status === "completed" && left.get(item.content)) || item), ...[...left.values()].filter(item => !sent.has(item.content))];
+// The list of a subagent whose lead closes the tickets: an open ticket's item it sends completed stands as Kata has it, so it closes and asks nothing.
+function leftToLead(plan: readonly PlanItem[], items: Item[]): Item[] {
+	const groups = groupsOf(plan);
+	return items.map(item => {
+		const group = item.status === "completed" ? groups.get(item.content) : undefined, task = group && representative(group);
+		return task && OPEN.has(task.status) && task.ticket && !task.owner ? { ...item, status: task.status === "pending" ? "pending" : "in_progress" } : item;
+	});
 }
 
 // The shared diff's items: dsh's completed item is cancelled when Kata dropped its task (dsh has no cancelled status), so it changes nothing.
