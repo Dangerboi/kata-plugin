@@ -110,7 +110,7 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 // the one derived for an agent the lead does not track); a lead's carries the lead's configured teammate when it names none. Undefined: the call goes as it is. A tool is
 // Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema. A host that passes the tool's schema sends no teammate to a
 // tool that does not declare one; elsewhere a look-alike server may get one until its refusal is remembered.
-export function createMcpRoute(delegates: Pick<Delegates, "agent" | "agentOf" | "assignment" | "teammateOf" | "noteFlagSet">, now: () => number = Date.now) {
+export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf" | "noteFlagSet">, now: () => number = Date.now) {
 	const known = mcpServers();
 	return {
 		known,
@@ -129,8 +129,8 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "agentOf" | 
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
 			// Judged by the call alone, whether or not it would carry a teammate.
 			if (typeof caller.delegate === "string" && mcpVerb(tool) === "close" && isRecord(input) && typeof input.ref === "string" && input.dry_run !== true) {
-				const view = delegates.agentOf(ctx), own = view?.id === caller.delegate ? view : delegates.agent(caller.delegate);
-				if (own?.leavesOpen && own.ref && namesIssue(input.ref, own.ref)) return { refused: leadClosesLine(own.ref) };
+				const view = delegates.agent(caller.delegate), own = view ? view.leavesOpen ? view.ref : undefined : delegates.assignment(ctx)?.leaveOpen ? delegates.assignment(ctx)!.ref : undefined;
+				if (own && namesIssue(input.ref, own)) return { refused: leadClosesLine(own) };
 			}
 			const evidence = { servers: known, now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;

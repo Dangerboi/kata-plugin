@@ -4,6 +4,7 @@ import ompKata from "../../plugins/oh-my-pi/src/kata";
 import { OMP_KEYS } from "../support/host-keys";
 import { eventually } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
+import { resultText } from "./v2-tickets-host";
 
 // Jobs omp-supervisor runs on another host, with the events in the order omp and it emit them.
 const { scratch, show, issue, host } = v2Fixture();
@@ -41,7 +42,7 @@ test("a remote job binds to the plan item its task names and its landed commit c
   expect(closed.comments.some((c: { body: string }) => c.body.includes("Ported it on the other host."))).toBe(true);
 });
 
-test("a remote job on a ticket leaves it open with the commit", async () => {
+test("a remote job on a ticket leaves it open with the commit and tells the lead, and a message to its agent settles by the new job", async () => {
   const app = host(); await app.event("session_start");
   await app.init(["Lead work"]);
   const ticket = `v2test#${await issue("Remote ticket")}`;
@@ -51,6 +52,13 @@ test("a remote job on a ticket leaves it open with the commit", async () => {
   const left = await show(ticket);
   expect(left.issue.status).toBe("open");
   expect(left.comments.some((c: { body: string }) => c.body.includes("abc1234def"))).toBe(true);
+  expect(resultText(await app.call({ op: "append", items: ["More lead work"] }))).toContain(`kata close ${ticket} --done`);
+
+  const next = await starts(app, "Ticketer", `task: ${ticket}`, "sub_next");
+  await ends(app, "Ticketer", next, { state: "waiting", branch: "supervisor/sub_next", reason: "main moved" });
+  const again = await show(ticket);
+  expect(again.issue.status).toBe("open");
+  expect(again.comments.filter((c: { body: string }) => c.body.includes("supervisor/sub_next"))).toHaveLength(1);
 });
 
 test("a spawn moved out of a task call works what the call reserved for it, and the ones that stay keep theirs under omp's new numbers", async () => {

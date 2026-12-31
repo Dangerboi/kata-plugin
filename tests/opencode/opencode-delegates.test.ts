@@ -638,7 +638,7 @@ test("a lead archived with a call still pending and work owed gets its reservati
 	await pending.catch(() => {});
 });
 
-test("a todowrite that sends an item in progress while its ticket's delegate holds it leaves the item pending; after the hand-back a resent in_progress starts nothing and keeps needs-human, and pending then in_progress starts it", async () => {
+test("a todowrite that sends an item in progress while its ticket's delegate holds it leaves the item pending; after the hand-back a resent in_progress starts nothing and keeps needs-review, and pending then in_progress starts it", async () => {
 	const ticket = await ticketRef("Ticket held when listed", { body: "Held by a delegate before its item is listed." });
 	const { host, id } = await startLead();
 	const running = await spawn(host, id, { prompt: `Work on ${ticket}.`, background: true });
@@ -664,7 +664,8 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	// The resent list ran no core op, so it is a view: the hand-back's finding is told now.
 	expect(again.text.split("\n").filter((line: string) => line.includes("its finding is"))).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ reported on ${ticket}; its finding is ${ticket}:`))]);
 	expect(statusOf((await show(ticket)).issue)).toBe("pending");
-	expect((await show(ticket)).issue.metadata["work.attention"]).toBe("needs-human");
+	expect((await show(ticket)).labels.map((l: { label: string }) => l.label)).toContain("needs-review");
+	expect(again.text).toContain("left it open for you");
 	expect((await write(host, id, todos([`${ticket}: make the change`, "pending"]))).status).not.toBe("error");
 	const started = await write(host, id, list);
 	expect(started.status, started.text).not.toBe("error");

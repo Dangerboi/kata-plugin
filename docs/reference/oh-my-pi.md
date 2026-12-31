@@ -122,7 +122,7 @@ The Kata on the other host is not the lead's, so the subagent closes nothing, wh
 
 | How the job ends | What the plugin does |
 | --- | --- |
-| `done`, its work landed as a commit, on a plan task | Closes the task with that commit as evidence, under the subagent's teammate. When the task text says "leave the Kata issue open", or Kata refuses the close, the task stays open for the lead; for a refused close the lead is also told why. |
+| `done`, its work landed as a commit, on a plan task | Closes the task with that commit as evidence, under the subagent's teammate. When the task text says "leave the Kata issue open", the task names a PR that is not merged, or Kata refuses the close, the task stays open for the lead; for the last two the lead is also told why. |
 | `done`, its work landed as a commit, on a ticket | Leaves the ticket open and tells the lead the commit. |
 | `done`, with the work applied to your folder uncommitted, waiting on a branch, or no files changed | Leaves the issue open. |
 | Any other end, or an end the plugin was not told of | Hands the issue back with `needs-review` and `needs-human`, as for a failed local subagent. |
@@ -134,7 +134,8 @@ In the session on the other host (omp-supervisor sets `OMP_SUPERVISOR_REMOTE=1` 
 
 - It adds no contract and no list rules, and mirrors no `todo` list.
 - It refuses `kata` commands in `bash` that write, and Kata's MCP writes. The refusal tells the subagent to put what it would record in its final reply, which the lead's side adds to the issue.
-- Reads run, and show that host's own Kata.
+- Reads run, and show that host's own Kata. The commands that count as reads are the ones that only read: `kata projects` and a `--dry-run` are refused with the rest.
+- This holds for every omp session omp-supervisor starts on such a host, also one told to work that host's own Kata tickets.
 
 ## Ticket items
 

@@ -427,7 +427,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!lead?.delegates) return;
 		if (event.status === "started") {
 			const owner = { id: lead.id, delegates: lead.delegates };
-			if (event.parentToolCallId) return startDelegate(ctx, owner, event);
+			// A run that goes on has its record, which says what it works.
+			if (event.parentToolCallId || (event.sessionFile && bus.records.at(sessionKey(event.sessionFile, ctx.cwd)))) return startDelegate(ctx, owner, event);
 			// An agent an extension runs elsewhere: its start says nothing of its task, and the progress frame omp emits in the same step does.
 			const { promise, resolve } = Promise.withResolvers<void>();
 			const begin = (task?: string) => { taskless.delete(event.id); resolve(startDelegate(ctx, owner, event, undefined, task)); };
@@ -519,7 +520,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		bus.started(event.id, sessionId, since);
 		taskCalls.get(call)?.started.add(index);
 		// omp tells no messages of an agent run elsewhere: its report is read from its transcript when it ends.
-		if (task !== undefined && event.sessionFile) { bus.owe(sessionId); elsewhere.add(sessionId); }
+		if (task !== undefined && event.sessionFile) elsewhere.add(sessionId);
+		if (elsewhere.has(sessionId)) bus.owe(sessionId);
 		return lead.delegates.start({
 			id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: owner ? describe(owner).leadSessionId : lead.id, ...(owner ? { record: owner } : {}),
 			text: spawnText({ prompt: taskCalls.get(call)?.texts[index] ?? task, description: event.description }), context: taskCalls.get(call)?.context,
@@ -533,6 +535,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
+		if (typeof payload.id === "string") taskless.get(payload.id)?.();
 		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id, payload.sessionFile); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
