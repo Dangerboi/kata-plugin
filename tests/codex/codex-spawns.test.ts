@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { rolloutLine } from "./codex-fixtures";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { codexReal, E, hook, planFixture, contextOf, freeSpawnLead } from "./codex-host";
+import { codexReal, E, hook, planFixture, contextOf, freeSpawnLead, mcpCall } from "./codex-host";
+import { leadClosesLine } from "../../plugins/codex/core/delegate-text";
 
 // Free-form spawns, the items they get and their reports.
 
@@ -47,6 +48,31 @@ test("a Codex spawn named by an item's encoded ref, a step's or a ticket item's,
   expect(f.spawn("c2", ticketName).stdout).toBe("");
   expect(contextOf(f.start("lexer-1", ticketName).stdout)).toContain(`Your Kata issue is ${ticket}`);
   expect(await f.issues(ticketName)).toEqual([]);
+});
+
+test("a Codex child on a ticket may not close it, in its shell or over MCP, and one on a plan task may in its shell", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "lead-closes");
+  const short = JSON.parse((await real.run(["create", "Ticket the lead closes", "--json"], f.root, undefined, f.env)).stdout).issue.short_id;
+  const ticket = `codextest#${short}`, task = f.refOf("Count the files lead-closes");
+  const bound = (agent: string, ref: string, call: string) => {
+    const name = ref.replace(/[^a-z0-9]/g, "_");
+    f.spawn(call, name);
+    expect(contextOf(f.start(agent, name).stdout)).toContain(`Your Kata issue is ${ref}`);
+  };
+  bound("on-task", task, "c2");
+  const plan = { tool_input: { plan: [{ step: `${ticket}: Fix the lexer`, status: "pending" }] }, tool_use_id: "exec-2" };
+  f.run(E.planPre(plan)); f.run(E.planPost(plan));
+  bound("on-ticket", ticket, "c1");
+  const close = (agent: string, ref: string) => f.run(E.bashPre({ agent_id: agent, tool_input: { command: `kata close ${ref} --done --message 'Counted the files and checked the total by hand here.' --test true` } }));
+  const denied = { permissionDecision: "deny", permissionDecisionReason: leadClosesLine(ticket) };
+  for (const answer of [close("on-ticket", ticket), f.run(mcpCall("mcp__kata__kata_close", { ref: ticket, reason: "done", message: "x" }, { agent_id: "on-ticket" }))]) {
+    expect(JSON.parse(answer.stdout || "{}").hookSpecificOutput).toMatchObject(denied);
+  }
+  expect(JSON.parse(await f.show(ticket)).issue.status).toBe("open");
+
+  const own = close("on-task", task);
+  expect(own.status).toBe(0);
+  expect(own.stdout).not.toContain('"deny"');
 });
 
 test("KATA_CODEX_DELEGATES=off leaves a free-form spawn untracked, as before", { timeout: 60000 }, async () => {

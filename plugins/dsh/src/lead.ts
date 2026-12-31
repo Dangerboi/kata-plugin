@@ -12,8 +12,8 @@ import { WORDING } from "./host-wording";
 import type { Reporter } from "./report";
 
 interface Accepting {
-	// The ticket this subagent was assigned and leaves for its lead to close.
-	leaves(): string | undefined;
+	// Whether this subagent leaves the issue it was assigned, and so every ticket, for its lead to close.
+	leaves(): boolean;
 	accepted(): string[];
 	accept(contents: string[]): Promise<void>;
 }
@@ -98,7 +98,7 @@ export function createLead(deps: LeadDeps): Lead {
 		entries: () => log.entries, settled: () => log.settled(), debug,
 		start: deps.start ? (ctx, _planner, core) => core.session.start(ctx, { live: deps.live() }).then(() => undefined, report.step("session start")) : undefined,
 		planner: sessionID => ({
-			leaves: (): string | undefined => { const own = plan.child(sessionID).assignment; return own?.leaveOpen ? own.ref : undefined; },
+			leaves: (): boolean => !!plan.child(sessionID).assignment?.leaveOpen,
 			accepted: () => [...saved.accepted[sessionID] ?? []],
 			// A save that fails costs a resume, never the todo call that already changed Kata.
 			async accept(contents) { saved.accepted[sessionID] = contents; if (!gone) await persist().catch(report.step("store")); },

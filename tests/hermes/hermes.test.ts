@@ -7,11 +7,13 @@ import { fixture, hermesTodo, type TodoItem } from "./hermes-fixtures";
 import { EVIDENCE, MESSAGE, poll, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, internalFailure } from "../support/kata-errors";
 import { kataWrapper } from "../support/kata-wrapper";
+import { kataMcp } from "../support/mcp-fixture";
+import { leadClosesLine } from "../../plugins/hermes/core/delegate-text";
 import { LIMITS } from "../../plugins/hermes/core/limits";
 import { nodePlatform } from "../../plugins/hermes/core/node-host";
 // The Hermes sidecar against a real Kata, fed the kwargs Hermes 1.0.2 passed its hooks (tests/hermes/fixtures), with fresh ids.
 const PROJECT = "hermestest";
-const { kata, show, cwd, scratch, issue, sessionParents, events } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
+const { kata, show, cwd, scratch, issue, sessionParents, events, binary, env } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
 // A phrase the contract holds once in every supported Kata.
 const CONTRACT = "distinctive words";
 const LOCAL: Extra = { cwd, surface: "local" };
@@ -1448,4 +1450,32 @@ test("a shim that names no process frees nothing", async () => {
 	await back.prompt(false);
 	expect((await back.delegate({ goal: 'Work on "Solo step".' }))?.action).toBe("block");
 	await after.drain();
+});
+
+test("a child on a ticket is blocked from closing it, over MCP and in its terminal", async () => {
+	const s = sidecar(), l = lead(s), mcp = kataMcp({ binary, cwd, env });
+	await l.prompt();
+	const ref = `${PROJECT}#${await issue("Ticket the lead closes")}`;
+	await l.delegate({ goal: `Work on ${ref}.` }, async () => {
+		const child = await l.child(0);
+		expect(await child.prompt()).toContain(ref);
+		const args = { ref, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
+		const answer = await child.pre("mcp__kata__kata_close", args);
+		if (answer?.action !== "block") await mcp.call("close", args);
+		expect(answer).toEqual({ action: "block", message: leadClosesLine(ref) });
+		expect((await child.shell(closeWith(ref))).blocked).toBe(leadClosesLine(ref));
+		expect((await show(ref)).issue.status).toBe("open");
+	});
+});
+
+test("a child on a ticket can finish a todo_list that names it, and the ticket stays open", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	const ref = `${PROJECT}#${await issue("Ticket on the child's list")}`;
+	await l.delegate({ goal: `Work on ${ref}.` }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		for (const status of ["in_progress", "completed"]) expect((await child.todo(plan(["a", `${ref}: do it`, status]))).blocked).toBeUndefined();
+		expect((await show(ref)).issue.status).toBe("open");
+	});
 });
