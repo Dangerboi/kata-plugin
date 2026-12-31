@@ -33,8 +33,7 @@ for (const [work, words, leaves] of [
   expect(a.delegates.agent("lens")?.leavesOpen).toBe(leaves);
   const mcp = createMcpRoute(a.core.delegates as never).route(a.ctx, "mcp__kata_close", { ref, reason: "done", message: "x".repeat(50), evidence: [] }, { delegate: "lens" });
   if (leaves) {
-    await expect(child.route(`git status && ${closeOf(ref)}`)).rejects.toThrow("is the lead's to close");
-    await expect(child.route(closeOf(ref.split("#")[1]!))).rejects.toThrow("is the lead's to close");
+    for (const command of [`git status && ${closeOf(ref)}`, closeOf(ref.split("#")[1]!)]) expect(await child.route(command).then(() => "ran", (error: Error) => error.message)).toContain("is the lead's to close");
     expect(mcp).toEqual({ refused: expect.stringContaining("is the lead's to close") });
   } else {
     expect(await child.route(closeOf(ref))).toContain("close");
@@ -55,6 +54,7 @@ test("a delegate that leaves its issue open is told to report and not to close i
   expect(told(true)).toContain("Do not close it");
   expect(told(true)).not.toContain("--done");
   expect(told(false)).toContain("When verified, close it");
+  expect(told(false)).toContain('if your task says "leave the Kata issue open"');
   for (const text of [told(true), told(false)]) expect(text).toContain("comment 'p#ab12' --body-stdin");
 });
 

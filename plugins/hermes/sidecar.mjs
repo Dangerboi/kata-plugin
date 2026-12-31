@@ -7741,7 +7741,7 @@ var delegateCommand = (executable, teammate, binding) => `${quote(executable)} -
 function delegateContext(executable, name, ref, teammate, binding, options = {}) {
   const command = delegateCommand(executable, teammate, binding);
   const attention = `When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck).`;
-  const close = options.leaveOpen ? `Do not close it, also when your work is done: the lead closes it. Name the commit and the tests in that comment. ${attention}` : `When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). ${attention} Leave it open if unfinished or on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>). ${REMAINING_LEAVES_OPEN}`;
+  const close = options.leaveOpen ? `Do not close it, also when your work is done: the lead closes it. Name the commit and the tests in that comment. ${attention}` : `When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). ${attention} Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}". ${REMAINING_LEAVES_OPEN}`;
   return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>, written out each time, not from a variable.
 Before you finish, whatever the outcome, comment what changed, how verified, what remains: comment ${quote(ref)} --body-stdin <<'EOF'
 <report>
