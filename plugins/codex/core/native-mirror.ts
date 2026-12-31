@@ -542,7 +542,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// The `ticket-done` lines of a todo result, one per ticket, built from the list and what the plugin last read, so a result never waits on Kata for them:
 	// when Kata is too slow for the call's own read, the line is told from that (a ticket the plugin has not seen closed is told as open), and the mirror's own
-	// ownership check then runs when it catches up. The lead's result only: a delegate closes its ticket before its last item is done.
+	// ownership check then runs when it catches up. The lead's result only: a delegate closes its ticket before its last item is done, or leaves it to the lead.
 	function ticketDoneNotices(ctx: HostContext, phases: NativePhase[]): TodoNotice[] {
 		const told = new Map<string, TodoNotice>();
 		for (const task of doneTicketItems(ctx, phases, false)) {
