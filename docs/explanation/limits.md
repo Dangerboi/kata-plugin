@@ -134,12 +134,6 @@ The limits above that name no host apply to the Hermes plugin too. These are its
 
 ## oh-my-pi
 
-- **Subagents on another host — by design.** The plugin sees none of the tool calls of a subagent omp-supervisor runs on another host, and settles its issue by what omp-supervisor reports. An end it is not told of hands the issue back flagged, also when the work landed ([oh-my-pi](../reference/oh-my-pi.md#subagents-on-another-host)).
-- **A batch's shared `context` for a spawn that moved — host API.** When omp-supervisor's hook runs before this plugin's, a spawn it moves to another host starts before the plugin has seen the call. The spawn is then bound by its own task text alone: "leave the Kata issue open" in the call's `context` is not read, so write it in the task.
-- **Two alike spawns in one call, one moved — host API.** Of several spawns in one call with the same task text and no name, omp-supervisor's event does not say which one it moved, so name them.
-- **A later message to a subagent on another host — host API.** omp-supervisor names the job's first task text again when a message starts a new job. "leave the Kata issue open" in the message is not read: write it in the first task.
-- **Kata writes a remote session hides — by design.** The refusal reads the command. A write made by a script or another program (`xargs`, `python -c`) goes to the Kata of that host.
-
 `/reload` (omp 19.8.15 or later) replaces the plugin while the session goes on ([oh-my-pi](../reference/oh-my-pi.md)). omp's events are not replayed to the new instance, so these are not covered:
 
 - A `/reload` that upgrades from a version that does not hand the session over (kata-omp 6.6.0 and earlier) behaves as before: running subagents' tasks are handed back and the plan parent is flagged. One that upgrades across a change of what the two instances share, as from 7.0.0 to a later version, hands the running subagents' tasks back too, but a ticket claimed during the session can keep `work.attention` at `ok` after the session ends. Later reloads keep both.
