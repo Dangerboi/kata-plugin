@@ -2,7 +2,7 @@ import { diffTodoList, planTail as planTailOf, type ListItem, type ListOp } from
 import { applyList, planOf } from "../core/list-apply";
 import { representative, groupsOf, type PlanItem } from "../core/plan-copies";
 import { closeCommand, listItemMissing, listItemReopenedClose, listRefusal, listStays, wontfixCommand } from "../core/wording";
-import { sameRef, shellRef } from "../core/refs";
+import { shellRef } from "../core/refs";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { OPEN } from "../core/status";
 import type { TodoResult } from "../core/core-api";
@@ -67,7 +67,7 @@ function phasesOf(plan: readonly PlanItem[], items: readonly Item[]): { previous
 
 // What a dsh list asks of the plan that neither the core's refusal nor the shared diff reads: a ticket item completed while its ticket is open, an item sent back to pending once started in Kata,
 // what a plan only this session has (Kata is unreachable) cannot take, and an open task left out that the core lets a list leave out. Each is a refusal line naming the Kata command that does it instead.
-function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, items: readonly Item[], local: boolean, refusedByCore: boolean, leaves: string | undefined): string[] {
+function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, items: readonly Item[], local: boolean, refusedByCore: boolean): string[] {
 	const problems: string[] = [];
 	const groups = groupsOf(plan), listed = new Set(items.map(item => item.content));
 	for (const item of items) {
@@ -81,7 +81,7 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 		if (task.owner) continue;
 		if (item.status === "pending" && (task.status === "in_progress" || task.status === "blocked")) problems.push(`"${item.content}" is already started in Kata: keep it in_progress and record the wait with kata comment ${shellRef(task.ref ?? "<ref>")}`);
 		else if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
-		else if (item.status === "completed" && OPEN.has(task.status) && task.ticket && !(leaves && task.ref && sameRef(task.ref, leaves))) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
+		else if (item.status === "completed" && OPEN.has(task.status) && task.ticket) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
 	}
 	const told = new Set<string>();
 	if (!refusedByCore) for (const task of plan) {
@@ -94,14 +94,19 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 	return problems;
 }
 
+// The list of a subagent whose lead closes the tickets: an open ticket's item it sends completed, or leaves out, stands as Kata has it, so it closes and asks nothing.
+function leftToLead(plan: readonly PlanItem[], items: readonly Item[]): Item[] {
+	const left = new Map([...groupsOf(plan).values()].map(representative).filter(task => OPEN.has(task.status) && task.ticket && !task.owner)
+		.map(({ content, status }): [string, Item] => [content, { content, status: status === "pending" ? "pending" : "in_progress" }]));
+	const sent = new Set(items.map(item => item.content));
+	return [...items.map(item => (item.status === "completed" && left.get(item.content)) || item), ...[...left.values()].filter(item => !sent.has(item.content))];
+}
+
 // The shared diff's items: dsh's completed item is cancelled when Kata dropped its task (dsh has no cancelled status), so it changes nothing.
-// `leaves`: the ticket this subagent leaves for its lead to close. Its completed item goes in as Kata has it, so it changes nothing either.
-function asListItems(plan: readonly PlanItem[], items: readonly Item[], leaves?: string): ListItem[] {
+function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListItem[] {
 	const groups = groupsOf(plan);
 	return items.map(item => {
 		const group = groups.get(item.content), task = group && representative(group);
-		if (item.status === "completed" && task && OPEN.has(task.status) && leaves && task.ref && sameRef(task.ref, leaves))
-			return { content: item.content, status: task.status === "pending" ? "pending" : "in_progress", ...(task.status === "blocked" ? { blocker: task.blocker || "blocked" } : {}) };
 		if (item.status === "completed" && task && OPEN.has(task.status) && !task.ticket) {
 			if (parked(task)) return { content: item.content, status: "pending" };
 			if (task.prUrl) return { content: item.content, status: "completed", onPr: true };
@@ -127,10 +132,10 @@ type GateResult = Refusal | { text: string };
 
 type Checked = Refusal | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[]; gone?: string[] };
 
-async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
+async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], sent: Item[]): Promise<Checked> {
 	const result = await planner.todo("view", {}, job, true);
 	if (result.failed) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}`, stage: "read", cause: result.notice || result.text, ...(result.outage ? { outage: true as const } : {}) };
-	const plan = planOf(result);
+	const plan = planOf(result), items = planner.leaves() ? leftToLead(plan, sent) : sent;
 	const hasPlan = !!result.view?.parent || plan.length > 0;
 	const accepted = new Set(planner.accepted());
 	// A task somebody reopened and the list still sends completed (its spelling of a dropped one too): said first, and left out of the checks that would tell the agent to close it.
@@ -146,9 +151,9 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 	const held = checked.filter(item => !gone(item.content));
 	const { previous, next } = phasesOf(plan, held);
 	const refused = await planner.refusal(previous, next, job);
-	const problems = [...reopened.values(), ...dshProblems(plan, accepted, held, !!result.view?.local, !!refused, planner.leaves()), ...refused ? [refused] : []];
+	const problems = [...reopened.values(), ...dshProblems(plan, accepted, held, !!result.view?.local, !!refused), ...refused ? [refused] : []];
 	if (problems.length) return { refusal: listRefusal(problems, planTail(plan)), stage: "check" };
-	const diff = diffTodoList(plan, accepted, asListItems(plan, items, planner.leaves()), WORDING, undefined, planner.past(), tracked);
+	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING, undefined, planner.past(), tracked);
 	if ("refusal" in diff) return { refusal: listRefusal(diff.problems, planTail(plan)), stage: "check" };
 	return { result, accepted, hasPlan, ops: diff.ops, gone: diff.gone };
 }
