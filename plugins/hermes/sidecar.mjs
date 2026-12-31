@@ -17479,6 +17479,8 @@ ${task.content}` : task.ref || task.content;
           }
         } else if (WORKING.has(from) && !childBlocked && !leftToLead)
           await settleTicket(job, task, cwd);
+        else if (leftToLead && from === "blocked" && !task.pr && !childBlocked && !state.named.some((other) => other !== task && other.ticket === ticket && other.status === "blocked"))
+          await mark(job, ticket, task, from, "in_progress", change, cwd, decision);
       }
     }
     task.status = to;

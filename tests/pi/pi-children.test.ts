@@ -1576,7 +1576,27 @@ for (const end of ["done", "drop"] as const) test(`a pi child can start and ${en
   const after = (await show(ref)).issue;
   expect(after.status).toBe("open");
   expect(after.metadata[PI_KEYS.subagent]).toBe(before.metadata[PI_KEYS.subagent]);
+  expect(after.metadata["todo.status"]).toBe(end === "done" ? "in_progress" : "pending");
   expect(after.owner).toBe(before.owner);
+  leaveChild();
+});
+
+test("a pi child that finishes its ticket's blocked item leaves no block on the ticket", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = `pitest#${await issue("Ticket blocked for a while")}`, item = `${ref}: do it`;
+  await parent.init([`${ref}: do the delegated part`]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: `Work on ${ref}.`, systemPromptOptions: { sections: {} } });
+  await child.init([item]);
+  await child.call({ op: "start", task: item });
+  await child.call({ op: "block", task: item, reason: "Which folder is meant?" });
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("blocked");
+  const ended = await child.call({ op: "done", task: item, message, evidence });
+  expect(ended.isError, ended.content[0].text).toBeFalsy();
+  const { issue: after } = await show(ref);
+  expect(after.status).toBe("open");
+  expect(after.metadata["todo.status"]).toBe("in_progress");
+  expect(["needs-human", "stuck"]).not.toContain(after.metadata["work.attention"]);
   leaveChild();
 });
 
