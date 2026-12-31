@@ -2301,6 +2301,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				else if (WORKING.has(from) && !childBlocked && !leftToLead) await settleTicket(job, task, cwd);
+				// The ticket stays the delegate's until it ends, but the block it finished goes. One on a ticket with a PR stays for the lead to see through: a later block may have taken the place of the wait on it.
+				else if (leftToLead && from === "blocked" && !decision.metadata?.[META.prUrl] && !childBlocked && !state.named.some(other => other !== task && other.ticket === ticket && other.status === "blocked"))
+					await mark(job, ticket, task, from, "in_progress", change, cwd, decision);
 			}
 		}
 		task.status = to;
@@ -2623,18 +2626,21 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 	}
 
-	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
+	// A subagent's own store has its own record: the issue it was assigned is its own to work, not another agent's.
+	const ownIssue = (ref: string) => !!state.assignedRef && sameRef(state.assignedRef, ref);
+	const heldByAgent = (ref: string) => delegates.holds(ref) && !ownIssue(ref);
+	const delegatedTask = (t: Task) => t.delegated || heldByAgent(t.ticket ?? t.ref);
 	// A subagent's item from the lead's side of a write: held by one, or reserved by a spawn whose subagent has not started.
 	const spokenFor = (t: Task) => delegatedTask(t) || delegates.reserves(t.ticket ?? t.ref);
 	// Why a write to such an item is refused; undefined for any other item.
 	function takenLine(task: Task, ref: string): string | undefined {
 		const kind = task.ticket ? "ticket" : "task";
-		if (task.delegated || delegates.holds(ref)) return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
+		if (task.delegated || heldByAgent(ref)) return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
 		if (delegates.reserves(ref)) return reservedLine(`Kata ${kind} ${ref}`);
 	}
 	const leads = (t: Task) => !spokenFor(t) && !t.holder && !t.owner;
 	const isDelegated = (t: Task) => OPEN.has(t.status) && !t.waiting && delegatedTask(t);
-	const liveHolderOf = (t: Task) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
+	const liveHolderOf = (t: Task) => OPEN.has(t.status) && !ownIssue(t.ticket ?? t.ref) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
 	const delegation = (t: Task) => {
 		if (!OPEN.has(t.status)) return "";
 		if (delegatedTask(t)) return delegatedMark(liveHolderOf(t));

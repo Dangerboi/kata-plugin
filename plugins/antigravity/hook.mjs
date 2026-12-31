@@ -17279,6 +17279,8 @@ ${task.content}` : task.ref || task.content;
           }
         } else if (WORKING.has(from) && !childBlocked && !leftToLead)
           await settleTicket(job, task, cwd);
+        else if (leftToLead && from === "blocked" && !decision.metadata?.[META.prUrl] && !childBlocked && !state.named.some((other) => other !== task && other.ticket === ticket && other.status === "blocked"))
+          await mark(job, ticket, task, from, "in_progress", change, cwd, decision);
       }
     }
     task.status = to;
@@ -17630,18 +17632,20 @@ ${task.content}` : task.ref || task.content;
         throw new Error(problem);
     }
   }
-  const delegatedTask = (t) => t.delegated || delegates.holds(t.ticket ?? t.ref);
+  const ownIssue = (ref) => !!state.assignedRef && sameRef(state.assignedRef, ref);
+  const heldByAgent = (ref) => delegates.holds(ref) && !ownIssue(ref);
+  const delegatedTask = (t) => t.delegated || heldByAgent(t.ticket ?? t.ref);
   const spokenFor = (t) => delegatedTask(t) || delegates.reserves(t.ticket ?? t.ref);
   function takenLine(task, ref) {
     const kind = task.ticket ? "ticket" : "task";
-    if (task.delegated || delegates.holds(ref))
+    if (task.delegated || heldByAgent(ref))
       return delegatedMessage(kind, ref, wording, delegates.liveHolder(ref));
     if (delegates.reserves(ref))
       return reservedLine(`Kata ${kind} ${ref}`);
   }
   const leads = (t) => !spokenFor(t) && !t.holder && !t.owner;
   const isDelegated = (t) => OPEN.has(t.status) && !t.waiting && delegatedTask(t);
-  const liveHolderOf = (t) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
+  const liveHolderOf = (t) => OPEN.has(t.status) && !ownIssue(t.ticket ?? t.ref) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
   const delegation = (t) => {
     if (!OPEN.has(t.status))
       return "";
