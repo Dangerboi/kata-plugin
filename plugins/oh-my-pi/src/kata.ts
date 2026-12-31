@@ -690,13 +690,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
 	// The report `task:subagent:event` would have carried last in the run going on since `since`, from the session file: an assistant turn's yield, else its text.
 	// The run also ends, going back, at the message that opened it. `yielded`: that report is a terminal yield, after which omp ends the run.
-	function lastReport(file: string, since = 0): { text: string; yielded: boolean } | undefined {
+	function lastReport(file: string, since = 0): { text: string; yielded: boolean; at?: number } | undefined {
 		for (const message of lastMessages(file, debug)) {
 			if (message.role === "user" || message.at !== undefined && message.at <= since) return undefined;
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			const call = [...message.content].reverse().find((part: any) => part?.type === "toolCall" && part.name === "yield") as { arguments?: unknown } | undefined;
 			const given = call && yieldText(call.arguments), text = given ?? textOf(message.content);
-			if (text?.trim()) return { text, yielded: !!given };
+			if (text?.trim()) return { text, yielded: !!given, at: message.at };
 		}
 		return undefined;
 	}
@@ -723,14 +723,18 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 	// From when a record's session file is read for the report of its run: its last exit. The start stamped for a run is its job's (see `catchUp`), which omp
 	// may register only after the report, so it counts only for a record with no exit seen.
-	// The messages of one on another host carry that host's times, which say nothing here: its run starts at the message that opened it.
-	const readFrom = (record: StoredDelegate) => { const { id, sessionId: key, remote } = describe(record); return remote ? 0 : bus.records.exitedAt(id, key) ?? bus.records.startedAt(id, key) ?? 0; };
+	// The messages of one on another host carry that host's times, which say nothing here: it is read past the last message a report was taken from, by that
+	// host's own time, as a run's new message need not be there when it ends.
+	const readFrom = (record: StoredDelegate) => { const { id, sessionId: key, remote } = describe(record); return remote ? bus.records.takenUpTo(key) ?? 0 : bus.records.exitedAt(id, key) ?? bus.records.startedAt(id, key) ?? 0; };
+	const took = (record: StoredDelegate, at: number | undefined) => { const { sessionId: key, remote } = describe(record); if (remote && at !== undefined) bus.records.took(key, at); };
 	// Before the exit of a run that was going across a hand-over: the report nobody may have heard. Call it while the record is still in the lifecycle set.
 	function recoverReport(delegates: bus.DelegateEvents, record: StoredDelegate) {
 		const { id, sessionId: key } = describe(record);
 		if (!bus.takeOwed(key)) return;
 		const report = lastReport(key, readFrom(record));
-		if (report) void delegates.apply({ type: "reported", id, text: report.text, record });
+		if (!report) return;
+		took(record, report.at);
+		void delegates.apply({ type: "reported", id, text: report.text, record });
 	}
 
 	// Goes on with a session an earlier instance handed over. Synchronous, before anything this instance hears is acted on.
@@ -781,7 +785,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				const record = start({ id, sessionFile, parentToolCallId: call, index: ids?.get(id) ?? 0 }, job.startTime);
 				if (!record) continue;
 				if (running.includes(job)) bus.owe(describe(record).sessionId);
-				else end(record, OUTCOME[job.status]!, lastReport(describe(record).sessionId)?.text);
+				else {
+					const report = lastReport(describe(record).sessionId, readFrom(record));
+					took(record, report?.at);
+					end(record, OUTCOME[job.status]!, report?.text);
+				}
 			}
 		}
 		for (const record of bus.records.allOf(lead)) {
@@ -805,7 +813,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// Without one the record is kept, for the next thing omp says of it.
 			if (!snapshot || !own || !bus.isOwed(key) || key !== sessionKey(path.join(own, `${id}.jsonl`), ctx.cwd) || [...running, ...snapshot.recent ?? []].some(of)) continue;
 			const report = lastReport(key, readFrom(record));
-			if (report?.yielded) end(record, "completed", report.text);
+			if (report?.yielded) { took(record, report.at); end(record, "completed", report.text); }
 		}
 		// Work the replaced instance had queued and not started: an assignment still open, a follow-up's marks, an exit still to settle. A run that is going is not ended.
 		for (const record of bus.records.allOf(lead)) {

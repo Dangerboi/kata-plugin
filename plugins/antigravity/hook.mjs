@@ -2340,8 +2340,12 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
       const how = by ? `set the spawn's ${by} to a plan item's ref, with every character other than a lowercase letter or digit written as \`_\`, to track it${n.now ? "; this run stays untracked, so relaunch it that way" : ""}.` : `name a plan item by its exact title or ref to track it, or a "Kata task: <title>" line for work with no item yet${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
       return `Kata: subagent ${n.name} ${n.now ? "runs" : "ran"} untracked: its ${by ?? "task text"} named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; ${how}` : `${how[0].toUpperCase()}${how.slice(1)}`}`;
     }
-    case "left-open":
-      return `Kata: subagent ${n.name} is done with ${n.ticket ? "ticket" : "task"} ${n.ref} and left it open for you.${n.where ? ` ${escapeMarkup(n.where)}` : ""} Check the work; ${n.ticket ? RULES.ticketClose : "once it is verified"}, close it: ${closeCommand(n.ref)}`;
+    case "left-open": {
+      const about = `${n.ticket ? "ticket" : "task"} ${n.ref}`, where = n.where ? ` ${escapeMarkup(n.where)}` : "";
+      if (n.unfinished)
+        return `Kata: subagent ${n.name} handed ${about} back flagged, which it did not finish.${where} Check that work and the issue before you close it.`;
+      return `Kata: subagent ${n.name} is done with ${about} and left it open for you.${where} Check the work; ${n.ticket ? RULES.ticketClose : "once it is verified"}, close it: ${closeCommand(n.ref)}`;
+    }
     case "item-made":
       return `Kata: subagent ${n.name} added plan item "${n.title}" (${n.ref}) from its ${advice.spawnName ?? '"Kata task:" line'}.`;
     case "claim":
@@ -7525,7 +7529,7 @@ var owesPost = (r) => !!r.earlier?.some((e) => !e.refused);
 var owesEnd = (r) => FINAL.has(r.state) && !!r.jobs?.some((job) => job.end && !job.done);
 var owesWork = (r) => owesPost(r) || owesEnd(r) || !FINAL.has(r.state) && !!(r.binding || r.reportedOn || unposted(r));
 var savedForm = ({ text: _text, ...r }) => {
-  const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
+  const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool || !!r.left?.length;
   if (!FINAL.has(r.state))
     return owesWork(r) || r.earlier || r.itemDue || owesLine ? [r] : [];
   const { report: _report, reportEnd: _reportEnd, sent: _sent, restore: _restore, error: _error, ...ended } = r;
@@ -7544,6 +7548,18 @@ function describe(stored) {
 
 // core/remote-job.ts
 var sameEnd = (a, b) => a?.status === b.status && a.work?.state === b.work?.state && a.work?.commit === b.work?.commit;
+var DONE_JOBS = 50;
+function jobDone(r, away, done) {
+  away.done = done;
+  delete away.machine;
+  if (away.end) {
+    const { status, work } = away.end;
+    away.end = { status, ...work ? { work: { state: work.state, ...work.commit ? { commit: work.commit } : {} } } : {} };
+  }
+  let extra = r.jobs.filter((job) => job.done).length - DONE_JOBS;
+  if (extra > 0)
+    r.jobs = r.jobs.filter((job) => !job.done || extra-- <= 0);
+}
 var hasWork = ({ work }) => work?.state === "landed" || work?.state === "applied" || work?.state === "waiting";
 var said = (text) => clip(text.replace(/\s+/g, " ").trim(), LIMITS.attentionMessage).replace(/\.+$/, "");
 function workLine({ status, work }) {
@@ -8916,6 +8932,7 @@ ${text}`;
       return settled();
     }
     if (issue.status === "closed") {
+      r.left = undefined;
       env.plan.patchItem(ref, issue);
       env.workflow?.closed(r);
       const tell = unanswered || saysFailure(r) && answer(r) && r.state === "assigned" && (kept(r) || !!r.followUp);
@@ -8990,13 +9007,13 @@ ${text}`;
     const away = jobOf(r), end = away?.end, run = exitNo(r);
     const settledAs = (state) => {
       if (end)
-        away.done = "settled";
+        jobDone(r, away, "settled");
       r.state = state;
       save(job, r);
     };
     const repeated = !!end && env.store.records().some((o) => o !== r && o.ref !== undefined && sameRef(o.ref, ref) && !!o.jobs?.some((other) => other.jobId === away.jobId && other.done === "settled" && sameEnd(other.end, end)));
     const finished = away ? end?.status === "done" : !failedExit;
-    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && (!!env.host.endsUntold || idleEnds.has(r)));
+    const ticketDone = onTicket(r) && leavesToLead(r) && (exited === "completed" || exited === "ended" && (!!env.host.endsUntold || r.idleEnd === run));
     const where = end && workLine(end);
     if (!holds && !repeated && (away ? finished : ticketDone)) {
       if (away && where)
@@ -9007,11 +9024,14 @@ ${text}`;
         if (refused === undefined)
           return settledAs("settled");
       }
-      const told = { ref, run, ticket: onTicket(r), ...where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {} };
-      if (r.leftOpen?.run !== run) {
-        r.leftOpen = told;
-        save(job, r);
-      }
+      const told = { ref, run, ...away ? { job: away.jobId } : {}, ticket: onTicket(r), ...where ? { where: `${where}${refused ? ` The plugin could not close the issue: ${refused}` : ""}` } : {} };
+      if (!r.left?.some((e) => leftKey(e) === leftKey(told)))
+        addLeft(r, told);
+      r.left = r.left.filter((e) => e.where || leftKey(e) === leftKey(told));
+      r.flaggedLast = undefined;
+      if (away)
+        away.done = "settled";
+      save(job, r);
       if (owedQuestion(r))
         await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited));
       await handBack(job, r, ref, cwd, false, false, undefined, leftOpenNotice);
@@ -9025,6 +9045,10 @@ ${text}`;
     if (!quiet || owedQuestion(r))
       await flagForSettle(job, r, ref, cwd, issue, "needs-human", handBackAttention(nameOf(r), r.exited));
     await handBack(job, r, ref, cwd, quiet, quiet && holds);
+    if (!quiet) {
+      r.left = r.left?.filter((e) => e.where);
+      r.flaggedLast = true;
+    }
     settledAs("handed-back");
   }
   const noteRemote = async (job, r, away, ref, cwd, where) => {
@@ -9047,12 +9071,22 @@ ${text}`;
       }
     }
     await returnAfterClose(job, r, ref, cwd);
+    r.left = undefined;
     return;
+  }
+  const leftKey = (e) => e.job ?? e.run;
+  const addLeft = (r, entry) => {
+    r.left = [...(r.left ?? []).filter((e) => leftKey(e) !== leftKey(entry)), entry];
+  };
+  function leftNotice(r) {
+    const entries = [...r.left].sort((a, b) => a.run - b.run), { ref, ticket } = entries.at(-1);
+    const where = entries.flatMap((e) => e.where ?? []).join(" ");
+    return { entries, notice: { kind: "left-open", name: nameOf(r), ref, ticket, ...where ? { where } : {}, ...r.flaggedLast ? { unfinished: true } : {} } };
   }
   const exitNo = (r) => exitRun.get(r) ?? r.endedRun ?? r.runNo ?? 0;
   const jobOf = (r) => {
     const run = exitNo(r);
-    return r.jobs?.find((job) => job.run === run);
+    return r.jobs?.filter((job) => job.run === run).at(-1);
   };
   async function noteEnds(job, r) {
     const settling = !!r.exited && !FINAL.has(r.state) ? jobOf(r) : undefined;
@@ -9060,25 +9094,39 @@ ${text}`;
       if (!away.end || away.done || away === settling || !FINAL.has(r.state) && away.run >= (r.runNo ?? 0))
         continue;
       const ref = refOf(r), cwd = r.binding?.workspace;
-      const elsewhere = env.store.records().some((o) => o !== r && !!o.binding && !!o.jobs?.some((other) => other.jobId === away.jobId && (other.done === "settled" || !other.done && !FINAL.has(o.state))));
-      if (ref && cwd && hasWork(away.end) && !elsewhere)
+      const others = env.store.records().flatMap((o) => o !== r && o.binding ? (o.jobs ?? []).filter((other) => other.jobId === away.jobId).map((other) => ({ o, other })) : []);
+      if (others.some(({ o, other }) => !other.done && !FINAL.has(o.state)))
+        continue;
+      if (ref && cwd && hasWork(away.end) && !others.some(({ other }) => other.done))
         try {
           const { issue } = await env.kata.show(job, ref, cwd);
           if (issue.status === "open") {
             const where = workLine(away.end);
             await noteRemote(job, r, away, ref, cwd, where);
-            if (FINAL.has(r.state) && !heldBy(issue.metadata))
-              r.leftOpen = { ref, run: away.run, ticket: onTicket(r), where };
+            if (await leadsIssue(job, r, ref, cwd, issue))
+              addLeft(r, { ref, run: away.run, job: away.jobId, ticket: onTicket(r), where });
           }
         } catch (error) {
-          if (!isKataCode(error, "issue_not_found"))
+          if (!lastingRefusal(error))
             throw error;
         }
-      away.done = "noted";
+      jobDone(r, away, "noted");
       save(job, r);
     }
   }
-  const idleEnds = new WeakSet;
+  async function leadsIssue(job, r, ref, cwd, issue) {
+    const own = heldBy(issue.metadata);
+    if (own && !(holding(r, issue) && heldKeys(issue.metadata).length === 1))
+      return false;
+    if (!["", r.leadTeammate, ...own ? [r.teammate] : []].includes(teammateOf(issue)))
+      return false;
+    return !issue.owner || issue.owner === await env.guard.actor(job, cwd, ref);
+  }
+  const noteLate = (job, r) => noteEnds(job, r).catch((error) => {
+    env.debug(error);
+    if (isKataCode(error, "sibling_throttle"))
+      env.retryLater();
+  });
   async function returnAfterClose(job, r, ref, cwd) {
     const closed = (await env.kata.show(job, ref, cwd)).issue;
     if (closed.status === "closed")
@@ -9152,7 +9200,7 @@ ${text}`;
     }
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []])
       if (r.jobs)
-        await noteEnds(job, r).catch(env.debug);
+        await noteLate(job, r);
     for (const r of [...env.store.records(), ...env.store.left?.() ?? []]) {
       if (r.earlier && FINAL.has(r.state) && (!which || which === "all" || which === r))
         await postEntries(job, r);
@@ -9297,6 +9345,8 @@ ${text}`;
     return !named.tasks.length && !named.tickets.length;
   }
   function keepLines(r) {
+    if (r.left?.length)
+      env.notices.tell(`left-open:${r.id}:${env.clock()}`, todoNoticeLine(leftNotice(r).notice), r.leadSessionId);
     if (r.failure && !r.failure.told && r.exited === "failed" && !r.ranTool)
       env.notices.tell(`delegate-failed:${r.id}:${env.clock()}`, todoNoticeLine({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason }), r.leadSessionId);
     if (!r.unnamed || r.unnamed.told || !r.exited || r.run !== undefined)
@@ -9373,10 +9423,6 @@ ${text}`;
   async function wake(job, event, r, run = event.runNo ?? r.runNo ?? 0) {
     if (!FINAL.has(r.state))
       await takeBackExit(job, r, run);
-    if (r.leftOpen) {
-      r.leftOpen = undefined;
-      save(job, r);
-    }
     if (FINAL.has(r.state)) {
       if (resumable(r)) {
         clearExit(r);
@@ -9694,24 +9740,29 @@ ${text}`;
       if (!r)
         return;
       used(r);
-      if (r.jobs?.some((job) => job.jobId === jobId))
+      const run = r.runNo ?? 0, known = r.jobs?.find((job) => job.jobId === jobId);
+      if (!known)
+        (r.jobs ??= []).push({ jobId, ...machine ? { machine } : {}, run });
+      else if (known.done !== "settled" && known.run !== run)
+        known.run = run;
+      else
         return;
-      (r.jobs ??= []).push({ jobId, ...machine ? { machine } : {}, run: r.runNo ?? 0 });
       save(NO_JOB, r);
     },
     async remoteEnded(delegate, jobId, end, within = NO_JOB) {
       const known = resolve(delegate), told = [];
       for (const r of new Set([...known ? [known] : [], ...env.store.records()])) {
         const away = r.jobs?.find((job) => job.jobId === jobId);
-        if (!away || away.end)
+        if (!away || away.end && (away.done === "settled" || sameEnd(away.end, end) || hasWork(away.end) && !hasWork(end)))
           continue;
         away.end = end;
+        away.done = undefined;
         told.push(r);
         save(within, r);
       }
       for (const r of told)
         if (r.exited)
-          await env.serial((job) => noteEnds(job, r), within).catch(env.debug);
+          await env.serial((job) => noteLate(job, r), within).catch(env.debug);
     },
     markerBinds(text) {
       const title = taskMarker(text);
@@ -9936,7 +9987,7 @@ ${text}`;
           return false;
         marks.push(() => {
           const now = acks ? env.store.get(r.id) : r;
-          if (!now || about.told || ![now.finding, now.failure, now.unnamed, now.madeItem, now.leftOpen].includes(about))
+          if (!now || about.told || ![now.finding, now.failure, now.unnamed, now.madeItem].includes(about))
             return;
           about.told = true;
           env.store.put(now);
@@ -9946,9 +9997,21 @@ ${text}`;
       for (const r of mine)
         if (r.finding && once(r, r.finding))
           out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome, ...!r.finding.closed || [r.reportedOn, r.waitsOn].some((at) => at && sameRef(at.ref, r.finding.ref)) ? { report: true } : {} });
-      for (const r of mine)
-        if (r.leftOpen && once(r, r.leftOpen))
-          out.push({ kind: "left-open", name: nameOf(r), ref: r.leftOpen.ref, ticket: r.leftOpen.ticket, ...r.leftOpen.where ? { where: r.leftOpen.where } : {} });
+      for (const r of mine) {
+        if (!r.left?.length || !FINAL.has(r.state) || waking.has(r) || (r.runNo ?? 0) > (r.endedRun ?? 0))
+          continue;
+        const { notice, entries } = leftNotice(r);
+        if (liveHolder(notice.ref))
+          continue;
+        out.push(notice);
+        marks.push(() => {
+          const now = acks ? env.store.get(r.id) : r;
+          if (!now?.left?.some((e) => entries.includes(e)))
+            return;
+          now.left = now.left.filter((e) => !entries.includes(e));
+          env.store.put(now);
+        });
+      }
       for (const r of mine)
         if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure))
           out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
@@ -9975,13 +10038,14 @@ ${text}`;
     },
     async dropClosedLeft() {
       for (const r of own(env.sessionId())) {
-        const left = r.leftOpen;
-        if (!left || left.told || !r.binding)
+        if (!r.binding)
           continue;
-        const shown = await env.kata.show(NO_JOB, left.ref, r.binding.workspace).catch(env.debug);
-        if (shown && shown.issue.status !== "open" && r.leftOpen === left) {
-          r.leftOpen = undefined;
-          env.store.put(r);
+        for (const ref of new Set(r.left?.map((e) => e.ref))) {
+          const shown = await env.kata.show(NO_JOB, ref, r.binding.workspace).catch(env.debug);
+          if (shown && shown.issue.status !== "open") {
+            r.left = r.left?.filter((e) => e.ref !== ref);
+            env.store.put(r);
+          }
         }
       }
     },
@@ -10152,8 +10216,8 @@ ${text}`;
     endTeammates(job) {
       for (const r of unfinished())
         if ((idles(r) || kept(r)) && (!r.exited || r.exited === "completed" && idles(r))) {
-          if ((r.endedRun ?? -1) >= (r.runNo ?? 0))
-            idleEnds.add(r);
+          if (r.isTeammate && (r.endedRun ?? -1) >= (r.runNo ?? 0))
+            r.idleEnd = r.runNo ?? 0;
           judgeExit(r, "ended");
           r.waiting = undefined;
           r.queuedExit = undefined;

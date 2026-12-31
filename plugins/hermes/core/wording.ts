@@ -284,7 +284,7 @@ export type TodoNotice =
 	// A plan item made by an agent's `Kata task:` line.
 	| { kind: "item-made"; name: string; title: string; ref: string }
 	// A delegate finished and left its issue for the lead to close. `where`: where its work is, for a job on another host.
-	| { kind: "left-open"; name: string; ref: string; ticket: boolean; where?: string }
+	| { kind: "left-open"; name: string; ref: string; ticket: boolean; where?: string; unfinished?: true }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; why: ClaimWhy; reason?: string };
 
@@ -431,7 +431,11 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 				: `name a plan item by its exact title or ref to track it, or a "Kata task: <title>" line for work with no item yet${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
 			return `Kata: subagent ${n.name} ${n.now ? "runs" : "ran"} untracked: its ${by ?? "task text"} named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; ${how}` : `${how[0].toUpperCase()}${how.slice(1)}`}`;
 		}
-		case "left-open": return `Kata: subagent ${n.name} is done with ${n.ticket ? "ticket" : "task"} ${n.ref} and left it open for you.${n.where ? ` ${escapeMarkup(n.where)}` : ""} Check the work; ${n.ticket ? RULES.ticketClose : "once it is verified"}, close it: ${closeCommand(n.ref)}`;
+		case "left-open": {
+			const about = `${n.ticket ? "ticket" : "task"} ${n.ref}`, where = n.where ? ` ${escapeMarkup(n.where)}` : "";
+			if (n.unfinished) return `Kata: subagent ${n.name} handed ${about} back flagged, which it did not finish.${where} Check that work and the issue before you close it.`;
+			return `Kata: subagent ${n.name} is done with ${about} and left it open for you.${where} Check the work; ${n.ticket ? RULES.ticketClose : "once it is verified"}, close it: ${closeCommand(n.ref)}`;
+		}
 		case "item-made": return `Kata: subagent ${n.name} added plan item "${n.title}" (${n.ref}) from its ${advice.spawnName ?? '"Kata task:" line'}.`;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${shellRef(n.ref)}\` to own it` : ""}.`;

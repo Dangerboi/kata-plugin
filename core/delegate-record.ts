@@ -22,6 +22,8 @@ export type Refused = { targets?: string[]; taken?: true };
 // identity, so it is never applied twice; `done`: called once the record holds it.
 // `recorded`: the run's end is recorded already, and only the answers `record` holds are news.
 export type RawEnd = { id: string; end: string; outcome: DelegateOutcome; report?: string; reason?: string; record?: SavedDelegate; recorded?: true; done?(): void };
+// An issue a delegate left open for the lead to close. `job`, else `run`, says which it is of; `where`: where that work is, for a job on another host.
+export type LeftOpen = { ref: string; run: number; job?: string; ticket: boolean; where?: string };
 
 // What a report was first posted with. Kata keeps a comment's idempotency key for 7 days and answers a repeat of the same key and body
 // with the comment it has, so sending it again exactly so never posts it twice, whatever became of the first try. `after`: the finding
@@ -91,8 +93,12 @@ export interface DelegateRecord {
 	mayClose?: true;
 	// The jobs on another host its runs are, oldest first, when the host says. Each keeps its end until something acted on it, so a job that starts never takes the place of one still to be settled.
 	jobs?: RemoteJob[];
-	// It finished and left its issue open for the lead to close, which the lead is told once for each run. `where`: where its work is, for a job on another host.
-	leftOpen?: { ref: string; run: number; ticket: boolean; where?: string; told?: true };
+	// What the lead has still to hear of issues left open for it to close, at most one entry for each job (else each run). An entry goes once told.
+	left?: LeftOpen[];
+	// Its last hand back was flagged: what is still to be told of earlier work claims no finish.
+	flaggedLast?: true;
+	// The run whose finished turn a teammate's session end found it idle after (see `endTeammates`).
+	idleEnd?: number;
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
 	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
 	citesHandle?: true;
@@ -216,7 +222,7 @@ export const owesWork = (r: Pick<DelegateRecord, "state" | "exited" | "binding" 
 
 // What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
-	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
+	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool) || !!r.left?.length;
 	// `earlier`: answers still to be posted, on a record whose exit was taken back or whose post failed.
 	if (!FINAL.has(r.state)) return owesWork(r) || r.earlier || r.itemDue || owesLine ? [r] : [];
 	const { report: _report, reportEnd: _reportEnd, sent: _sent, restore: _restore, error: _error, ...ended } = r;

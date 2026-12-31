@@ -48,6 +48,9 @@ test("a remote job on a ticket leaves it open with the commit and tells the lead
   const ticket = `v2test#${await issue("Remote ticket")}`;
   const run = await starts(app, "Ticketer", `task: ${ticket}`);
   expect((await show(ticket)).issue.metadata[OMP_KEYS.subagent]).toBe("Ticketer");
+  // The other host's clock stamps the transcript.
+  const at = Date.now() - 3_600_000;
+  writeFileSync(run.sessionFile, `${JSON.stringify({ type: "message", id: "m1", timestamp: new Date(at).toISOString(), message: { role: "assistant", content: [{ type: "text", text: "Answered the first job." }], timestamp: at } })}\n`);
   await ends(app, "Ticketer", run, { state: "landed", commit: "abc1234def", branch: "main" });
   const left = await show(ticket);
   expect(left.issue.status).toBe("open");
@@ -59,6 +62,8 @@ test("a remote job on a ticket leaves it open with the commit and tells the lead
   const again = await show(ticket);
   expect(again.issue.status).toBe("open");
   expect(again.comments.filter((c: { body: string }) => c.body.includes("supervisor/sub_next"))).toHaveLength(1);
+  // The new job ended before its answer reached the transcript: the earlier job's is not posted as its own.
+  expect(again.comments.filter((c: { body: string }) => c.body.includes("Answered the first job."))).toHaveLength(1);
 });
 
 test("a spawn moved out of a task call works what the call reserved for it, and the ones that stay keep theirs under omp's new numbers", async () => {

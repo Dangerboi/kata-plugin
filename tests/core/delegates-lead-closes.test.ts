@@ -4,12 +4,14 @@ import { delegateContext } from "../../core/delegate-context";
 import { owesWork } from "../../core/delegate-record";
 import { delegateKeys } from "../../core/model";
 import { delegatesFixture } from "./delegates-fixture";
+import type { Delegates } from "../../core/delegates";
 import { todoText } from "./delegates-findings-helpers";
+import { hostTimers } from "../support/kata-fixture";
 
 // Who closes the issue a delegate worked: the delegate its plan task, the lead a real ticket.
 const { show, labels, lead, childRef, ticketRef, closeByDelegate, deleteIssue, requestsFor, resume, kata, fault, withSnapshot, LEAD } = delegatesFixture();
 const SUBAGENT = delegateKeys("omp").subagent;
-const leftLines = (text: string) => text.split("\n").filter(line => line.includes("left it open for you"));
+const leftLines = (text: string) => text.split("\n").filter(line => /left it open for you|which it did not finish/.test(line));
 const closeOf = (ref: string) => `kata close ${ref} --done --message 'It is all done and verified by a test run' --test 'bun test'`;
 
 async function on(work: "a ticket" | "a plan task", words = "") {
@@ -120,7 +122,7 @@ test("on a host that says how a run ended, one that only says it ended hands its
 test("a delegate still on its ticket in a state an older plugin saved leaves it open too", async () => {
   const { a, ref } = await on("a ticket");
   await a.delegates.apply({ type: "ranTool", id: "lens" });
-  const entries = withSnapshot(a.entries, record => { for (const key of ["leaveOpen", "mayClose", "jobs", "leftOpen"]) delete record[key]; });
+  const entries = withSnapshot(a.entries, record => { for (const key of ["leaveOpen", "mayClose", "jobs", "left"]) delete record[key]; });
   const b = await resume(a, { entries, live: ["lens"] });
   expect(b.delegates.agent("lens")?.leavesOpen).toBe(true);
   await b.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
@@ -304,6 +306,15 @@ test("the end of a job a resumed session took up under a new agent reaches the a
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
+test("a job said to be lost after its work landed still closes its task with the commit", async () => {
+  const { a, ref } = await on("a plan task");
+  a.delegates.remoteStarted("lens", JOB);
+  await a.delegates.remoteEnded("lens", JOB.jobId, LANDED);
+  await a.delegates.remoteEnded("lens", JOB.jobId, { status: "lost" });
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
 test("a job taken up again after its first agent was handed back closes the task for the agent that has it now", async () => {
   const { a, ref } = await job("a plan task", undefined, "aborted");
   await a.delegates.apply(a.started("lens-2", 'Do "Build the lens widget"'));
@@ -399,4 +410,174 @@ test("a landed plan task Kata refuses to close for an open child is left for the
   await run.a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
   expect((await show(run.ref)).issue.status).toBe("open");
   expect(leftLines(await todoText(run.a, "Lead step")).join()).toContain("could not close");
+});
+
+for (const first of [undefined, "lost"]) test(`a job taken up again under the same agent id closes its task by the end it lands with${first ? `, though it was told as ${first} first` : ""}`, async () => {
+  const { a, ref } = await on("a plan task");
+  a.delegates.remoteStarted("lens", JOB);
+  const b = await resume(a);
+  // The lost run is handed back first, as it is before the other host says anything.
+  await b.view();
+  await b.delegates.apply(b.started("lens", 'Do "Build the lens widget"'));
+  b.delegates.remoteStarted("lens", JOB);
+  if (first) await b.delegates.remoteEnded("lens", JOB.jobId, { status: first });
+  await b.delegates.remoteEnded("lens", JOB.jobId, LANDED);
+  await b.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+const commit = (sha: string) => ({ status: "done", work: { state: "landed", commit: sha, branch: "main" } });
+async function followUp(a: ReturnType<typeof lead>, jobId: string, end: { status: string; work?: Work }, outcome: "completed" | "failed" = "completed") {
+  await a.delegates.apply(a.started("lens", "One more fix."));
+  a.delegates.remoteStarted("lens", { jobId, machine: "win" });
+  await a.delegates.remoteEnded("lens", jobId, end);
+  await a.delegates.apply({ type: "exited", id: "lens", outcome });
+}
+
+test("a late end of an earlier job does not take the place of a newer job's untold line: one line names both", async () => {
+  const { a } = await on("a ticket");
+  a.delegates.remoteStarted("lens", JOB);
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "aborted" });
+  await followUp(a, "sub_2", commit("feedbee1234"));
+  await a.delegates.remoteEnded("lens", JOB.jobId, { ...LANDED, status: "canceled" });
+  const told = leftLines(await todoText(a, "Lead step"));
+  expect(told).toHaveLength(1);
+  expect(told[0]).toMatch(/abc1234def.*feedbee1234/);
+});
+
+test("a finished job's commit stays in the lead's line when a follow-up changes nothing", async () => {
+  const { a } = await on("a ticket");
+  a.delegates.remoteStarted("lens", JOB);
+  await a.delegates.remoteEnded("lens", JOB.jobId, LANDED);
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  await followUp(a, "sub_2", { status: "done", work: { state: "unchanged" } });
+  const told = leftLines(await todoText(a, "Lead step"));
+  expect(told).toHaveLength(1);
+  expect(told[0]).toMatch(/abc1234def.*changed no files/);
+  expect(leftLines(await todoText(a, "Build the lens widget"))).toEqual([]);
+});
+
+test("a subagent that goes on without a new start takes back the line of its cut-off hand back", async () => {
+  const { a, exits } = await on("a ticket");
+  fault.failing = args => args[0] === "notify";
+  await exits();
+  fault.failing = undefined;
+  await a.delegates.woken("lens");
+  expect(leftLines(await todoText(a, "Lead step"))).toEqual([]);
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "failed" });
+  expect(leftLines(await todoText(a, "Build the lens widget"))).toEqual([]);
+});
+
+for (const [who, change] of [["claimed by another actor", (ref: string) => ["assign", ref, "somebody-else"]], ["taken by another teammate", (ref: string) => ["meta", "set", ref, "teammate", "other-mate"]]] as const) test(`a late end on an issue ${who} is noted, and the lead is not told to close it`, async () => {
+  const { a, ref } = await job("a plan task", undefined, "aborted");
+  await kata([...change(ref), "--json"]);
+  await a.delegates.remoteEnded("lens", JOB.jobId, { ...LANDED, status: "canceled" });
+  expect(bodies(await show(ref))).toContain("abc1234def");
+  expect(leftLines(await todoText(a, "Lead step"))).toEqual([]);
+});
+
+test("one late end of a job two finished agents stood for is one line for the lead", async () => {
+  const { a } = await job("a plan task", undefined, "aborted");
+  await a.delegates.apply(a.started("lens-2", 'Do "Build the lens widget"'));
+  a.delegates.remoteStarted("lens-2", JOB);
+  await a.delegates.apply({ type: "exited", id: "lens-2", outcome: "aborted" });
+  await a.delegates.remoteEnded("lens-2", JOB.jobId, { ...LANDED, status: "canceled" });
+  expect(leftLines(await todoText(a, "Lead step"))).toHaveLength(1);
+});
+
+test("a late end Kata refuses for good is dropped, and one it throttles arms a retry", async () => {
+  const refused = await job("a plan task", undefined, "aborted");
+  fault.refuse = args => args[0] === "show" ? { code: 3, stdout: "", stderr: '{"error":{"kind":"validation","code":"validation","message":"refused for good","exit_code":3}}\n' } : undefined;
+  await refused.a.delegates.remoteEnded("lens", JOB.jobId, { ...LANDED, status: "canceled" });
+  fault.refuse = undefined;
+  expect(owesWork(refused.a.store.get("lens")!)).toBe(false);
+
+  const run = await job("a plan task", undefined, "aborted");
+  const timers = hostTimers(run.a.ctx);
+  fault.throttled = args => args[0] === "comment";
+  await run.a.delegates.remoteEnded("lens", JOB.jobId, { ...LANDED, status: "canceled" });
+  expect(timers.size).toBeGreaterThan(0);
+});
+
+test("a subagent waiting on its background work when its lead's session ends hands its ticket back flagged", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  const ref = await ticketRef("Waiting ticket");
+  await a.delegates.apply(a.started("lens", `task: ${ref}`));
+  await a.delegates.apply({ type: "ranTool", id: "lens" });
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed", waiting: true });
+  await a.core.session.shutdown(a.ctx);
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+});
+
+test("a teammate cut off in a later turn does not count as finished for having finished an earlier one", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  const ref = await ticketRef("Mate ticket again");
+  await a.delegates.apply(a.started("mate", `task: ${ref}`, { isTeammate: true }));
+  await a.delegates.apply({ type: "ranTool", id: "mate" });
+  await a.delegates.apply({ type: "exited", id: "mate", outcome: "completed" });
+  // The session's end cannot hand the ticket back, and the teammate's next turn is cut off by the next end.
+  fault.failing = args => args[0] === "show";
+  await a.core.session.shutdown(a.ctx);
+  fault.failing = undefined;
+  await a.delegates.woken("mate");
+  await a.delegates.apply({ type: "ranTool", id: "mate" });
+  await a.core.session.shutdown(a.ctx);
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+});
+
+test("a commit noted while a later run goes on is in the line that run's end tells", async () => {
+  const { a } = await on("a ticket");
+  a.delegates.remoteStarted("lens", JOB);
+  await a.delegates.remoteEnded("lens", JOB.jobId, LANDED);
+  // The first run's settle fails before it owes the lead anything.
+  fault.failing = args => args[0] === "comment";
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  fault.failing = undefined;
+  await a.delegates.apply(a.started("lens", "One more fix."));
+  a.delegates.remoteStarted("lens", { jobId: "sub_2", machine: "win" });
+  await a.view();
+  await a.delegates.remoteEnded("lens", "sub_2", commit("feedbee1234"));
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  const told = leftLines(await todoText(a, "Lead step"));
+  expect(told).toHaveLength(1);
+  expect(told[0]).toMatch(/abc1234def.*feedbee1234/);
+});
+
+test("a follow-up that used no tool keeps the untold line of the run before", async () => {
+  const { a, ref, exits } = await on("a ticket");
+  await exits();
+  await a.delegates.apply(a.started("lens", "Anything else?"));
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  expect(leftLines(await todoText(a, "Lead step")).join()).toContain(ref);
+});
+
+test("a line is not told while its agent's follow-up is queued or going", async () => {
+  const { a, exits } = await on("a ticket");
+  await exits();
+  const going = a.delegates.apply(a.started("lens", "One more fix."));
+  expect((a.core.delegates as unknown as Delegates).owed([]).filter(notice => notice.kind === "left-open")).toEqual([]);
+  await going;
+  expect(leftLines(await todoText(a, "Lead step"))).toEqual([]);
+});
+
+test("a line is not told while another subagent works the issue", async () => {
+  const { a, ref, exits } = await on("a ticket");
+  await exits();
+  await a.delegates.apply(a.started("next", `task: ${ref}`));
+  expect((await show(ref)).issue.metadata[SUBAGENT]).toBe("next");
+  expect(leftLines(await todoText(a, "Lead step"))).toEqual([]);
+  await a.delegates.apply({ type: "exited", id: "next", outcome: "completed" });
+  expect(leftLines(await todoText(a, "Build the lens widget")).join()).toContain(ref);
+});
+
+test("after a later run failed, the line says where the earlier work is and claims no finish", async () => {
+  const { a } = await on("a ticket");
+  a.delegates.remoteStarted("lens", JOB);
+  await a.delegates.remoteEnded("lens", JOB.jobId, LANDED);
+  await a.delegates.apply({ type: "exited", id: "lens", outcome: "completed" });
+  await followUp(a, "sub_2", { status: "error" }, "failed");
+  const told = leftLines(await todoText(a, "Lead step"));
+  expect(told).toHaveLength(1);
+  expect(told[0]).toContain("abc1234def");
+  expect(told[0]).not.toContain("left it open for you");
 });

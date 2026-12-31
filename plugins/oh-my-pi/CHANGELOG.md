@@ -11,7 +11,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - Subagents that omp-supervisor runs on another host are bound to the plan item or ticket their task text names, and the plugin settles that issue by how the job ended. It needs an omp-supervisor that sends the `supervisor:job` event (0.13.0 with its sync feature).
   - When the job ends `done` and its work landed, a plan task is closed with the landed commit as evidence. A ticket stays open, and the lead is told the commit.
   - Work that was applied uncommitted, waits on a branch or changed no files leaves the issue open, with a comment saying where the work is.
-  - Any other end hands the issue back flagged for review. When work turns out to have landed or to wait after the subagent had ended, as after a late cancel, a comment and a line for the lead say so.
+  - Any other end hands the issue back flagged for review. When work turns out to have landed or to wait after the subagent had ended, as after a late cancel, a comment says so, and a line for the lead unless someone else holds the issue by then.
   - In the session on the other host the plugin adds no contract and no list rules, mirrors no `todo` list and refuses Kata writes. Reads run.
 
 #### Status
