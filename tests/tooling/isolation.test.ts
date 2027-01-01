@@ -106,7 +106,7 @@ test("the scrubbed variables include every variable the core reads, every regist
   expect(registry.length).toBeGreaterThan(0);
   const wanted = [...CORE_ENV.filter(name => name !== "USER" && name !== "KATA_HOME"), ...TRANSCRIPT_ENV, ...INTERNAL_ENV, ...registry];
   expect(wanted.filter(name => !SCRUBBED_ENV.includes(name))).toEqual([]);
-  for (const name of ["KATA_DSH_EXECUTABLE", "KATA_CODEX_DELEGATES", "KATA_CLAUDE_REF_LINKS", "KATA_EXECUTABLE"]) expect(SCRUBBED_ENV, name).toContain(name);
+  for (const name of ["KATA_DSH_EXECUTABLE", "KATA_CODEX_DELEGATES", "KATA_CLAUDE_REF_LINKS", "KATA_EXECUTABLE", "OMP_SUPERVISOR_REMOTE"]) expect(SCRUBBED_ENV, name).toContain(name);
 });
 
 test("the smoke runners drop every scrubbed variable and KATA_HOME a developer's shell sets, and keep the rest", () => {
