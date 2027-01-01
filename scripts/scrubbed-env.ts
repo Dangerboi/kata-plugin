@@ -12,5 +12,7 @@ export const SCRUBBED_ENV: readonly string[] = [...new Set([
 	...CORE_ENV.filter(name => name !== "USER" && name !== "KATA_HOME"),
 	...TRANSCRIPT_ENV,
 	...INTERNAL_ENV,
+	// omp-supervisor sets it in a session on another host, where the omp plugin then refuses to write to Kata.
+	"OMP_SUPERVISOR_REMOTE",
 	...SETTINGS.flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : [])),
 ])];
